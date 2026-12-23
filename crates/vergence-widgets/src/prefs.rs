@@ -830,8 +830,8 @@ impl Program for Prefs {
         }
     }
 
-    /// It opens at a guess from its rows (the width kept from before), then
-    /// fits its height to what it holds: sized to its content first, then to
+    /// With pages it opens at the size it was last left at. With one it
+    /// opens at a guess from its rows (the width kept from before), then fits its height to what it holds: sized to its content first, then to
     /// the room on the screen (a guess alone comes out too tall once the font
     /// changes). The server keeps it on the screen, where a long one scrolls.
     fn opening_size(&self) -> Option<(u32, u32)> {
@@ -846,8 +846,10 @@ impl Program for Prefs {
             .fold(0.0, f64::max)
             .clamp(if pages.len() > 1 { PAGED_H } else { 300.0 }, 900.0)
             .round() as u32;
-        let wide = if pages.len() > 1 { 800 } else { 580 };
-        Some((kept_size(&self.app_id).map_or(wide, |(w, _)| w), tall))
+        if pages.len() > 1 {
+            return Some(kept_size(&paged_key(&self.app_id)).unwrap_or((800, tall)));
+        }
+        Some((kept_size(&self.app_id).map_or(580, |(w, _)| w), tall))
     }
 
     /// With pages it keeps its height: fitted to the page it opens on, it
@@ -868,7 +870,9 @@ impl Drop for Prefs {
         self.open.set(false);
         self.alive.store(false, Ordering::Relaxed);
         if let Some((w, h)) = self.size {
-            keep_size(&self.app_id, w.round() as u32, h.round() as u32);
+            let paged = self.rows.pages(&self.text).len() > 1;
+            let key = if paged { paged_key(&self.app_id) } else { self.app_id.clone() };
+            keep_size(&key, w.round() as u32, h.round() as u32);
         }
         if self.chosen {
             keep_line(&format!("{}/page", self.app_id), &self.page);
@@ -944,6 +948,12 @@ fn sizes_from(text: &str, app: &str) -> Option<(u32, u32)> {
         let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
         ((200..=8000).contains(&w) && (200..=8000).contains(&h)).then_some((w, h))
     })
+}
+
+/// A window with pages keeps its size, height too, under a key of its own:
+/// the app's own may hold a height that was fitted to one short page.
+fn paged_key(app: &str) -> String {
+    format!("{app}/size")
 }
 
 fn keep_size(app: &str, w: u32, h: u32) {
@@ -1171,6 +1181,9 @@ mod page_tests {
         assert_eq!(line_value(t, "vergence-albumwall/page").as_deref(), Some("Playback"));
         assert_eq!(sizes_from(t, "vergence-albumwall"), Some((800, 600)));
         assert_eq!(line_value(t, "vergence-term/page"), None);
+        assert_eq!(sizes_from(t, &paged_key("vergence-albumwall")), None, "a fitted height is not taken");
+        let t = "\"vergence-albumwall/size\" = \"820x700\"\n";
+        assert_eq!(sizes_from(t, &paged_key("vergence-albumwall")), Some((820, 700)));
     }
 
     #[test]

@@ -30,8 +30,8 @@ use vergence_albumwall::library::{Album, Art};
 use vergence_albumwall::{lyrics, panel as wallpanel};
 use vergence_widgets::files::size_words;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, picture,
-    row, scroll, space,
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel,
+    picture, row, scroll, space,
 };
 
 /// What the window is asked to show.
@@ -100,15 +100,28 @@ struct Reading {
     rip: Vec<(String, String)>,
 }
 
-const LABEL_W: f32 = 110.0;
-/// The pictures on the Sleeve tab, in points.
-const PICTURE: f32 = 150.0;
+/// The facts' text, and the lyrics', to be read across a room.
+const TEXT: f32 = 14.0;
+const LYRICS_TEXT: f32 = 17.0;
+/// The size it opens at the first time.
+const OPENS: (u32, u32) = (660, 740);
+/// Around the card, and inside it.
+const MARGIN: f32 = 14.0;
+const CARD: f32 = 20.0;
+/// Between a fact's name and what it says.
+const GAP: f32 = 18.0;
+/// The names' column at its widest: a longer name is cut.
+const NAMES_MOST: f32 = 280.0;
+/// The front, beside the title.
+const THUMB: f32 = 72.0;
+/// The pictures on the Sleeve tab: no smaller than this, and what the
+/// window's height needs for all that is not them.
+const PICTURE_LEAST: f32 = 120.0;
+const AROUND_PICTURES: f32 = 300.0;
+const BETWEEN_PICTURES: f32 = 18.0;
 /// Looked for again while a cover is being decoded.
 const COVER_POLL: Duration = Duration::from_millis(250);
 const COVER_TIMER: u64 = 1;
-/// About as many characters of a path as fit a line of the card: labels
-/// break lines only at spaces, and a path has none.
-const PATH_LINE: usize = 46;
 /// The longest tag value shown whole.
 const VALUE_MOST: usize = 400;
 
@@ -122,6 +135,8 @@ pub struct PropsWindow {
     read: Arc<Mutex<Option<Reading>>>,
     shown: Reading,
     waker: Option<Waker>,
+    /// The window's size now, in points.
+    size: (f32, f32),
 }
 
 impl PropsWindow {
@@ -138,7 +153,19 @@ impl PropsWindow {
             read: Arc::default(),
             shown: Reading::default(),
             waker: None,
+            size: (OPENS.0 as f32, OPENS.1 as f32),
         }
+    }
+
+    /// The card's width inside.
+    fn inside(&self) -> f32 {
+        self.size.0 - 2.0 * (MARGIN + CARD)
+    }
+
+    /// The Sleeve tab's pictures: two fill the card's width, both whole in
+    /// the window's height.
+    fn picture_size(&self) -> f32 {
+        ((self.inside() - BETWEEN_PICTURES) / 2.0).min(self.size.1 - AROUND_PICTURES).max(PICTURE_LEAST).floor()
     }
 
     /// The thing's own words: its title, and who and where.
@@ -175,6 +202,13 @@ impl PropsWindow {
         }
     }
 
+    /// About as many characters of a path as fit beside names as wide as
+    /// `name`: labels break lines only at spaces, and a path has few.
+    fn path_line(&self, name: &str) -> usize {
+        let room = self.inside() - names_width([name], self.theme.text_factor) - GAP;
+        ((room / (TEXT * 0.56 * self.theme.text_factor)) as usize).max(20)
+    }
+
     fn album_facts(&self) -> Vec<(String, String)> {
         let a = &self.ask.album;
         let server = a.tracks.first().is_some_and(|t| itemmenu::on_server(&t.path));
@@ -198,7 +232,7 @@ impl PropsWindow {
         let folders = if server {
             "On a server: there is no folder on this computer".to_string()
         } else {
-            a.folders.iter().map(|f| path_lines(f, PATH_LINE)).collect::<Vec<_>>().join("\n")
+            a.folders.iter().map(|f| path_lines(f, self.path_line("Folders"))).collect::<Vec<_>>().join("\n")
         };
         put(if a.folders.len() > 1 { "Folders" } else { "Folder" }, folders);
         out
@@ -226,28 +260,36 @@ impl PropsWindow {
             if itemmenu::on_server(&t.path) {
                 "On a server: there is no file on this computer".to_string()
             } else {
-                path_lines(&t.path, PATH_LINE)
+                path_lines(&t.path, self.path_line("Sample rate"))
             },
         ));
         out
     }
 
-    /// One of the sleeve's pictures, decoded by the wall's covers (asked
-    /// for, and looked for again shortly, if not decoded yet).
-    fn sleeve_picture(&self, art: &Art, caption: &str, window_wants: &mut bool) -> Element<Msg> {
-        let key = covers::Key::of(art, covers::bucket(PICTURE * 2.0));
-        let shown: Element<Msg> = match self.covers.as_ref().and_then(|c| c.get(&key)) {
-            Some(c) => picture(c.image).radius(4.0).width(Length::Fixed(PICTURE)).height(Length::Fixed(PICTURE)),
-            None => {
-                *window_wants = !self.covers.as_ref().is_some_and(|c| c.failed(&key));
-                panel(space())
-                    .color(self.theme.card)
-                    .radius(4.0)
-                    .width(Length::Fixed(PICTURE))
-                    .height(Length::Fixed(PICTURE))
-            }
-        };
-        column(vec![shown, label(caption.to_string()).size(11.0).dim()]).spacing(4.0).align(Align::Center)
+    /// A picture `side` points wide, decoded by the wall's covers (asked
+    /// for, and looked for again shortly, if not decoded yet: the small one
+    /// stands in for it).
+    fn art(&self, art: &Art, side: f32, waiting: &mut bool) -> Element<Msg> {
+        let key = |side: f32| covers::Key::of(art, covers::bucket(side * 2.0));
+        let shown = self.covers.as_ref().and_then(|c| {
+            c.get(&key(side)).or_else(|| {
+                *waiting |= !c.failed(&key(side));
+                c.get(&key(THUMB))
+            })
+        });
+        match shown {
+            Some(c) => picture(c.image).radius(4.0),
+            None => panel(space()).color(self.theme.card).radius(4.0),
+        }
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
+    }
+
+    /// One of the sleeve's pictures, its name under it.
+    fn sleeve_picture(&self, art: &Art, caption: &str, waiting: &mut bool) -> Element<Msg> {
+        column(vec![self.art(art, self.picture_size(), waiting), label(caption.to_string()).size(13.0).dim()])
+            .spacing(6.0)
+            .align(Align::Center)
     }
 
     fn sleeve(&self) -> (Vec<Element<Msg>>, bool) {
@@ -283,12 +325,14 @@ impl PropsWindow {
         };
         let mut out = Vec::new();
         if !pictures.is_empty() {
-            out.push(row(pictures).spacing(16.0));
+            out.push(row(pictures).spacing(BETWEEN_PICTURES));
+            out.push(space().height(Length::Fixed(4.0)));
         }
-        out.push(fact("Front", describe(a.front.as_ref())));
+        let mut files = vec![("Front".to_string(), describe(a.front.as_ref()))];
         if !server {
-            out.push(fact("Back", describe(a.back.as_ref())));
+            files.push(("Back".to_string(), describe(a.back.as_ref())));
         }
+        out.extend(facts(files, self.theme.text_factor));
         (out, waiting)
     }
 
@@ -303,7 +347,7 @@ impl PropsWindow {
     }
 
     fn body(&self) -> (Vec<Element<Msg>>, bool) {
-        let rows = |facts: Vec<(String, String)>| facts.into_iter().map(|(k, v)| fact(&k, v)).collect::<Vec<_>>();
+        let rows = |list: Vec<(String, String)>| facts(list, self.theme.text_factor);
         match self.page {
             Page::Album => (rows(self.album_facts()), false),
             Page::Sleeve => self.sleeve(),
@@ -312,19 +356,19 @@ impl PropsWindow {
             Page::Tags => {
                 let mut out = rows(self.shown.tags.clone());
                 if let Some(n) = &self.shown.tags_note {
-                    out.push(label(n.clone()).size(12.0).dim().wrap().width(Length::FILL));
+                    out.push(label(n.clone()).size(TEXT).dim().wrap().width(Length::FILL));
                 } else if !self.shown.done {
-                    out.push(label("Reading…").size(12.0).dim());
+                    out.push(label("Reading…").size(TEXT).dim());
                 }
                 (out, false)
             }
             Page::Lyrics => {
                 let words = match &self.shown.lyrics {
-                    Some(l) => label(l.clone()).size(13.0).wrap().width(Length::FILL),
-                    None if self.shown.done => label("None.").size(12.0).dim(),
-                    None => label("Reading…").size(12.0).dim(),
+                    Some(l) => verse(l),
+                    None if self.shown.done => vec![label("None.").size(TEXT).dim()],
+                    None => vec![label("Reading…").size(TEXT).dim()],
                 };
-                (vec![words, row(vec![space().width(Length::FILL), self.marginal_button()])], false)
+                (words, false)
             }
         }
     }
@@ -337,13 +381,44 @@ fn first_page(t: Target) -> Page {
     }
 }
 
-fn fact(what: &str, value: String) -> Element<Msg> {
-    row(vec![
-        label(what.to_string()).size(12.0).dim().width(Length::Fixed(LABEL_W)),
-        label(value).size(12.0).wrap().width(Length::FILL),
-    ])
-    .spacing(8.0)
-    .width(Length::FILL)
+/// Facts, a line each: its name, and what it says beside it. The names'
+/// column is as wide as the longest: a file's tags have long ones.
+fn facts(list: Vec<(String, String)>, text: f32) -> Vec<Element<Msg>> {
+    let names = names_width(list.iter().map(|(k, _)| k.as_str()), text);
+    list.into_iter()
+        .map(|(what, value)| {
+            row(vec![
+                label(what).size(TEXT).dim().elide().width(Length::Fixed(names)),
+                label(value).size(TEXT).wrap().width(Length::FILL),
+            ])
+            .spacing(GAP)
+            .width(Length::FILL)
+        })
+        .collect()
+}
+
+/// About the width of the longest of `names`, never less than it is: a
+/// program has no fonts to measure with before its view is laid out.
+fn names_width<'a>(names: impl IntoIterator<Item = &'a str>, text: f32) -> f32 {
+    let wide = |c: char| match c {
+        'i' | 'l' | 'j' | 'I' | ' ' | '.' | ':' => 0.36,
+        'm' | 'w' | 'M' | 'W' => 0.95,
+        c if c.is_uppercase() || !c.is_ascii() => 0.72,
+        _ => 0.62,
+    };
+    let longest = names.into_iter().map(|n| n.chars().map(wide).sum::<f32>()).fold(0.0, f32::max);
+    (longest * TEXT * text).min(NAMES_MOST).ceil()
+}
+
+/// Lyrics, a label a line, the lines well apart.
+fn verse(words: &str) -> Vec<Element<Msg>> {
+    words
+        .lines()
+        .map(|l| match l.trim() {
+            "" => space().height(Length::Fixed(LYRICS_TEXT)),
+            _ => label(l.to_string()).size(LYRICS_TEXT).wrap().width(Length::FILL),
+        })
+        .collect()
 }
 
 /// "FLAC, 16 bit, 44.1 kHz, 2 channels, 1,411 kbps".
@@ -514,19 +589,46 @@ impl Program for PropsWindow {
     }
 
     fn opening_size(&self) -> Option<(u32, u32)> {
-        Some((480, 560))
+        Some(OPENS)
     }
 
-    /// Its own place in window memory, apart from the wall's.
+    fn resized(&mut self, width: f32, height: f32) {
+        if width > 0.0 && height > 0.0 && (width, height) != self.size {
+            self.size = (width, height);
+            // The Sleeve tab's pictures at the new size, which only a wake can wait for.
+            if self.page == Page::Sleeve
+                && let Some(w) = &self.waker
+            {
+                w.wake();
+            }
+        }
+    }
+
+    /// Alt+Left and Alt+Right: the tracks either side.
+    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
+        let Input::Key { sym, pressed: true, composing: false, modifiers: m, .. } = *input else { return None };
+        if !m.alt || m.ctrl || m.shift || m.logo {
+            return None;
+        }
+        match sym {
+            vergence_ui::sym::LEFT => self.step(-1, window),
+            vergence_ui::sym::RIGHT => self.step(1, window),
+            _ => return None,
+        }
+        Some(true)
+    }
+
+    /// Its own place in window memory, apart from the wall's. Not
+    /// "properties": places kept under that are of a smaller window.
     fn role(&self) -> String {
-        "properties".into()
+        "facts".into()
     }
 
     fn style(&self) -> vergence_ui::Style {
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Dialog,
             alone: true,
-            min: (380.0, 400.0),
+            min: (460.0, 440.0),
             ..Default::default()
         }
     }
@@ -559,6 +661,7 @@ impl Program for PropsWindow {
         {
             self.shown = r;
         }
+        self.cover_wait(window);
         true
     }
 
@@ -579,29 +682,34 @@ impl Program for PropsWindow {
 
     fn view(&self, t: &Theme) -> Element<Msg> {
         let (title, subtitle) = self.heading();
-        let mut head = vec![
+        let mut head = Vec::new();
+        if let Some(f) = &self.ask.album.front {
+            head.push(self.art(f, THUMB, &mut false));
+        }
+        head.push(
             column(vec![
-                label(title).size(18.0).weight(600).elide().width(Length::FILL),
-                label(subtitle).size(12.0).dim().elide().width(Length::FILL),
+                label(title).size(19.0).weight(600).wrap().width(Length::FILL),
+                label(subtitle).size(TEXT).dim().wrap().width(Length::FILL),
             ])
-            .spacing(2.0)
+            .spacing(3.0)
             .width(Length::FILL),
-        ];
+        );
         // A track's neighbors in the album, and where it stands among them.
         if let Target::Track(_, i) = self.ask.target {
             let n = self.ask.album.tracks.len();
             let arrow = |word: &str, m: Msg, on: bool| {
-                let b =
-                    button(label(word.to_string()).size(14.0)).look(ButtonLook::Plain).padding(Padding::hv(2.0, 8.0));
+                let b = button(label(word.to_string()).size(18.0))
+                    .look(ButtonLook::Custom { fill: Some(t.card), edge: Some((t.line, 1.0)), radius: 6.0 })
+                    .padding(Padding { top: 1.0, bottom: 4.0, left: 11.0, right: 11.0 });
                 (if on { b.on_press(m) } else { b }).name(if word == "‹" { "Previous track" } else { "Next track" })
             };
             head.push(
                 row(vec![
                     arrow("‹", Msg::Step(-1), i > 0),
-                    label(format!("{} of {n}", i + 1)).size(12.0).dim(),
+                    label(format!("{} of {n}", i + 1)).size(13.0).dim(),
                     arrow("›", Msg::Step(1), i + 1 < n),
                 ])
-                .spacing(4.0)
+                .spacing(9.0)
                 .align(Align::Center),
             );
         }
@@ -613,19 +721,37 @@ impl Program for PropsWindow {
         ])
         .width(Length::FILL);
         let (body, _) = self.body();
-        let card = panel(scroll(column(body).spacing(10.0).width(Length::FILL)))
+        let mut held =
+            vec![scroll(column(body).spacing(7.0).width(Length::FILL)).width(Length::FILL).height(Length::FILL)];
+        // Under the lyrics however long they are: where they are written.
+        if self.page == Page::Lyrics {
+            held.push(
+                row(vec![
+                    self.marginal_button(),
+                    label("Lyrics are written in Marginal, which can also find them with timing.")
+                        .size(13.0)
+                        .dim()
+                        .wrap()
+                        .width(Length::FILL),
+                ])
+                .spacing(12.0)
+                .align(Align::Center)
+                .width(Length::FILL),
+            );
+        }
+        let card = panel(column(held).spacing(12.0).width(Length::FILL).height(Length::FILL))
             .color(t.card)
             .radius(8.0)
-            .padding(14.0)
+            .padding(CARD)
             .width(Length::FILL)
             .height(Length::FILL);
         panel(
-            column(vec![row(head).spacing(12.0).align(Align::Center).width(Length::FILL), tabs, card])
-                .spacing(10.0)
+            column(vec![row(head).spacing(16.0).align(Align::Center).width(Length::FILL), tabs, card])
+                .spacing(12.0)
                 .width(Length::FILL)
                 .height(Length::FILL),
         )
-        .padding(Padding { top: t.top + 12.0, bottom: 14.0, left: 14.0, right: 14.0 })
+        .padding(Padding { top: t.top + MARGIN, bottom: MARGIN, left: MARGIN, right: MARGIN })
         .radius(0.0)
         .width(Length::FILL)
         .height(Length::FILL)
@@ -634,16 +760,7 @@ impl Program for PropsWindow {
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
             Msg::Page(p) => self.page = p,
-            Msg::Step(d) => {
-                if let Target::Track(a, i) = self.ask.target {
-                    let j = i as i64 + d as i64;
-                    if j >= 0 && (j as usize) < self.ask.album.tracks.len() {
-                        self.ask.target = Target::Track(a, j as usize);
-                        self.read();
-                        window.set_title(&self.title());
-                    }
-                }
-            }
+            Msg::Step(d) => self.step(d, window),
             Msg::Marginal => {
                 if let Some(f) = itemmenu::marginal_folder(&self.ask.album.folders) {
                     crate::start(itemmenu::MARGINAL, &[f.as_os_str()]);
@@ -656,9 +773,23 @@ impl Program for PropsWindow {
 }
 
 impl PropsWindow {
-    /// A sleeve's picture still being decoded: looked for again shortly.
+    /// To the track `by` places on in the album, if there is one.
+    fn step(&mut self, by: i32, window: &mut Window) {
+        let Target::Track(a, i) = self.ask.target else { return };
+        let Some(j) = i.checked_add_signed(by as isize).filter(|j| *j < self.ask.album.tracks.len()) else { return };
+        self.ask.target = Target::Track(a, j);
+        self.read();
+        window.set_title(&self.title());
+        window.redraw();
+    }
+
+    /// A picture still being decoded: looked for again shortly.
     fn cover_wait(&self, window: &mut Window) {
-        if self.page == Page::Sleeve && self.sleeve().1 {
+        let mut waiting = self.page == Page::Sleeve && self.sleeve().1;
+        if let Some(f) = &self.ask.album.front {
+            self.art(f, THUMB, &mut waiting);
+        }
+        if waiting {
             window.wake_after(COVER_TIMER, COVER_POLL);
         }
     }
@@ -677,6 +808,14 @@ mod tests {
         assert!(s.lines().count() > 1);
         // Short enough: one line.
         assert_eq!(path_lines(Path::new("/m/a.flac"), 24), "/m/a.flac");
+    }
+
+    #[test]
+    fn the_names_column_holds_a_long_tag_name() {
+        // Measured at 14 points: 182 wide.
+        assert!(names_width(["TITLE", "REPLAYGAIN_ALBUM_GAIN"], 1.0) >= 182.0);
+        assert!(names_width(["Year", "Library"], 1.0) < 70.0);
+        assert_eq!(names_width(["X".repeat(200).as_str()], 1.0), NAMES_MOST);
     }
 
     #[test]

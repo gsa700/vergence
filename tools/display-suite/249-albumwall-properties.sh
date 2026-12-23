@@ -44,7 +44,7 @@ for artist, album, year, side, rgb in albums:
     for n, title in enumerate(["One", "Two", "Three"], 1):
         open(os.path.join(folder, f"{n:02d} {title}.flac"), "wb").write(flac([
             ("ALBUMARTIST", artist), ("ARTIST", artist), ("ALBUM", album), ("TITLE", title),
-            ("TRACKNUMBER", n), ("DATE", year)]))
+            ("TRACKNUMBER", n), ("DATE", year), ("REPLAYGAIN_ALBUM_GAIN", "-6.20 dB")]))
     if rgb:
         png(os.path.join(folder, "cover.png"), side, rgb)
 PY
@@ -114,10 +114,18 @@ PY
     p=$(win_index "Two Properties")
     vctl act "$p" "$(node "$p" 'button "Tags"')" press >/dev/null; sleep 1
     titled "Two Properties" | grep -E 'label' | head -20 | sed 's/^/  .. tags: /' >&2
+    shot MEM-1 tags >/dev/null
     check "$(yes_if "titled 'Two Properties' | grep -q 'label \"TITLE\"' && titled 'Two Properties' | grep -q 'label \"Two\"'")" "Tags: read from the file (TITLE = Two)"
     vctl act "$p" "$(node "$p" 'button "Lyrics"')" press >/dev/null; sleep 1
     check "$(yes_if "titled 'Two Properties' | grep -q 'Down in the deep water'")" "Lyrics: the .lrc beside it, without its times"
     shot MEM-1 lyrics >/dev/null
+    # The keys for the arrows: to the next track and back.
+    vctl focus "$(win_index "Two Properties")" >/dev/null; sleep 0.3
+    vctl key alt+Right >/dev/null; sleep 1
+    check "$(yes_if "win_up 'Three Properties'")" "Alt+Right: the next track"
+    vctl key alt+Left >/dev/null; sleep 1
+    check "$(yes_if "win_up 'Two Properties'")" "Alt+Left: back"
+    p=$(win_index "Two Properties")
     vctl act "$p" "$(node "$p" 'button "Next track"')" press >/dev/null; sleep 1.2
     check "$(yes_if "win_up 'Three Properties' && titled 'Three Properties' | grep -q '3 of 3'")" "the next track: Three, 3 of 3"
     check "$(yes_if "titled 'Three Properties' | grep -q 'label \"None.\"'")" "on the Lyrics tab still: Three has none"
