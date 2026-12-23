@@ -53,6 +53,8 @@ scenario() {
         has 'page: Updates' && return 1
         has 'page: About' && return 1
         has 'page: Accessibility' && return 1
+        has 'back.jpg' && return 1
+        has 'back cover' && return 1
         return 0
     }
     words() {
@@ -64,7 +66,7 @@ scenario() {
         check "$(yes_if "absent")" "$look x$tag settings: no row whose work is not built ($slug)"
         case "$slug" in
         library)
-            check "$(yes_if "has 'Where the music goes' && has 'Choose folder…' && has 'Use my Music folder' && has 'Finish the new album for the library' && has 'back.jpg' && { has 'That folder does not exist yet' || has 'artist folders there now'; }")" \
+            check "$(yes_if "has 'Where the music goes' && has 'Choose folder…' && has 'Use my Music folder' && has 'Finish the new album for the library' && { has 'That folder does not exist yet' || has 'artist folders there now'; }")" \
                 "$look x$tag settings: the library page"
             ;;
         filing)
@@ -77,7 +79,7 @@ scenario() {
             check "$(yes_if "! has 'Measure'")" "$look x$tag settings: no Measure button"
             ;;
         keys)
-            check "$(yes_if "has 'The main window' && has 'Ctrl+R' && has 'Ctrl+E' && has 'Ctrl+,' && has 'F1' && has 'Windows and dialogs' && has Esc && has Enter && has 'Tab and Shift+Tab'")" \
+            check "$(yes_if "has 'The main window' && has 'Ctrl+,' && has 'F1' && has 'Windows and dialogs' && has Esc && has 'Close Settings' && has 'Tab and Shift+Tab' && ! has 'Ctrl+R' && ! has 'Ctrl+E' && ! has Preferences && ! has 'release link'")" \
                 "$look x$tag settings: the keys page"
             ;;
         desktop)

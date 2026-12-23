@@ -37,6 +37,7 @@ const SECTION: &str = "[deadwax]";
 mod cmd {
     pub const SETTINGS: u32 = 1;
     pub const ABOUT: u32 = 2;
+    pub const KEYS: u32 = 3;
 }
 
 struct Deadwax {
@@ -46,6 +47,8 @@ struct Deadwax {
     note: String,
     disc: disc::Disc,
     prefs_open: Rc<Cell<bool>>,
+    /// Asks an open Settings window to turn to Keys.
+    prefs_ask: Rc<settings::PrefsAsk>,
     /// The content width, so the right column can be laid out to it. The
     /// toolkit reports the size before asking for the view.
     content_w: f32,
@@ -96,6 +99,7 @@ impl Deadwax {
             note: String::new(),
             disc: disc::Disc::empty(),
             prefs_open: Rc::new(Cell::new(false)),
+            prefs_ask: Rc::new(settings::PrefsAsk::default()),
             content_w: OPENING.0 as f32,
             #[cfg(any(test, feature = "show"))]
             rip: None,
@@ -163,18 +167,18 @@ impl Deadwax {
         window.open_window(vergence_widgets::window(ask));
     }
 
-    fn open_settings(&self, window: &mut Window) {
+    /// Settings, at its Keys page when `keys`: turned to it if it is open.
+    fn open_settings(&self, keys: bool, window: &mut Window) {
+        self.prefs_ask.keys.set(keys);
         if self.prefs_open.get() {
+            if let Some(waker) = self.prefs_ask.waker.borrow().as_ref() {
+                waker.wake();
+            }
             return;
         }
-        let prefs = Prefs::new(
-            "Deadwax",
-            APP_ID,
-            SECTION,
-            false,
-            Box::new(settings::DeadwaxRows::new()),
-            self.prefs_open.clone(),
-        );
+        let rows = Box::new(settings::DeadwaxRows::new(self.prefs_ask.clone()));
+        let prefs = Prefs::new("Deadwax", APP_ID, SECTION, false, rows, self.prefs_open.clone());
+        let prefs = if self.prefs_ask.keys.take() { prefs.at(settings::KEYS_PAGE) } else { prefs };
         window.open_window(vergence_widgets::window(prefs));
     }
 }
@@ -331,12 +335,20 @@ impl Program for Deadwax {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(cmd::SETTINGS, Role::Settings), C::role(cmd::ABOUT, Role::About)]))
+        Some((
+            false,
+            vec![
+                C::own(cmd::KEYS, "View", "Keys…", "F1"),
+                C::role(cmd::SETTINGS, Role::Settings),
+                C::role(cmd::ABOUT, Role::About),
+            ],
+        ))
     }
 
     fn command(&mut self, id: u32, window: &mut Window) {
         match id {
-            cmd::SETTINGS => self.open_settings(window),
+            cmd::SETTINGS => self.open_settings(false, window),
+            cmd::KEYS => self.open_settings(true, window),
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(
                     APP_ID,
@@ -463,6 +475,7 @@ mod tests {
         assert!(!terminal);
         assert!(commands.iter().any(|c| c.role == Role::Settings));
         assert!(commands.iter().any(|c| c.role == Role::About));
+        assert!(commands.iter().any(|c| c.keys == "F1"));
         assert!(commands.iter().all(|c| c.role != Role::NewTab));
     }
 
@@ -488,7 +501,7 @@ mod tests {
         assert!(!own.dark);
         assert_eq!(bar, BarStyle::Light);
 
-        let pages = settings::DeadwaxRows::new().pages("");
+        let pages = settings::DeadwaxRows::new(Rc::new(settings::PrefsAsk::default())).pages("");
         let desktop = pages.iter().find(|page| page.title == "On this desktop").unwrap();
         for key in ["style", "bar-style"] {
             let row = desktop.parts.iter().flat_map(|part| &part.rows).find(|row| row.key == key).unwrap();

@@ -11,15 +11,17 @@
 //! New rips only: nothing here renames an album already in the library.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use vergence_deadwax::drive::offset_key;
 use vergence_deadwax::filing::{Filing, FolderStyle, TrackStyle};
 use vergence_deadwax::names;
 use vergence_ui::Waker;
 use vergence_widgets::prefs::{
-    Choice, Control, Page, Part, PrefsMsg, Row, Rows, Value, app_msg, desktop_path, set_key,
+    Choice, Control, Page, Part, PrefsMsg, Row, Rows, Value, app_msg, desktop_path, keys, set_key,
 };
 use vergence_widgets::{Element, Length, Padding, Theme, Window, button, column, label, panel, radio, row, space};
 
@@ -40,10 +42,8 @@ files, the cover and the rip log inside. If an artist is already in the library,
 way it is there.";
 
 const POST_RIP: &str = "A disc from a set, when you chose to file it as the album it originally was, is \
-retagged with that album's own title, year and front cover, and its folder renamed. Then, if chosen on the \
-Filing page, the back cover is fetched from the Cover Art Archive as back.jpg: this pressing's when it has \
-one, otherwise another edition's of the same album. Runs only after a rip where every track was proven: by \
-AccurateRip, or by two reads that agree.";
+retagged with that album's own title, year and front cover, and its folder renamed. Runs only after a rip \
+where every track was proven: by AccurateRip, or by two reads that agree.";
 
 const NEW_RIPS: &str = "For new rips only: albums already in the library are never renamed.";
 
@@ -73,17 +73,12 @@ const EITHER: &str = "Either way, the rip log says how each track was proven.";
 const KEYS_NOTE: &str = "Tab and Shift+Tab move from control to control; Space or Enter presses the one in \
 focus. Each release on the Disc screen is a button: Tab to it and press Space to choose it.";
 
-const MAIN_KEYS: &[(&str, &str)] = &[
-    ("Ctrl+R", "Read the disc again. Not while a rip runs."),
-    ("Ctrl+E", "Eject the disc, or open the tray. Not while a rip runs."),
-    ("Ctrl+,", "Preferences."),
-    ("F1", "This page."),
-];
+const MAIN_KEYS: &[(&str, &str)] = &[("Ctrl+,", "Settings."), ("F1", "This page.")];
 
-const DIALOG_KEYS: &[(&str, &str)] = &[
-    ("Esc", "Close Preferences; in a question, the answer that changes nothing."),
-    ("Enter", "In the release link box, use that release."),
-];
+const DIALOG_KEYS: &[(&str, &str)] = &[("Esc", "Close Settings; in a question, the answer that changes nothing.")];
+
+/// The Keys page, by the name the sidebar shows.
+pub(crate) const KEYS_PAGE: &str = "Keys";
 
 #[derive(Clone, Copy)]
 enum LibraryAsk {
@@ -106,33 +101,113 @@ pub(crate) struct DriveShown {
     pub others: String,
 }
 
+/// What the settings window is asked while it is open: to turn to Keys.
+#[derive(Default)]
+pub(crate) struct PrefsAsk {
+    pub(crate) keys: Cell<bool>,
+    pub(crate) waker: RefCell<Option<Waker>>,
+}
+
+/// A library listing running off the window's thread.
+struct FolderRead {
+    /// The path a worker is listing. A second ask for that path does not start another.
+    pending: Option<PathBuf>,
+    /// A listing finished, not yet taken onto the window's thread.
+    ready: Option<(PathBuf, String)>,
+    /// Wakes the window when a listing finishes. None until the window has one.
+    waker: Option<Waker>,
+}
+
 pub(crate) struct DeadwaxRows {
     text: RefCell<String>,
     /// The library note for one path, so a redraw does not list the folder again.
     noted: RefCell<Option<(PathBuf, String)>>,
-    waker: RefCell<Option<Waker>>,
+    ask: Rc<PrefsAsk>,
+    folders: Arc<Mutex<FolderRead>>,
 }
 
 impl DeadwaxRows {
-    pub(crate) fn new() -> Self {
-        Self { text: RefCell::new(String::new()), noted: RefCell::new(None), waker: RefCell::new(None) }
+    pub(crate) fn new(ask: Rc<PrefsAsk>) -> Self {
+        Self {
+            text: RefCell::new(String::new()),
+            noted: RefCell::new(None),
+            ask,
+            folders: Arc::new(Mutex::new(FolderRead { pending: None, ready: None, waker: None })),
+        }
     }
 
     fn wake(&self) {
-        if let Some(waker) = self.waker.borrow().as_ref() {
+        if let Some(waker) = self.ask.waker.borrow().as_ref() {
             waker.wake();
         }
     }
 
+    /// The note for `path`. Empty while a listing is still running: a missing
+    /// folder and a folder that could not be read are said only once it finishes.
     fn folder_note(&self, path: &Path) -> String {
+        {
+            let mut state = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(found) = state.ready.take() {
+                *self.noted.borrow_mut() = Some(found);
+            }
+        }
         if let Some((kept, words)) = self.noted.borrow().as_ref()
             && kept == path
         {
             return words.clone();
         }
-        let words = artist_folders(path);
-        *self.noted.borrow_mut() = Some((path.to_path_buf(), words.clone()));
-        words
+        self.noted.borrow_mut().take();
+        self.start_listing(path);
+        String::new()
+    }
+
+    /// Lists `path` on a worker. A sleeping network share must not freeze the window.
+    fn start_listing(&self, path: &Path) {
+        {
+            let mut state = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+            if state.pending.as_deref() == Some(path) {
+                return;
+            }
+            state.pending = Some(path.to_path_buf());
+            state.ready = None;
+        }
+        let folders = Arc::clone(&self.folders);
+        let path = path.to_path_buf();
+        let started = std::thread::Builder::new().name("deadwax-library".into()).spawn({
+            let folders = Arc::clone(&folders);
+            let path = path.clone();
+            move || {
+                let words = folder_words(&path);
+                let waker = {
+                    let mut state = folders.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.pending.as_deref() != Some(path.as_path()) {
+                        return;
+                    }
+                    state.pending = None;
+                    state.ready = Some((path, words));
+                    state.waker.clone()
+                };
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            }
+        });
+        if started.is_err() {
+            let mut state = folders.lock().unwrap_or_else(|e| e.into_inner());
+            if state.pending.as_deref() == Some(path.as_path()) {
+                state.pending = None;
+                state.ready = Some((path, "That folder could not be read.".into()));
+            }
+            self.wake();
+        }
+    }
+
+    /// Drops a listing, including one still running, so the next draw starts again.
+    fn forget_listing(&self) {
+        self.noted.borrow_mut().take();
+        let mut state = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending = None;
+        state.ready = None;
     }
 
     fn library_view(&self, theme: &Theme) -> Element<PrefsMsg> {
@@ -161,7 +236,7 @@ impl DeadwaxRows {
     }
 
     fn choose_library(&self, window: &mut Window) {
-        let waker = self.waker.borrow().clone();
+        let waker = self.ask.waker.borrow().clone();
         let theme = Theme::from_desktop(&self.text.borrow(), false, "[settings window]");
         let dialog =
             vergence_widgets::filedialog::FileDialog::choose_folder(APP_ID, "Library folder", theme, move |paths| {
@@ -216,7 +291,7 @@ impl Rows for DeadwaxRows {
                 match ask {
                     LibraryAsk::UseMusic => {
                         write_key("library", None);
-                        self.noted.borrow_mut().take();
+                        self.forget_listing();
                         self.wake();
                     }
                     LibraryAsk::Choose => self.choose_library(window),
@@ -235,7 +310,20 @@ impl Rows for DeadwaxRows {
     }
 
     fn waker(&self, waker: Waker) {
-        *self.waker.borrow_mut() = Some(waker);
+        *self.ask.waker.borrow_mut() = Some(waker.clone());
+        let ready = {
+            let mut state = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+            state.waker = Some(waker);
+            state.ready.is_some()
+        };
+        // The listing finished before the window could be woken. Wake it now.
+        if ready {
+            self.wake();
+        }
+    }
+
+    fn page_asked(&self) -> Option<String> {
+        self.ask.keys.take().then(|| KEYS_PAGE.into())
     }
 }
 
@@ -491,21 +579,11 @@ fn help_under(words: &str) -> Element<PrefsMsg> {
 }
 
 fn keys_block(rows: &[(&str, &str)], note: Option<&str>) -> Element<PrefsMsg> {
-    let mut lines: Vec<_> = rows.iter().copied().map(|(keys, does)| key_row(keys, does)).collect();
+    let mut lines = keys(rows);
     if let Some(note) = note {
         lines.push(label(note).dim().size(13.0).wrap().width(Length::FILL));
     }
-    column(lines).spacing(3.0).width(Length::FILL)
-}
-
-fn key_row(keys: &str, does: &str) -> Element<PrefsMsg> {
-    row(vec![
-        label(keys).mono().size(13.0).width(Length::Fixed(150.0)),
-        label(does).size(13.0).wrap().width(Length::FILL),
-    ])
-    .spacing(8.0)
-    .width(Length::FILL)
-    .name(format!("{keys}: {does}"))
+    column(lines).spacing(10.0).width(Length::FILL)
 }
 
 fn folder_of(value: Option<&str>) -> FolderStyle {
@@ -541,12 +619,19 @@ fn music_folder() -> PathBuf {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Music")).unwrap_or_else(|| PathBuf::from("Music"))
 }
 
-fn artist_folders(path: &Path) -> String {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return "That folder does not exist yet; the first rip creates it.".into();
-    };
-    let n = entries.filter(|entry| entry.as_ref().ok().is_some_and(|entry| entry.path().is_dir())).count();
-    format!("{n} artist folders there now.")
+/// What the Library page says about `path`. Only a folder that is not there
+/// yet is called missing. Any other read error is said as such.
+fn folder_words(path: &Path) -> String {
+    match std::fs::read_dir(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "That folder does not exist yet; the first rip creates it.".into()
+        }
+        Err(_) => "That folder could not be read.".into(),
+        Ok(entries) => {
+            let n = entries.filter(|entry| entry.as_ref().ok().is_some_and(|entry| entry.path().is_dir())).count();
+            format!("{n} artist folders there now.")
+        }
+    }
 }
 
 fn write_key(key: &str, value: Option<&str>) {
@@ -647,7 +732,7 @@ mod tests {
 
     #[test]
     fn the_pages_leave_out_what_is_not_built() {
-        let rows = DeadwaxRows::new();
+        let rows = DeadwaxRows::new(std::rc::Rc::new(PrefsAsk::default()));
         let pages = rows.pages("");
         let titles: Vec<_> = pages.iter().map(|page| page.title.as_str()).collect();
         assert_eq!(titles, ["Library", "Filing", "Drive", "Keys", "On this desktop"]);
@@ -704,5 +789,49 @@ mod tests {
         let remembered = drive_shown(None, None, &saved);
         assert!(remembered.others.starts_with("Remembered:"));
         assert!(remembered.others.contains("+667"));
+    }
+
+    #[test]
+    fn the_keys_page_lists_only_keys_that_work_and_says_settings() {
+        let listed: Vec<_> = MAIN_KEYS.iter().chain(DIALOG_KEYS).map(|(key, _)| *key).collect();
+        assert!(listed.contains(&"Ctrl+,"));
+        assert!(listed.contains(&"F1"));
+        assert!(listed.contains(&"Esc"));
+        assert!(!listed.iter().any(|key| *key == "Ctrl+R" || *key == "Ctrl+E" || *key == "Enter"));
+        let said = MAIN_KEYS.iter().chain(DIALOG_KEYS).map(|(_, does)| *does).collect::<Vec<_>>().join("\n");
+        assert!(said.contains("Settings"));
+        assert!(!said.contains("Preferences"));
+        assert!(!POST_RIP.to_lowercase().contains("back"));
+    }
+
+    #[test]
+    fn keys_is_asked_once() {
+        let ask = std::rc::Rc::new(PrefsAsk::default());
+        let rows = DeadwaxRows::new(ask.clone());
+        assert_eq!(rows.page_asked(), None);
+        ask.keys.set(true);
+        assert_eq!(rows.page_asked().as_deref(), Some(KEYS_PAGE));
+        assert_eq!(rows.page_asked(), None);
+    }
+
+    #[test]
+    fn a_missing_folder_is_named_and_another_error_is_not() {
+        let missing = std::env::temp_dir().join(format!("deadwax-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert!(folder_words(&missing).contains("does not exist yet"), "{}", folder_words(&missing));
+
+        let file = std::env::temp_dir().join(format!("deadwax-not-a-folder-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let read = folder_words(&file);
+        let _ = std::fs::remove_file(&file);
+        assert!(read.contains("could not be read"), "{read}");
+
+        let dir = std::env::temp_dir().join(format!("deadwax-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Harbor")).unwrap();
+        std::fs::write(dir.join("note.txt"), b"x").unwrap();
+        let counted = folder_words(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(counted, "1 artist folders there now.");
     }
 }

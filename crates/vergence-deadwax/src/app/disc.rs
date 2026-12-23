@@ -49,7 +49,7 @@ const SPEED_HELP: &str = "If the disc shakes, cap the speed here and the rip rea
 then lower. The first scan always runs at the drive's own speed: that is how you hear that a disc needs it. \
 The cap is noted in the rip log and stays until you change it.";
 
-const READING_CHOICE: &str = "Reading: once when AccurateRip confirms it, else twice (Preferences)";
+const READING_CHOICE: &str = "Reading: once when AccurateRip confirms it, else twice (Settings)";
 
 const MEASURE_INTRO: &str = "Every drive hands the audio back a few samples early or late, always by the same \
 amount. Deadwax reads one middle track of the disc in the drive and checks every offset against AccurateRip. \
