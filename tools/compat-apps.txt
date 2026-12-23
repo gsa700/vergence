@@ -1,6 +1,6 @@
 # Other desktops' apps for tools/compat-check.sh, one a line:
 #
-#   name | kind | packages | command on Wayland | command on X11 | text | grab | menu
+#   name | kind | packages | command on Wayland | command on X11 | text | grab | menu | ways
 #
 # packages: Void's, or zip:<file> for one unpacked from ~/.cache/vergence-lab/
 #   compat/zips into /opt/<name>. "-" for a road the app does not have.
@@ -10,8 +10,29 @@
 #   ("mid" the middle, a negative number from its right edge); not used
 #   where Vergence draws the bar.
 # menu: the key that opens its menu, "-" for none.
+# ways: may be left out. "welcome": it greets a new user with a window that is
+#   closed first. "keys:<key>,<key>": what answers its first question. "edge:<points>": where its corner is pulled, from the
+#   window's own (2, just outside, if not said): inside, for an app whose
+#   see-through edge is part of its window.
 text-editor | GNOME | gnome-text-editor | gnome-text-editor --standalone | env GDK_BACKEND=x11 gnome-text-editor --standalone | type | mid | F10
 kate | KDE | kate | kate | env QT_QPA_PLATFORM=xcb kate | key:ctrl+n | mid | alt+f
 vscode | Electron | vscode | code-oss --ozone-platform=wayland | code-oss --ozone-platform=x11 | key:ctrl+n | -270 | alt+f
 albumwall | Avalonia | zip:AlbumWall-linux-x64-aot.zip | /opt/albumwall/AlbumWall | /opt/albumwall/AlbumWall | - | mid | -
 xterm | X11 only | xterm | - | xterm | shell | mid | -
+calculator | GNOME | gnome-calculator | gnome-calculator | env GDK_BACKEND=x11 gnome-calculator | - | 95 | F10
+files | GNOME | nautilus | nautilus --new-window | env GDK_BACKEND=x11 nautilus --new-window | - | 100 | F10
+dolphin | KDE | dolphin | dolphin | env QT_QPA_PLATFORM=xcb dolphin | - | mid | -
+okular | KDE | okular | okular | env QT_QPA_PLATFORM=xcb okular | - | mid | alt+f
+marginal | Avalonia | zip:Marginal-linux-x64-aot.zip | /opt/marginal/Marginal | /opt/marginal/Marginal | - | mid | - | edge:-12
+deadwax | Avalonia | zip:Deadwax-linux-x64-aot.zip | /opt/deadwax/Deadwax | /opt/deadwax/Deadwax | - | mid | -
+element | Electron | element-desktop | element-desktop --ozone-platform=wayland | element-desktop --ozone-platform=x11 | - | mid | alt+f | keys:Right,Return
+firefox | GTK 3 | firefox | env MOZ_ENABLE_WAYLAND=1 firefox --no-remote about:blank | env MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 firefox --no-remote about:blank | type | mid | alt+f
+chromium | Chromium | chromium | chromium --ozone-platform=wayland --no-first-run about:blank | chromium --ozone-platform=x11 --no-first-run about:blank | type | mid | alt+f
+writer | LibreOffice | libreoffice-writer libreoffice-gnome | env SAL_USE_VCLPLUGIN=gtk3 libreoffice --writer --norestore | env SAL_USE_VCLPLUGIN=gtk3 GDK_BACKEND=x11 libreoffice --writer --norestore | type | mid | alt+f | welcome
+writer-own | LibreOffice, own widgets | libreoffice-writer | - | env SAL_USE_VCLPLUGIN=gen libreoffice --writer --norestore | type | mid | alt+f | welcome
+gimp | GTK 3 | gimp | gimp | env GDK_BACKEND=x11 gimp | - | mid | alt+f | welcome
+inkscape | GTK 3 | inkscape | inkscape /usr/share/inkscape/templates/default.svg | env GDK_BACKEND=x11 inkscape /usr/share/inkscape/templates/default.svg | - | mid | alt+f
+blender | own toolkit | blender | blender | env -u WAYLAND_DISPLAY blender | - | mid | -
+mpv | own toolkit | mpv | mpv --idle=yes --force-window=yes --gpu-context=waylandvk,wayland | mpv --idle=yes --force-window=yes --gpu-context=x11vk,x11egl | - | mid | -
+vlc | Qt | vlc | - | env QT_QPA_PLATFORM=xcb vlc --no-qt-privacy-ask | - | mid | alt+m
+notepad | Wine | wine | - | env WINEDEBUG=-all WINEDLLOVERRIDES=mscoree,mshtml= wine notepad | type | mid | alt+f
