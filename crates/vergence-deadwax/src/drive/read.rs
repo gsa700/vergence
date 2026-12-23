@@ -21,8 +21,11 @@
 //! the pass is stopped between commands: this drive keeps a speed until the
 //! disc is changed. A command already sent is left to finish.
 //!
-//! Whether the drive gives C2 flags is found on the first read that succeeds
-//! and kept for the open drive. A later pass uses that answer.
+//! Whether the drive gives C2 flags stays with the open drive. A C2 read the
+//! drive refuses means it has none, and that answer is kept. Any other failed
+//! C2 read leaves the question open, and the plain audio read in its place is
+//! not treated as clean. After that has happened at several different places,
+//! the drive is taken to have no C2. A later pass uses the answer.
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -38,6 +41,35 @@ pub const CACHE_DEFEAT_DISTANCE: i32 = 3_000;
 pub const MAX_TRIES: i32 = 5;
 pub const RETRY_SPEED: i32 = 4;
 pub const DEFAULT_MAX_RETRIES: i32 = 20;
+
+/// Places where a C2 read fails for some reason other than a refusal, and the
+/// plain read works, before the open drive is taken to have no C2. One damaged
+/// stretch is not enough. A drive that fails every C2 read stops being asked.
+const C2_MISS_PLACES: u8 = 8;
+
+/// What the open drive has said about C2, and how many places have failed a
+/// C2 read without refusing it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct C2Memory {
+    answer: Option<bool>,
+    misses: u8,
+    last_miss_at: Option<i32>,
+}
+
+impl C2Memory {
+    fn answer(self) -> Option<bool> {
+        self.answer
+    }
+}
+
+/// Why one audio read did not come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioMiss {
+    /// CHECK CONDITION, sense key 5. The drive cannot do this read.
+    Refused,
+    /// Anything else: the disc, the link, or a short transfer.
+    Failed,
+}
 
 const SECTOR_WORDS: i64 = (SECTOR_BYTES / 2) as i64;
 
@@ -254,26 +286,36 @@ impl ReadWindow {
 
 /// What a secure pass asks of a drive.
 pub(crate) trait AudioSource {
-    fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Option<Vec<u8>>;
+    /// `Err(AudioMiss::Refused)` is a drive that cannot do this read.
+    /// `Err(AudioMiss::Failed)` is any other miss, and the next read asks again.
+    fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Result<Vec<u8>, AudioMiss>;
     fn audio_end(&self) -> i32;
     fn set_speed(&mut self, multiple: Option<i32>) -> bool;
 }
 
-/// One pass. `c2` is whether this open drive gives C2 flags. The first read
-/// that succeeds sets it, and a later pass of the same drive uses it instead
-/// of asking again. The pass also remembers a slowdown for a damaged stretch,
-/// until it puts the speed back.
+/// One run's bytes. `c2` says whether those bytes carry flag bytes, which is
+/// fixed when the run is read. A later answer must not change how they are read.
+struct Audio {
+    bytes: Vec<u8>,
+    c2: bool,
+    /// Plain audio, read while the drive's answer was still open.
+    suspect: bool,
+}
+
+/// One pass. `c2` is what this open drive has said. A refusal settles it.
+/// Any other failed C2 read does not. The pass also remembers a slowdown for
+/// a damaged stretch, until it puts the speed back.
 pub(crate) struct PassReader<'a, S> {
     source: S,
     normal_speed: Option<i32>,
     slowed: bool,
-    c2: &'a Cell<Option<bool>>,
+    c2: &'a Cell<C2Memory>,
 }
 
 impl<'a, S: AudioSource> PassReader<'a, S> {
     /// `normal_speed` is what a damaged stretch returns to. None lifts the
     /// limit. A clean read sends no speed command.
-    pub(crate) fn new(source: S, normal_speed: Option<i32>, c2: &'a Cell<Option<bool>>) -> Self {
+    pub(crate) fn new(source: S, normal_speed: Option<i32>, c2: &'a Cell<C2Memory>) -> Self {
         Self { source, normal_speed, slowed: false, c2 }
     }
 
@@ -331,21 +373,21 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
             for i in 0..n {
                 let sector = at + i;
                 let dest = sector_offset(sector, first_sector)?;
-                if let Some(bytes) = run.as_ref()
-                    && !self.has_c2(bytes, i)
+                if let Some(audio) = run.as_ref()
+                    && trusted(audio, i)
                 {
-                    copy_audio(bytes, i, self.stride(), &mut window[dest..])?;
+                    copy_audio(&audio.bytes, i, stride(audio.c2), &mut window[dest..])?;
                     report.record(ParanoiaEvent::Read, word(sector), &mut hooks.damaged);
                     continue;
                 }
-                if run.is_none() {
-                    // A run of failed sectors would otherwise issue a command
-                    // per sector with no chance to stop between them.
+                // A failed run, or a plain run taken while C2 is still unknown,
+                // is read sector by sector. The next read asks again.
+                if run.as_ref().is_none_or(|audio| audio.suspect) {
                     stop_requested(hooks)?;
                     if let Some(single) = self.read_run(sector, 1)
-                        && !self.has_c2(&single, 0)
+                        && trusted(&single, 0)
                     {
-                        copy_audio(&single, 0, self.stride(), &mut window[dest..])?;
+                        copy_audio(&single.bytes, 0, stride(single.c2), &mut window[dest..])?;
                         report.record(ParanoiaEvent::Read, word(sector), &mut hooks.damaged);
                         continue;
                     }
@@ -372,7 +414,7 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
                     });
                 }
             }
-            if self.slowed && run.as_ref().is_some_and(|bytes| (0..n).all(|i| !self.has_c2(bytes, i))) {
+            if self.slowed && run.as_ref().is_some_and(|audio| (0..n).all(|i| trusted(audio, i))) {
                 stop_requested(hooks)?;
                 self.slowed = !self.source.set_speed(self.normal_speed);
             }
@@ -383,7 +425,7 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
         }
         self.restore_speed();
         report.elapsed = started.elapsed();
-        report.c2 = self.c2.get();
+        report.c2 = self.c2.get().answer();
         Ok((window, report))
     }
 
@@ -393,25 +435,60 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
         }
     }
 
-    fn stride(&self) -> usize {
-        if self.c2.get() == Some(true) { SECTOR_BYTES + C2_BYTES } else { SECTOR_BYTES }
+    /// One run. A refusal is the only failure that means the drive has no C2.
+    /// Any other failed C2 read leaves the answer open. The plain bytes that
+    /// stand in are marked suspect, and they do not carry flag bytes.
+    fn read_run(&mut self, lsn: i32, count: i32) -> Option<Audio> {
+        match self.c2.get().answer() {
+            Some(known) => self.taken(lsn, count, known, false),
+            None => self.probe(lsn, count),
+        }
     }
 
-    /// One run, with C2 when the drive gives it. The first read that succeeds
-    /// finds out: a drive that refuses a C2 read but answers a plain one has no C2.
-    fn read_run(&mut self, lsn: i32, count: i32) -> Option<Vec<u8>> {
-        if self.c2.get().is_none() {
-            if let Some(with_c2) = self.source.read_audio(lsn, count, true) {
-                self.c2.set(Some(true));
-                return Some(with_c2);
+    fn taken(&mut self, lsn: i32, count: i32, c2: bool, suspect: bool) -> Option<Audio> {
+        let bytes = self.source.read_audio(lsn, count, c2).ok()?;
+        Some(Audio { bytes, c2, suspect })
+    }
+
+    fn probe(&mut self, lsn: i32, count: i32) -> Option<Audio> {
+        match self.source.read_audio(lsn, count, true) {
+            Ok(bytes) => {
+                self.remember(Some(true));
+                Some(Audio { bytes, c2: true, suspect: false })
             }
-            let plain = self.source.read_audio(lsn, count, false);
-            if plain.is_some() {
-                self.c2.set(Some(false));
+            Err(AudioMiss::Refused) => {
+                let bytes = self.source.read_audio(lsn, count, false).ok()?;
+                self.remember(Some(false));
+                Some(Audio { bytes, c2: false, suspect: false })
             }
-            return plain;
+            Err(AudioMiss::Failed) => {
+                let bytes = self.source.read_audio(lsn, count, false).ok()?;
+                self.note_plain_miss(lsn);
+                Some(Audio { bytes, c2: false, suspect: true })
+            }
         }
-        self.source.read_audio(lsn, count, self.c2.get() == Some(true))
+    }
+
+    fn remember(&mut self, answer: Option<bool>) {
+        let mut memory = self.c2.get();
+        memory.answer = answer;
+        self.c2.set(memory);
+    }
+
+    /// One more place where C2 failed and the plain read worked. The same
+    /// sector retried does not count again. At [`C2_MISS_PLACES`] the drive
+    /// is taken to have no C2 for the rest of the time it is open.
+    fn note_plain_miss(&mut self, lsn: i32) {
+        let mut memory = self.c2.get();
+        if memory.answer.is_some() || memory.last_miss_at == Some(lsn) {
+            return;
+        }
+        memory.last_miss_at = Some(lsn);
+        memory.misses = memory.misses.saturating_add(1);
+        if memory.misses >= C2_MISS_PLACES {
+            memory.answer = Some(false);
+        }
+        self.c2.set(memory);
     }
 
     fn secure(
@@ -437,16 +514,24 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
             }
             self.defeat_cache(sector);
             let Some(read) = self.read_run(sector, 1) else { continue };
-            let audio = match audio_bytes(&read, 0, self.stride()) {
+            let step = stride(read.c2);
+            let audio = match audio_bytes(&read.bytes, 0, step) {
                 Some(bytes) => bytes.to_vec(),
                 None => continue,
             };
-            let flags = if self.c2.get() == Some(true) { c2_count(&read, 0, self.stride()) } else { 0 };
+            // A plain read while the answer is open is not a clean sector.
+            let flags = if read.suspect {
+                1
+            } else if read.c2 {
+                c2_count(&read.bytes, 0, step)
+            } else {
+                0
+            };
             if flags == 0 {
                 if last_clean.as_ref().is_some_and(|prev| prev == &audio) {
                     return Ok((audio, true));
                 }
-                if self.c2.get() != Some(true) {
+                if !read.c2 {
                     return Ok((audio, true));
                 }
                 last_clean = Some(audio.clone());
@@ -471,11 +556,20 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
         let away = if ahead < self.source.audio_end() { ahead } else { (sector - CACHE_DEFEAT_DISTANCE).max(0) };
         let _ = self.source.read_audio(away, 1, false);
     }
+}
 
-    fn has_c2(&self, run: &[u8], index: i32) -> bool {
-        self.c2.get() == Some(true)
-            && c2_bytes(run, index, self.stride()).is_some_and(|flags| flags.iter().any(|&b| b != 0))
-    }
+fn stride(c2: bool) -> usize {
+    SECTOR_BYTES + if c2 { C2_BYTES } else { 0 }
+}
+
+/// A sector from a run that is safe to keep. Suspect bytes are not, and
+/// neither is a sector whose own flag bytes are set.
+fn trusted(audio: &Audio, index: i32) -> bool {
+    !audio.suspect && !flagged(audio, index)
+}
+
+fn flagged(audio: &Audio, index: i32) -> bool {
+    audio.c2 && c2_bytes(&audio.bytes, index, stride(true)).is_some_and(|flags| flags.iter().any(|&byte| byte != 0))
 }
 
 /// One pass over one track. The returned bytes are the track, cut out of the
@@ -488,7 +582,7 @@ pub(crate) fn read_track<S: AudioSource>(
     offset_samples: i32,
     max_retries: i32,
     normal_speed: Option<i32>,
-    c2: &Cell<Option<bool>>,
+    c2: &Cell<C2Memory>,
     hooks: &mut ReadHooks<'_>,
 ) -> Result<(Vec<u8>, ReadReport), DriveError> {
     let track = toc.track(number).ok_or_else(|| DriveError::new(format!("Track {number} is not on the disc.")))?;
@@ -525,7 +619,7 @@ pub(crate) fn read_window<S: AudioSource>(
     window: ReadWindow,
     max_retries: i32,
     normal_speed: Option<i32>,
-    c2: &Cell<Option<bool>>,
+    c2: &Cell<C2Memory>,
     hooks: &mut ReadHooks<'_>,
 ) -> Result<(Vec<u8>, ReadReport), DriveError> {
     let mut pass = PassReader::new(source, normal_speed, c2);
@@ -596,6 +690,10 @@ mod tests {
         sectors: i32,
         disc: Vec<u8>,
         c2_supported: bool,
+        /// C2 reads fail, and the failure is not a refusal.
+        c2_errors: bool,
+        /// Sectors where a C2 read fails the way a damaged sector can, while a plain read still returns audio.
+        c2_fail: std::collections::HashSet<i32>,
         bad_reads: std::collections::HashMap<i32, i32>,
         silent_reads: std::collections::HashMap<i32, i32>,
         dead: std::collections::HashSet<i32>,
@@ -622,6 +720,8 @@ mod tests {
                 sectors,
                 disc,
                 c2_supported: true,
+                c2_errors: false,
+                c2_fail: std::collections::HashSet::new(),
                 bad_reads: std::collections::HashMap::new(),
                 silent_reads: std::collections::HashMap::new(),
                 dead: std::collections::HashSet::new(),
@@ -651,28 +751,31 @@ mod tests {
             true
         }
 
-        fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Option<Vec<u8>> {
+        fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Result<Vec<u8>, AudioMiss> {
             if c2 {
                 self.c2_asks += 1;
             }
             if count <= 0 || lsn < 0 || i64::from(lsn) + i64::from(count) > i64::from(self.sectors) {
-                return None;
+                return Err(AudioMiss::Failed);
             }
             if count == 1 {
                 *self.single_reads.entry(lsn).or_insert(0) += 1;
             }
             if c2 && !self.c2_supported {
-                return None;
+                return Err(AudioMiss::Refused);
+            }
+            if c2 && (self.c2_errors || (lsn..lsn + count).any(|sector| self.c2_fail.contains(&sector))) {
+                return Err(AudioMiss::Failed);
             }
             if self.track_starts.iter().any(|&boundary| boundary > lsn && boundary < lsn + count) {
-                return None;
+                return Err(AudioMiss::Failed);
             }
             let per = SECTOR_BYTES + if c2 { C2_BYTES } else { 0 };
             if let Some((cached, data)) = &self.cache
                 && *cached == lsn
                 && data.len() == count as usize * per
             {
-                return Some(data.clone());
+                return Ok(data.clone());
             }
             let mut out = vec![0u8; count as usize * per];
             for i in 0..count {
@@ -685,7 +788,7 @@ mod tests {
                     self.bad_reads.insert(sector, left - 1);
                 }
                 if bad && self.fails.contains(&sector) {
-                    return None;
+                    return Err(AudioMiss::Failed);
                 }
                 let at = i as usize * per;
                 out[at..at + SECTOR_BYTES]
@@ -709,7 +812,7 @@ mod tests {
                 }
             }
             self.cache = Some((lsn, out.clone()));
-            Some(out)
+            Ok(out)
         }
     }
 
@@ -722,13 +825,13 @@ mod tests {
             <FakeDrive as AudioSource>::set_speed(*self, multiple)
         }
 
-        fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Option<Vec<u8>> {
+        fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Result<Vec<u8>, AudioMiss> {
             <FakeDrive as AudioSource>::read_audio(*self, lsn, count, c2)
         }
     }
 
     fn read(drive: FakeDrive, sectors: i32, max_retries: i32) -> (FakeDrive, Vec<u8>, ReadReport) {
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         let (window, report) =
             pass.read_sectors(0, sectors, 0, sectors, max_retries, &mut ReadHooks::default()).unwrap();
@@ -776,7 +879,7 @@ mod tests {
         let mut damaged = Vec::new();
         let mut hooks =
             ReadHooks { damaged: Some(&mut |sector, state| damaged.push((sector, state))), ..ReadHooks::default() };
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         let (window, report) = pass.read_sectors(0, 100, 0, 100, 5, &mut hooks).unwrap();
         assert_eq!(report.sectors[10], SectorState::Skipped);
@@ -792,7 +895,7 @@ mod tests {
         drive.bad_reads.insert(5, 1);
         drive.silent_reads.insert(5, 1);
         let disc = drive.disc[..24 * SECTOR_BYTES].to_vec();
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         let (window, report) = pass.read_sectors(0, 24, 0, 24, 20, &mut ReadHooks::default()).unwrap();
         assert_eq!(window, disc);
@@ -815,7 +918,7 @@ mod tests {
     fn sectors_outside_the_readable_range_stay_zero() {
         let drive = FakeDrive::new(100);
         let disc = drive.disc.clone();
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         let (window, report) = pass.read_sectors(-2, 50, 0, 50, 20, &mut ReadHooks::default()).unwrap();
         assert_eq!(&window[..2 * SECTOR_BYTES], &vec![0u8; 2 * SECTOR_BYTES]);
@@ -829,7 +932,7 @@ mod tests {
         drive.dead.insert(10);
         let mut statuses = Vec::new();
         let mut hooks = ReadHooks { retrying: Some(&mut |status| statuses.push(status)), ..ReadHooks::default() };
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         pass.read_sectors(0, 100, 0, 100, 20, &mut hooks).unwrap();
         assert_eq!(pass.source.single_reads[&10], MAX_TRIES);
@@ -843,7 +946,7 @@ mod tests {
         let mut drive = FakeDrive::new(100);
         drive.same_guess = true;
         drive.dead.insert(10);
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.single_reads[&10], 3);
@@ -855,7 +958,7 @@ mod tests {
         drive.bad_reads.insert(37, 2);
         let mut statuses = Vec::new();
         let mut hooks = ReadHooks { retrying: Some(&mut |status| statuses.push(status)), ..ReadHooks::default() };
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         pass.read_sectors(0, 100, 0, 100, 5, &mut hooks).unwrap();
         let last = statuses.last().unwrap();
@@ -871,7 +974,7 @@ mod tests {
         let disc = drive.disc.clone();
         let mut statuses = Vec::new();
         let mut hooks = ReadHooks { retrying: Some(&mut |status| statuses.push(status)), ..ReadHooks::default() };
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         let (window, report) = pass.read_sectors(0, 200, 0, 200, 5, &mut hooks).unwrap();
         assert_eq!(window, disc);
@@ -884,7 +987,7 @@ mod tests {
     fn a_sector_given_up_on_gets_its_full_tries_on_later_passes() {
         let mut drive = FakeDrive::new(100);
         drive.dead.insert(10);
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.single_reads[&10], MAX_TRIES);
@@ -896,14 +999,14 @@ mod tests {
     fn damaged_sectors_are_read_again_slowly_then_back_to_normal_speed() {
         let mut drive = FakeDrive::new(100);
         drive.bad_reads.insert(37, 2);
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, Some(8), &c2);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.speeds, [Some(RETRY_SPEED), Some(8)]);
 
         let mut capped = FakeDrive::new(100);
         capped.bad_reads.insert(37, 2);
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(capped, Some(2), &c2);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert!(pass.source.speeds.is_empty());
@@ -913,7 +1016,7 @@ mod tests {
     fn damage_at_the_very_end_still_leaves_the_drive_at_its_speed() {
         let mut drive = FakeDrive::new(100);
         drive.bad_reads.insert(99, 2);
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.speeds, [Some(RETRY_SPEED), None]);
@@ -970,7 +1073,7 @@ mod tests {
             whole_window,
             DEFAULT_MAX_RETRIES,
             None,
-            &std::cell::Cell::new(None),
+            &std::cell::Cell::new(C2Memory::default()),
             &mut ReadHooks::default(),
         )
         .unwrap();
@@ -980,7 +1083,7 @@ mod tests {
             whole_window.part(0, edge).unwrap(),
             DEFAULT_MAX_RETRIES,
             None,
-            &std::cell::Cell::new(None),
+            &std::cell::Cell::new(C2Memory::default()),
             &mut ReadHooks::default(),
         )
         .unwrap();
@@ -991,7 +1094,7 @@ mod tests {
             whole_window.part(end - edge, end).unwrap(),
             DEFAULT_MAX_RETRIES,
             None,
-            &std::cell::Cell::new(None),
+            &std::cell::Cell::new(C2Memory::default()),
             &mut ReadHooks::default(),
         )
         .unwrap();
@@ -1041,8 +1144,17 @@ mod tests {
         .unwrap();
         let drive = FakeDrive::new(20);
         let disc = drive.disc.clone();
-        let (audio, report) =
-            read_track(drive, &toc, 1, 667, 5, None, &std::cell::Cell::new(None), &mut ReadHooks::default()).unwrap();
+        let (audio, report) = read_track(
+            drive,
+            &toc,
+            1,
+            667,
+            5,
+            None,
+            &std::cell::Cell::new(C2Memory::default()),
+            &mut ReadHooks::default(),
+        )
+        .unwrap();
         let start = 667 * 4;
         assert_eq!(audio, disc[start..start + 10 * SECTOR_BYTES]);
         assert_eq!(report.skips(), 0);
@@ -1053,9 +1165,17 @@ mod tests {
     fn a_data_track_is_refused() {
         let toc =
             crate::toc::Toc::new(vec![crate::toc::TocTrack { number: 1, start_lsn: 0, is_audio: false }], 10).unwrap();
-        let err =
-            read_track(FakeDrive::new(10), &toc, 1, 0, 5, None, &std::cell::Cell::new(None), &mut ReadHooks::default())
-                .unwrap_err();
+        let err = read_track(
+            FakeDrive::new(10),
+            &toc,
+            1,
+            0,
+            5,
+            None,
+            &std::cell::Cell::new(C2Memory::default()),
+            &mut ReadHooks::default(),
+        )
+        .unwrap_err();
         assert_eq!(err.to_string(), "Track 1 is data, not audio.");
     }
 
@@ -1069,8 +1189,17 @@ mod tests {
         drive.bad_reads.insert(bad_at, 2);
         let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         drive.speed_log = Some(std::rc::Rc::clone(&log));
-        read_track(drive, &one_track(sectors), 1, 0, 5, cap, &std::cell::Cell::new(None), &mut ReadHooks::default())
-            .unwrap();
+        read_track(
+            drive,
+            &one_track(sectors),
+            1,
+            0,
+            5,
+            cap,
+            &std::cell::Cell::new(C2Memory::default()),
+            &mut ReadHooks::default(),
+        )
+        .unwrap();
         log.borrow().clone()
     }
 
@@ -1086,7 +1215,7 @@ mod tests {
 
     #[test]
     fn a_stop_before_the_first_command_reads_nothing() {
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(FakeDrive::new(30), Some(8), &c2);
         let mut stop = || true;
         let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
@@ -1100,8 +1229,17 @@ mod tests {
         logged.speed_log = Some(std::rc::Rc::clone(&log));
         let mut stop = || true;
         let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
-        let err =
-            read_track(logged, &one_track(30), 1, 0, 5, Some(8), &std::cell::Cell::new(None), &mut hooks).unwrap_err();
+        let err = read_track(
+            logged,
+            &one_track(30),
+            1,
+            0,
+            5,
+            Some(8),
+            &std::cell::Cell::new(C2Memory::default()),
+            &mut hooks,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("stopped"), "{err}");
         assert!(log.borrow().is_empty());
     }
@@ -1110,7 +1248,7 @@ mod tests {
     fn stopping_after_a_damaged_sector_puts_the_cap_back() {
         let mut drive = FakeDrive::new(30);
         drive.bad_reads.insert(0, 2);
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, Some(8), &c2);
         let flagged = std::cell::Cell::new(false);
         let mut retrying = |status: RetryStatus| {
@@ -1129,19 +1267,19 @@ mod tests {
     fn a_drive_without_c2_is_asked_once_for_the_open_drive() {
         let mut drive = FakeDrive::new(48);
         drive.c2_supported = false;
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut first = PassReader::new(drive, None, &c2);
         first.read_sectors(0, 24, 0, 24, 1, &mut ReadHooks::default()).unwrap();
-        assert_eq!(c2.get(), Some(false));
+        assert_eq!(c2.get().answer(), Some(false));
         assert_eq!(first.source.c2_asks, 1);
         let mut second = PassReader::new(first.source, None, &c2);
         second.read_sectors(24, 48, 24, 48, 1, &mut ReadHooks::default()).unwrap();
         assert_eq!(second.source.c2_asks, 1);
 
-        let reopened = std::cell::Cell::new(None);
+        let reopened = std::cell::Cell::new(C2Memory::default());
         let mut third = PassReader::new(second.source, None, &reopened);
         third.read_sectors(0, 24, 0, 24, 1, &mut ReadHooks::default()).unwrap();
-        assert_eq!(reopened.get(), Some(false));
+        assert_eq!(reopened.get().answer(), Some(false));
         assert_eq!(third.source.c2_asks, 2);
     }
 
@@ -1157,7 +1295,7 @@ mod tests {
             40,
         )
         .unwrap();
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let (_, report) = read_track(&mut drive, &toc, 1, 0, 1, None, &c2, &mut ReadHooks::default()).unwrap();
         assert_eq!(report.c2, Some(false));
         assert_eq!(drive.c2_asks, 1);
@@ -1174,7 +1312,7 @@ mod tests {
     fn a_stop_after_the_first_run_keeps_the_c2_answer() {
         let mut drive = FakeDrive::new(48);
         drive.c2_supported = false;
-        let c2 = std::cell::Cell::new(None);
+        let c2 = std::cell::Cell::new(C2Memory::default());
         let mut pass = PassReader::new(drive, None, &c2);
         let runs = std::cell::Cell::new(0);
         let mut progress = |_: i32, _: i32| {
@@ -1184,7 +1322,44 @@ mod tests {
         let mut hooks = ReadHooks { progress: Some(&mut progress), stop: Some(&mut stop), ..ReadHooks::default() };
         let err = pass.read_sectors(0, 48, 0, 48, 1, &mut hooks).unwrap_err();
         assert!(err.to_string().contains("stopped"), "{err}");
-        assert_eq!(c2.get(), Some(false));
+        assert_eq!(c2.get().answer(), Some(false));
         assert_eq!(pass.source.c2_asks, 1);
+    }
+
+    /// The first sectors fail a C2 read the way a damaged disc can, and the
+    /// plain read of the same place works. That must not hide the drive's C2.
+    #[test]
+    fn damaged_first_sectors_do_not_hide_c2() {
+        let mut drive = FakeDrive::new(30);
+        for sector in 0..3 {
+            drive.c2_fail.insert(sector);
+        }
+        let (_, _, report) = read(drive, 30, 5);
+        assert_eq!(report.c2, Some(true));
+        assert_eq!(report.sectors[0], SectorState::Skipped);
+        assert_eq!(report.sectors[1], SectorState::Skipped);
+        assert_eq!(report.sectors[2], SectorState::Skipped);
+        assert_eq!(report.sectors[10], SectorState::Clean);
+        assert!(report.read_errors() >= 3);
+    }
+
+    /// C2 reads fail with something other than a refusal, and the plain reads
+    /// work. After several places the drive is taken to have no C2, and a
+    /// later pass does not ask again.
+    #[test]
+    fn a_drive_whose_c2_reads_fail_settles_on_no_c2() {
+        let mut drive = FakeDrive::new(48);
+        drive.c2_errors = true;
+        let c2 = std::cell::Cell::new(C2Memory::default());
+        let mut first = PassReader::new(drive, None, &c2);
+        let (_, report) = first.read_sectors(0, 48, 0, 48, 5, &mut ReadHooks::default()).unwrap();
+        assert_eq!(c2.get().answer(), Some(false));
+        assert_eq!(report.c2, Some(false));
+        let asks = first.source.c2_asks;
+        assert!(asks > 1 && asks < 48, "{asks}");
+        assert_eq!(report.sectors[40], SectorState::Clean);
+        let mut second = PassReader::new(first.source, None, &c2);
+        second.read_sectors(0, 48, 0, 48, 5, &mut ReadHooks::default()).unwrap();
+        assert_eq!(second.source.c2_asks, asks);
     }
 }
