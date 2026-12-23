@@ -826,7 +826,7 @@ impl Server {
             // A native window's tabs (bar milestone 1): the program hears what was done.
             Target::Server(Part::Tab(id, i)) if pressed && button == vergence_seat::BTN_LEFT => {
                 self.tab_event(id, i, |window, tab| WinEvent::TabChosen { window, tab });
-                if let Some(w) = self.input.wins.get(&id).cloned() {
+                if let Some(w) = self.input.wins.get(&id).filter(|w| crate::decor::tabs_drag(w)).cloned() {
                     self.input.tab_hold =
                         Some(TabHold { window: w, index: i as usize, from: pos, drag: None, landing: None });
                 }

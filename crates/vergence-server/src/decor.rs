@@ -241,12 +241,25 @@ impl Frame {
         tabs: Option<Tabs>,
         tools: Option<(f32, Vec<Option<f32>>)>,
         row: Option<RowParts>,
+        named: Option<&NamedBar>,
         z: vergence_bar::Sizes,
     ) -> Frame {
         let h = z.bar_h as i32;
         let title = Rectangle::new((content.loc.x, content.loc.y - h).into(), (content.size.w, h).into());
         let width = content.size.w as f32;
         let layout = match (&tabs, tools, row) {
+            // The program's name, words beside it (bus v72).
+            (_, _, Some((from, lead, None, trail, gaps))) if named.is_some() => vergence_bar::Layout::row_named(
+                width,
+                &buttons.0,
+                &buttons.1,
+                z,
+                from,
+                &lead,
+                &trail,
+                &gaps,
+                named.map(NamedBar::parts).unwrap_or_default(),
+            ),
             // A row the program described: its buttons each side of its middle.
             // Its tools centered, no title (bus v68).
             (_, _, Some((from, lead, Some(middle), trail, gaps))) => vergence_bar::Layout::row_centered(
@@ -632,7 +645,9 @@ impl Server {
             return self
                 .has_title(w)
                 .then(|| {
-                    self.space.element_geometry(w).map(|g| Frame::of(g, &buttons, None, tool_widths(w), row_of(w), z))
+                    self.space
+                        .element_geometry(w)
+                        .map(|g| Frame::of(g, &buttons, None, tool_widths(w), row_of(w), named_of(w).as_ref(), z))
                 })
                 .flatten();
         }
@@ -647,10 +662,12 @@ impl Server {
         }
         let z = self.bar_sizes(w);
         let mut tabs = tabs_of(w).map(|t| self.agent_marked(w, t));
+        let named = named_of(w);
         let geo = self.space.element_geometry(w);
         // The row scrolled as it was; when the front tab changed, so that the
         // new one is in it (kept with the window).
-        if let (Some(t), Some(g), Some(n)) = (tabs.as_mut(), geo, w.native()) {
+        // Views are few, and never scroll.
+        if let (Some(t), Some(g), Some(n), None) = (tabs.as_mut(), geo, w.native(), &named) {
             let count = t.titles.len();
             let (width, b, plus) = (g.size.w as f32, &buttons, t.plus);
             let fit = match row_of(w) {
@@ -698,7 +715,7 @@ impl Server {
             }
         }
         let frame = (self.has_title(w) || over)
-            .then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), row_of(w), z)))
+            .then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), row_of(w), named.as_ref(), z)))
             .flatten();
         frame.map(|mut f| {
             if over {
@@ -1731,6 +1748,7 @@ impl Server {
                     let tool_names: Vec<String> =
                         tools_of(&w).map(|(_, t)| t.into_iter().map(|(_, _, _, n)| n).collect()).unwrap_or_default();
                     let tools_on = tools_on_of(&w);
+                    let named = named_of(&w);
                     // The bar's height is part of it too (with a touch panel
                     // unplugged the bars got shorter but kept the touch size's wide
                     // buttons, the old picture squeezed).
@@ -1740,7 +1758,7 @@ impl Server {
                         active,
                         hover,
                         format!(
-                            "{layout_text}{tools:?}{tools_on:?}{tool_names:?}{menu_open}{} h{}{grants:?}{}{brand:?}{attention:?}{desktop_accent:?}",
+                            "{layout_text}{tools:?}{tools_on:?}{tool_names:?}{menu_open}{} h{}{grants:?}{}{brand:?}{attention:?}{desktop_accent:?}{named:?}",
                             app_icon.is_some(),
                             f.title.size.h,
                             brand_of(&w)
@@ -1832,6 +1850,14 @@ impl Server {
                                 .as_ref()
                                 .and_then(|l| l.lead)
                                 .map(|c| vergence_scene::Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)),
+                            named: named.as_ref().map(|n| vergence_bar::NamedLook {
+                                name: &n.name,
+                                words: &n.words,
+                                at: n.at,
+                                note: &n.note,
+                                bold: fonts.face("sans-serif", 700, false),
+                                semibold: fonts.face("sans-serif", 600, false),
+                            }),
                         };
                         // Rounded: the bar's top corners cut to the one radius (its bottom goes on into the window).
                         if rounded {
@@ -2598,6 +2624,25 @@ pub fn edge_icon(e: ResizeEdge) -> smithay::input::pointer::CursorIcon {
 /// A native window's tabs, if it described them (bar milestone 1).
 fn tabs_of(w: &Win) -> Option<Tabs> {
     let bar = w.native()?.bar()?;
+    // Views beside the program's name are chosen as tabs are, and are nothing
+    // else a tab is.
+    if let Some(n) = named_of(w) {
+        let count = n.words.len();
+        return (n.views && count > 0).then(|| Tabs {
+            shown: n.at.unwrap_or(0),
+            titles: n.words,
+            alerts: vec![false; count],
+            edited: vec![false; count],
+            sounds: vec![None; count],
+            attention: vec![false; count],
+            grants: vec![None; count],
+            ids: n.ids,
+            accent: None,
+            first: None,
+            closable: vec![false; count],
+            plus: false,
+        });
+    }
     let vergence_protocol::window::TabRow { tabs, front, accent, plus, .. } = bar.tab_row()?;
     Some(Tabs {
         shown: tabs.iter().position(|t| t.id == front).unwrap_or(0),
@@ -2613,6 +2658,44 @@ fn tabs_of(w: &Win) -> Option<Tabs> {
         closable: tabs.iter().map(|t| t.closable).collect(),
         plus,
     })
+}
+
+/// The program's name in its bar with words beside it (bus v72).
+#[derive(Debug)]
+struct NamedBar {
+    name: String,
+    words: Vec<String>,
+    ids: Vec<u32>,
+    at: Option<usize>,
+    views: bool,
+    note: String,
+}
+
+impl NamedBar {
+    fn parts(&self) -> vergence_bar::NamedParts<'_> {
+        vergence_bar::NamedParts { name: &self.name, words: &self.words, views: self.views, note: &self.note }
+    }
+}
+
+fn named_of(w: &Win) -> Option<NamedBar> {
+    use vergence_protocol::window::{Bar, Middle};
+    let Bar::Row { middle: Middle::Named { name, words, front, views, note }, .. } = w.native()?.bar()? else {
+        return None;
+    };
+    Some(NamedBar {
+        name,
+        at: words.iter().position(|w| w.id == front),
+        ids: words.iter().map(|w| w.id).collect(),
+        words: words.into_iter().map(|w| w.title).collect(),
+        views,
+        note,
+    })
+}
+
+/// Whether the bar's tabs are documents' tabs, which can be dragged; views
+/// beside the program's name are only chosen.
+pub(crate) fn tabs_drag(w: &Win) -> bool {
+    named_of(w).is_none()
 }
 
 /// Whether the tab at `index` of a window's bar can be closed (a row of

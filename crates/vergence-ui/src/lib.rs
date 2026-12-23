@@ -182,8 +182,8 @@ pub use barrow::BarRow;
 /// What the bar's description is made of ([`App::bar`]): the native
 /// protocol's own types.
 pub use vergence_protocol::window::{
-    Bar, BarButton, BarIcon, BrandLook, DROP_COPY, DROP_MOVE, DROP_NONE, GesturePhase, MenuEntry as BarMenuEntry,
-    Middle as BarMiddle, Place as BarPlace, Tab as BarTab,
+    Bar, BarButton, BarIcon, BarWord, BrandLook, DROP_COPY, DROP_MOVE, DROP_NONE, GesturePhase,
+    MenuEntry as BarMenuEntry, Middle as BarMiddle, Place as BarPlace, Tab as BarTab,
 };
 
 /// What the user did with the tabs the server drew ([`App::tab`]); each

@@ -7,6 +7,9 @@
 //! milestone 1), back and forward before three tabs (or the title), a
 //! text button and an icon after; what was last pressed in it is written
 //! in the window ("Pressed: …"), for the display suite to read.
+//! `--bar-named [views|steps]`: the program's name in the bar, three views
+//! to choose beside it, or the second of three steps, and a note at the far
+//! end (bus v72).
 //! `--bar-hidden`: the window draws under its bar and asks for the row
 //! hidden (bus v66), as a player whose controls have faded; "Whole screen"
 //! takes it to the whole screen, its bar kept over the picture's top.
@@ -51,6 +54,8 @@ const HIDE_TIMER: u64 = 1;
 const STRIP: usize = 30;
 
 struct Parts {
+    /// The program's name in the bar, with views or steps (`--bar-named`).
+    named: Option<bool>,
     /// The bar as a row, with tabs or the title (`--bar-row`).
     row: Option<bool>,
     /// The row asked hidden, the window drawn under it (`--bar-hidden`).
@@ -210,6 +215,13 @@ impl Program for Parts {
     }
 
     fn bar_row(&self) -> Option<BarRow> {
+        if let Some(views) = self.named {
+            let row = BarRow::named("Toolkit").note("BD-RW BDR-209D \u{b7} offset +667");
+            return Some(match views {
+                true => row.views(&[(1, "Library"), (2, "Tags & art"), (3, "Lyrics")], self.front),
+                false => row.steps(&[(1, "Disc"), (2, "Rip"), (3, "Intake")], 2),
+            });
+        }
         if self.centered {
             let tools = vec![
                 BarRow::tool(21, Icon::Previous, "Previous"),
@@ -380,6 +392,8 @@ impl Program for Parts {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let row = args.iter().position(|a| a == "--bar-row").map(|i| args.get(i + 1).map(String::as_str) != Some("title"));
+    let named =
+        args.iter().position(|a| a == "--bar-named").map(|i| args.get(i + 1).map(String::as_str) != Some("steps"));
     let hidden = args.iter().any(|a| a == "--bar-hidden");
     let hidden_whole = args.iter().any(|a| a == "--bar-hidden-whole");
     let strip = args.iter().any(|a| a == "--strip").then_some(0);
@@ -388,6 +402,7 @@ fn main() {
     let pinch = args.iter().any(|a| a == "--gestures").then(|| "none yet".to_string());
     let parts = Parts {
         row,
+        named,
         hidden,
         hidden_whole,
         hide_now: false,

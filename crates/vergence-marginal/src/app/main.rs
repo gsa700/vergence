@@ -1759,22 +1759,13 @@ impl Program for Marginal {
         self.width = width;
     }
 
-    /// The page tabs in the bar the server draws, a fixed pair (no +, no
-    /// close); the title stays the window's for the dock and the switcher.
+    /// The program's name and its two pages in the bar the server draws; the
+    /// window's title stays for the dock and the switcher.
     fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
-        let tab = |id, title: &str| vergence_ui::BarTab {
-            id,
-            title: title.into(),
-            closable: false,
-            alert: false,
-            edited: false,
-            sound: None,
-            attention: false,
-        };
         let front = if self.lyrics.on { TAB_LYRICS } else { TAB_TAGS };
         Some(
-            vergence_widgets::BarRow::tabs(vec![tab(TAB_TAGS, "Tags & art"), tab(TAB_LYRICS, "Lyrics")], front)
-                .no_plus(),
+            vergence_widgets::BarRow::named("Marginal")
+                .views(&[(TAB_TAGS, "Tags & art"), (TAB_LYRICS, "Lyrics")], front),
         )
     }
 

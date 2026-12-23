@@ -1512,6 +1512,19 @@ impl<'a> Native<'a> {
                     fit_title(&mut t.title);
                 }
             }
+            if let vergence_protocol::window::Bar::Row {
+                middle: vergence_protocol::window::Middle::Named { name, words, note, .. },
+                ..
+            } = &mut bar
+            {
+                fit_title(name);
+                fit_title(note);
+                words.iter_mut().for_each(|w| fit_title(&mut w.title));
+            }
+            // A server older than a name with words (bus v72): the views as tabs.
+            if !self.client.speaks(72) {
+                bar = bar.v71();
+            }
             // A server older than centered tools and a row's height (bus v68):
             // the tools after the lead, the desktop's height.
             if !self.client.speaks(68) {

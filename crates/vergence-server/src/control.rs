@@ -690,6 +690,12 @@ impl Server {
                 );
                 out.extend(line("plus".into(), &l.plus));
                 out.extend(l.title.as_ref().and_then(|r| line("title".into(), r)));
+                // Steps and the note beside a program's name (bus v72); its views are tabs above.
+                if let Some(n) = &l.named {
+                    let steps = n.words.iter().enumerate().filter(|_| !n.views);
+                    out.extend(steps.filter_map(|(k, r)| line(format!("step {k}"), r)));
+                    out.extend(line("note".into(), &n.note));
+                }
                 // A bar its program hid (bus v66) and the server left out of the picture.
                 if self.bar_left_out(&w) {
                     out.push("hidden".into());

@@ -174,6 +174,7 @@ impl Terminal {
                     root: false,
                     brand: None,
                     lead: None,
+                    named: None,
                 },
             );
         }
