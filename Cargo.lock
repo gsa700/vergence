@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-albumwall"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "vergence-config",
  "vergence-dbus",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-browser"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
@@ -2685,7 +2685,7 @@ version = "0.7.1"
 
 [[package]]
 name = "vergence-term"
-version = "0.11.10"
+version = "0.11.11"
 dependencies = [
  "base64",
  "vergence-actions",
