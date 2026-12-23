@@ -34,7 +34,7 @@ VENDORED = [
     ("SCOWL (Spell Checker Oriented Word Lists), the spelling list", "data/words/SCOWL-COPYRIGHT.txt",
      "data/words/en_US.txt is made from SCOWL 2020.12.07 by tools/make-words.py (editor milestone 1); data, not code."),
     ("The Unicode Character Database, the tables of character widths and grapheme breaks (Unicode License v3)", "data/unicode/Unicode-LICENSE.txt",
-     "crates/vergence-text/src/unicode/tables.rs and break_tests.rs are made from the Unicode Character Database 18.0.0 by tools/make-unicode-tables.py; data, not code."),
+     "crates/vergence-text/src/unicode/tables.rs and break_tests.rs, and crates/vergence-deadwax/src/nfkd.rs, are made from the Unicode Character Database 18.0.0 by tools/make-unicode-tables.py; data, not code."),
     ("The WHATWG Encoding Standard's index files, Edit's Western encodings (CC BY 4.0)", "data/encodings/WHATWG-LICENSE.txt",
      "crates/vergence-edit/src/encoding/tables.rs is made from data/encodings/index-windows-1252.txt and index-iso-8859-15.txt by tools/make-text-encodings.py (editor milestone 2); data, not code."),
     ("Inter, the interface font (SIL Open Font License 1.1)", "data/fonts/Inter-OFL.txt",

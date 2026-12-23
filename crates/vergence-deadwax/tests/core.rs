@@ -142,6 +142,41 @@ fn norm_ignores_case_accents_and_punctuation() {
     assert_eq!(unbox::norm("Ｆ"), "f");
     assert_eq!(unbox::norm("İ"), "i");
     assert_eq!(unbox::norm("가"), "");
+    assert_eq!(unbox::norm("\u{A7F1}"), "s");
+}
+
+#[test]
+fn a_year_mark_that_is_not_ascii_is_kept() {
+    let dash = "1977 \u{2013} Rumours";
+    assert!(!unbox::is_set_disc(dash));
+    assert_eq!(unbox::subtitle(dash), None);
+    let live = "2013 - Box (Disc 1 of 2): Live (\u{6771}\u{4EAC})";
+    assert!(unbox::is_set_disc(live));
+    assert_eq!(unbox::subtitle(live).as_deref(), Some("Live (\u{6771}\u{4EAC})"));
+}
+
+#[test]
+fn a_title_with_no_latin_letters_is_compared_as_written() {
+    assert!(unbox::same_title("\u{6771}\u{4EAC}", "\u{6771}\u{4EAC}"));
+    assert!(unbox::same_title("  \u{6771}\u{4EAC}  ", "\u{6771}\u{4EAC}"));
+    assert!(!unbox::same_title("\u{6771}\u{4EAC}", "\u{5927}\u{962A}"));
+    assert!(unbox::same_title("\u{F900}", "\u{8C48}"));
+    assert!(unbox::same_title("\u{0300}\u{0327}", "\u{0327}\u{0300}"));
+
+    let found = search(r#"{"id": "jp", "title": "東京", "score": 100, "first-release-date": "1977"}"#);
+    let folder = "2013 - Box (Disc 1 of 2): \u{6771}\u{4EAC}";
+    let style = FolderStyle::ArtistYearAlbum;
+    let plan = unbox::plan(folder, "\u{5927}\u{962A}", "Artist", &found, style, false, |_| false).expect("different");
+    assert_eq!(plan.title, "\u{6771}\u{4EAC}");
+    assert_eq!(plan.year, "1977");
+    assert_eq!(
+        unbox::plan(folder, "\u{6771}\u{4EAC}", "Artist", &found, style, false, |_| false).unwrap_err(),
+        "already tagged as its own album"
+    );
+    assert_eq!(
+        unbox::plan(folder, "  \u{6771}\u{4EAC}  ", "Artist", &found, style, false, |_| false).unwrap_err(),
+        "already tagged as its own album"
+    );
 }
 
 #[test]
@@ -217,21 +252,21 @@ fn plan_refuses_what_is_not_an_album() {
     let style = FolderStyle::ArtistYearAlbum;
     let companion = "2010 - Box (Disc 1 of 2): Companion Disc";
     assert_eq!(
-        unbox::plan(companion, "Box", "Artist", &empty, style, false, false).unwrap_err(),
+        unbox::plan(companion, "Box", "Artist", &empty, style, false, |_| false).unwrap_err(),
         "\"Companion Disc\" is not an album title"
     );
     assert_eq!(
-        unbox::plan("2010 - Box (Disc 1 of 2): BONUS TRACKS!", "Box", "Artist", &empty, style, false, false)
+        unbox::plan("2010 - Box (Disc 1 of 2): BONUS TRACKS!", "Box", "Artist", &empty, style, false, |_| false)
             .unwrap_err(),
         "\"BONUS TRACKS!\" is not an album title"
     );
     assert_eq!(
-        unbox::plan("1977 - Rumours", "Rumours", "Fleetwood Mac", &empty, style, false, false).unwrap_err(),
+        unbox::plan("1977 - Rumours", "Rumours", "Fleetwood Mac", &empty, style, false, |_| false).unwrap_err(),
         "no album title in the folder name"
     );
     let own = "2013 - The Studio Albums 1972–1979 (Disc 2 of 6): Desperado";
     assert_eq!(
-        unbox::plan(own, "DESPERADO!", "Eagles", &empty, style, false, false).unwrap_err(),
+        unbox::plan(own, "DESPERADO!", "Eagles", &empty, style, false, |_| false).unwrap_err(),
         "already tagged as its own album"
     );
     let found = search(
@@ -239,7 +274,7 @@ fn plan_refuses_what_is_not_an_album() {
     );
     let dawn = "1995 - Box (Disc 1 of 2): Dawn to Dusk";
     assert_eq!(
-        unbox::plan(dawn, "Box", "Eagles", &found, style, false, false).unwrap_err(),
+        unbox::plan(dawn, "Box", "Eagles", &found, style, false, |_| false).unwrap_err(),
         "\"Dawn to Dusk\" does not resolve as an album or EP by Eagles"
     );
 }
@@ -257,7 +292,7 @@ fn plan_names_the_album_from_the_search() {
         &found,
         FolderStyle::ArtistYearAlbum,
         false,
-        false,
+        |_| false,
     )
     .expect("plan");
     assert_eq!(plan.artist, "REO Speedwagon");
@@ -273,10 +308,11 @@ fn plan_names_the_album_from_the_search() {
         &found,
         FolderStyle::ArtistYearAlbum,
         true,
-        false,
+        |_| false,
     )
     .expect("windows plan");
     assert_eq!(windows.target, "1977 - Live_ You Get What You Play For");
+    let mut seen = String::new();
     assert_eq!(
         unbox::plan(
             folder,
@@ -285,15 +321,19 @@ fn plan_names_the_album_from_the_search() {
             &found,
             FolderStyle::ArtistYearAlbum,
             false,
-            true
+            |leaf| {
+                seen = leaf.to_string();
+                true
+            }
         )
         .unwrap_err(),
         "1977 - Live: You Get What You Play For already exists"
     );
+    assert_eq!(seen, "1977 - Live: You Get What You Play For");
 
     let kept = search(r#"{"id": "ab", "title": "A_B", "score": 100, "first-release-date": "1977"}"#);
     let same =
-        unbox::plan("Box (Disc 1 of 2): A_B", "Box", "Artist", &kept, FolderStyle::ArtistYearAlbum, false, false)
+        unbox::plan("Box (Disc 1 of 2): A_B", "Box", "Artist", &kept, FolderStyle::ArtistYearAlbum, false, |_| false)
             .unwrap();
     assert_eq!(same.title, "A_B");
     assert_eq!(same.target, "1977 - A_B");
@@ -394,6 +434,20 @@ fn playlists_name_files_that_are_there() {
     std::fs::write(dir.path().join("album.cue"), format!("FILE \"{one}\" WAVE\n")).unwrap();
     filing.m3u = true;
     std::fs::write(dir.path().join("album.m3u"), format!("# a note\n{one}\n")).unwrap();
+    let issues = issues_of(dir.path(), &filing, false);
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
+fn a_playlist_keeps_its_names_when_it_starts_with_a_byte_order_mark() {
+    let dir = Scratch::new("bom");
+    let one = track_file(1, "One", false);
+    put(dir.path(), &one, &track_tags(1, 1, "One", "Album", None));
+    let mut filing = audio_only();
+    filing.cue = true;
+    filing.m3u = true;
+    std::fs::write(dir.path().join("album.cue"), format!("\u{FEFF}FILE \"{one}\" WAVE\n")).unwrap();
+    std::fs::write(dir.path().join("album.m3u"), format!("\u{FEFF}{one}\n")).unwrap();
     let issues = issues_of(dir.path(), &filing, false);
     assert!(issues.is_empty(), "{issues:?}");
 }

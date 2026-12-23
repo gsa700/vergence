@@ -10,7 +10,7 @@ use crate::json::{Json, JsonRead};
 use crate::names::album_leaf;
 
 /// What a disc of a set would be filed as. `target` is the album folder's own
-/// name, and the caller already knows whether that folder is there.
+/// name. The caller is asked, with that name, whether the folder is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub artist: String,
@@ -65,23 +65,42 @@ pub fn norm(text: &str) -> String {
     out
 }
 
+/// The same album once case and punctuation are set aside.
+///
+/// When either title still has a letter or a digit, those are compared. When
+/// neither does, the titles are compared trimmed, in compatibility
+/// decomposition, ignoring case. Two Japanese titles then match only when
+/// they are the same title.
+pub fn same_title(a: &str, b: &str) -> bool {
+    let (x, y) = (norm(a), norm(b));
+    if x.is_empty() && y.is_empty() { plain(a) == plain(b) } else { x == y }
+}
+
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for ch in crate::nfkd::compatible(text.trim()).chars() {
+        out.extend(ch.to_uppercase());
+    }
+    out
+}
+
 /// The release group this search answered for `title`.
 ///
 /// It is an album or EP with this title once case and punctuation are set
-/// aside, scored 90 or more. A compilation, interview, remix, or DJ mix is
-/// passed over. A plain studio album is preferred to a live one, then the
-/// earliest year, then the id: the first hit is often a later live album of
-/// the same name. A live album is kept when it is the only match.
+/// aside, scored 90 or more. A title with no letter or digit is compared as
+/// written. A compilation, interview, remix, or DJ mix is passed over. A
+/// plain studio album is preferred to a live one, then the earliest year,
+/// then the id: the first hit is often a later live album of the same name.
+/// A live album is kept when it is the only match.
 pub fn pick(search: &Json, title: &str) -> Option<(String, String)> {
     let groups = search.get("release-groups")?.as_array()?;
-    let wanted = norm(title);
     let mut hits = Vec::new();
     for group in groups {
         let secondary = secondary_types(group);
         if secondary.iter().any(|kind| SKIPPED_SECONDARY.contains(&kind.as_str())) {
             continue;
         }
-        if norm(json_str(group, "title").unwrap_or("")) != wanted {
+        if !same_title(json_str(group, "title").unwrap_or(""), title) {
             continue;
         }
         if score_of(group) < 90 {
@@ -110,7 +129,8 @@ pub fn title_of(search: &Json, id: &str) -> Option<String> {
 }
 
 /// What to do with this disc. `album` and `artist` are the tags already read.
-/// `target_exists` means a different folder already has the leaf this would use.
+/// `exists` is asked with the album folder's own name once the search has
+/// supplied the year.
 ///
 /// The reason is the same sentence the disc screen shows. A folder title that
 /// had to be written with `_` takes the search's spelling before the leaf is
@@ -122,7 +142,7 @@ pub fn plan(
     search: &Json,
     style: FolderStyle,
     windows: bool,
-    target_exists: bool,
+    exists: impl FnOnce(&str) -> bool,
 ) -> Result<Plan, String> {
     let Some(mut title) = subtitle(folder) else {
         return Err("no album title in the folder name".to_string());
@@ -130,7 +150,7 @@ pub fn plan(
     if not_an_album(&title) {
         return Err(format!("\"{title}\" is not an album title"));
     }
-    if norm(album) == norm(&title) {
+    if same_title(album, &title) {
         return Err("already tagged as its own album".to_string());
     }
     let Some((id, year)) = pick(search, &title) else {
@@ -144,7 +164,7 @@ pub fn plan(
         title = spelling;
     }
     let leaf = album_leaf(style, artist, &year, &title, windows);
-    if target_exists {
+    if exists(&leaf) {
         return Err(format!("{leaf} already exists"));
     }
     Ok(Plan { artist: artist.to_string(), title, year, release_group_id: id, target: leaf })
@@ -170,9 +190,16 @@ fn file_name(path: &str) -> &str {
 }
 
 /// `YYYY - ` at the start, the way the default folder style writes the year.
+/// The three bytes after the digits are read as bytes, so a dash that takes
+/// more than one byte stays in the name.
 fn strip_year(name: &str) -> &str {
     let bytes = name.as_bytes();
-    if bytes.len() >= 7 && bytes[..4].iter().all(u8::is_ascii_digit) && &name[4..7] == " - " {
+    if bytes.len() >= 7
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b' '
+        && bytes[5] == b'-'
+        && bytes[6] == b' '
+    {
         &name[7..]
     } else {
         name
@@ -220,17 +247,19 @@ fn after_separator(tail: &str) -> &str {
 }
 
 /// `(1989)` or `(2013)` at the end of a subtitle. The album's own year is
-/// that, and the collection's year stays in the collection's name.
+/// that, and the collection's year stays in the collection's name. The year
+/// is four ASCII digits. The cut is made only once those bytes, and the
+/// brackets around them, are known to be ASCII.
 fn strip_trailing_year(title: &str) -> &str {
     let end = title.trim_end_matches(char::is_whitespace);
     let bytes = end.as_bytes();
     if bytes.len() >= 6 && bytes[bytes.len() - 1] == b')' {
         let year_at = bytes.len() - 5;
         let open_at = year_at - 1;
-        let year = &end[year_at..bytes.len() - 1];
+        let year = &bytes[year_at..bytes.len() - 1];
         if bytes[open_at] == b'('
-            && (year.starts_with("19") || year.starts_with("20"))
-            && year.bytes().all(|byte| byte.is_ascii_digit())
+            && (year.starts_with(b"19") || year.starts_with(b"20"))
+            && year.iter().all(u8::is_ascii_digit)
         {
             return end[..open_at].trim_end_matches(char::is_whitespace);
         }

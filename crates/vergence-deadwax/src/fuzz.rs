@@ -68,3 +68,32 @@ fn fuzz_flac_files() {
         }
     }
 }
+
+#[test]
+fn fuzz_titles() {
+    // The two folder names that used to stop inside a character: a year mark
+    // that is an en dash, and a subtitle ending in kanji in brackets.
+    let seeds = ["1977 \u{2013} Rumours", "2013 - Box (Disc 1 of 2): Live (\u{6771}\u{4EAC})"];
+    for seed in seeds {
+        exercise_title(seed);
+    }
+    let mut rng = Rng::new(0x5449_544C);
+    for _ in 0..iters(4_000) {
+        let n = rng.below(32);
+        let mut text = String::new();
+        for _ in 0..n {
+            if let Some(ch) = char::from_u32(rng.below(0x110000) as u32) {
+                text.push(ch);
+            }
+        }
+        exercise_title(&text);
+    }
+}
+
+fn exercise_title(text: &str) {
+    trying("deadwax-titles", text.as_bytes());
+    let _ = crate::unbox::subtitle(text);
+    let _ = crate::unbox::is_set_disc(text);
+    let _ = crate::unbox::norm(text);
+    let _ = crate::unbox::same_title(text, text);
+}

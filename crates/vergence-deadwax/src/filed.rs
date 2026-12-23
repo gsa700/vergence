@@ -159,14 +159,17 @@ fn playlist(
         issues.push(format!("no {ext} file"));
         return;
     };
-    let text = match std::fs::read_to_string(&file.path) {
+    let raw = match std::fs::read_to_string(&file.path) {
         Ok(text) => text,
         Err(err) => {
             issues.push(format!("{}: unreadable ({err})", file.name));
             return;
         }
     };
-    for name in listed(&text) {
+    // A reader drops a leading byte order mark, so a playlist saved with one
+    // still names the files.
+    let text = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
+    for name in listed(text) {
         // An absolute name replaces the folder, which is what a rooted cue asks.
         if !album_dir.join(&name).is_file() {
             issues.push(format!("{} names {name}, which is not there", file.name));
