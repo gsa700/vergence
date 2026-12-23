@@ -129,6 +129,29 @@ impl Drive {
         super::read::read_track(source, toc, number, offset_samples, super::read::DEFAULT_MAX_RETRIES, hooks)
     }
 
+    /// The sectors a sample-offset measurement reads: the shortest middle
+    /// track, with enough sectors on each side to try every offset. The bytes
+    /// are that whole window, sector aligned. [`super::measure_offset`] finds
+    /// the offset from AccurateRip blocks the caller already has.
+    pub fn read_offset_window(
+        &self,
+        toc: &Toc,
+        hooks: &mut super::read::ReadHooks<'_>,
+    ) -> Result<(super::OffsetRead, Vec<u8>, super::read::ReadReport), DriveError> {
+        let read = super::offset_read(toc)?;
+        let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
+        let mut pass = super::read::PassReader::new(source);
+        let (bytes, report) = pass.read_sectors(
+            read.first_sector,
+            read.end_sector,
+            read.readable_start,
+            read.readable_end,
+            super::read::DEFAULT_MAX_RETRIES,
+            hooks,
+        )?;
+        Ok((read, bytes, report))
+    }
+
     fn fd(&self) -> i32 {
         use std::os::unix::io::AsRawFd;
         self.file.as_raw_fd()
@@ -606,6 +629,72 @@ mod tests {
                 pcm.len(),
                 audio.len()
             );
+        }
+    }
+
+    /// Opens the drive only when DEADWAX_DRIVE and DEADWAX_ACCURATERIP are
+    /// both set. The file is an AccurateRip database body the caller fetched;
+    /// this test does not open a socket. DEADWAX_OFFSET_EXPECT, when set, is
+    /// an offset the measurement must report. The library does not assume one.
+    #[test]
+    fn live_measure_offset_when_asked() {
+        let Ok(device) = std::env::var("DEADWAX_DRIVE") else {
+            return;
+        };
+        let Ok(bin_path) = std::env::var("DEADWAX_ACCURATERIP") else {
+            return;
+        };
+        if device.is_empty() || bin_path.is_empty() {
+            return;
+        }
+        let path = std::path::Path::new(&device);
+        let drive = super::Drive::open(path).expect("open");
+        let (toc, _) = drive.read_toc().expect("toc");
+        let id = crate::accuraterip::AccurateRipId::of(&toc);
+        let blocks = crate::accuraterip::parse(&std::fs::read(&bin_path).expect("accuraterip")).expect("parse");
+        eprintln!(
+            "identity={:?} disc={} track_count={} accuraterip={} pressings={}",
+            super::identity(path),
+            crate::disc_id::musicbrainz(&toc),
+            toc.tracks().len(),
+            id.file_name(),
+            blocks.len()
+        );
+        if !blocks.iter().any(|block| block.id1 == id.id1 && block.id2 == id.id2 && block.cddb == id.cddb) {
+            panic!("AccurateRip file is not this disc ({})", id.file_name());
+        }
+        let mut mark = 0i32;
+        let mut progress = |done: i32, total: i32| {
+            if done >= mark + 2000 || done == total {
+                eprintln!("sectors {done} of {total}");
+                let _ = std::io::Write::flush(&mut std::io::stderr());
+                mark = done;
+            }
+        };
+        let mut hooks =
+            super::super::read::ReadHooks { progress: Some(&mut progress), ..super::super::read::ReadHooks::default() };
+        let started = std::time::Instant::now();
+        let (read, audio, report) = drive.read_offset_window(&toc, &mut hooks).expect("window");
+        let search = super::super::measure_offset(&read, &audio, &blocks).expect("measure");
+        eprintln!(
+            "track {} index {} pressings {} candidates {} c2={:?} skips={} read_errors={} repairs={} elapsed={:?}",
+            search.track,
+            read.track_index,
+            search.pressings,
+            search.candidates.len(),
+            report.c2,
+            report.skips(),
+            report.read_errors(),
+            report.repairs(),
+            started.elapsed()
+        );
+        for candidate in &search.candidates {
+            eprintln!("offset {} confidence {}", candidate.offset, candidate.confidence);
+        }
+        if let Ok(text) = std::env::var("DEADWAX_OFFSET_EXPECT")
+            && let Ok(want) = text.parse::<i32>()
+        {
+            assert!(search.candidates.iter().any(|c| c.offset == want), "offset {want} was not among the matches");
         }
     }
 }

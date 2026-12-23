@@ -1,5 +1,6 @@
 //! The Linux reader: open a drive, read its table of contents, and read a track.
-//! Several reads of one track are voted into one.
+//! Several reads of one track are voted into one. A sample offset is measured
+//! from one read of a middle track and the AccurateRip blocks the caller has.
 //!
 //! The Mac and Windows transports stay in the Avalonia program. CD-Text and
 //! the Q subchannel came from cdrdao and stay out of this crate; they get
@@ -18,7 +19,7 @@ mod linux;
 
 pub use best::{Vote, vote};
 pub use full_toc::parse;
-pub use offset::read_offset;
+pub use offset::{OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_read, read_offset};
 pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SectorState};
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

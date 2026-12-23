@@ -481,7 +481,7 @@ of its entry file saying what it is for and where to start.
 | vergence-raster | Our own vector rasterizer, for PDF pages | `src/lib.rs` |
 | vergence-hymie | Audio decoders, tags, peaks, and their confined helper | `src/lib.rs` |
 | vergence-hymie-aac | AAC decoder and its own helper (GPL-2.0-or-later) | `src/lib.rs` |
-| vergence-deadwax | Deadwax's engine: disc ids, AccurateRip, ReplayGain, release tags, filing, a FLAC encoder for CD audio, a Linux read of the disc's table of contents and of a track, and a best copy of several reads. No window | `src/lib.rs` |
+| vergence-deadwax | Deadwax's engine: disc ids, AccurateRip, ReplayGain, release tags, filing, a FLAC encoder for CD audio, a Linux read of the disc's table of contents and of a track, a best copy of several reads, and a measurement of the drive's sample offset. No window | `src/lib.rs` |
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
