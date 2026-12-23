@@ -10,23 +10,29 @@
 //! id, checksums and database file, the CRC and MD5 of a track, the one-read
 //! rule, and ReplayGain loudness. Then a release chosen from a saved MusicBrainz
 //! answer: which disc it is, the Vorbis comments for a track, and the library's
-//! year and artist spelling. A whipper log is read only as a yardstick. CD audio
-//! encodes to FLAC, and each frame is checked by decoding it.
+//! year and artist spelling. A rip is filed as folder and track names, a cue, a
+//! playlist and a log, and that log is read back by the same yardstick that
+//! reads whipper's. CD audio encodes to FLAC, and each frame is checked by
+//! decoding it. Tags in a FLAC can be replaced without changing the frames.
 //! Nothing in this crate opens a device or a socket. An AccurateRip file is
 //! refused over its bound before it is walked. A release answer is read by
 //! vergence-http's JSON reader, after the same kind of bound.
 //!
-//! Not here yet: filing, the Linux reader, the window.
+//! Not here yet: the Linux reader, the window.
 
 pub mod accuraterip;
 pub mod audio;
 pub mod disc_id;
+pub mod filing;
 pub mod flac;
 pub mod json;
 pub mod library;
 pub mod loudness;
+pub mod names;
 pub mod one_read;
 pub mod release;
+pub mod rip_log;
+pub mod sidecars;
 pub mod toc;
 pub mod whipper_log;
 

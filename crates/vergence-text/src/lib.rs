@@ -546,7 +546,7 @@ impl Fonts {
         };
         let slot = (glyph.wrapping_mul(0x9e37_79b1)
             ^ key.size.wrapping_mul(0x85eb_ca6b)
-            ^ ((face.0 as u32) << 7)
+            ^ (face.0 << 7)
             ^ ((key.scale as u32) << 17)
             ^ key.sub_x as u32) as usize
             >> 3
