@@ -1,0 +1,15 @@
+# Other desktops' apps for tools/compat-check.sh, one a line:
+#
+#   name | kind | packages | command on Wayland | command on X11 | text | grab
+#
+# packages: Void's, or zip:<file> for one unpacked from ~/.cache/vergence-lab/
+#   compat/zips into /opt/<name>. "-" for a road the app does not have.
+# text: how the app is typed into. "type" as it opens, "key:<chord>" after that
+#   key (a new document), "shell" for a terminal, "-" for nothing to type into.
+# grab: a bare place in the app's own title bar, points from its left edge
+#   ("mid" the middle, a negative number from its right edge); not used where Vergence draws the bar.
+text-editor | GNOME | gnome-text-editor | gnome-text-editor --standalone | env GDK_BACKEND=x11 gnome-text-editor --standalone | type | mid
+kate | KDE | kate | kate | env QT_QPA_PLATFORM=xcb kate | key:ctrl+n | mid
+vscode | Electron | vscode | code-oss --ozone-platform=wayland | code-oss --ozone-platform=x11 | key:ctrl+n | -270
+albumwall | Avalonia | zip:AlbumWall-linux-x64-aot.zip | /opt/albumwall/AlbumWall | /opt/albumwall/AlbumWall | - | mid
+xterm | X11 only | xterm | - | xterm | shell | mid
