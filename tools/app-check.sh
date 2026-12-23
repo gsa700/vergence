@@ -375,7 +375,7 @@ awk '
       else if ($3 == "PASS" && got[cell] == "note") got[cell] = "pass*"
       if ($3 == "FAIL") fails++ }
     END {
-        n = split("APP-1 APP-5 APP-8 APP-10 APP-13 APP-15 APP-17 APP-20 APP-22 APP-23 APP-27 APP-28 APP-30 APP-31 APP-32 run", order, " ")
+        n = split("APP-1 APP-5 APP-8 APP-10 APP-13 APP-15 APP-17 APP-20 APP-22 APP-23 APP-27 APP-28 APP-30 APP-31 APP-32 APP-33 run", order, " ")
         printf "%-24s", "app"
         for (i = 1; i <= n; i++) if (order[i] in rules) printf "%-8s", order[i]
         printf "\n"

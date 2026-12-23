@@ -1270,7 +1270,15 @@ impl Server {
                 if self.restore.contains_key(&w) || self.snap.snapped.contains_key(&w) {
                     return;
                 }
-                let Some(loc) = self.space.element_location(&w) else { return };
+                // Before its first picture it is not on the screen yet: the place
+                // and size it will be shown at change instead. A window fitted
+                // to its content asks as soon as it is laid out, which is then.
+                let (unplaced, place, opens) = {
+                    let s = n.state.lock().unwrap();
+                    (!s.shown && !s.place_maximized, s.place, s.size)
+                };
+                let placed = self.space.element_location(&w);
+                let Some(loc) = placed.or(unplaced.then_some(place)) else { return };
                 let screen = self
                     .space
                     .outputs()
@@ -1282,17 +1290,23 @@ impl Server {
                 // A dialog keeps its center (preview milestone 1: a preview shaped
                 // for each file it shows stays where it was over its window).
                 let dialog = self.window_style(&w).kind == crate::style::Kind::Dialog;
+                let now = if placed.is_some() { self.space.element_geometry(&w).map(|g| g.size) } else { Some(opens) };
                 // No bigger than 80% of the screen's work area, both sides shrunk
-                // alike, so a picture's preview keeps its proportions.
+                // alike, so a picture's preview keeps its proportions. One that
+                // keeps its width asks to fit its words: only its height gives (it
+                // scrolls), and never to less than it has when they need more.
                 if dialog && let Some(area) = screen.map(|s| self.work_area(s)) {
-                    let f = (0.8 * area.size.w as f64 / size.w.max(1) as f64)
-                        .min(0.8 * (area.size.h - self.bar_h(&w)) as f64 / size.h.max(1) as f64)
-                        .min(1.0);
-                    size = Size::from(((size.w as f64 * f).round() as i32, (size.h as f64 * f).round() as i32));
+                    let (wide, tall) = (0.8 * area.size.w as f64, 0.8 * (area.size.h - self.bar_h(&w)) as f64);
+                    if let Some(now) = now.filter(|n| n.w == size.w) {
+                        size.h = size.h.min((tall.round() as i32).max(now.h));
+                    } else {
+                        let f = (wide / size.w.max(1) as f64).min(tall / size.h.max(1) as f64).min(1.0);
+                        size = Size::from(((size.w as f64 * f).round() as i32, (size.h as f64 * f).round() as i32));
+                    }
                 }
-                if dialog && let Some(g) = self.space.element_geometry(&w) {
-                    at.x += (g.size.w - size.w) / 2;
-                    at.y += (g.size.h - size.h) / 2;
+                if dialog && let Some(now) = now {
+                    at.x += (now.w - size.w) / 2;
+                    at.y += (now.h - size.h) / 2;
                 }
                 if let Some(area) = screen.map(|s| self.work_area(s)) {
                     let bar = self.bar_h(&w);
@@ -1309,7 +1323,9 @@ impl Server {
                     at.x,
                     at.y
                 );
-                if at != loc {
+                if placed.is_none() {
+                    n.state.lock().unwrap().place = at;
+                } else if at != loc {
                     self.native_keeping_order(client, &w, |s| s.put(w.clone(), at, false));
                 }
                 let maximized = n.state.lock().unwrap().maximized;

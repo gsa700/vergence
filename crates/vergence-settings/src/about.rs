@@ -146,11 +146,12 @@ fn logo_mark<M: 'static>(size: f32) -> Element<M> {
 
 impl App {
     /// The lockup at the top of About: the mark and "vergence" in Inter 600,
-    /// in the masters' proportions (mark 64, text 44 starting at 72).
+    /// in the masters' proportions (mark 64, text 44 starting at 72), the mark
+    /// as large as an app's icon in its own About.
     fn lockup(&self) -> Element<Message> {
         let ink = if self.theme().dark { Color::rgb(0xe9, 0xe7, 0xff) } else { Color::rgb(0x1a, 0x1d, 0x3a) };
-        row(vec![logo_mark(48.0), label("vergence").size(33.0).weight(600).color(ink)])
-            .spacing(6.0)
+        row(vec![logo_mark(96.0), label("vergence").size(66.0).weight(600).color(ink)])
+            .spacing(12.0)
             .align(Align::Center)
     }
 
