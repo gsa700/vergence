@@ -161,7 +161,7 @@ fn family_name(t: &[u8]) -> Option<String> {
         let text = match platform {
             // Unicode and Windows: UTF-16, big-endian.
             0 | 3 => {
-                let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
                 String::from_utf16(&units).ok()
             }
             // Macintosh Roman: the ASCII part is enough for a family name.

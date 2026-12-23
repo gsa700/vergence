@@ -8,6 +8,8 @@ description = "Deadwax's drive-free ripping engine: disc ids, AccurateRip, audio
 
 [dependencies]
 vergence-http.workspace = true
+vergence-text.workspace = true
+vergence-types.workspace = true
 
 [dev-dependencies]
 vergence-fuzz.workspace = true

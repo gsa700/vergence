@@ -7,8 +7,9 @@
 //! could be read as more than one line is flattened first. A line break in a
 //! title must not be able to add a track that was never ripped.
 
+use vergence_types::sha256::sha256;
+
 use crate::disc_id::is_mbid;
-use crate::hash::sha256;
 use crate::toc::Toc;
 
 /// One AccurateRip answer for a track, version 1 or version 2.
@@ -108,7 +109,7 @@ pub fn write(disc: &LogDisc, tracks: &[LogTrack], version: &str, created_utc: &s
         line(&mut out, &format!("    Filename: {}", yaml(&file_name)));
         line(&mut out, &format!("    Peak level: {}", format_peak(track.peak)));
         line(&mut out, &format!("    Pre-emphasis:{}", if track.pre_emphasis { " true" } else { "" }));
-        line(&mut out, &format!("    Extraction speed: {:.1} X", track.speed));
+        line(&mut out, &format!("    Extraction speed: {} X", format_speed(track.speed)));
         line(&mut out, &format!("    Repairs: {}", track.repairs));
         line(&mut out, &format!("    Skipped sectors: {}", track.skipped_sectors));
         line(&mut out, &format!("    Test CRC: {}", hex8(track.test_crc)));
@@ -202,17 +203,70 @@ fn hex_upper(bytes: &[u8]) -> String {
 }
 
 /// `0.######`: at least one digit, and up to six after the point, trailing
-/// zeros left off. `1.0` is `1`.
+/// zeros left off. `1.0` is `1`. A tie rounds away from zero, so a sample on
+/// the midpoint keeps this line and the log's hash.
 fn format_peak(peak: f64) -> String {
-    let mut text = format!("{peak:.6}");
-    if let Some(dot) = text.find('.') {
-        let kept = text[dot + 1..].trim_end_matches('0').len();
-        text.truncate(dot + 1 + kept);
-        if text.ends_with('.') {
-            text.pop();
+    format_places(peak, 6, true)
+}
+
+/// `0.0`: one digit after the point, a tie rounded away from zero, same as the peak.
+fn format_speed(speed: f64) -> String {
+    format_places(speed, 1, false)
+}
+
+fn format_places(value: f64, digits: u32, trim: bool) -> String {
+    if !value.is_finite() {
+        return format!("{value}");
+    }
+    if value == 0.0 {
+        return if trim { "0".into() } else { format!("0.{}", "0".repeat(digits as usize)) };
+    }
+    let negative = value.is_sign_negative();
+    let Some(scaled) = scale_half_away(value.abs(), digits) else {
+        return format!("{value:.prec$}", prec = digits as usize);
+    };
+    let scale = 10u128.pow(digits);
+    let whole = scaled / scale;
+    let frac = scaled % scale;
+    let mut frac_text = format!("{frac:0width$}", width = digits as usize);
+    if trim {
+        while frac_text.ends_with('0') {
+            frac_text.pop();
         }
     }
-    text
+    let mut out = String::new();
+    if negative && (whole != 0 || !frac_text.is_empty()) {
+        out.push('-');
+    }
+    out.push_str(&whole.to_string());
+    if !frac_text.is_empty() {
+        out.push('.');
+        out.push_str(&frac_text);
+    }
+    out
+}
+
+/// `value` times `10^digits`, rounded half away from zero. The multiply is
+/// exact: the float is `mantissa * 2^exp`, and `10^digits` is `2^digits * 5^digits`.
+fn scale_half_away(value: f64, digits: u32) -> Option<u128> {
+    let bits = value.to_bits();
+    let frac = bits & ((1u64 << 52) - 1);
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let (mant, exp) = if exp_bits == 0 { (frac, -1074) } else { (frac | (1u64 << 52), exp_bits - 1075) };
+    let num = (mant as u128).checked_mul(5u128.pow(digits))?;
+    let shift = exp + digits as i32;
+    if shift >= 0 {
+        return num.checked_shl(u32::try_from(shift).ok()?);
+    }
+    let sh = u32::try_from(-shift).ok()?;
+    // Far below the last place: it rounds to zero. `sh` is at least 1 here.
+    if sh >= 128 {
+        return Some(0);
+    }
+    let quot = num >> sh;
+    let rem = num & ((1u128 << sh) - 1);
+    let half = 1u128 << (sh - 1);
+    if rem >= half { quot.checked_add(1) } else { Some(quot) }
 }
 
 /// Quote a value when YAML, and whipper, would otherwise misread it: a
@@ -243,4 +297,21 @@ fn is_unsafe(c: char) -> bool {
         || c == '\u{2029}'
         || ('\u{202A}'..='\u{202E}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tie_rounds_away_from_zero() {
+        assert_eq!(format_peak(0.5703125), "0.570313");
+        assert_eq!(format_peak(1.0), "1");
+        assert_eq!(format_peak(0.5), "0.5");
+        assert_eq!(format_peak(0.0), "0");
+        assert_eq!(format_speed(0.25), "0.3");
+        assert_eq!(format_speed(1.25), "1.3");
+        assert_eq!(format_speed(9.5), "9.5");
+        assert_eq!(format_speed(0.0), "0.0");
+    }
 }

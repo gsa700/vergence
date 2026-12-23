@@ -6,6 +6,8 @@
 //! tag in front of `fLaC` is dropped, which is what writing a track's tags
 //! does.
 
+use std::collections::HashMap;
+
 use crate::library::Tag;
 
 const STREAMINFO: u8 = 0;
@@ -116,20 +118,25 @@ fn id3_end(data: &[u8]) -> usize {
 fn parse_comment(data: &[u8]) -> Result<(String, Fields), String> {
     let mut at = 0usize;
     let vendor_len = read_u32(data, &mut at)?;
-    let vendor = take_str(data, &mut at, vendor_len)?.to_string();
+    let vendor = take_str(data, &mut at, vendor_len)?;
     let count = read_u32(data, &mut at)?;
     if u64::from(count) * 4 > (data.len() - at) as u64 {
         return Err("The Vorbis comment ends early.".into());
     }
+    // A walk of the list per key grows with the square of the number of keys.
+    // One file can carry a very large comment block, and a library scan reads
+    // one file per album.
     let mut fields = Fields::new();
+    let mut index: HashMap<String, usize> = HashMap::with_capacity(count as usize);
     for _ in 0..count {
         let len = read_u32(data, &mut at)?;
         let comment = take_str(data, &mut at, len)?;
         let Some((key, value)) = comment.split_once('=') else { continue };
         let key = key.to_uppercase();
-        if let Some((_, values)) = fields.iter_mut().find(|(existing, _)| existing == &key) {
-            values.push(value.to_string());
+        if let Some(&existing) = index.get(&key) {
+            fields[existing].1.push(value.to_string());
         } else if !value.trim().is_empty() {
+            index.insert(key.clone(), fields.len());
             fields.push((key, vec![value.to_string()]));
         }
     }
@@ -144,38 +151,50 @@ fn read_u32(data: &[u8], at: &mut usize) -> Result<u32, String> {
     Ok(u32::from_le_bytes(buf))
 }
 
-fn take_str<'a>(data: &'a [u8], at: &mut usize, len: u32) -> Result<&'a str, String> {
+/// The field as text. A byte sequence that is not UTF-8 becomes U+FFFD, so an
+/// old file whose comments were written as Latin-1 can still be read, and a
+/// retag, which throws those comments away, can still be written.
+fn take_str(data: &[u8], at: &mut usize, len: u32) -> Result<String, String> {
     let len = len as usize;
     let end =
         at.checked_add(len).filter(|end| *end <= data.len()).ok_or("A Vorbis comment field runs past the block.")?;
-    let text = std::str::from_utf8(&data[*at..end]).map_err(|_| "A Vorbis comment is not UTF-8.".to_string())?;
+    let text = String::from_utf8_lossy(&data[*at..end]).into_owned();
     *at = end;
     Ok(text)
 }
 
 /// Groups by the key as it was written, then stores the upper-case key. A
 /// later group whose upper-case key collides replaces the earlier one. A value
-/// that is blank after trimming is left out.
+/// that is blank after trimming is left out. Each key is found by an index: a
+/// walk of the list per key grows with the square of the number of keys.
 fn group_tags(tags: &[Tag]) -> Fields {
     let mut groups: Fields = Vec::new();
+    let mut grouped: HashMap<String, usize> = HashMap::with_capacity(tags.len());
     for tag in tags {
-        if let Some((_, values)) = groups.iter_mut().find(|(key, _)| key == &tag.key) {
-            values.push(tag.value.clone());
+        if let Some(&at) = grouped.get(&tag.key) {
+            groups[at].1.push(tag.value.clone());
         } else {
+            grouped.insert(tag.key.clone(), groups.len());
             groups.push((tag.key.clone(), vec![tag.value.clone()]));
         }
     }
     let mut fields = Fields::new();
+    let mut placed: HashMap<String, usize> = HashMap::with_capacity(groups.len());
     for (key, values) in groups {
         let key = key.to_uppercase();
         let kept: Vec<String> = values.into_iter().filter(|value| !value.trim().is_empty()).collect();
-        if let Some(at) = fields.iter().position(|(existing, _)| existing == &key) {
+        if let Some(&at) = placed.get(&key) {
             if kept.is_empty() {
                 fields.remove(at);
+                placed.clear();
+                for (i, (existing, _)) in fields.iter().enumerate() {
+                    placed.insert(existing.clone(), i);
+                }
             } else {
                 fields[at].1 = kept;
             }
         } else if !kept.is_empty() {
+            placed.insert(key.clone(), fields.len());
             fields.push((key, kept));
         }
     }
@@ -324,12 +343,98 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_that_is_not_utf8_is_refused() {
+    fn a_comment_that_is_not_utf8_is_read() {
         let mut flac = encode(&[0u8; 16], "Deadwax test").unwrap();
         let at = flac.windows(12).position(|window| window == b"Deadwax test").unwrap();
         flac[at] = 0xff;
-        let err = read_tags(&flac).unwrap_err();
-        assert!(err.contains("UTF-8"), "{err}");
+        let meta = parse(&flac).unwrap();
+        assert_eq!(meta.vendor, "\u{FFFD}eadwax test");
+        let tagged = write_tags(&flac, &[Tag::new("TITLE", "A")]).unwrap();
+        assert_eq!(read_tags(&tagged).unwrap(), vec![Tag::new("TITLE", "A")]);
+        let rewritten = parse(&tagged).unwrap();
+        assert_eq!(&flac[meta.metadata_end..], &tagged[rewritten.metadata_end..]);
+
+        let (_, fields) = parse_comment(&comment_block(b"v", &[b"TITLE=\xe9"])).unwrap();
+        assert_eq!(fields, vec![("TITLE".into(), vec!["\u{FFFD}".into()])]);
+    }
+
+    #[test]
+    fn a_blank_first_value_is_dropped_and_a_later_one_kept() {
+        let block = comment_block(b"v", &[b"TITLE=  ", b"TITLE=A", b"TITLE="]);
+        let (_, fields) = parse_comment(&block).unwrap();
+        assert_eq!(fields, vec![("TITLE".into(), vec!["A".into(), String::new()])]);
+    }
+
+    #[test]
+    fn a_later_spelling_replaces_the_key_and_a_blank_one_removes_it() {
+        assert_eq!(
+            group_tags(&[
+                Tag::new("Title", "A"),
+                Tag::new("Title", " "),
+                Tag::new("ARTIST", "X"),
+                Tag::new("title", "B")
+            ]),
+            vec![("TITLE".into(), vec!["B".into()]), ("ARTIST".into(), vec!["X".into()])]
+        );
+        // The blank spelling removes TITLE, and the index has to find ARTIST
+        // at its new place or the last value lands on the wrong key.
+        assert_eq!(
+            group_tags(&[
+                Tag::new("Title", "A"),
+                Tag::new("ARTIST", "X"),
+                Tag::new("title", "  "),
+                Tag::new("Artist", "Y"),
+            ]),
+            vec![("ARTIST".into(), vec!["Y".into()])]
+        );
+    }
+
+    #[test]
+    fn many_keys_are_found_without_a_long_walk() {
+        const N: usize = 50_000;
+        let mut block = Vec::new();
+        let vendor = b"Deadwax test";
+        block.extend_from_slice(&(u32::try_from(vendor.len()).unwrap()).to_le_bytes());
+        block.extend_from_slice(vendor);
+        block.extend_from_slice(&(u32::try_from(N + 1).unwrap()).to_le_bytes());
+        for i in 0..N {
+            let line = format!("K{i:05}=v");
+            block.extend_from_slice(&(u32::try_from(line.len()).unwrap()).to_le_bytes());
+            block.extend_from_slice(line.as_bytes());
+        }
+        let again = b"K00000=v2";
+        block.extend_from_slice(&(u32::try_from(again.len()).unwrap()).to_le_bytes());
+        block.extend_from_slice(again);
+
+        let started = std::time::Instant::now();
+        let (read_vendor, fields) = parse_comment(&block).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "read took {:?}", started.elapsed());
+        assert_eq!(read_vendor, "Deadwax test");
+        assert_eq!(fields.len(), N);
+        assert_eq!(fields[0].0, "K00000");
+        assert_eq!(fields[0].1, ["v", "v2"]);
+        assert_eq!(fields[N - 1].0, format!("K{:05}", N - 1));
+
+        let tags: Vec<Tag> =
+            (0..N).map(|i| Tag::new(format!("K{i:05}"), "v")).chain([Tag::new("K00000", "v2")]).collect();
+        let started = std::time::Instant::now();
+        let grouped = group_tags(&tags);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "group took {:?}", started.elapsed());
+        assert_eq!(grouped.len(), N);
+        assert_eq!(grouped[0].1, ["v", "v2"]);
+        assert_eq!(grouped[N - 1].0, format!("K{:05}", N - 1));
+    }
+
+    fn comment_block(vendor: &[u8], comments: &[&[u8]]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(u32::try_from(vendor.len()).unwrap()).to_le_bytes());
+        body.extend_from_slice(vendor);
+        body.extend_from_slice(&(u32::try_from(comments.len()).unwrap()).to_le_bytes());
+        for comment in comments {
+            body.extend_from_slice(&(u32::try_from(comment.len()).unwrap()).to_le_bytes());
+            body.extend_from_slice(comment);
+        }
+        body
     }
 
     fn sorted(tags: &[Tag]) -> Vec<String> {

@@ -152,6 +152,8 @@ fn a_name_cannot_leave_the_library() {
     assert!(!names::is_inside_on(library, "/home/x/Music/../1979 - B", false));
     assert!(names::is_inside_on("C:/Music", "c:/music/A", true));
     assert!(!names::is_inside_on("C:/Music", "C:/Music2/A", true));
+    assert!(names::is_inside_on("/", "/a", false));
+    assert!(names::is_inside_on("/", "/", false));
 }
 
 #[test]
@@ -189,6 +191,14 @@ fn a_long_title_stays_inside_the_byte_limit() {
     );
     assert_eq!(names::shorten("café 🎻 x", "café 🎻".len()), "café 🎻");
     assert_eq!(names::shorten("e\u{0301}x", "e\u{0301}".len()), "e\u{0301}");
+    let tone = "\u{1F466}\u{1F3FB}";
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let flag = "\u{1F1FA}\u{1F1F8}";
+    let jamo = "\u{1100}\u{1161}\u{11A8}";
+    assert_eq!(names::shorten(&format!("A{tone}"), tone.len()), "A", "{tone}");
+    assert_eq!(names::shorten(family, family.len() - 1), "_", "{family}");
+    assert_eq!(names::shorten(flag, flag.len() - 1), "_", "{flag}");
+    assert_eq!(names::shorten(jamo, jamo.len() - 1), "_", "{jamo}");
 
     let dir = std::env::temp_dir().join(format!("deadwax-names-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

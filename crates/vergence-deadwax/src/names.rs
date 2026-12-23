@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use vergence_text::unicode::clusters;
+
 use crate::filing::{FolderStyle, TrackStyle};
 
 /// The most a whole file name may be, in UTF-8 bytes. 255 is what the file
@@ -45,33 +47,23 @@ pub fn sidecar_on(album_artist: &str, album: &str, windows: bool) -> String {
     join(&format!("{} - ", part(album_artist, windows)), album, "", windows)
 }
 
-/// At most `max_bytes` of UTF-8, cut between characters. A combining mark stays
-/// with the character it follows. A cut result does not end in a space or a
-/// dot; an empty cut becomes `_`. A string that already fits is returned as
-/// it is, trailing space and dot included.
+/// At most `max_bytes` of UTF-8, cut between grapheme clusters. A skin tone, a
+/// family joined by zero-width joiners, a flag, or Hangul written as jamo stays
+/// whole. A cut result does not end in a space or a dot; an empty cut becomes
+/// `_`. A string that already fits is returned as it is, trailing space and
+/// dot included.
 pub fn shorten(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
     }
     let mut out = String::new();
     let mut bytes = 0usize;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let mut element = String::new();
-        element.push(c);
-        while let Some(&next) = chars.peek() {
-            if is_combining(next) {
-                element.push(next);
-                chars.next();
-            } else {
-                break;
-            }
-        }
+    for element in clusters(text) {
         if bytes + element.len() > max_bytes {
             break;
         }
         bytes += element.len();
-        out.push_str(&element);
+        out.push_str(element);
     }
     let cut = out.trim_end_matches([' ', '.']);
     if cut.is_empty() { "_".to_string() } else { cut.to_string() }
@@ -141,7 +133,8 @@ pub fn part(text: &str, windows: bool) -> String {
 
 /// True when `path` is strictly inside `library`. `.` and `..` are resolved
 /// in the text. The file system is not asked, so a library that does not
-/// exist yet is still a valid root, and a symlink is not followed.
+/// exist yet is still a valid root, and a symlink is not followed. A library
+/// at `/` contains every absolute path, including itself.
 pub fn is_inside(library: &str, path: &str) -> bool {
     is_inside_on(library, path, cfg!(windows))
 }
@@ -150,7 +143,10 @@ pub fn is_inside_on(library: &str, path: &str, windows: bool) -> bool {
     let root = normalize(library, windows);
     let full = normalize(path, windows);
     let mut prefix = root;
-    prefix.push('/');
+    // `/` is already the separator. A library there contains every absolute path.
+    if prefix != "/" {
+        prefix.push('/');
+    }
     if windows {
         full.len() >= prefix.len() && full.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
     } else {
@@ -216,20 +212,6 @@ fn is_windows_device(stem: &str) -> bool {
         bytes.len() == 4 && bytes[..3].eq_ignore_ascii_case(prefix.as_bytes()) && (b'1'..=b'9').contains(&bytes[3])
     };
     numbered("COM") || numbered("LPT")
-}
-
-/// Marks that attach to the character before them. A cut keeps the mark with
-/// that character, or drops both when the pair does not fit.
-fn is_combining(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
 }
 
 fn normalize(path: &str, windows: bool) -> String {
