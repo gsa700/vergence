@@ -130,6 +130,14 @@ impl Drive {
         Ok(())
     }
 
+    /// Opens the tray. START STOP UNIT with the immediate bit, so the command
+    /// returns while the tray is still moving. A command already sent is left
+    /// to finish; this does not close the device out from under it.
+    pub fn eject(&self) -> Result<(), DriveError> {
+        let cdb = eject_cdb();
+        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_eject(&self.device, &failure))
+    }
+
     /// One secure pass over track `number`. `offset_samples` is this drive's
     /// read offset, in samples. Positive means the drive returns audio early,
     /// so the track is taken from a later sample. The bytes are the track.
@@ -321,6 +329,16 @@ fn set_speed_cdb(multiple: Option<i32>) -> Result<[u8; 12], DriveError> {
     Ok(cdb)
 }
 
+/// START STOP UNIT: open the tray and return without waiting for it.
+/// Byte 4 is LoEj with Start clear. Nothing here opens a device.
+pub(crate) fn eject_cdb() -> [u8; 6] {
+    let mut cdb = [0u8; 6];
+    cdb[0] = 0x1B;
+    cdb[1] = 0x01;
+    cdb[4] = 0x02;
+    cdb
+}
+
 /// One command. `data` is what the drive returns; an empty buffer sends no
 /// data. Ok when the drive accepted the command, reported no error, and
 /// delivered every byte asked for.
@@ -421,6 +439,12 @@ fn explain_speed(device: &Path, failure: &Failure) -> DriveError {
     let device = device.display();
     let detail = failure_detail(failure);
     DriveError::new(format!("The drive did not accept a speed on {device}. ({detail})"))
+}
+
+fn explain_eject(device: &Path, failure: &Failure) -> DriveError {
+    let device = device.display();
+    let detail = failure_detail(failure);
+    DriveError::new(format!("The drive did not open the tray on {device}. ({detail})"))
 }
 
 fn sense_hex(sense: &[u8], written: u8) -> String {
@@ -561,7 +585,12 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
-    use super::{identity_at, sr_index};
+    use super::{eject_cdb, identity_at, sr_index};
+
+    #[test]
+    fn eject_asks_the_tray_to_open_and_does_not_open_a_device() {
+        assert_eq!(eject_cdb(), [0x1B, 0x01, 0x00, 0x00, 0x02, 0x00]);
+    }
 
     #[test]
     fn an_sr_name_is_its_number() {

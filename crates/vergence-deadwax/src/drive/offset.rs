@@ -43,6 +43,59 @@ pub fn read_offset(vendor: &str, model: &str, revision: &str, path: &Path) -> Op
     entries.into_iter().find(|(name, _)| offset_key(name, "", "") == want).and_then(|(_, n)| n.as_i32())
 }
 
+/// Writes this drive's offset into the same file [`read_offset`] reads.
+/// Other drives' entries are kept. A file that is not that list is left
+/// as it is and reported. The directory is created when it is not there.
+pub fn write_offset(vendor: &str, model: &str, revision: &str, samples: i32, path: &Path) -> Result<(), String> {
+    let key = offset_key(vendor, model, revision);
+    let mut entries: Vec<(String, i32)> = Vec::new();
+    if path.is_file() {
+        let text = std::fs::read_to_string(path).map_err(|err| format!("drives.json could not be read ({err})."))?;
+        let value = crate::json::parse(&text).map_err(|err| format!("drives.json could not be read ({err})."))?;
+        let crate::json::Json::Object(list) = value else {
+            return Err("drives.json is not a list of drives.".into());
+        };
+        for (name, value) in list {
+            let Some(n) = value.as_i32() else {
+                return Err(format!("drives.json has an offset for {name} that is not a whole number."));
+            };
+            entries.push((name, n));
+        }
+    }
+    if let Some(slot) = entries.iter_mut().find(|(name, _)| offset_key(name, "", "") == key) {
+        slot.1 = samples;
+    } else {
+        entries.push((key, samples));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| format!("Could not create {} ({err}).", parent.display()))?;
+    }
+    let mut out = String::from("{\n");
+    for (i, (name, n)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!("  \"{}\": {n}", escape_json(name)));
+    }
+    out.push_str("\n}\n");
+    std::fs::write(path, out).map_err(|err| format!("drives.json could not be written ({err})."))
+}
+
+fn escape_json(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Where the measurement reads, and where the track sits in that read at
 /// sample offset zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,7 +361,8 @@ fn piece_at<'a>(read: &OffsetRead, audio: &'a [u8], offset: i32) -> Result<&'a [
 #[cfg(test)]
 mod tests {
     use super::{
-        MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetSearch, measure_offset, offset_key, offset_read, read_offset,
+        MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetSearch, measure_offset, offset_key, offset_read,
+        read_offset, write_offset,
     };
     use crate::accuraterip::{Block, Entry};
     use crate::toc::{Toc, TocTrack};
@@ -330,6 +384,22 @@ mod tests {
             read_offset("PIONEER", "BD-RW BDR-209D", "1.10", std::path::Path::new("/no/such/drives.json")),
             None
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_offset_is_written_without_dropping_another_drive() {
+        let path = std::env::temp_dir().join(format!("deadwax-offsets-write-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        write_offset("PIONEER", "BD-RW BDR-209D", "1.10", 48, &path).unwrap();
+        write_offset("ASUS", "DRW-24D5MT", "1.00", 6, &path).unwrap();
+        assert_eq!(read_offset("PIONEER", "BD-RW BDR-209D", "1.10", &path), Some(48));
+        assert_eq!(read_offset("ASUS", "DRW-24D5MT", "1.00", &path), Some(6));
+        write_offset("PIONEER", "BD-RW   BDR-209D", "1.10", 12, &path).unwrap();
+        assert_eq!(read_offset("PIONEER", "BD-RW BDR-209D", "1.10", &path), Some(12));
+        assert_eq!(read_offset("ASUS", "DRW-24D5MT", "1.00", &path), Some(6));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("PIONEER").count(), 1, "{text}");
         let _ = std::fs::remove_file(&path);
     }
 

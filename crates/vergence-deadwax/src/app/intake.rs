@@ -6,8 +6,8 @@
 //! in with its own work. A set that stays together has no "filed as its own
 //! album" step.
 //!
-//! A normal build does not construct this page. The picture build does,
-//! from `DEADWAX_SHOW`. Nothing here opens a drive, a folder, or a log.
+//! The picture build fills it from `DEADWAX_SHOW`. A rip that finished
+//! fills it from the folder it wrote. Nothing here opens a drive.
 
 use vergence_scene::Color;
 use vergence_widgets::{
@@ -21,45 +21,85 @@ const MARK: f32 = 56.0;
 
 /// One step of filing, and whether it came out right.
 struct Step {
-    name: &'static str,
-    detail: &'static str,
+    name: String,
+    detail: String,
     ok: bool,
 }
 
 pub(crate) struct Intake {
-    verdict: &'static str,
-    detail: &'static str,
+    verdict: String,
+    detail: String,
     /// Every step came out right, so the mark is a check.
     all_good: bool,
     steps: Vec<Step>,
-    folder: &'static str,
+    folder: String,
     /// The count line, then each file beside it. A name stays whole when the line wraps.
-    summary: &'static str,
-    files: &'static [&'static str],
+    summary: String,
+    files: Vec<String>,
+    /// Set when the log could not be opened. Absent on the picture page.
+    trouble: Option<String>,
 }
 
 /// The invented Harbor set, filed with the set kept together. Eight tracks,
 /// each confirmed on one read. No cover was fetched.
+#[cfg(any(test, feature = "show"))]
 pub(crate) fn done() -> Intake {
     let steps = vec![
-        Step { name: "Read", detail: "8 tracks, each proven by AccurateRip on one read", ok: true },
-        Step { name: "AccurateRip", detail: "8 of 8 accurate, 19\u{2013}44 matching rips", ok: true },
-        Step { name: "Filed correctly", detail: "tags, file names and playlists check out", ok: true },
+        Step { name: "Read".into(), detail: "8 tracks, each proven by AccurateRip on one read".into(), ok: true },
+        Step { name: "AccurateRip".into(), detail: "8 of 8 accurate, 19\u{2013}44 matching rips".into(), ok: true },
+        Step { name: "Filed correctly".into(), detail: "tags, file names and playlists check out".into(), ok: true },
     ];
     Intake {
-        verdict: "All 8 tracks accurately ripped",
-        detail: "Every track's one read matched other people's rips in AccurateRip.",
+        verdict: "All 8 tracks accurately ripped".into(),
+        detail: "Every track's one read matched other people's rips in AccurateRip.".into(),
         all_good: steps.iter().all(|step| step.ok),
         steps,
-        folder: "~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)/",
-        summary: "8 \u{00d7} FLAC, tagged, with MusicBrainz IDs",
-        files: &[
-            "Harbor - The Early Years (Disc 2 of 2).cue",
-            "Harbor - The Early Years (Disc 2 of 2).log",
-            "Harbor - The Early Years (Disc 2 of 2).m3u",
-            "Harbor - The Early Years (Disc 2 of 2).toc",
+        folder: "~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)/".into(),
+        summary: "8 \u{00d7} FLAC, tagged, with MusicBrainz IDs".into(),
+        files: vec![
+            "Harbor - The Early Years (Disc 2 of 2).cue".into(),
+            "Harbor - The Early Years (Disc 2 of 2).log".into(),
+            "Harbor - The Early Years (Disc 2 of 2).m3u".into(),
+            "Harbor - The Early Years (Disc 2 of 2).toc".into(),
         ],
+        trouble: None,
     }
+}
+
+/// The album a rip just wrote. The picture's verdict is not used here.
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn filed(folder: String, files: Vec<String>, accurate: usize, tracks: usize, all_ok: bool) -> Intake {
+    let verdict = if tracks > 0 && accurate == tracks {
+        "Every track was confirmed."
+    } else if all_ok {
+        "The tracks were written."
+    } else {
+        "The rip was not confirmed."
+    };
+    let steps = vec![
+        Step { name: "Read".into(), detail: format!("{tracks} tracks written"), ok: all_ok },
+        Step {
+            name: "AccurateRip".into(),
+            detail: format!("{accurate} of {tracks} confirmed"),
+            ok: tracks > 0 && accurate == tracks,
+        },
+        Step { name: "Filed".into(), detail: "the folder and the log".into(), ok: all_ok },
+    ];
+    Intake {
+        detail: verdict.to_string(),
+        all_good: steps.iter().all(|step| step.ok),
+        steps,
+        verdict: verdict.to_string(),
+        folder,
+        summary: format!("{} files", files.len()),
+        files,
+        trouble: None,
+    }
+}
+
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn note_trouble(page: &mut Intake, words: impl Into<String>) {
+    page.trouble = Some(words.into());
 }
 
 pub(crate) fn view(page: &Intake, t: &Theme) -> Element<Msg> {
@@ -92,7 +132,7 @@ fn side(t: &Theme) -> Element<Msg> {
 
 fn main(page: &Intake, t: &Theme) -> Element<Msg> {
     let steps: Vec<_> = page.steps.iter().map(|step| step_row(step, t)).collect();
-    column(vec![
+    let mut kids = vec![
         verdict(page, t),
         column(vec![section("INTO THE LIBRARY"), card(t, column(steps).spacing(0.0).width(Length::FILL))])
             .spacing(12.0)
@@ -102,7 +142,7 @@ fn main(page: &Intake, t: &Theme) -> Element<Msg> {
             card(
                 t,
                 column(vec![
-                    label(page.folder).mono().size(13.0).wrap().width(Length::FILL),
+                    label(&page.folder).mono().size(13.0).wrap().width(Length::FILL),
                     // The wide gap is each name's own right margin. The row's
                     // spacing is also the gap between lines, so it stays small.
                     files(page).spacing(0.0).wrap().width(Length::FILL),
@@ -115,12 +155,12 @@ fn main(page: &Intake, t: &Theme) -> Element<Msg> {
         .spacing(12.0)
         .width(Length::FILL),
         space().height(Length::FILL),
-        buttons(),
-    ])
-    .padding(Padding::hv(36.0, 40.0))
-    .spacing(28.0)
-    .width(Length::FILL)
-    .height(Length::FILL)
+    ];
+    if let Some(words) = &page.trouble {
+        kids.push(label(words).color(t.red).wrap().width(Length::FILL));
+    }
+    kids.push(buttons());
+    column(kids).padding(Padding::hv(36.0, 40.0)).spacing(28.0).width(Length::FILL).height(Length::FILL)
 }
 
 fn verdict(page: &Intake, t: &Theme) -> Element<Msg> {
@@ -143,13 +183,13 @@ fn verdict(page: &Intake, t: &Theme) -> Element<Msg> {
     .width(Length::Fixed(MARK))
     .height(Length::Fixed(MARK));
     let title = {
-        let mut span = Span::new(page.verdict);
+        let mut span = Span::new(page.verdict.clone());
         span.weight = 700;
         rich(vec![span]).size(26.0).heading(1)
     };
     row(vec![
         badge,
-        column(vec![title, label(page.detail).dim().size(14.0).wrap().width(Length::FILL)])
+        column(vec![title, label(&page.detail).dim().size(14.0).wrap().width(Length::FILL)])
             .spacing(4.0)
             .width(Length::FILL),
     ])
@@ -163,8 +203,8 @@ fn step_row(step: &Step, t: &Theme) -> Element<Msg> {
     let ink = if step.ok { t.green } else { t.orange };
     row(vec![
         label(mark).color(ink).weight(700).size(15.0).width(Length::Fixed(28.0)),
-        label(step.name).weight(600).size(14.0).width(Length::Fixed(220.0)),
-        label(step.detail).dim().size(14.0).wrap().width(Length::FILL),
+        label(&step.name).weight(600).size(14.0).width(Length::Fixed(220.0)),
+        label(&step.detail).dim().size(14.0).wrap().width(Length::FILL),
     ])
     .align(Align::Center)
     .padding(Padding::hv(12.0, 20.0))
@@ -192,8 +232,8 @@ fn file_name(words: &str) -> Element<Msg> {
 }
 
 fn files(page: &Intake) -> Element<Msg> {
-    let mut names = vec![file_name(page.summary)];
-    names.extend(page.files.iter().copied().map(file_name));
+    let mut names = vec![file_name(&page.summary)];
+    names.extend(page.files.iter().map(|name| file_name(name)));
     row(names)
 }
 
@@ -219,8 +259,9 @@ mod tests {
         assert!(page.all_good);
         assert_eq!(page.verdict, "All 8 tracks accurately ripped");
         assert!(page.detail.contains("one read matched"));
-        let names: Vec<_> = page.steps.iter().map(|step| step.name).collect();
+        let names: Vec<_> = page.steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(names, ["Read", "AccurateRip", "Filed correctly"]);
+        assert!(page.trouble.is_none());
         assert!(page.files.iter().all(|name| !name.contains("back.jpg") && !name.contains("cover.jpg")));
         assert!(page.folder.ends_with('/'));
         let theme = Theme::from_desktop("", true, "[deadwax]");

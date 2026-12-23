@@ -1,7 +1,7 @@
 # Deadwax's Rip page, as a picture: a rip part way through, and the question
 # asked before it stops. Light and dark, at 1920x1080 scale 1 and at 1.25
 # (1536x864 points). The 1.25 is chosen (`vctl scale`). Nothing here opens a
-# drive. The page is the `show` build. A normal build of the program has none.
+# drive. The page is the `show` build. A normal build has none of the invented disc.
 scenario() {
     home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
@@ -111,15 +111,16 @@ scenario() {
         check "$(yes_if "inside 'Stop this rip' MEM-1")" "$look x$tag stop: the question is on the screen"
     }
 
-    # The picture pages are not in a normal build. The picture program is
-    # built into its own folder, so this binary stays the suite's.
+    # The invented disc is not in a normal build. A real rip asks "Stop
+    # this rip?", so those words are allowed. The picture program is built
+    # into its own folder, so this binary stays the suite's.
     if strings "$TARGET/vergence-deadwax" | grep -F -q \
         -e 'The Early Years' -e 'North Wind' -e 'Breakwater' -e 'DEADWAX_SHOW' \
-        -e 'Stop this rip' -e 'reading again, to confirm it' -e 'example-disc-not-on-musicbrainz'
+        -e 'reading again, to confirm it' -e 'example-disc-not-on-musicbrainz'
     then
-        check 0 "a normal build has none of the picture pages"
+        check 0 "a normal build has none of the invented disc"
     else
-        check 1 "a normal build has none of the picture pages"
+        check 1 "a normal build has none of the invented disc"
     fi
 
     SHOW=$ROOT/target-check/show-266/release

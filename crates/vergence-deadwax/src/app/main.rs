@@ -7,16 +7,24 @@
 //! Startup may name a drive from sysfs. It does not open one.
 
 mod bar;
+/// The drive and the lookups. Tests and the picture build leave both out.
+#[cfg(not(any(test, feature = "show")))]
+mod device;
 mod disc;
-#[cfg(any(test, feature = "show"))]
 mod intake;
-#[cfg(any(test, feature = "show"))]
+/// The window's worker. Tests and the picture build leave it out, so a
+/// scenario never opens the drive.
+#[cfg(not(any(test, feature = "show")))]
+mod live;
 mod rip;
+/// The rip a window asked for. The picture build does not carry it: that
+/// binary never files an album. Tests still run it, including under `show`.
+#[cfg(any(test, not(feature = "show")))]
+mod run;
 mod settings;
 
 use std::cell::Cell;
 use std::rc::Rc;
-#[cfg(any(test, feature = "show"))]
 use std::time::{Duration, Instant};
 
 use vergence_ui::{AppCommand as C, BarStyle, Role};
@@ -52,40 +60,38 @@ struct Deadwax {
     /// The content width, so the right column can be laid out to it. The
     /// toolkit reports the size before asking for the view.
     content_w: f32,
-    /// The rip being shown. A normal build has none: the page is a picture.
-    #[cfg(any(test, feature = "show"))]
+    /// The rip being shown. None until one starts, or a picture names one.
     rip: Option<rip::Rip>,
-    /// What was filed. A normal build has none.
-    #[cfg(any(test, feature = "show"))]
+    /// What was filed.
     intake: Option<intake::Intake>,
-    /// Open the stop question once the window is on screen.
+    /// Open the stop question once the window is on screen. Pictures only.
     #[cfg(any(test, feature = "show"))]
     ask_on_open: bool,
     #[cfg(any(test, feature = "show"))]
     asking: bool,
     #[cfg(any(test, feature = "show"))]
     stop_said: Rc<Cell<Option<vergence_widgets::ask::Said>>>,
-    #[cfg(any(test, feature = "show"))]
     waker: Option<vergence_widgets::Waker>,
     /// The track list's viewport the last time it was followed, and which track.
-    #[cfg(any(test, feature = "show"))]
     tracks_view: Option<f32>,
-    #[cfg(any(test, feature = "show"))]
     tracks_index: Option<usize>,
     /// Where that list sits. A hand's move is left alone for [`HANDS_OFF`].
-    #[cfg(any(test, feature = "show"))]
     track_offset: f32,
-    #[cfg(any(test, feature = "show"))]
     placed: Option<f32>,
-    #[cfg(any(test, feature = "show"))]
     hand_at: Option<Instant>,
     /// Where to put that list, taken once at the next layout.
-    #[cfg(any(test, feature = "show"))]
     track_at: Option<f32>,
+    /// Where the engine log sits, and where to put it so its newest line shows.
+    log_offset: f32,
+    log_placed: Option<f32>,
+    log_hand_at: Option<Instant>,
+    log_at: Option<f32>,
+    /// The worker. Tests and the picture build have none.
+    #[cfg(not(any(test, feature = "show")))]
+    seat: live::Seat,
 }
 
-/// After a hand moves the track list, leave it there this long.
-#[cfg(any(test, feature = "show"))]
+/// After a hand moves a list, leave it there this long.
 const HANDS_OFF: Duration = Duration::from_secs(15);
 /// The drive a picture names, so the bar has one on a machine with no drive.
 /// A normal build names the drive it finds, and names none when there is none.
@@ -101,9 +107,7 @@ impl Deadwax {
             prefs_open: Rc::new(Cell::new(false)),
             prefs_ask: Rc::new(settings::PrefsAsk::default()),
             content_w: OPENING.0 as f32,
-            #[cfg(any(test, feature = "show"))]
             rip: None,
-            #[cfg(any(test, feature = "show"))]
             intake: None,
             #[cfg(any(test, feature = "show"))]
             ask_on_open: false,
@@ -111,20 +115,39 @@ impl Deadwax {
             asking: false,
             #[cfg(any(test, feature = "show"))]
             stop_said: Rc::new(Cell::new(None)),
-            #[cfg(any(test, feature = "show"))]
             waker: None,
-            #[cfg(any(test, feature = "show"))]
             tracks_view: None,
-            #[cfg(any(test, feature = "show"))]
             tracks_index: None,
-            #[cfg(any(test, feature = "show"))]
             track_offset: 0.0,
-            #[cfg(any(test, feature = "show"))]
             placed: None,
-            #[cfg(any(test, feature = "show"))]
             hand_at: None,
-            #[cfg(any(test, feature = "show"))]
             track_at: None,
+            log_offset: 0.0,
+            log_placed: None,
+            log_hand_at: None,
+            log_at: None,
+            #[cfg(not(any(test, feature = "show")))]
+            seat: live::Seat::new(),
+        }
+    }
+
+    /// The engine log follows its newest line. A short log stays where it
+    /// is, and a hand's move is left alone for [`HANDS_OFF`].
+    fn follow_log(&mut self, span: vergence_widgets::ScrollSpan) {
+        if span.view < 1.0 {
+            return;
+        }
+        if self.log_hand_at.is_some_and(|at| at.elapsed() < HANDS_OFF) {
+            return;
+        }
+        let want = (span.content - span.view).max(0.0);
+        if (want - self.log_offset).abs() < 0.5 {
+            return;
+        }
+        self.log_at = Some(want);
+        self.log_placed = Some(want);
+        if let Some(waker) = &self.waker {
+            waker.wake();
         }
     }
 
@@ -221,11 +244,9 @@ impl Program for Deadwax {
 
     fn view(&self, theme: &Theme) -> Element<Self::Message> {
         // The bar's step is drawn by the desktop, which a screen reader does not read.
-        #[cfg(any(test, feature = "show"))]
         if let Some(page) = &self.intake {
             return intake::view(page, theme).name(bar::spoken_step(self.step));
         }
-        #[cfg(any(test, feature = "show"))]
         if let Some(rip) = &self.rip {
             return rip::view(rip, theme, self.content_w).name(bar::spoken_step(self.step));
         }
@@ -244,27 +265,30 @@ impl Program for Deadwax {
             other => disc::update(&mut self.disc, other),
         }
         #[cfg(not(any(test, feature = "show")))]
-        {
-            let _ = window;
-            disc::update(&mut self.disc, message);
-        }
+        live::on_message(self, message, window);
     }
 
-    #[cfg(any(test, feature = "show"))]
     fn waker(&mut self, waker: vergence_widgets::Waker) {
         self.waker = Some(waker);
+        #[cfg(not(any(test, feature = "show")))]
+        live::on_waker(self);
     }
 
-    #[cfg(any(test, feature = "show"))]
     fn seen(&mut self, seen: bool, window: &mut Window) {
+        #[cfg(any(test, feature = "show"))]
         if seen && self.ask_on_open {
             self.ask_on_open = false;
             self.ask_stop(window);
         }
+        #[cfg(not(any(test, feature = "show")))]
+        if seen {
+            let _ = window;
+            live::on_seen(self);
+        }
     }
 
-    #[cfg(any(test, feature = "show"))]
-    fn woken(&mut self, _window: &mut Window) -> bool {
+    fn woken(&mut self, window: &mut Window) -> bool {
+        #[cfg(any(test, feature = "show"))]
         if let Some(said) = self.stop_said.take() {
             self.asking = false;
             if said == vergence_widgets::ask::Said::Go {
@@ -272,21 +296,35 @@ impl Program for Deadwax {
             }
             return true;
         }
-        // The list's place was worked out after this frame was laid out.
-        self.track_at.is_some()
+        #[cfg(not(any(test, feature = "show")))]
+        let from_live = live::on_woken(self, window);
+        #[cfg(any(test, feature = "show"))]
+        let from_live = {
+            let _ = window;
+            false
+        };
+        // A list's place was worked out after this frame was laid out.
+        from_live || self.track_at.is_some() || self.log_at.is_some()
     }
 
-    /// The list follows the track in hand: the row above it, that row, and
-    /// up to three after it, when the window cannot show them all. Again
-    /// when the list's height changes, or the track in hand does. A hand's
-    /// own move is left where it was put for [`HANDS_OFF`].
-    #[cfg(any(test, feature = "show"))]
+    /// The track list follows the track in hand. The engine log follows its
+    /// newest line. A hand's own move is left where it was put for [`HANDS_OFF`].
     fn scroll_to(&mut self) -> Vec<(String, f32)> {
-        self.track_at.take().map(|offset| vec![("Tracks".into(), offset)]).unwrap_or_default()
+        let mut places = Vec::new();
+        if let Some(offset) = self.track_at.take() {
+            places.push(("Tracks".into(), offset));
+        }
+        if let Some(offset) = self.log_at.take() {
+            places.push(("Engine log".into(), offset));
+        }
+        places
     }
 
-    #[cfg(any(test, feature = "show"))]
     fn scroll_span(&mut self, name: &str, span: vergence_widgets::ScrollSpan) {
+        if name == "Engine log" {
+            self.follow_log(span);
+            return;
+        }
         if name != "Tracks" || span.view < 1.0 {
             return;
         }
@@ -314,10 +352,23 @@ impl Program for Deadwax {
         }
     }
 
-    /// A move this window asked for is not a hand. The list starting at the
+    /// A move this window asked for is not a hand. A list starting at the
     /// top is not one either.
-    #[cfg(any(test, feature = "show"))]
     fn scrolled(&mut self, name: &str, offset: f32) {
+        if name == "Engine log" {
+            self.log_offset = offset;
+            if let Some(want) = self.log_placed {
+                if (want - offset).abs() < 1.0 {
+                    self.log_placed = None;
+                }
+                return;
+            }
+            if offset < 0.5 && self.log_hand_at.is_none() {
+                return;
+            }
+            self.log_hand_at = Some(Instant::now());
+            return;
+        }
         if name != "Tracks" {
             return;
         }
@@ -418,6 +469,10 @@ fn apply_show(app: &mut Deadwax, name: Option<&str>) {
     app.placed = None;
     app.hand_at = None;
     app.track_at = None;
+    app.log_offset = 0.0;
+    app.log_placed = None;
+    app.log_hand_at = None;
+    app.log_at = None;
     app.ask_on_open = false;
     match name {
         Some("rip" | "reread" | "stop") => {
@@ -582,5 +637,31 @@ mod tests {
         assert!(app.intake.is_none());
         assert_eq!(app.step, bar::DISC);
         assert_eq!(app.note, format!("{SHOW_DRIVE} · offset not measured yet"));
+    }
+
+    #[test]
+    fn the_log_follows_its_newest_line_unless_a_hand_moved_it() {
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("reread"));
+        let short = vergence_widgets::ScrollSpan { content: 40.0, view: 160.0, across: 400.0 };
+        app.scroll_span("Engine log", short);
+        assert!(app.scroll_to().is_empty());
+
+        let long = vergence_widgets::ScrollSpan { content: 400.0, view: 160.0, across: 400.0 };
+        app.scroll_span("Engine log", long);
+        let place = app.scroll_to();
+        assert_eq!(place.len(), 1);
+        assert_eq!(place[0].0, "Engine log");
+        assert!((place[0].1 - 240.0).abs() < 0.5, "{}", place[0].1);
+        assert!(app.scroll_to().is_empty());
+
+        app.scrolled("Engine log", place[0].1);
+        app.scroll_span("Engine log", long);
+        assert!(app.scroll_to().is_empty());
+
+        app.scrolled("Engine log", 10.0);
+        let longer = vergence_widgets::ScrollSpan { content: 800.0, view: 160.0, across: 400.0 };
+        app.scroll_span("Engine log", longer);
+        assert!(app.scroll_to().is_empty());
     }
 }

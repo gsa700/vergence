@@ -2269,6 +2269,7 @@ dependencies = [
  "vergence-protocol",
  "vergence-scene",
  "vergence-text",
+ "vergence-tls",
  "vergence-types",
  "vergence-ui",
  "vergence-widgets",

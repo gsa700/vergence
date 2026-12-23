@@ -1,7 +1,7 @@
 # Deadwax's Intake page, as a picture: a rip that finished and was filed.
 # Light and dark, at 1920x1080 scale 1 and at 1.25 (1536x864 points). The
 # 1.25 is chosen (`vctl scale`). Nothing here opens a drive. The page is the
-# `show` build, in its own folder. A normal build of the program has none.
+# `show` build, in its own folder. A normal build has none of the invented album.
 scenario() {
     home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
@@ -83,13 +83,16 @@ scenario() {
         check "$(yes_if "[ $held -eq 0 ]")" "$look x$tag intake: the drive is not open"
     }
 
+    # The invented album is not in a normal build. A finished rip uses the
+    # page's own words, so those stay. The picture program is built into
+    # its own folder, so this binary stays the suite's.
     if strings "$TARGET/vergence-deadwax" | grep -F -q \
-        -e 'All 8 tracks accurately ripped' -e 'Eject, next disc' -e 'INTO THE LIBRARY' \
-        -e 'Filed correctly' -e 'View log'
+        -e 'All 8 tracks accurately ripped' -e 'The Early Years' -e 'Harbor' \
+        -e 'Filed correctly'
     then
-        check 0 "a normal build has none of the intake page"
+        check 0 "a normal build has none of the invented album"
     else
-        check 1 "a normal build has none of the intake page"
+        check 1 "a normal build has none of the invented album"
     fi
 
     SHOW=$ROOT/target-check/show-268/release

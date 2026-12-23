@@ -84,17 +84,12 @@ pub(crate) enum Msg {
     /// The offer after a stop, once a folder was started. Clearing it does
     /// not delete a folder: this window has not written one.
     RemovePartial,
-    /// The Rip page. A normal build has no rip to show.
-    #[cfg(any(test, feature = "show"))]
+    /// The Rip page.
     ToggleLog,
-    #[cfg(any(test, feature = "show"))]
     AskStop,
-    /// The Intake page's buttons. A picture does not open a log, a folder, or the tray.
-    #[cfg(any(test, feature = "show"))]
+    /// The Intake page. A picture does not open a log, a folder, or the tray.
     ViewLog,
-    #[cfg(any(test, feature = "show"))]
     OpenFolder,
-    #[cfg(any(test, feature = "show"))]
     NextDisc,
 }
 
@@ -188,6 +183,8 @@ pub(crate) struct Known {
     together: String,
     original_folder: String,
     edition_folder: String,
+    /// The folder a real rip would write, when this page is not a picture.
+    live_folder: Option<String>,
 }
 
 impl Disc {
@@ -290,6 +287,9 @@ impl Known {
     /// folder; filed as its own album, that album's folder, and the year
     /// follows the year chosen above.
     pub(crate) fn folder(&self) -> String {
+        if let Some(place) = &self.live_folder {
+            return place.clone();
+        }
         if self.set_applies() && self.keep_set != Some(false) {
             return self.together.clone();
         }
@@ -385,9 +385,152 @@ pub(crate) fn update(disc: &mut Disc, message: Msg) {
             }
         }
         Msg::RemovePartial => disc.partial = None,
-        #[cfg(any(test, feature = "show"))]
         Msg::ToggleLog | Msg::AskStop | Msg::ViewLog | Msg::OpenFolder | Msg::NextDisc => {}
     }
+}
+
+/// A release the Disc page can show. Built from a saved answer, not a picture.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) struct ShownRelease {
+    pub title: String,
+    pub note: String,
+    pub detail: String,
+    pub barcode: bool,
+    pub is_set: bool,
+}
+
+/// What a real disc puts on the page. None of these words are a fixture.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) struct ShownDisc {
+    pub summary: String,
+    pub disc_type: String,
+    pub disc_id: String,
+    pub accuraterip: String,
+    pub releases: Vec<ShownRelease>,
+    pub tracks: Vec<(String, String, String)>,
+    pub years: Option<(String, String)>,
+    pub together: String,
+    pub original_folder: String,
+    pub edition_folder: String,
+    pub already: Option<String>,
+}
+
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn known_disc(shown: ShownDisc) -> Page {
+    let set = shown.releases.first().is_some_and(|release| release.is_set);
+    let one = shown.releases.len() == 1;
+    let none = shown.releases.is_empty();
+    Page::Known(Box::new(Known {
+        tracks: shown.summary,
+        disc_type: shown.disc_type,
+        before: String::new(),
+        catalog: String::new(),
+        disc_id: shown.disc_id,
+        accuraterip: shown.accuraterip,
+        releases: shown
+            .releases
+            .into_iter()
+            .map(|release| Release {
+                title: release.title,
+                note: release.note,
+                detail: release.detail,
+                barcode: release.barcode,
+                is_set: release.is_set,
+            })
+            .collect(),
+        chosen: one.then_some(0),
+        link: String::new(),
+        link_note: String::new(),
+        describe_open: none,
+        artist: String::new(),
+        year_text: String::new(),
+        album: String::new(),
+        track_rows: shown.tracks.into_iter().map(|(number, length, title)| Track { number, length, title }).collect(),
+        years: shown.years.map(|(original, edition)| Years { original, edition }),
+        use_original: true,
+        keep_set: if set { None } else { Some(true) },
+        already: shown.already,
+        together: shown.together,
+        original_folder: shown.original_folder,
+        edition_folder: shown.edition_folder,
+        live_folder: None,
+    }))
+}
+
+/// The folder lines, after the year or the set choice changes.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn retarget(
+    page: &mut Page,
+    together: String,
+    original: String,
+    edition: String,
+    show: String,
+    already: Option<String>,
+) {
+    if let Page::Known(known) = page {
+        known.together = together;
+        known.original_folder = original;
+        known.edition_folder = edition;
+        known.live_folder = Some(show);
+        known.already = already;
+    }
+}
+
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn chosen_index(page: &Page) -> Option<usize> {
+    match page {
+        Page::Known(known) => known.chosen,
+        _ => None,
+    }
+}
+
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn keep_own(page: &Page) -> bool {
+    match page {
+        Page::Known(known) => known.keep_set == Some(false),
+        _ => false,
+    }
+}
+
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn use_original_year(page: &Page) -> bool {
+    match page {
+        Page::Known(known) => known.use_original,
+        _ => true,
+    }
+}
+
+/// Artist, year, album, and track titles typed by hand.
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) struct Hand {
+    pub artist: String,
+    pub year: String,
+    pub album: String,
+    pub tracks: Vec<(i32, String)>,
+}
+
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn hand(page: &Page) -> Option<Hand> {
+    let Page::Known(known) = page else { return None };
+    if !known.described() {
+        return None;
+    }
+    let tracks = known
+        .track_rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let number = row.number.parse().unwrap_or((index + 1) as i32);
+            let title = if row.title.trim().is_empty() { format!("Track {number}") } else { row.title.clone() };
+            (number, title)
+        })
+        .collect();
+    Some(Hand {
+        artist: known.artist.trim().to_string(),
+        year: known.year_text.trim().to_string(),
+        album: known.album.trim().to_string(),
+        tracks,
+    })
 }
 
 /// `content_w` is the window's content width. The right column is the rest
@@ -835,6 +978,7 @@ fn harbor(titled: bool) -> Known {
         together: "~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)".into(),
         original_folder: "~/Music/Harbor/1998 - North Wind".into(),
         edition_folder: "~/Music/Harbor/2019 - North Wind".into(),
+        live_folder: None,
     }
 }
 
@@ -1028,5 +1172,42 @@ mod tests {
         update(&mut disc, Msg::RemovePartial);
         assert!(disc.partial.is_none());
         assert_eq!(disc.notice.as_deref(), Some(STOPPED));
+    }
+
+    #[test]
+    fn a_real_disc_can_be_ripped_until_the_folder_is_already_there() {
+        let page = known_disc(ShownDisc {
+            summary: "2 · 3:00".into(),
+            disc_type: "Pressed CD".into(),
+            disc_id: "disc".into(),
+            accuraterip: "one pressing".into(),
+            releases: vec![ShownRelease {
+                title: "Mechanical".into(),
+                note: "US · 1986".into(),
+                detail: String::new(),
+                barcode: false,
+                is_set: false,
+            }],
+            tracks: vec![("01".into(), "1:30".into(), "EZ".into())],
+            years: Some(("1986".into(), "1986".into())),
+            together: "/tmp/library/Act/1986 - Mechanical".into(),
+            original_folder: "/tmp/library/Act/1986 - Mechanical".into(),
+            edition_folder: "/tmp/library/Act/1986 - Mechanical".into(),
+            already: None,
+        });
+        let Page::Known(known) = &page else { panic!("known") };
+        assert!(can_rip(known));
+        assert_eq!(known.folder(), "/tmp/library/Act/1986 - Mechanical");
+        let mut page = page;
+        retarget(
+            &mut page,
+            "/tmp/library/Act/1986 - Mechanical".into(),
+            "/tmp/library/Act/1986 - Mechanical".into(),
+            "/tmp/library/Act/1986 - Mechanical".into(),
+            "/tmp/library/Act/1986 - Mechanical".into(),
+            Some("/tmp/library/Act/1986 - Mechanical".into()),
+        );
+        let Page::Known(known) = &page else { panic!("known") };
+        assert!(!can_rip(known));
     }
 }

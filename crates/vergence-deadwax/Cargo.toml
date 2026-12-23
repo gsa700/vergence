@@ -11,6 +11,7 @@ description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, Re
 [dependencies]
 vergence-config.workspace = true
 vergence-http.workspace = true
+vergence-tls.workspace = true
 vergence-scene.workspace = true
 vergence-text.workspace = true
 vergence-types.workspace = true

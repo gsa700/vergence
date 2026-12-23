@@ -1,0 +1,951 @@
+//! One rip the window asked for. The audio comes from the caller. This file
+//! does not open a drive or a socket: a saved disc and a scripted source are
+//! enough to file an album, and the live drive stays in the part that opens it.
+//!
+//! Settings are the ones in force when the rip starts. An album folder that
+//! already exists is left untouched. Without a sample offset, nothing is
+//! filed and no track is called accurate.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use vergence_deadwax::accuraterip::Block;
+use vergence_deadwax::disc_id;
+use vergence_deadwax::drive::ReadWindow;
+use vergence_deadwax::filing::Filing;
+use vergence_deadwax::json::Json;
+#[cfg(test)]
+use vergence_deadwax::json::JsonRead;
+use vergence_deadwax::library::{self, Tag};
+use vergence_deadwax::names;
+use vergence_deadwax::one_read;
+use vergence_deadwax::release;
+use vergence_deadwax::session::{self, Hooks, Pass, Pressings, RipRequest, SessionError, TrackSource};
+use vergence_deadwax::sidecars::{CueDisc, CueTrack};
+use vergence_deadwax::toc::Toc;
+use vergence_deadwax::unbox;
+use vergence_widgets::Waker;
+
+use super::rip::STOPPING;
+use super::settings::{eject_after, filing_from, library_dir, post_rip, two_passes};
+
+/// What a lookup calls itself. The name, the version, and the public project
+/// address. Nothing personal.
+pub(crate) const AGENT: &str =
+    concat!("Deadwax-for-Vergence/", env!("CARGO_PKG_VERSION"), " ( https://github.com/gsa700/vergence )");
+
+const REFERENCE_LEAVES: [&str; 2] = ["1986 - Mechanical Resonance", "1989 - The Great Radio Controversy"];
+
+/// A headless session, and a home the display suite made, never opens the drive.
+pub(crate) fn drive_allowed(headless: bool, home: &str) -> bool {
+    !headless && !home.contains("vergence-headless")
+}
+
+/// The process may open a drive. Tests and the picture build do not call this
+/// on the way to a device: the code that opens one is not in those builds.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn may_touch_drive() -> bool {
+    drive_allowed(std::env::var_os("VERGENCE_HEADLESS_DIR").is_some(), &std::env::var("HOME").unwrap_or_default())
+}
+
+pub(crate) fn disc_url(disc_id: &str) -> String {
+    format!(
+        "https://musicbrainz.org/ws/2/discid/{disc_id}?inc=artists+labels+recordings+artist-credits+release-groups&fmt=json"
+    )
+}
+
+/// A release looked up by its own id. The disc lookup already carries the
+/// release, so the window does not call this. The test checks the address.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn release_url(id: &str) -> String {
+    format!(
+        "https://musicbrainz.org/ws/2/release/{id}?inc=artists+labels+recordings+artist-credits+release-groups&fmt=json"
+    )
+}
+
+pub(crate) fn search_url(artist: &str, title: &str) -> String {
+    format!(
+        "https://musicbrainz.org/ws/2/release-group/?query=artist:{}%20AND%20release:{}&fmt=json",
+        form_escape(artist),
+        form_escape(title)
+    )
+}
+
+/// Choices read from the desktop text when a rip starts.
+#[derive(Debug, Clone)]
+pub(crate) struct Choices {
+    pub library: PathBuf,
+    pub filing: Filing,
+    pub post_rip: bool,
+    pub eject_after: bool,
+    pub one_read: Option<i32>,
+}
+
+pub(crate) fn choices_from(text: &str) -> Choices {
+    Choices {
+        library: library_dir(text),
+        filing: filing_from(text),
+        post_rip: post_rip(text),
+        eject_after: eject_after(text),
+        one_read: if two_passes(text) { None } else { Some(one_read::DEFAULT_CONFIDENCE) },
+    }
+}
+
+/// Full speed, then the caps the Disc page lists.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn speed_of(index: usize) -> Option<i32> {
+    match index {
+        1 => Some(16),
+        2 => Some(8),
+        3 => Some(4),
+        4 => Some(2),
+        5 => Some(1),
+        _ => None,
+    }
+}
+
+/// Why a rip did not start. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Held {
+    Already { place: String },
+    NoOffset,
+}
+
+/// The disc a rip files, already chosen. The release is a saved answer.
+#[derive(Debug, Clone)]
+pub(crate) struct Album {
+    pub toc: Toc,
+    pub release: Json,
+    pub medium: Json,
+    pub year: String,
+    pub cue: CueDisc,
+    pub blocks: Vec<Block>,
+    /// AccurateRip was asked and the disc is not there.
+    pub absent: bool,
+    pub offset: Option<i32>,
+    pub drive: String,
+    pub is_cdr: bool,
+    pub speed_limit: Option<i32>,
+    pub folder_artist: Option<String>,
+    pub keep_disambiguation: bool,
+}
+
+impl Album {
+    pub(crate) fn cue_from_toc(toc: &Toc) -> CueDisc {
+        CueDisc {
+            catalog: None,
+            tracks: toc
+                .tracks()
+                .iter()
+                .filter(|track| track.is_audio)
+                .map(|track| CueTrack { number: track.number, pregap_sectors: 0, pre_emphasis: false, isrc: None })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DoneTrack {
+    pub number: i32,
+    pub copy_ok: bool,
+    pub passes: i32,
+    pub accurate: bool,
+    pub confidence: i32,
+    pub crc: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Filed { directory: PathBuf, eject: bool, all_ok: bool },
+    Stopped { folder: Option<PathBuf> },
+    Failed(String),
+    Held(Held),
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct State {
+    pub log: Vec<String>,
+    pub stopping: bool,
+    pub current: String,
+    pub done: Vec<DoneTrack>,
+    pub outcome: Option<Outcome>,
+}
+
+/// The rip's news, shared with the window. `stop` is set when the person
+/// confirms; a read already started is the source's to finish.
+pub(crate) struct Handle {
+    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<State>>,
+}
+
+impl Handle {
+    pub(crate) fn new() -> Handle {
+        Handle { stop: Arc::new(AtomicBool::new(false)), state: Arc::new(Mutex::new(State::default())) }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    /// Another owner of the same stop flag and the same news. The live
+    /// window holds one; the worker holds the other. Tests do not build
+    /// that window.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn share(&self) -> Handle {
+        Handle { stop: Arc::clone(&self.stop), state: Arc::clone(&self.state) }
+    }
+
+    /// The person confirmed the stop. The line is said once.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if !state.stopping {
+            state.stopping = true;
+            state.log.push(STOPPING.into());
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> State {
+        self.state.lock().unwrap_or_else(|err| err.into_inner()).clone()
+    }
+
+    fn push(&self, line: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.log.push(line.to_string());
+        if let Some(rest) = line.strip_prefix("Track ") {
+            state.current = format!("Track {rest}");
+        }
+    }
+
+    fn finish_track(&self, track: &session::RippedTrack) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.done.push(DoneTrack {
+            number: track.number,
+            copy_ok: track.copy_ok,
+            passes: track.passes,
+            accurate: track.verdict.is_accurate(),
+            confidence: track.verdict.confidence(),
+            crc: track.crc,
+        });
+    }
+
+    pub(crate) fn set_outcome(&self, outcome: Outcome) {
+        self.state.lock().unwrap_or_else(|err| err.into_inner()).outcome = Some(outcome);
+    }
+}
+
+/// Files the album. `search` is a saved release-group search, used only when
+/// Finish the new album applies. The front cover is not fetched.
+pub(crate) fn execute(
+    album: &Album,
+    choices: &Choices,
+    source: &mut dyn TrackSource,
+    handle: &Handle,
+    keep_as_own: bool,
+    search: Option<&Json>,
+    waker: Option<&Waker>,
+) -> Outcome {
+    let outcome = execute_inner(album, choices, source, handle, keep_as_own, search, waker);
+    handle.set_outcome(outcome.clone());
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+    outcome
+}
+
+fn execute_inner(
+    album: &Album,
+    choices: &Choices,
+    source: &mut dyn TrackSource,
+    handle: &Handle,
+    keep_as_own: bool,
+    search: Option<&Json>,
+    waker: Option<&Waker>,
+) -> Outcome {
+    let Some(offset) = album.offset else {
+        handle.push("This drive's offset is not known yet, so a track is not called accurate.");
+        return Outcome::Held(Held::NoOffset);
+    };
+    let place = match album_dir(album, choices) {
+        Ok(place) => place,
+        Err(message) => return Outcome::Failed(message),
+    };
+    if is_reference(&place) {
+        handle.push(&format!("{} is a reference album. Not writing over it.", place.display()));
+        return Outcome::Held(Held::Already { place: place.display().to_string() });
+    }
+    if place.is_dir() {
+        handle.push(&format!("{} already exists; not writing over it.", place.display()));
+        return Outcome::Held(Held::Already { place: place.display().to_string() });
+    }
+
+    let pressings = if !album.blocks.is_empty() {
+        Pressings::OnFile(&album.blocks)
+    } else if album.absent {
+        Pressings::Absent
+    } else {
+        Pressings::Off
+    };
+    let created = created_utc();
+    let request = RipRequest {
+        toc: &album.toc,
+        release: &album.release,
+        medium: &album.medium,
+        library: &choices.library,
+        year: &album.year,
+        offset_samples: offset,
+        filing: choices.filing,
+        cue: &album.cue,
+        pressings,
+        cover: None,
+        folder_artist: album.folder_artist.as_deref(),
+        keep_disambiguation: album.keep_disambiguation,
+        max_passes: 5,
+        one_read: choices.one_read,
+        drive: &album.drive,
+        gap_detection: "not read",
+        is_cdr: album.is_cdr,
+        speed_limit: album.speed_limit,
+        version: env!("CARGO_PKG_VERSION"),
+        created_utc: &created,
+        toc_text: None,
+    };
+
+    let mut talking = Talking { inner: source, handle, waker };
+    let mut say = |line: &str| {
+        handle.push(line);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    };
+    let mut track_finished = |track: &session::RippedTrack| {
+        handle.finish_track(track);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    };
+    let mut stop = || handle.stop.load(Ordering::Relaxed);
+    let ripped = session::rip(
+        &request,
+        &mut talking,
+        &mut Hooks {
+            say: Some(&mut say),
+            track_finished: Some(&mut track_finished),
+            stop: Some(&mut stop),
+            ..Hooks::default()
+        },
+    );
+
+    match ripped {
+        Ok(result) => {
+            let all_ok = result.all_ok();
+            let mut directory = result.album_directory;
+            if choices.post_rip && all_ok && keep_as_own && unbox::is_set_disc(&directory.to_string_lossy()) {
+                match search {
+                    Some(search) => match finish_album(&directory, &choices.filing, search) {
+                        Ok(renamed) => {
+                            handle.push(&format!("Finish the new album: {}", renamed.display()));
+                            handle.push("The front cover is not fetched yet.");
+                            directory = renamed;
+                        }
+                        Err(message) => handle.push(&format!("Finish the new album: {message}")),
+                    },
+                    None => handle.push(
+                        "Finish the new album needs the original album's listing. The rip stays as it was filed.",
+                    ),
+                }
+            }
+            Outcome::Filed { directory, eject: choices.eject_after && all_ok, all_ok }
+        }
+        Err(err) => {
+            let message = err.to_string();
+            if message.to_lowercase().contains("stopped") {
+                Outcome::Stopped { folder: place.is_dir().then_some(place) }
+            } else if message.contains("already exists") {
+                Outcome::Held(Held::Already { place: place.display().to_string() })
+            } else {
+                Outcome::Failed(message)
+            }
+        }
+    }
+}
+
+struct Talking<'a> {
+    inner: &'a mut dyn TrackSource,
+    handle: &'a Handle,
+    waker: Option<&'a Waker>,
+}
+
+impl TrackSource for Talking<'_> {
+    fn read_track(&mut self, number: i32, window: &ReadWindow) -> Result<Pass, SessionError> {
+        self.handle.push(&format!("Track {number}: reading."));
+        if let Some(waker) = self.waker {
+            waker.wake();
+        }
+        self.inner.read_track(number, window)
+    }
+
+    fn read_part(&mut self, number: i32, window: &ReadWindow, from: usize, to: usize) -> Result<Pass, SessionError> {
+        self.inner.read_part(number, window, from, to)
+    }
+}
+
+/// The folder session would write. The same names, so an existing folder is
+/// the one the rip would refuse.
+pub(crate) fn album_dir(album: &Album, choices: &Choices) -> Result<PathBuf, String> {
+    let disc = disc_id::musicbrainz(&album.toc);
+    let number = album
+        .toc
+        .tracks()
+        .iter()
+        .find(|track| track.is_audio)
+        .map(|track| track.number)
+        .ok_or("The disc has no audio tracks.")?;
+    let sample = release::for_track(&album.release, &album.medium, number, Some(&disc), None)?;
+    let _ = tag(&sample, "ALBUM").ok_or("The release has no album title.")?;
+    let credited = tag(&sample, "ALBUMARTIST").ok_or("The release has no album artist.")?;
+    let artist = album.folder_artist.as_deref().unwrap_or(credited);
+    let title = release::disc_title(&album.release, &album.medium, album.keep_disambiguation)?;
+    Ok(names::album_path(choices.filing.folder, &choices.library, artist, &album.year, &title))
+}
+
+/// The two reference albums in the Music folder. A copy filed somewhere else,
+/// under another library, is not one of them.
+pub(crate) fn is_reference(path: &Path) -> bool {
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let music = PathBuf::from(home).join("Music").join("Tesla");
+    REFERENCE_LEAVES.iter().any(|leaf| {
+        let reference = music.join(leaf);
+        path == reference || path.starts_with(&reference)
+    })
+}
+
+/// Deletes `folder` only when it is the folder this rip made, it sits inside
+/// the library, and it is not a reference album. `go` false deletes nothing.
+pub(crate) fn removal(go: bool, folder: &Path, made: &Path, library: &Path) -> Result<bool, String> {
+    if !go {
+        return Ok(false);
+    }
+    if is_reference(folder) || is_reference(made) {
+        return Err("That album is a reference and is not removed.".into());
+    }
+    if folder != made {
+        return Err("That folder is not the one this rip made.".into());
+    }
+    let folder_text = folder.to_string_lossy();
+    let library_text = library.to_string_lossy();
+    if !names::is_inside(&library_text, &folder_text) {
+        return Err("That folder is not inside the library.".into());
+    }
+    std::fs::remove_dir_all(folder).map_err(|err| format!("Could not remove {} ({err}).", folder.display()))?;
+    Ok(true)
+}
+
+/// Retags the set disc as the album the search names, and renames its folder.
+/// The front cover is not part of this. A reference album is left as it is.
+fn finish_album(dir: &Path, filing: &Filing, search: &Json) -> Result<PathBuf, String> {
+    if is_reference(dir) {
+        return Err("that album is a reference and is not renamed".into());
+    }
+    let (album, artist) = album_tags(dir)?;
+    let parent = dir.parent().ok_or("The album folder has nowhere to be renamed.")?;
+    let plan = unbox::plan(&dir.to_string_lossy(), &album, &artist, search, filing.folder, false, |leaf| {
+        parent.join(leaf).exists() || is_reference(&parent.join(leaf))
+    })?;
+    if REFERENCE_LEAVES.contains(&plan.target.as_str()) {
+        return Err(format!("{} is a reference album. Not renaming onto it.", plan.target));
+    }
+    retag(dir, &plan.title, &plan.year)?;
+    let dest = parent.join(&plan.target);
+    if dest.exists() {
+        return Err(format!("{} already exists", dest.display()));
+    }
+    std::fs::rename(dir, &dest).map_err(|err| format!("Could not rename the album ({err})."))?;
+    Ok(dest)
+}
+
+fn album_tags(dir: &Path) -> Result<(String, String), String> {
+    let file = std::fs::read_dir(dir)
+        .map_err(|err| format!("Could not read {} ({err}).", dir.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "flac"))
+        .ok_or("The album has no track to retag.")?;
+    let bytes = std::fs::read(&file).map_err(|err| format!("{}: {err}", file.display()))?;
+    let tags = vergence_deadwax::flac::read_tags(&bytes)?;
+    let album = tag(&tags, "ALBUM").ok_or("The track has no album title.")?.to_string();
+    let artist = tag(&tags, "ALBUMARTIST").ok_or("The track has no album artist.")?.to_string();
+    Ok((album, artist))
+}
+
+fn retag(dir: &Path, title: &str, year: &str) -> Result<(), String> {
+    let files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|err| format!("Could not read {} ({err}).", dir.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "flac"))
+        .collect();
+    for file in files {
+        let bytes = std::fs::read(&file).map_err(|err| format!("{}: {err}", file.display()))?;
+        let mut tags = vergence_deadwax::flac::read_tags(&bytes)?;
+        set_tag(&mut tags, "ALBUM", title);
+        set_tag(&mut tags, "DATE", year);
+        let updated = vergence_deadwax::flac::write_tags(&bytes, &tags)?;
+        let tmp = file.with_extension("flac.retag");
+        std::fs::write(&tmp, updated).map_err(|err| format!("{}: {err}", tmp.display()))?;
+        std::fs::rename(&tmp, &file).map_err(|err| format!("Could not replace {} ({err}).", file.display()))?;
+    }
+    Ok(())
+}
+
+fn set_tag(tags: &mut Vec<Tag>, key: &str, value: &str) {
+    if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {
+        tag.value = value.to_string();
+    } else {
+        tags.push(Tag::new(key, value));
+    }
+}
+
+fn tag<'a>(tags: &'a [Tag], key: &str) -> Option<&'a str> {
+    tags.iter().find(|tag| tag.key == key).map(|tag| tag.value.as_str())
+}
+
+fn created_utc() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let time = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", time / 3600, time / 60 % 60, time % 60)
+}
+
+/// Days since 1970-01-01 to a civil date. Howard Hinnant's algorithm.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (year as i32, month as u32, day as u32)
+}
+
+fn form_escape(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The year the release offers, or the one the person typed.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn year_of(release: &Json, fallback: &str) -> String {
+    library::default_year(release).unwrap_or_else(|| fallback.to_string())
+}
+
+/// A release typed on the Disc page. No MusicBrainz id is written: the
+/// recording is empty, and the release has no id.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn described_release(artist: &str, year: &str, album: &str, tracks: &[(i32, &str)]) -> Result<Json, String> {
+    let mut list = String::new();
+    for (i, (number, title)) in tracks.iter().enumerate() {
+        if i > 0 {
+            list.push(',');
+        }
+        list.push_str(&format!(
+            r#"{{"position":{number},"title":{},"artist-credit":[{{"name":{},"joinphrase":""}}],"recording":{{}}}}"#,
+            json_string(title),
+            json_string(artist)
+        ));
+    }
+    let count = tracks.len();
+    let date = if year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) {
+        format!(r#","date":"{}-01-01""#, year)
+    } else {
+        String::new()
+    };
+    let body = format!(
+        r#"{{"title":{}{date},"artist-credit":[{{"name":{},"joinphrase":""}}],"media":[{{"position":1,"track-count":{count},"tracks":[{list}]}}]}}"#,
+        json_string(album),
+        json_string(artist)
+    );
+    vergence_deadwax::json::parse(&body).map_err(|err| format!("The description could not be read ({err})."))
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use vergence_deadwax::accuraterip::{self, Block, Entry};
+    use vergence_deadwax::drive::{ReadReport, ReadWindow, SECTOR_BYTES, SectorState};
+    use vergence_deadwax::flac;
+    use vergence_deadwax::json;
+    use vergence_deadwax::session::{Pass, SessionError, TrackSource};
+    use vergence_deadwax::toc::{Toc, TocTrack};
+
+    use super::*;
+
+    const RELEASE: &str = r#"{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "title": "Mechanical",
+      "date": "1986-01-01",
+      "artist-credit": [{"name": "Tesla", "joinphrase": "", "artist": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}],
+      "media": [{
+        "position": 1,
+        "track-count": 2,
+        "tracks": [
+          {"position": 1, "title": "EZ", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}},
+          {"position": 2, "title": "Cumin", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}}
+        ]
+      }]
+    }"#;
+
+    fn toc() -> Toc {
+        Toc::new(
+            vec![
+                TocTrack { number: 1, start_lsn: 0, is_audio: true },
+                TocTrack { number: 2, start_lsn: 6, is_audio: true },
+            ],
+            12,
+        )
+        .unwrap()
+    }
+
+    fn tone(seed: u8) -> Vec<u8> {
+        let mut audio = vec![0u8; 6 * SECTOR_BYTES];
+        let (frames, _) = audio.as_chunks_mut::<4>();
+        for (i, frame) in frames.iter_mut().enumerate() {
+            let sample = (i as u16).wrapping_mul(17).wrapping_add(u16::from(seed)) as i16;
+            frame[..2].copy_from_slice(&sample.to_le_bytes());
+            frame[2..].copy_from_slice(&sample.wrapping_neg().to_le_bytes());
+        }
+        audio
+    }
+
+    fn report(audio: &[u8]) -> ReadReport {
+        let sectors = vec![SectorState::Clean; audio.len().div_ceil(SECTOR_BYTES).max(1)];
+        ReadReport::finished(0, sectors, 0, 0, Duration::from_secs(1), Some(true))
+    }
+
+    struct Script {
+        audio: Vec<u8>,
+        reads: HashMap<i32, usize>,
+    }
+
+    impl TrackSource for Script {
+        fn read_track(&mut self, number: i32, _window: &ReadWindow) -> Result<Pass, SessionError> {
+            *self.reads.entry(number).or_insert(0) += 1;
+            Ok(Pass { audio: self.audio.clone(), report: report(&self.audio) })
+        }
+
+        fn read_part(
+            &mut self,
+            _number: i32,
+            _window: &ReadWindow,
+            from: usize,
+            to: usize,
+        ) -> Result<Pass, SessionError> {
+            let audio = self.audio[from..to].to_vec();
+            Ok(Pass { audio: audio.clone(), report: report(&audio) })
+        }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("deadwax-run-{label}-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn album(offset: Option<i32>) -> Album {
+        let audio = tone(1);
+        let (_, crc1) = accuraterip::checksum(&audio, true, false).unwrap();
+        let (_, crc2) = accuraterip::checksum(&audio, false, true).unwrap();
+        let release = json::parse(RELEASE).unwrap();
+        let medium = release.get("media").and_then(JsonRead::as_array).unwrap()[0].clone();
+        Album {
+            toc: toc(),
+            release,
+            medium,
+            year: "1986".into(),
+            cue: Album::cue_from_toc(&toc()),
+            blocks: vec![Block {
+                track_count: 2,
+                id1: 1,
+                id2: 2,
+                cddb: 3,
+                tracks: vec![
+                    Entry { confidence: 8, crc: crc1, frame450_crc: 0 },
+                    Entry { confidence: 8, crc: crc2, frame450_crc: 0 },
+                ],
+            }],
+            absent: false,
+            offset,
+            drive: "test drive".into(),
+            is_cdr: false,
+            speed_limit: None,
+            folder_artist: None,
+            keep_disambiguation: false,
+        }
+    }
+
+    fn text(library: &Path, extra: &str) -> String {
+        format!("[deadwax]\nlibrary = \"{}\"\n{extra}", library.display())
+    }
+
+    #[test]
+    fn the_lookup_names_itself_and_nothing_personal() {
+        assert!(AGENT.starts_with("Deadwax-for-Vergence/"));
+        assert!(AGENT.contains("( https://github.com/gsa700/vergence )"));
+        assert!(!AGENT.to_lowercase().contains("marginal"));
+        assert!(!AGENT.contains('@'));
+        let disc = disc_url("abc");
+        assert!(disc.contains("/discid/abc?"));
+        assert!(disc.starts_with("https://musicbrainz.org/"));
+        assert!(release_url("abc").contains("/release/abc?"));
+        assert!(search_url("Tesla", "North Wind").contains("artist:Tesla"));
+        assert!(search_url("A B", "C/D").contains("artist:A%20B"));
+        assert!(!drive_allowed(true, "/home/someone"));
+        assert!(!drive_allowed(false, "/tmp/vergence-headless/home"));
+        assert!(drive_allowed(false, "/home/someone"));
+        assert_eq!(speed_of(0), None);
+        assert_eq!(speed_of(3), Some(4));
+        assert_eq!(speed_of(9), None);
+        let release = json::parse(RELEASE).unwrap();
+        assert_eq!(year_of(&release, "1970"), "1986");
+        assert_eq!(year_of(&json::parse("{}").unwrap(), "1970"), "1970");
+        let described = described_release("A \"B\"", "1986", "C\\D", &[(1, "E")]).unwrap();
+        let sample = release::for_track(
+            &described,
+            described.get("media").and_then(JsonRead::as_array).unwrap().first().unwrap(),
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(sample.iter().all(|tag| !tag.key.starts_with("MUSICBRAINZ")));
+        assert_eq!(tag(&sample, "ALBUM"), Some("C\\D"));
+        assert_eq!(tag(&sample, "ARTIST"), Some("A \"B\""));
+    }
+
+    #[test]
+    fn settings_at_the_start_decide_the_files_and_an_existing_folder_is_kept() {
+        let scratch = Scratch::new("files");
+        let album = album(Some(48));
+        let choices = choices_from(&text(&scratch.0, "cue = false\nm3u = false\nreplay-gain = false\neject = false\n"));
+        assert!(!choices.filing.cue && !choices.filing.m3u && !choices.filing.replay_gain);
+        assert_eq!(choices.one_read, Some(one_read::DEFAULT_CONFIDENCE));
+        let handle = Handle::new();
+        let mut source = Script { audio: tone(1), reads: HashMap::new() };
+        let outcome = execute(&album, &choices, &mut source, &handle, false, None, None);
+        let Outcome::Filed { directory, eject, all_ok } = outcome else { panic!("{:?}", handle.snapshot()) };
+        assert!(all_ok);
+        assert!(!eject);
+        assert!(directory.ends_with("Tesla/1986 - Mechanical"));
+        assert!(directory.join("Tesla - Mechanical.log").is_file());
+        assert!(!directory.join("Tesla - Mechanical.cue").exists());
+        assert!(!directory.join("Tesla - Mechanical.m3u").exists());
+        let log = std::fs::read_to_string(directory.join("Tesla - Mechanical.log")).unwrap();
+        assert!(log.contains("Read offset correction: 48"), "{log}");
+        assert!(!log.contains("667"), "{log}");
+        assert!(handle.snapshot().log.iter().any(|line| line.contains("accurate")));
+        assert!(handle.snapshot().log.iter().all(|line| !line.contains("ReplayGain")));
+        let flac_bytes = std::fs::read(directory.join("Tesla - 01 - EZ.flac")).unwrap();
+        let tags = flac::read_tags(&flac_bytes).unwrap();
+        assert!(tags.iter().all(|tag| !tag.key.starts_with("REPLAYGAIN")));
+        assert_eq!(source.reads[&1], 1);
+
+        let again = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
+        assert_eq!(again, Outcome::Held(Held::Already { place: directory.display().to_string() }));
+        assert!(directory.join("Tesla - 01 - EZ.flac").is_file());
+    }
+
+    #[test]
+    fn twice_reads_every_track_twice_and_the_switches_that_are_on_write_their_files() {
+        let scratch = Scratch::new("twice");
+        let album = album(Some(48));
+        let choices = choices_from(&text(&scratch.0, "reading = \"twice\"\n"));
+        assert!(choices.one_read.is_none());
+        assert!(choices.filing.cue && choices.filing.m3u && choices.filing.replay_gain);
+        assert!(choices.eject_after && choices.post_rip);
+        let handle = Handle::new();
+        let mut source = Script { audio: tone(1), reads: HashMap::new() };
+        let outcome = execute(&album, &choices, &mut source, &handle, false, None, None);
+        let Outcome::Filed { directory, eject, all_ok } = outcome else { panic!("{:?}", handle.snapshot()) };
+        assert!(all_ok && eject);
+        assert_eq!(source.reads[&1], 2);
+        assert_eq!(source.reads[&2], 2);
+        assert!(directory.join("Tesla - Mechanical.cue").is_file());
+        assert!(directory.join("Tesla - Mechanical.m3u").is_file());
+        assert!(handle.snapshot().log.iter().any(|line| line.contains("ReplayGain")));
+    }
+
+    #[test]
+    fn without_an_offset_nothing_is_filed_and_nothing_is_called_accurate() {
+        let scratch = Scratch::new("offset");
+        let album = album(None);
+        let choices = choices_from(&text(&scratch.0, ""));
+        let handle = Handle::new();
+        let mut source = Script { audio: tone(1), reads: HashMap::new() };
+        let outcome = execute(&album, &choices, &mut source, &handle, false, None, None);
+        assert_eq!(outcome, Outcome::Held(Held::NoOffset));
+        assert!(source.reads.is_empty());
+        assert!(!scratch.0.join("Tesla").exists());
+        let log = handle.snapshot().log.join("\n");
+        assert!(log.contains("not called accurate"), "{log}");
+        assert!(!log.to_lowercase().contains("accurate ("));
+    }
+
+    #[test]
+    fn a_stop_leaves_the_folder_and_only_a_yes_removes_that_folder() {
+        let scratch = Scratch::new("stop");
+        let album = album(Some(48));
+        let choices = choices_from(&text(&scratch.0, ""));
+        let handle = Handle::new();
+        handle.stop();
+        assert!(handle.stop_flag().load(Ordering::Relaxed));
+        assert!(handle.snapshot().log.iter().any(|line| line == STOPPING));
+        let mut source = Script { audio: tone(1), reads: HashMap::new() };
+        let outcome = execute(&album, &choices, &mut source, &handle, false, None, None);
+        let Outcome::Stopped { folder: Some(folder) } = outcome else { panic!("{:?}", handle.snapshot()) };
+        assert!(folder.is_dir());
+        assert!(!removal(false, &folder, &folder, &choices.library).unwrap());
+        assert!(folder.is_dir());
+        let other = scratch.0.join("other");
+        std::fs::create_dir(&other).unwrap();
+        assert!(removal(true, &other, &folder, &choices.library).is_err());
+        assert!(other.is_dir());
+        assert!(removal(true, &folder, &folder, &choices.library).unwrap());
+        assert!(!folder.exists());
+        assert!(other.is_dir());
+    }
+
+    #[test]
+    fn a_reference_album_is_not_written_and_not_removed() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let reference = home.join("Music").join("Tesla").join("1986 - Mechanical Resonance");
+        assert!(is_reference(&reference));
+        assert!(is_reference(&reference.join("track.flac")));
+        let scratch = Scratch::new("ref");
+        let copy = scratch.0.join("1986 - Mechanical Resonance");
+        assert!(!is_reference(&copy));
+        std::fs::create_dir(&copy).unwrap();
+        std::fs::write(copy.join("keep"), b"x").unwrap();
+        let library = scratch.0.clone();
+        assert!(removal(true, &reference, &reference, &home.join("Music")).is_err());
+        assert!(reference.is_dir());
+        assert!(removal(true, &copy, &copy, &library).unwrap());
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn finish_the_new_album_retags_a_set_and_renames_its_folder() {
+        let scratch = Scratch::new("set");
+        let mut album = album(Some(48));
+        let release = json::parse(
+            r#"{
+              "id": "22222222-2222-4222-8222-222222222222",
+              "title": "Collection",
+              "date": "1986-01-01",
+              "artist-credit": [{"name": "Tesla", "joinphrase": ""}],
+              "media": [
+                {"position": 1, "title": "Other", "track-count": 1, "tracks": []},
+                {"position": 2, "title": "North Wind", "track-count": 2, "tracks": [
+                  {"position": 1, "title": "EZ", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}},
+                  {"position": 2, "title": "Cumin", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}}
+                ]}
+              ]
+            }"#,
+        )
+        .unwrap();
+        album.medium = release.get("media").and_then(JsonRead::as_array).unwrap()[1].clone();
+        album.release = release;
+        let choices = choices_from(&text(&scratch.0, ""));
+        let search = json::parse(
+            r#"{"release-groups": [{
+              "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+              "title": "North Wind",
+              "first-release-date": "1976-03-01",
+              "score": 100
+            }]}"#,
+        )
+        .unwrap();
+        let handle = Handle::new();
+        let outcome = execute(
+            &album,
+            &choices,
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &handle,
+            true,
+            Some(&search),
+            None,
+        );
+        let Outcome::Filed { directory, all_ok, .. } = outcome else { panic!("{:?}", handle.snapshot()) };
+        assert!(all_ok);
+        assert!(directory.ends_with("1976 - North Wind"), "{}", directory.display());
+        let flac_bytes = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "flac"))
+            .unwrap();
+        let tags = flac::read_tags(&std::fs::read(&flac_bytes).unwrap()).unwrap();
+        assert_eq!(tag(&tags, "ALBUM"), Some("North Wind"));
+        assert_eq!(tag(&tags, "DATE"), Some("1976"));
+        assert!(handle.snapshot().log.iter().any(|line| line.contains("front cover is not fetched")));
+
+        let scratch_left = Scratch::new("left");
+        let left = choices_from(&text(&scratch_left.0, "post-rip = false\n"));
+        let outcome = execute(
+            &album,
+            &left,
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &Handle::new(),
+            true,
+            Some(&search),
+            None,
+        );
+        let Outcome::Filed { directory, .. } = outcome else { panic!("left") };
+        assert!(directory.to_string_lossy().contains("(Disc 2 of 2)"), "{}", directory.display());
+    }
+}

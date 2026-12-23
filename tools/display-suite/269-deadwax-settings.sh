@@ -66,7 +66,7 @@ scenario() {
         check "$(yes_if "absent")" "$look x$tag settings: no row whose work is not built ($slug)"
         case "$slug" in
         library)
-            check "$(yes_if "has 'Where the music goes' && has 'Choose folder…' && has 'Use my Music folder' && has 'Finish the new album for the library' && { has 'That folder does not exist yet' || has 'artist folders there now'; }")" \
+            check "$(yes_if "has 'Where the music goes' && has 'Choose folder…' && has 'Use my Music folder' && has 'Finish the new album for the library' && { has 'Looking in that folder' || has 'That folder does not exist yet' || has 'artist folders there now'; } && { ! has 'Looking in that folder' || ! has 'That folder does not exist yet'; }")" \
                 "$look x$tag settings: the library page"
             ;;
         filing)
@@ -112,6 +112,39 @@ scenario() {
         *) ls -l /proc/"$pid"/fd 2>/dev/null | grep -qE '/dev/sr|/dev/sg|/dev/cdrom' && held=1 ;;
         esac
         check "$(yes_if "[ $held -eq 0 ]")" "$look x$tag settings: the drive is not open"
+    }
+    # Settings is closed. F1 in the main window opens it at Keys, and F1
+    # again turns an open window there instead of opening a second one.
+    keys_from_closed() {
+        rm -f "$home/.local/state/vergence/settings-windows.toml"
+        vctl spawn "$TARGET/vergence-deadwax" >/dev/null
+        i=0
+        while [ -z "$(win_line Deadwax)" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+        sleep 1.2
+        vctl focus "$(win_index Deadwax)" >/dev/null
+        sleep 0.3
+        vctl key F1 >/dev/null
+        i=0
+        while [ -z "$(win_line 'Deadwax Settings')" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+        sleep 1.0
+        n=$(vctl windows | grep -c 'Deadwax Settings' || true)
+        tree_of light f1 1
+        check "$(yes_if "[ '$n' -eq 1 ] && grep -F 'button \"page: Keys\"' '$tree' | grep -q selected && has 'The main window' && has 'This page.' && ! has 'Ctrl+R' && ! has 'Ctrl+E' && ! has Preferences && ! has 'release link'")" \
+            "light x1 keys: F1 opens one Settings at Keys"
+        if ! page Drive; then
+            check 0 "light x1 keys: Drive page"
+            shut
+            return
+        fi
+        vctl focus "$(win_index Deadwax)" >/dev/null
+        sleep 0.3
+        vctl key F1 >/dev/null
+        sleep 1.0
+        n=$(vctl windows | grep -c 'Deadwax Settings' || true)
+        tree_of light f1-again 1
+        check "$(yes_if "[ '$n' -eq 1 ] && grep -F 'button \"page: Keys\"' '$tree' | grep -q selected && has 'This page.'")" \
+            "light x1 keys: F1 turns Drive to Keys"
+        shut
     }
 
     for scale in 1 1.25; do
@@ -162,6 +195,9 @@ scenario() {
                     "$look x$tag settings: $name pictured"
             done
             shut
+            if [ "$scale" = 1 ] && [ "$look" = light ]; then
+                keys_from_closed
+            fi
         done
         vctl scale reset >/dev/null 2>&1
     done

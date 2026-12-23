@@ -37,8 +37,8 @@ pub(crate) fn model_words(model: &str) -> String {
 
 /// Quiet text at the end of the bar: the drive and its sample offset.
 /// A positive offset wears a plus, as the drive's own reading of it does.
-/// A normal build has not measured an offset, so it does not say one.
-#[cfg(test)]
+/// The number is one the caller measured or read back. Nothing here invents one.
+#[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
 pub(crate) fn drive_note(name: &str, offset: i32) -> String {
     let offset = if offset > 0 { format!("+{offset}") } else { offset.to_string() };
     format!("{name} · offset {offset}")

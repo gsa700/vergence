@@ -142,8 +142,8 @@ impl DeadwaxRows {
         }
     }
 
-    /// The note for `path`. Empty while a listing is still running: a missing
-    /// folder and a folder that could not be read are said only once it finishes.
+    /// The note for `path`. While a listing is still running the note says so:
+    /// a missing folder is not reported until the read has finished.
     fn folder_note(&self, path: &Path) -> String {
         {
             let mut state = self.folders.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,7 +158,7 @@ impl DeadwaxRows {
         }
         self.noted.borrow_mut().take();
         self.start_listing(path);
-        String::new()
+        LOOKING.into()
     }
 
     /// Lists `path` on a worker. A sleeping network share must not freeze the window.
@@ -619,6 +619,10 @@ fn music_folder() -> PathBuf {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Music")).unwrap_or_else(|| PathBuf::from("Music"))
 }
 
+/// Said while the library folder is being listed. A slow share stays on this
+/// line; it is not reported as missing.
+const LOOKING: &str = "Looking in that folder\u{2026}";
+
 /// What the Library page says about `path`. Only a folder that is not there
 /// yet is called missing. Any other read error is said as such.
 fn folder_words(path: &Path) -> String {
@@ -681,7 +685,7 @@ fn this_drive() -> DriveShown {
 }
 
 #[cfg(not(any(test, feature = "show")))]
-fn offsets_path() -> Option<PathBuf> {
+pub(crate) fn offsets_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".config/deadwax/drives.json"))
 }
@@ -833,5 +837,26 @@ mod tests {
         let counted = folder_words(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(counted, "1 artist folders there now.");
+    }
+
+    #[test]
+    fn a_listing_says_it_is_looking_and_not_that_the_folder_is_missing() {
+        let ask = std::rc::Rc::new(PrefsAsk::default());
+        let rows = DeadwaxRows::new(ask);
+        let missing = std::env::temp_dir().join(format!("deadwax-looking-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        let first = rows.folder_note(&missing);
+        assert!(first.contains("Looking"), "{first}");
+        assert!(!first.contains("does not exist"), "{first}");
+        let mut settled = String::new();
+        for _ in 0..50 {
+            settled = rows.folder_note(&missing);
+            if settled.contains("does not exist") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(settled.contains("does not exist yet"), "{settled}");
+        assert!(!settled.contains("Looking"), "{settled}");
     }
 }

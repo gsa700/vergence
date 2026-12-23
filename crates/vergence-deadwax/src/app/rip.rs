@@ -5,8 +5,8 @@
 //! keeps its own colors, and the bars use the accent. One drawing stands
 //! for the map, named in words, so the cells are not a hundred nodes.
 //!
-//! A normal build does not construct this page. The picture build does,
-//! from `DEADWAX_SHOW`. Nothing here opens a drive.
+//! The picture build fills the page from `DEADWAX_SHOW`. A rip the window
+//! is running fills it from the worker. Nothing here opens a drive.
 
 use vergence_scene::{Color, Rect};
 use vergence_widgets::{
@@ -37,6 +37,8 @@ const MAP_PITCH: f32 = 12.0;
 const LOG_BUTTON: &str = "Show engine log";
 const LOG_HIDE: &str = "Hide engine log";
 const STOP: &str = "Stop";
+/// Said once, after the person confirms, while the read already sent finishes.
+pub(crate) const STOPPING: &str = "Stopping after this read...";
 
 /// How a two-second cell of the disc was read. The order is the order a
 /// cell goes through them.
@@ -81,6 +83,8 @@ pub(crate) struct Rip {
     cells: Vec<Cell>,
     pub log: Vec<String>,
     pub show_log: bool,
+    /// The person confirmed a stop. The read already sent is left to finish.
+    pub stopping: bool,
 }
 
 impl Rip {
@@ -130,6 +134,7 @@ impl Rip {
 
 /// A rip of the invented Harbor set, on the second read of track 7. The
 /// tracks before it were confirmed; the last has not been read.
+#[cfg(any(test, feature = "show"))]
 pub(crate) fn reread() -> Rip {
     let done = |number: u32, title: &str, length: &str, crc: &str, speed: &str, n: u32| Track {
         number,
@@ -214,6 +219,7 @@ pub(crate) fn reread() -> Rip {
             "Track 7, Breakwater: reading again, to confirm it".into(),
         ],
         show_log: false,
+        stopping: false,
     }
 }
 
@@ -246,7 +252,7 @@ fn header(rip: &Rip, t: &Theme) -> Element<Msg> {
         span.weight = 700;
         rich(vec![span]).size(24.0).heading(1)
     };
-    let words = column(vec![
+    let mut lines = vec![
         column(vec![title, label(&rip.line).dim().size(14.0)]).spacing(2.0).width(Length::FILL),
         bar(t.accent, t.line, rip.overall, 10.0, "Whole disc"),
         row(vec![
@@ -256,9 +262,11 @@ fn header(rip: &Rip, t: &Theme) -> Element<Msg> {
         ])
         .spacing(28.0)
         .align(Align::Center),
-    ])
-    .spacing(10.0)
-    .width(Length::FILL);
+    ];
+    if rip.stopping {
+        lines.push(label(STOPPING).color(t.red).size(13.0).wrap().width(Length::FILL));
+    }
+    let words = column(lines).spacing(10.0).width(Length::FILL);
     panel(row(vec![cover, words]).spacing(24.0).align(Align::Center).width(Length::FILL))
         .color(t.sidebar)
         .padding(HEADER_PAD)
@@ -438,7 +446,7 @@ fn log_card(rip: &Rip, t: &Theme) -> Element<Msg> {
         column(rip.log.iter().map(|line| label(line).dim().mono().size(12.0).wrap().width(Length::FILL)).collect())
             .spacing(2.0)
             .width(Length::FILL);
-    panel(scroll(lines).width(Length::FILL).height(Length::Fixed(160.0)))
+    panel(scroll(lines).width(Length::FILL).height(Length::Fixed(160.0)).name("Engine log"))
         .color(t.card)
         .radius(8.0)
         .padding(Padding::hv(12.0, 16.0))
@@ -523,6 +531,93 @@ fn cell_color(cell: Cell, t: &Theme) -> Color {
     }
 }
 
+/// A rip the window is running. The picture's page is built separately.
+#[cfg(any(test, not(feature = "show")))]
+impl Rip {
+    pub(crate) fn begin(title: String, line: String, tracks: Vec<(u32, String, String)>) -> Rip {
+        Rip {
+            title,
+            line,
+            overall: 0.0,
+            now: "Starting".into(),
+            speed: String::new(),
+            elapsed: String::new(),
+            tracks: tracks
+                .into_iter()
+                .map(|(number, title, length)| Track {
+                    number,
+                    title,
+                    length,
+                    crc1: String::new(),
+                    crc2: String::new(),
+                    speed: String::new(),
+                    progress: None,
+                    status: String::new(),
+                    detail: String::new(),
+                    proven: false,
+                    active: false,
+                })
+                .collect(),
+            cells: vec![Cell::Unread; MAP_COLS],
+            log: Vec::new(),
+            show_log: true,
+            stopping: false,
+        }
+    }
+
+    /// How many tracks the worker called accurate.
+    #[cfg(not(test))]
+    pub(crate) fn confirmed(&self) -> usize {
+        self.tracks.iter().filter(|track| track.proven).count()
+    }
+
+    /// Copies the worker's news onto the page. A track is called accurate
+    /// only when the worker said it was.
+    pub(crate) fn show(&mut self, state: &super::run::State) {
+        self.log.clone_from(&state.log);
+        self.stopping = state.stopping;
+        if !state.current.is_empty() {
+            self.now = state.current.clone();
+        }
+        for track in &mut self.tracks {
+            track.active = false;
+        }
+        for done in &state.done {
+            let Some(row) = self.tracks.iter_mut().find(|track| track.number == done.number as u32) else {
+                continue;
+            };
+            row.proven = done.accurate;
+            row.crc1 = format!("{:08X}", done.crc);
+            row.detail = if done.accurate {
+                format!("{} matching rips", done.confidence)
+            } else {
+                format!("{} reads", done.passes)
+            };
+            row.status = if done.accurate {
+                "Accurate".into()
+            } else if done.copy_ok {
+                "Read twice".into()
+            } else {
+                "Not confirmed".into()
+            };
+        }
+        let reading = state
+            .current
+            .strip_prefix("Track ")
+            .and_then(|rest| rest.chars().take_while(|ch| ch.is_ascii_digit()).collect::<String>().parse::<u32>().ok());
+        if let Some(number) = reading
+            && !state.done.iter().any(|done| done.number as u32 == number)
+            && let Some(row) = self.tracks.iter_mut().find(|track| track.number == number)
+        {
+            row.active = true;
+            row.status = if state.stopping { "Stopping".into() } else { "Reading".into() };
+            row.progress = Some(0.4);
+        }
+        let total = (self.tracks.len().max(1)) as f32;
+        self.overall = state.done.len() as f32 / total;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,5 +658,33 @@ mod tests {
         assert!(rip.show_log);
         let theme = Theme::from_desktop("", true, "[deadwax]");
         let _ = view(&rip, &theme, 1200.0);
+    }
+
+    #[test]
+    fn a_live_rip_calls_a_track_accurate_only_when_the_worker_did() {
+        let mut rip = Rip::begin("Mechanical".into(), "Tesla".into(), vec![(1, "EZ".into(), "1:30".into())]);
+        assert!(!rip.stopping);
+        let mut state = super::super::run::State {
+            current: "Track 1: reading.".into(),
+            log: vec![super::STOPPING.into()],
+            stopping: true,
+            done: vec![super::super::run::DoneTrack {
+                number: 1,
+                copy_ok: true,
+                passes: 2,
+                accurate: false,
+                confidence: 0,
+                crc: 0x11,
+            }],
+            ..Default::default()
+        };
+        rip.show(&state);
+        assert!(rip.stopping);
+        assert_eq!(rip.tracks[0].status, "Read twice");
+        assert!(!rip.tracks[0].status.contains("Accurate"));
+        state.done[0].accurate = true;
+        state.done[0].confidence = 8;
+        rip.show(&state);
+        assert_eq!(rip.tracks[0].status, "Accurate");
     }
 }
