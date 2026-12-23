@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
+use vergence_protocol::web::LINK_KIND;
 use vergence_scene::{Color, Image, Point, Rect};
 use vergence_ui::{MenuLine, Modifiers};
 use vergence_widgets::files::{self, Entry, Kind};
@@ -1600,9 +1601,6 @@ fn link_file_text(name: &str, url: &str) -> String {
     let one_line = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
     format!("[Desktop Entry]\nType=Link\nName={}\nURL={}\nIcon=vergence-browser\n", one_line(name), one_line(url))
 }
-
-/// A page dragged from Navigate: "address\ntitle".
-const LINK_KIND: &str = "text/x-vergence-link";
 
 /// The pages in a drop: (address, title), from Navigate's own kind, else the
 /// web addresses in a link list (titled by their site). Files are not pages.

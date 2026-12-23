@@ -162,6 +162,8 @@ pub enum Change {
     State(usize),
     /// The link under the pointer (empty: none).
     Hover(usize, String),
+    /// A link is being pulled out of the page: its address and its words.
+    LinkDrag(usize, String, String),
     /// Its web process ended unasked.
     /// Its page process ended; whether WebKit ended it for holding more
     /// memory than a page may (memory.rs page_limits).

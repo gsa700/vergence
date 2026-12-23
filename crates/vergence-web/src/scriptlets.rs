@@ -367,6 +367,22 @@ if(s)h.postMessage('\u0001selected\n'+s);
 h.postMessage('\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
 })();"#;
 
+/// Posts `\u{1}drag\n<address>\n<words>` to the media watcher's handler when a
+/// link (or a picture in one) is pulled away. WebKit starts and ends the drag
+/// inside the page, so a page can refuse it and the release is no click, but
+/// has no way of its own to take it outside. Read once the page's own
+/// listeners have run: they may refuse the drag, or change the link.
+const LINK_WATCHER: &str = r#"(function(){
+window.addEventListener('dragstart',e=>{if(!e.isTrusted)return;
+const path=e.composedPath(),from=path[0];
+const a=path.find(n=>(n instanceof HTMLAnchorElement||n instanceof HTMLAreaElement)&&n.href);
+if(!a||(from!==a&&!(from instanceof HTMLImageElement)))return;
+setTimeout(()=>{try{if(e.defaultPrevented||!/^https?:/.test(a.href))return;
+const one=s=>String(s||'').replace(/\s+/g,' ').trim();const img=a.querySelector('img');
+const words=one(a.innerText)||one(a.getAttribute('aria-label'))||one(a.title)||one(img&&img.alt)||one(a.alt);
+window.webkit.messageHandlers.vergenceMedia.postMessage('\x01drag\n'+a.href+'\n'+words.slice(0,200))}catch(e){}},0)},true);
+})();"#;
+
 /// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every
 /// media element's error, on the page's console.
 const WATCHER: &str = r#"(function(){
@@ -509,11 +525,11 @@ fn add(t: &mut Table, web: usize, uri: &str) {
     };
     let added = t.added.entry(web).or_default().clone();
     let mut now = added.clone();
-    // The media watcher, in every page of ours, whatever Protection does;
+    // The media and link watchers, in every page of ours, whatever Protection does;
     // when debugging, the debug watcher too (marked as usize::MAX - 1 and - 2).
     if !added.contains(&(usize::MAX - 1)) {
         if t.media.is_none() {
-            t.media = Script::for_world(MEDIA_WATCHER, MEDIA_WORLD);
+            t.media = Script::for_world(&format!("{MEDIA_WATCHER}\n{LINK_WATCHER}"), MEDIA_WORLD);
         }
         if let Some(m) = &t.media {
             put(m);

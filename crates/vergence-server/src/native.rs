@@ -2460,6 +2460,23 @@ impl Server {
         }
     }
 
+    /// Whether a button is held that was pressed on `w` (an embedded window's:
+    /// on its host, in its region).
+    pub(crate) fn native_pressed(&self, w: &Win) -> bool {
+        if !self.input.seat.buttons_held() {
+            return false;
+        }
+        let Some(vergence_seat::Target::Native(id)) = self.input.seat.pointer_focus() else { return false };
+        let Some(on) = self.input.wins.get(&id) else { return false };
+        match w.native().and_then(|n| n.embed_of) {
+            None => on == w,
+            Some(link) => on.native().is_some_and(|h| {
+                (h.client, h.id) == (link.host_client, link.host)
+                    && h.state.lock().unwrap().grab_region == Some(link.region)
+            }),
+        }
+    }
+
     /// The wheel or a touchpad's scroll, for it (or the region under the pointer).
     pub fn native_axis(&mut self, w: &Win, time_ms: u32, source: u8, dx: f64, dy: f64, v120x: i32, v120y: i32) {
         let Win::Native(n) = w else { return };

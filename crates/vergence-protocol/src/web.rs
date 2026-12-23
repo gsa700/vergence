@@ -109,6 +109,20 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 /// The most characters of selected text a right click's menu is told.
 pub const SELECTED_MAX: usize = 1000;
 
+/// A page dragged as a link, with its title: "address\ntitle".
+pub const LINK_KIND: &str = "text/x-vergence-link";
+
+/// What a drag of a page or a link carries: the address as a link (a folder
+/// or the desktop makes a shortcut of it), with its title for the shortcut's
+/// name, and as text (a field takes the address).
+pub fn link_items(uri: &str, title: &str) -> Vec<(String, Vec<u8>)> {
+    vec![
+        ("text/uri-list".into(), format!("{uri}\r\n").into_bytes()),
+        (LINK_KIND.into(), format!("{uri}\n{}", title.replace('\n', " ")).into_bytes()),
+        ("text/plain".into(), uri.as_bytes().to_vec()),
+    ]
+}
+
 /// The newest version this side speaks, and the oldest it still accepts.
 pub const VERSION: u32 = 32;
 pub const OLDEST: u32 = 1;
