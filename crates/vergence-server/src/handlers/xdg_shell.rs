@@ -19,8 +19,6 @@ use smithay::{
     },
 };
 
-use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-
 use crate::{Server, dispatch::ResizeEdge};
 
 impl XdgShellHandler for Server {
@@ -47,6 +45,7 @@ impl XdgShellHandler for Server {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.decorations.forget(&surface);
         // Remember where it was when it closed (memory.rs).
         let found = self.space.elements().find(|w| w.toplevel() == Some(&surface)).cloned();
         if let Some(w) = found {
@@ -248,28 +247,5 @@ impl smithay::wayland::shell::xdg::dialog::XdgDialogHandler for Server {
         let _ = toplevel;
         tracing::info!("wayland: a window's dialog hint is now {hint:?}");
         self.redraw_all();
-    }
-}
-
-// Server-side title bars for apps that ask for them (or leave it to us); an app
-// that asks to draw its own gets that.
-impl smithay::wayland::shell::xdg::decoration::XdgDecorationHandler for Server {
-    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        set_decoration(&toplevel, DecorationMode::ServerSide);
-    }
-
-    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
-        set_decoration(&toplevel, mode);
-    }
-
-    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        set_decoration(&toplevel, DecorationMode::ServerSide);
-    }
-}
-
-fn set_decoration(toplevel: &ToplevelSurface, mode: DecorationMode) {
-    toplevel.with_pending_state(|s| s.decoration_mode = Some(mode));
-    if toplevel.is_initial_configure_sent() {
-        toplevel.send_pending_configure();
     }
 }
