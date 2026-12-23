@@ -153,7 +153,33 @@ pub enum Middle {
     /// window switcher). Where the window is too narrow the group moves
     /// toward the lead and then gives up tools from its end, as a row does.
     Tools(Vec<BarButton>),
+    /// The program's name in bold, plain words beside it, and quiet text at
+    /// the far end (bus v72: a program with a few fixed views, or one that
+    /// shows how far it has come). The words are `views` to press, a line
+    /// under the one in `front` (a press is `WinEvent::TabChosen`), or steps:
+    /// only shown, the current one boxed, pressed for nothing but to take hold
+    /// of the window. Too narrow for all of it, the note gives way first,
+    /// then the name.
+    Named {
+        name: String,
+        words: Vec<BarWord>,
+        /// The word in front, by its id; 0: none (steps not begun).
+        front: u32,
+        views: bool,
+        note: String,
+    },
 }
+
+/// A word beside a program's name in its bar ([`Middle::Named`]): an id the
+/// program chose (unique in the row, not 0) and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarWord {
+    pub id: u32,
+    pub title: String,
+}
+
+/// The most words a bar has beside the program's name.
+pub const MAX_BAR_WORDS: usize = 8;
 
 /// A bar's tabs, wherever they stand ([`Bar::tab_row`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,6 +238,38 @@ impl Bar {
             other => other,
         };
         Bar::Row { lead, middle, trail: trail.clone(), from: *from, look: look.clone(), hidden: *hidden, height: 0 }
+    }
+
+    /// The same bar for a server older than bus v72: the views as tabs that
+    /// cannot be closed, so they can still be chosen; steps have no older kind,
+    /// so the window's title stands there.
+    pub fn v71(&self) -> Bar {
+        let mut bar = self.clone();
+        if let Bar::Row { middle, .. } = &mut bar
+            && let Middle::Named { words, front, views, .. } = middle
+        {
+            let tab = |w: &BarWord| Tab {
+                id: w.id,
+                title: w.title.clone(),
+                closable: false,
+                alert: false,
+                edited: false,
+                sound: None,
+                attention: false,
+            };
+            *middle = if *views && !words.is_empty() {
+                Middle::Tabs {
+                    tabs: words.iter().map(tab).collect(),
+                    front: *front,
+                    plus: false,
+                    accent: None,
+                    menu: Vec::new(),
+                }
+            } else {
+                Middle::Title
+            };
+        }
+        bar
     }
 
     /// The same bar never hidden, for a server older than bus v66.
@@ -1033,6 +1091,7 @@ impl WinRequest {
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
             WinRequest::Answers { .. } => 70,
             WinRequest::Hold { .. } => HOLDS,
+            WinRequest::Bar { bar: Bar::Row { middle: Middle::Named { .. }, .. }, .. } => 72,
             WinRequest::Bar { bar: Bar::Row { middle: Middle::Tools(_), .. }, .. } => 68,
             WinRequest::Bar { bar: Bar::Row { height, .. }, .. } if *height != 0 => 68,
             WinRequest::Bar { bar: Bar::Row { lead, trail, .. }, .. }
@@ -2050,6 +2109,13 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             e.u8(4);
             put_buttons(e, lead);
             match middle {
+                Middle::Named { name, words, front, views, note } => {
+                    e.u8(4).str(name).count(words.len());
+                    for w in words {
+                        e.u32(w.id).str(&w.title);
+                    }
+                    e.u32(*front).bool(*views).str(note);
+                }
                 Middle::Title => {
                     e.u8(0);
                 }
@@ -2183,6 +2249,32 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
                         (b.on, b.gap) = (f & 1 != 0, f & 2 != 0);
                     }
                     Middle::Tools(tools)
+                }
+                4 => {
+                    let text = |d: &mut Decoder| -> Result<String, WireError> {
+                        let t = d.str()?;
+                        if t.len() > MAX_TAB_TITLE { Err(WireError::TooLong(t.len())) } else { Ok(t) }
+                    };
+                    let name = text(d)?;
+                    let n = d.count(5)?;
+                    if n > MAX_BAR_WORDS {
+                        return Err(WireError::TooLong(n));
+                    }
+                    let mut words: Vec<BarWord> = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let (id, title) = (d.u32()?, text(d)?);
+                        if id == 0 || words.iter().any(|w| w.id == id) {
+                            return Err(WireError::BadValue("bar word id"));
+                        }
+                        words.push(BarWord { id, title });
+                    }
+                    let (front, views) = (d.u32()?, d.bool()?);
+                    // A view is always open; steps may not have begun.
+                    let begun = words.iter().any(|w| w.id == front);
+                    if !begun && (front != 0 || (views && !words.is_empty())) {
+                        return Err(WireError::BadValue("bar word in front"));
+                    }
+                    Middle::Named { name, words, front, views, note: text(d)? }
                 }
                 _ => return Err(WireError::BadValue("bar row middle")),
             };
@@ -3616,6 +3708,37 @@ mod tests {
         assert!(decode(centered((3..=17).map(b).collect(), 0)).is_err(), "more tools than a bar holds");
         assert!(decode(centered(vec![b(3)], BrandLook::MAX_HEIGHT + 1)).is_err(), "a row taller than a bar");
         assert!(decode(row((1..=8).map(b).collect(), (9..=16).map(b).collect())).is_ok(), "16: a viewer's tools");
+        // A name with words (bus v72).
+        let named = |ids: &[u32], front, views, name: &str| WinRequest::Bar {
+            window: 1,
+            bar: Bar::Row {
+                lead: vec![],
+                middle: Middle::Named {
+                    name: name.into(),
+                    words: ids.iter().map(|&id| BarWord { id, title: "Rip".into() }).collect(),
+                    front,
+                    views,
+                    note: String::new(),
+                },
+                trail: vec![],
+                from: 0.0,
+                look: None,
+                hidden: false,
+                height: 0,
+            },
+        };
+        assert!(decode(named(&[1, 2], 2, true, "Deadwax")).is_ok());
+        assert!(decode(named(&[1, 2], 0, false, "Deadwax")).is_ok(), "steps not begun");
+        assert!(decode(named(&[], 0, true, "Deadwax")).is_ok(), "a name alone");
+        assert!(decode(named(&[1, 2], 0, true, "Deadwax")).is_err(), "no view open");
+        assert!(decode(named(&[1, 2], 3, false, "Deadwax")).is_err(), "a step that is not there");
+        assert!(decode(named(&[1, 1], 1, true, "Deadwax")).is_err(), "an id twice");
+        assert!(decode(named(&[0, 1], 1, true, "Deadwax")).is_err(), "no id");
+        assert!(
+            decode(named(&[1, 2, 3, 4, 5, 6, 7, 8, 9], 1, true, "Deadwax")).is_err(),
+            "more words than a bar holds"
+        );
+        assert!(decode(named(&[1], 1, true, &"x".repeat(MAX_TAB_TITLE + 1))).is_err(), "a name too long");
     }
 
     #[test]
@@ -3695,6 +3818,19 @@ mod tests {
             l67.iter().map(|b| (b.id, b.gap, b.on)).collect::<Vec<_>>(),
             [(1, false, false), (8, true, false), (9, false, true)]
         );
+        // A name with words is bus v72's; an older server is sent the views as
+        // tabs that stay, and the title for steps.
+        let words = vec![BarWord { id: 1, title: "Tags".into() }, BarWord { id: 2, title: "Lyrics".into() }];
+        let named = |views| {
+            row(Middle::Named { name: "Marginal".into(), words: words.clone(), front: 2, views, note: "a note".into() })
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: named(true) }.since(), 72);
+        assert!(named(true).tab_row().is_none(), "not documents' tabs: no menu, no list");
+        let old = named(true).v71();
+        let t = old.tab_row().expect("tabs");
+        assert_eq!((t.tabs.len(), t.front, t.plus, t.tabs[0].closable), (2, 2, false, false));
+        assert_eq!(named(false).v71(), row(Middle::Title));
+        assert_eq!(row(Middle::Brand).v71(), row(Middle::Brand));
         assert_eq!(WinRequest::Bar { window: 1, bar: centered.v67() }.since(), 67);
         assert_eq!(WinRequest::Bar { window: 1, bar: tall.v67() }.since(), 65);
         assert_eq!((lead.len(), trail.len(), lead[0].icon, lead[0].on || lead[0].gap), (1, 0, BarIcon::Back, false));
@@ -3955,6 +4091,28 @@ mod tests {
                     look: None,
                     hidden: true,
                     height: 40,
+                },
+            },
+            // Bus v72: a name, its views and a note.
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Named {
+                        name: "Marginal".into(),
+                        words: vec![
+                            BarWord { id: 1, title: "Tags & art".into() },
+                            BarWord { id: 2, title: "Lyrics".into() },
+                        ],
+                        front: 2,
+                        views: true,
+                        note: "a drive \u{b7} offset +667".into(),
+                    },
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: false,
+                    height: 0,
                 },
             },
             WinRequest::UnderBar { window: 1 },

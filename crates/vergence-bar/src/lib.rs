@@ -339,6 +339,56 @@ pub fn label_width(name: &str) -> f32 {
     (name.chars().count() as f32 * FONT_SIZE * 0.56 + 24.0).clamp(48.0, 320.0)
 }
 
+/// A program's name in its bar beside plain words ([`Layout::row_named`]), in points.
+pub const NAME_SIZE: f32 = 15.0;
+/// The quiet text at such a bar's far end.
+pub const NOTE_SIZE: f32 = 12.0;
+/// The room before the name, past what stands before it (the window's
+/// buttons, the row's own): a name stands apart from what is pressed.
+const NAME_LEAD: f32 = 8.0;
+/// The room each side of a word, in what a press on it reaches.
+const WORD_PAD: f32 = 12.0;
+/// A note cut shorter than this says nothing: it is left out.
+const NOTE_LEAST: f32 = 60.0;
+/// The line under the view that is open.
+const WORD_LINE: f32 = 2.0;
+
+/// About how wide `text` is at `size`, from its letters: the layout needs no
+/// fonts, and what is drawn is centered in (or cut to) the room this gives.
+/// By kinds of letter, since words standing beside each other show uneven
+/// gaps where a button's box would hide them.
+fn text_width(text: &str, size: f32) -> f32 {
+    let em = |c: char| match c {
+        'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | ' ' | '\u{b7}' => 0.29,
+        'f' | 'r' | 't' | '(' | ')' | '-' | '/' => 0.39,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.90,
+        c if c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '&' | '+') => 0.68,
+        // Han, kana and Hangul fill a square.
+        c if c as u32 >= 0x1100 => 1.0,
+        _ => 0.58,
+    };
+    (text.chars().map(em).sum::<f32>() * size).ceil()
+}
+
+/// A name with words for the layout: what is written, and whether the words
+/// are views to press or steps only shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NamedParts<'a> {
+    pub name: &'a str,
+    pub words: &'a [String],
+    pub views: bool,
+    pub note: &'a str,
+}
+
+/// Where a name, its words and its note stand (of no width: left out).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedRow {
+    pub name: Rect,
+    pub words: Vec<Rect>,
+    pub views: bool,
+    pub note: Rect,
+}
+
 fn inside(r: &Rect, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
@@ -365,6 +415,9 @@ pub struct Layout {
     pub title: Option<Rect>,
     /// The program's own buttons ([`Layout::tools_sized`]), left to right.
     pub tools: Vec<Rect>,
+    /// A name with words beside it ([`Layout::row_named`]); its views are
+    /// `tabs` too, so what a press on one does is a tab's.
+    pub named: Option<NamedRow>,
     /// True if the window's buttons are on the left ([`controls_on_left`]): tabs then close on
     /// their left too.
     pub controls_left: bool,
@@ -531,6 +584,7 @@ impl Layout {
             title: None,
             tools: Vec::new(),
             controls_left,
+            named: None,
             sizes: z,
         }
     }
@@ -583,6 +637,7 @@ impl Layout {
             title: Some(title),
             tools: Vec::new(),
             controls_left: controls_on_left(left, right),
+            named: None,
             sizes: z,
         }
     }
@@ -636,6 +691,7 @@ impl Layout {
             title: Some(title),
             tools: rects,
             controls_left: controls_on_left(left, right),
+            named: None,
             sizes: z,
         }
     }
@@ -727,6 +783,7 @@ impl Layout {
                 title: Some(Rect::new(x + 6.0, top, (end - x - 12.0).max(0.0), z.item_h)),
                 tools,
                 controls_left,
+                named: None,
                 sizes: z,
             },
         }
@@ -784,6 +841,65 @@ impl Layout {
         let trail_rects = l.tools.split_off(lead.len());
         l.tools.extend(centered);
         l.tools.extend(trail_rects);
+        l
+    }
+
+    /// As [`Layout::row_spaced`], the middle the program's name with words
+    /// beside it and a note at the far end. The room to take hold of the
+    /// window is kept after the words; too narrow for the rest, the note is
+    /// cut and then left out, then the name, then the words at the end. Only
+    /// views are anything to press: a name, a step and a note are bare bar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_named(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        trail: &[Option<f32>],
+        gaps: &[bool],
+        parts: NamedParts,
+    ) -> Layout {
+        let mut l = Layout::row_spaced(width, left, right, z, from, lead, trail, gaps, None);
+        let mut room = l.title.take().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        room.x += NAME_LEAD;
+        room.w = (room.w - NAME_LEAD).max(0.0);
+        let (y, h) = (room.y, z.item_h);
+        let none = Rect::new(room.x, y, 0.0, h);
+        let widths: Vec<f32> = parts.words.iter().map(|w| text_width(w, FONT_SIZE) + 2.0 * WORD_PAD).collect();
+        let words_w = widths.iter().map(|w| w + z.gap).sum::<f32>();
+        let grab = Layout::grab_width(&z);
+        let end = room.x + room.w;
+        let name_w = if parts.name.is_empty() { 0.0 } else { text_width(parts.name, NAME_SIZE) + WORD_PAD };
+        // The name alone is cut where its room ends, as a title is.
+        let keep_name = words_w == 0.0 || room.x + name_w + words_w + grab <= end;
+        let name = if keep_name { Rect::new(room.x, y, name_w.min(room.w), h) } else { none };
+        let mut x = room.x + name.w;
+        let mut fits = true;
+        let mut words = Vec::with_capacity(widths.len());
+        for w in widths {
+            fits = fits && x + w + grab <= end;
+            words.push(if fits { Rect::new(x, y, w, h) } else { none });
+            if fits {
+                x += w + z.gap;
+            }
+        }
+        let note_w = if parts.note.is_empty() { 0.0 } else { text_width(parts.note, NOTE_SIZE) };
+        let note_room = (end - x - grab).max(0.0).min(note_w);
+        let note = if note_room >= NOTE_LEAST.min(note_w) && note_room > 0.0 {
+            Rect::new(end - note_room, y, note_room, h)
+        } else {
+            none
+        };
+        if parts.views {
+            l.closes = vec![None; words.len()];
+            l.sounds = vec![None; words.len()];
+            l.visible = words.len();
+            l.tabs = words.clone();
+        }
+        l.title = Some(name);
+        l.named = Some(NamedRow { name, words, views: parts.views, note });
         l
     }
 
@@ -1005,6 +1121,18 @@ pub struct TabGrant {
     pub typing: bool,
 }
 
+/// What a bar with a name and words is drawn with ([`Layout::row_named`]).
+pub struct NamedLook<'a> {
+    pub name: &'a str,
+    pub words: &'a [String],
+    /// The view that is open, or the step it has come to.
+    pub at: Option<usize>,
+    pub note: &'a str,
+    /// The name's face and that word's; None: the bar's own.
+    pub bold: Option<FaceId>,
+    pub semibold: Option<FaceId>,
+}
+
 /// What the bar is drawn with.
 pub struct Look<'a> {
     /// The style's colors (vergence_look::bar_look: light or dark).
@@ -1073,6 +1201,8 @@ pub struct Look<'a> {
     /// A brand title's first letter in its own color (AlbumWall's α, in the
     /// library's hue).
     pub lead: Option<Color>,
+    /// A name with words beside it, where the layout has one ([`Layout::named`]).
+    pub named: Option<NamedLook<'a>>,
 }
 
 /// A brand title's size in a bar of the standard height or less; a taller bar
@@ -1163,7 +1293,9 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             }
         }
     }
-    for (i, tab) in layout.tabs.iter().enumerate() {
+    // Views are drawn as words, below.
+    let row = if layout.named.is_some() { &[][..] } else { &layout.tabs[..] };
+    for (i, tab) in row.iter().enumerate() {
         // Scrolled out of the row.
         if tab.w <= 0.0 {
             continue;
@@ -1355,6 +1487,10 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
         }
         tool_icon(scene, r, what, 12.0, mark);
     }
+    if let (Some(row), Some(named)) = (&layout.named, &look.named) {
+        draw_named(scene, fonts, row, named, look, layout.sizes.bar_h, ink);
+        return;
+    }
     if let (Some(room), Some(face)) = (&layout.title, look.font)
         && room.w > 10.0
     {
@@ -1396,6 +1532,65 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             }
         }
         scene.pop_clip();
+    }
+}
+
+/// The alpha of a word that is not the one in front, and of the note: quieter,
+/// and still read easily on either style's ground.
+const QUIET: u8 = 178;
+
+/// A name, its words and its note. Views have a line under the open one, on
+/// the bar's edge, and a fainter one under the pointer; steps have a box
+/// behind the current one, and never answer the pointer.
+fn draw_named(
+    scene: &mut Scene,
+    fonts: &mut Fonts,
+    row: &NamedRow,
+    named: &NamedLook,
+    look: &Look,
+    bar_h: f32,
+    ink: Color,
+) {
+    let Some(plain) = look.font else { return };
+    let quiet = Color::rgba(ink.r, ink.g, ink.b, QUIET);
+    let line = |fonts: &mut Fonts, face, size, r: &Rect| {
+        let m = fonts.metrics(face, size);
+        r.y + ((r.h - (m.ascent + m.descent)) / 2.0 + m.ascent).round() - 1.0
+    };
+    // One line for all of them, whatever their sizes: the words'.
+    let baseline = line(fonts, plain, look.font_size, &row.name);
+    if row.name.w > 10.0 {
+        let face = named.bold.unwrap_or(plain);
+        let name = fit(fonts, face, NAME_SIZE, named.name, row.name.w);
+        text(scene, fonts, face, NAME_SIZE, ink, Point::new(row.name.x, baseline), &name);
+    }
+    for (i, (r, word)) in row.words.iter().zip(named.words).enumerate() {
+        if r.w <= 0.0 {
+            continue;
+        }
+        let here = named.at == Some(i);
+        let hovered = row.views && look.hover == Some(Part::Tab(i));
+        if here && !row.views {
+            let drawn =
+                Rect::new(r.x, r.y + vergence_look::BUTTON_INSET_Y, r.w, r.h - 2.0 * vergence_look::BUTTON_INSET_Y);
+            scene.fill_rounded(drawn, RADIUS, shape(look.bar.shape, look.bar.shape_rest));
+        }
+        let face = if here { named.semibold.unwrap_or(plain) } else { plain };
+        let word = fit(fonts, face, look.font_size, word, r.w - WORD_PAD);
+        let w = fonts.layout(face, look.font_size, &word).1;
+        let x = r.x + ((r.w - w) / 2.0).round();
+        let word_ink = if here || hovered { ink } else { quiet };
+        text(scene, fonts, face, look.font_size, word_ink, Point::new(x, baseline), &word);
+        if row.views && (here || hovered) {
+            let under = if here { ink } else { shape(look.bar.shape, look.bar.shape_hover) };
+            scene.fill(Rect::new(x - 5.0, bar_h - WORD_LINE, w + 10.0, WORD_LINE), under);
+        }
+    }
+    if row.note.w > 0.0 {
+        let note = fit(fonts, plain, NOTE_SIZE, named.note, row.note.w);
+        let w = fonts.layout(plain, NOTE_SIZE, &note).1;
+        let x = row.note.x + (row.note.w - w).max(0.0);
+        text(scene, fonts, plain, NOTE_SIZE, quiet, Point::new(x, baseline), &note);
     }
 }
 
@@ -1842,6 +2037,45 @@ mod tests {
     }
 
     #[test]
+    fn a_name_its_words_and_a_note_give_way_in_order() {
+        let right = [WinButton::Minimize, WinButton::Maximize, WinButton::Close];
+        let words: Vec<String> = ["Disc", "Rip", "Intake"].map(String::from).to_vec();
+        let at = |width: f32, views| {
+            let parts = NamedParts { name: "Deadwax", words: &words, views, note: "BD-RW BDR-209D \u{b7} offset +667" };
+            Layout::row_named(width, &[], &right, STANDARD, 0.0, &[], &[], &[], parts)
+        };
+        let wide = at(900.0, true);
+        let row = wide.named.clone().unwrap();
+        assert!(row.name.x + row.name.w <= row.words[0].x && row.words[0].x + row.words[0].w <= row.words[1].x);
+        assert!(row.words[2].x + row.words[2].w + Layout::grab_width(&STANDARD) <= row.note.x);
+        let mid = |r: &Rect| r.x + r.w / 2.0;
+        assert_eq!(wide.at(mid(&row.words[1]), 20.0), Some(Part::Tab(1)), "a view is pressed");
+        assert_eq!(wide.at(mid(&row.name), 20.0), Some(Part::Bar), "the name moves the window");
+        assert_eq!(wide.at(mid(&row.note), 20.0), Some(Part::Bar), "the note too");
+        let steps = at(900.0, false);
+        assert!(steps.tabs.is_empty());
+        assert_eq!(steps.at(mid(&row.words[1]), 20.0), Some(Part::Bar), "a step only shows");
+        assert_eq!(steps.named.unwrap().words, row.words);
+        // Narrower and narrower: the note goes, then the name; nothing overlaps.
+        let mut gone = Vec::new();
+        for width in (120..900).rev() {
+            let l = at(width as f32, true);
+            let r = l.named.clone().unwrap();
+            let first_button = l.buttons.iter().map(|(_, b)| b.x).fold(f32::MAX, f32::min);
+            for w in r.words.iter().filter(|w| w.w > 0.0) {
+                assert!(w.x + w.w + Layout::grab_width(&STANDARD) <= first_button, "room to take hold at {width}");
+                assert!(r.note.w == 0.0 || w.x + w.w < r.note.x, "over the note at {width}");
+            }
+            for (what, there) in [("note", r.note.w > 0.0), ("name", r.name.w > 0.0), ("words", r.words[2].w > 0.0)] {
+                if !there && !gone.contains(&what) {
+                    gone.push(what);
+                }
+            }
+        }
+        assert_eq!(gone, ["note", "name", "words"]);
+    }
+
+    #[test]
     fn a_row_of_fixed_views_has_no_plus_and_its_tabs_no_close() {
         let z = STANDARD;
         let shape = |plus| Some(RowTabs { count: 3, shown: 0, first: None, plus });
@@ -2024,6 +2258,7 @@ mod tests {
                     root,
                     brand: None,
                     lead: None,
+                    named: None,
                 };
                 let mut scene = Scene::new(640.0, 60.0);
                 draw(&mut scene, &mut fonts, &layout, &look);

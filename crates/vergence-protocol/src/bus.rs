@@ -228,11 +228,16 @@
 //! screens on, or only the machine awake, while it plays something
 //! (`WinRequest::Hold`); the hold ends with the window or the connection. A
 //! client sends none to an older server, whose idle clock counts input only.
+//!
+//! Version 72 (title bar milestone 2): a bar row's middle may be the program's
+//! name with plain words beside it, views to choose or steps only shown, and
+//! quiet text at the far end (`Middle::Named`). A client sends an older server
+//! `Bar::v71`.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 71;
+pub const VERSION: u32 = 72;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

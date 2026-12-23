@@ -11,7 +11,7 @@
 //! }
 //! ```
 
-use crate::{Bar, BarButton, BarIcon, BarMenuEntry, BarMiddle, BarTab, BrandLook};
+use crate::{Bar, BarButton, BarIcon, BarMenuEntry, BarMiddle, BarTab, BarWord, BrandLook};
 use vergence_protocol::window::ToolIcon;
 
 /// A bar row, built up: [`BarRow::title`], [`BarRow::brand`] or
@@ -54,6 +54,51 @@ impl BarRow {
     /// asks for a new one.
     pub fn tabs(tabs: Vec<BarTab>, front: u32) -> BarRow {
         BarRow::with(BarMiddle::Tabs { tabs, front, plus: true, accent: None, menu: Vec::new() })
+    }
+
+    /// The program's name in bold (bus v72), for [`BarRow::views`] or
+    /// [`BarRow::steps`] beside it and a [`BarRow::note`] at the far end.
+    pub fn named(name: &str) -> BarRow {
+        BarRow::with(BarMiddle::Named {
+            name: name.into(),
+            words: Vec::new(),
+            front: 0,
+            views: false,
+            note: String::new(),
+        })
+    }
+
+    /// The program's few fixed views as words beside its name, a line under
+    /// the one in `front`: a press is [`crate::TabEvent::Chosen`]. Not for
+    /// documents, which are [`BarRow::tabs`]. An older server shows them as
+    /// tabs that cannot be closed.
+    pub fn views(self, views: &[(u32, &str)], front: u32) -> BarRow {
+        self.words(views, front, true)
+    }
+
+    /// How far the program has come, as words beside its name, the current
+    /// one boxed (0: none yet). Only shown: nothing is pressed, so say the
+    /// step in the window too, where a screen reader finds it. An older server
+    /// shows the window's title.
+    pub fn steps(self, steps: &[(u32, &str)], current: u32) -> BarRow {
+        self.words(steps, current, false)
+    }
+
+    fn words(mut self, list: &[(u32, &str)], at: u32, press: bool) -> BarRow {
+        if let BarMiddle::Named { words, front, views, .. } = &mut self.middle {
+            *words = list.iter().map(|(id, title)| BarWord { id: *id, title: (*title).into() }).collect();
+            (*front, *views) = (at, press);
+        }
+        self
+    }
+
+    /// Quiet text at the bar's far end, after a [`BarRow::named`] row's words
+    /// (the drive in use): the first thing to give way in a narrow window.
+    pub fn note(mut self, text: &str) -> BarRow {
+        if let BarMiddle::Named { note, .. } = &mut self.middle {
+            *note = text.into();
+        }
+        self
     }
 
     /// No + after the tabs (a fixed set of views).
@@ -196,6 +241,11 @@ mod tests {
         assert!(BarRow::title().hidden(true).into_bar().hidden());
         assert!(matches!(middle, BarMiddle::Tabs { front: 2, plus: false, .. }));
         assert!(matches!(BarRow::title().no_plus().into_bar(), Bar::Row { middle: BarMiddle::Title, .. }));
+        let named = BarRow::named("Deadwax").steps(&[(1, "Disc"), (2, "Rip")], 2).note("a drive").into_bar();
+        let Bar::Row { middle: BarMiddle::Named { name, words, front, views, note }, .. } = named else {
+            panic!("a named row")
+        };
+        assert_eq!((name.as_str(), words.len(), front, views, note.as_str()), ("Deadwax", 2, 2, false, "a drive"));
         let tools = BarRow::centered(vec![BarRow::tool(3, ToolIcon::ZoomIn, "Zoom in")]).height(200).into_bar();
         assert!(
             matches!(tools, Bar::Row { middle: BarMiddle::Tools(t), height: BrandLook::MAX_HEIGHT, .. } if t.len() == 1)

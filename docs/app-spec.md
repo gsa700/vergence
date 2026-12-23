@@ -187,6 +187,15 @@ known by.
 *How:* check (the source scan: a window of the app's own titled "About ...";
 scenario 260 opens every About and looks for the icon).
 
+**APP-34. A few fixed views are words in the bar, never tabs.** An app with
+two to five views it always has says them with `BarRow::named(..).views(..)`,
+beside its name; one that goes through steps shows them with `steps(..)`, and
+says the step in the window too, since a step in the bar is only seen. Tabs
+are for what the person opens and closes.
+*Why:* a tab promises that it can be closed, moved and torn off; a view drawn
+as one looks like a document. A step that looks like a button is pressed.
+*How:* review.
+
 **APP-15. Settings are a window of the toolkit's settings kind,** with
 pages down its side where there is more than one, opened by Ctrl+, and from
 the app menu; a setting takes effect at once, with no OK or Apply.
