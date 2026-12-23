@@ -22,12 +22,15 @@ pub fn parse(answer: &[u8]) -> Result<(Toc, BTreeMap<i32, u8>), DriveError> {
     if answer.len() < 4 {
         return Err(DriveError::new("The drive's TOC is empty."));
     }
-    // The length counts the bytes after itself. A drive that stops early is
-    // read only as far as the bytes it actually returned.
-    let mut length = usize::from(u16::from_be_bytes([answer[0], answer[1]])) + 2;
-    if length > answer.len() {
-        length = answer.len();
+    // The length counts the bytes after itself, and the descriptors start at
+    // byte 4. A stated length under 4 ends before them, and slicing from 4
+    // would run backwards. A drive that stops early is read only as far as
+    // the bytes it actually returned.
+    let stated = usize::from(u16::from_be_bytes([answer[0], answer[1]])) + 2;
+    if stated < 4 {
+        return Err(DriveError::new("The drive's TOC is empty."));
     }
+    let length = stated.min(answer.len());
     let (descriptors, _) = answer[4..length].as_chunks::<11>();
 
     let mut starts = BTreeMap::new();
@@ -158,6 +161,17 @@ mod tests {
     fn an_answer_with_no_tracks_is_a_drive_error() {
         for raw in [Vec::new(), vec![0, 2, 1, 1], vec![0x00, 0x10, 1, 1]] {
             assert!(parse(&raw).is_err(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_stated_length_under_four_is_a_drive_error() {
+        // The header's own length, before it is clamped to the bytes on hand.
+        // 0 and 1 in the first two bytes name a header that ends before the
+        // descriptors, which is where a slice from byte 4 would run backwards.
+        for raw in [vec![0, 0, 1, 1], vec![0, 1, 1, 1], vec![0, 0], vec![0, 1, 0, 0, 0, 0]] {
+            let err = parse(&raw).unwrap_err();
+            assert!(err.to_string().contains("empty"), "{raw:?}: {err}");
         }
     }
 

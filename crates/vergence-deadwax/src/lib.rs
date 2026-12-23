@@ -21,7 +21,8 @@
 //! the same path: READ CD, the drive's C2 flags, and a second read where
 //! those flags mark a sector. The drive's sample offset places the track
 //! inside the sectors that hold it. The drive is slowed only while a sector
-//! is being read again. Several reads of one track are voted into one: a
+//! is being read again, then put back to the speed it was given. A read can
+//! be stopped between commands. Several reads of one track are voted into one: a
 //! sector most of them share, then each sample, then the best single read.
 //! The drive's sample offset is measured from one read of a middle track:
 //! each offset in the range takes its AccurateRip checksum from that read.

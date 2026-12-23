@@ -16,9 +16,10 @@
 //!
 //! The pass has the audio's own playing time plus a minute. After that, a
 //! damaged sector gets one read, so a bad patch cannot hold the drive. While
-//! a sector is being retried the drive is asked for 4x, then put back, even
-//! when the damage is the last sector: this drive keeps a speed until the
-//! disc is changed.
+//! a sector is being retried the drive is asked for 4x, then put back to the
+//! speed it was given, even when the damage is the last sector and even when
+//! the pass is stopped between commands: this drive keeps a speed until the
+//! disc is changed. A command already sent is left to finish.
 
 use std::time::Instant;
 
@@ -148,11 +149,25 @@ impl ReadReport {
 }
 
 /// Optional news from a pass. Every hook is called on the reading thread.
+///
+/// `stop` is polled between commands. Returning true ends the pass and the
+/// drive is put back to its speed. The command already sent is left to
+/// finish: stopping it is what upsets the link.
 #[derive(Default)]
 pub struct ReadHooks<'a> {
     pub progress: Option<&'a mut dyn FnMut(i32, i32)>,
     pub damaged: Option<&'a mut dyn FnMut(i32, SectorState)>,
     pub retrying: Option<&'a mut dyn FnMut(RetryStatus)>,
+    pub stop: Option<&'a mut dyn FnMut() -> bool>,
+}
+
+fn stop_requested(hooks: &mut ReadHooks<'_>) -> Result<(), DriveError> {
+    if let Some(stop) = hooks.stop.as_mut()
+        && stop()
+    {
+        return Err(DriveError::new("The read was stopped."));
+    }
+    Ok(())
 }
 
 /// Which sectors hold one track once the drive's sample offset is applied.
@@ -234,20 +249,34 @@ pub(crate) struct PassReader<S> {
 }
 
 impl<S: AudioSource> PassReader<S> {
-    pub(crate) fn new(source: S) -> Self {
-        Self { source, normal_speed: None, slowed: false, c2: None }
-    }
-
-    /// The speed a damaged stretch returns to. The live read leaves this
-    /// unset, so a clean disc is not sent a speed command.
-    #[cfg(test)]
-    pub(crate) fn set_normal_speed(&mut self, speed: Option<i32>) {
-        self.normal_speed = speed;
+    /// `normal_speed` is what a damaged stretch returns to. None lifts the
+    /// limit. A clean read sends no speed command.
+    pub(crate) fn new(source: S, normal_speed: Option<i32>) -> Self {
+        Self { source, normal_speed, slowed: false, c2: None }
     }
 
     /// `[first_sector, end_sector)` comes back as bytes. Only
     /// `[readable_start, readable_end)` is read; the rest stays zero.
+    /// The speed is put back on the way out, including when the pass stops
+    /// between commands.
     pub(crate) fn read_sectors(
+        &mut self,
+        first_sector: i32,
+        end_sector: i32,
+        readable_start: i32,
+        readable_end: i32,
+        max_retries: i32,
+        hooks: &mut ReadHooks<'_>,
+    ) -> Result<(Vec<u8>, ReadReport), DriveError> {
+        let outcome =
+            self.read_sectors_inner(first_sector, end_sector, readable_start, readable_end, max_retries, hooks);
+        if outcome.is_err() {
+            self.restore_speed();
+        }
+        outcome
+    }
+
+    fn read_sectors_inner(
         &mut self,
         first_sector: i32,
         end_sector: i32,
@@ -274,6 +303,7 @@ impl<S: AudioSource> PassReader<S> {
 
         let mut at = readable_start;
         while at < readable_end {
+            stop_requested(hooks)?;
             let n = (readable_end - at).min(RUN_SECTORS);
             let run = self.read_run(at, n);
             for i in 0..n {
@@ -286,22 +316,27 @@ impl<S: AudioSource> PassReader<S> {
                     report.record(ParanoiaEvent::Read, word(sector), &mut hooks.damaged);
                     continue;
                 }
-                if run.is_none()
-                    && let Some(single) = self.read_run(sector, 1)
-                    && !self.has_c2(&single, 0)
-                {
-                    copy_audio(&single, 0, self.stride(), &mut window[dest..])?;
-                    report.record(ParanoiaEvent::Read, word(sector), &mut hooks.damaged);
-                    continue;
+                if run.is_none() {
+                    // A run of failed sectors would otherwise issue a command
+                    // per sector with no chance to stop between them.
+                    stop_requested(hooks)?;
+                    if let Some(single) = self.read_run(sector, 1)
+                        && !self.has_c2(&single, 0)
+                    {
+                        copy_audio(&single, 0, self.stride(), &mut window[dest..])?;
+                        report.record(ParanoiaEvent::Read, word(sector), &mut hooks.damaged);
+                        continue;
+                    }
                 }
                 report.record(ParanoiaEvent::ReadError, word(sector), &mut hooks.damaged);
                 damaged_so_far += 1;
                 let n2 = if started.elapsed() < budget { tries } else { 1 };
+                stop_requested(hooks)?;
                 if n2 > 1 && !self.slowed && self.normal_speed.is_none_or(|speed| speed > RETRY_SPEED) {
                     self.slowed = self.source.set_speed(Some(RETRY_SPEED));
                 }
                 let mut used = 0;
-                let (audio, recovered) = self.secure(sector, n2, &mut used, damaged_so_far, hooks);
+                let (audio, recovered) = self.secure(sector, n2, &mut used, damaged_so_far, hooks)?;
                 window[dest..dest + SECTOR_BYTES].copy_from_slice(&audio);
                 let event = if recovered { ParanoiaEvent::Repair } else { ParanoiaEvent::Skip };
                 report.record(event, word(sector), &mut hooks.damaged);
@@ -316,6 +351,7 @@ impl<S: AudioSource> PassReader<S> {
                 }
             }
             if self.slowed && run.as_ref().is_some_and(|bytes| (0..n).all(|i| !self.has_c2(bytes, i))) {
+                stop_requested(hooks)?;
                 self.slowed = !self.source.set_speed(self.normal_speed);
             }
             if let Some(progress) = hooks.progress.as_mut() {
@@ -361,7 +397,7 @@ impl<S: AudioSource> PassReader<S> {
         used: &mut i32,
         damaged_so_far: i32,
         hooks: &mut ReadHooks<'_>,
-    ) -> (Vec<u8>, bool) {
+    ) -> Result<(Vec<u8>, bool), DriveError> {
         let mut last_clean: Option<Vec<u8>> = None;
         let mut best: Option<Vec<u8>> = None;
         let mut last_flagged: Option<Vec<u8>> = None;
@@ -369,6 +405,7 @@ impl<S: AudioSource> PassReader<S> {
         let mut best_flags = i32::MAX;
         let tries = tries.max(1);
         for attempt in 0..tries {
+            stop_requested(hooks)?;
             let attempt_n = attempt + 1;
             *used = attempt_n;
             if let Some(hook) = hooks.retrying.as_mut() {
@@ -383,10 +420,10 @@ impl<S: AudioSource> PassReader<S> {
             let flags = if self.c2 == Some(true) { c2_count(&read, 0, self.stride()) } else { 0 };
             if flags == 0 {
                 if last_clean.as_ref().is_some_and(|prev| prev == &audio) {
-                    return (audio, true);
+                    return Ok((audio, true));
                 }
                 if self.c2 != Some(true) {
-                    return (audio, true);
+                    return Ok((audio, true));
                 }
                 last_clean = Some(audio.clone());
             }
@@ -402,7 +439,7 @@ impl<S: AudioSource> PassReader<S> {
                 last_flagged = Some(audio);
             }
         }
-        (best.unwrap_or_else(|| vec![0u8; SECTOR_BYTES]), false)
+        Ok((best.unwrap_or_else(|| vec![0u8; SECTOR_BYTES]), false))
     }
 
     fn defeat_cache(&mut self, sector: i32) {
@@ -424,6 +461,7 @@ pub(crate) fn read_track<S: AudioSource>(
     number: i32,
     offset_samples: i32,
     max_retries: i32,
+    normal_speed: Option<i32>,
     hooks: &mut ReadHooks<'_>,
 ) -> Result<(Vec<u8>, ReadReport), DriveError> {
     let track = toc.track(number).ok_or_else(|| DriveError::new(format!("Track {number} is not on the disc.")))?;
@@ -431,7 +469,7 @@ pub(crate) fn read_track<S: AudioSource>(
         return Err(DriveError::new(format!("Track {number} is data, not audio.")));
     }
     let window = ReadWindow::for_track(toc, track, offset_samples)?;
-    let mut pass = PassReader::new(source);
+    let mut pass = PassReader::new(source, normal_speed);
     // The caller's audio end bounds the cache-defeating read. A track read
     // passes the audio lead-out, so that read stays in the audio.
     let (bytes, report) = pass.read_sectors(
@@ -510,6 +548,8 @@ mod tests {
         same_guess: bool,
         guess: u8,
         speeds: Vec<Option<i32>>,
+        /// Speeds still visible after `read_track` moves the drive.
+        speed_log: Option<std::rc::Rc<std::cell::RefCell<Vec<Option<i32>>>>>,
         track_starts: Vec<i32>,
     }
 
@@ -532,6 +572,7 @@ mod tests {
                 same_guess: false,
                 guess: 0,
                 speeds: Vec::new(),
+                speed_log: None,
                 track_starts: Vec::new(),
             }
         }
@@ -544,6 +585,9 @@ mod tests {
 
         fn set_speed(&mut self, multiple: Option<i32>) -> bool {
             self.speeds.push(multiple);
+            if let Some(log) = &self.speed_log {
+                log.borrow_mut().push(multiple);
+            }
             true
         }
 
@@ -607,7 +651,7 @@ mod tests {
     }
 
     fn read(drive: FakeDrive, sectors: i32, max_retries: i32) -> (FakeDrive, Vec<u8>, ReadReport) {
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         let (window, report) =
             pass.read_sectors(0, sectors, 0, sectors, max_retries, &mut ReadHooks::default()).unwrap();
         (pass.source, window, report)
@@ -654,7 +698,7 @@ mod tests {
         let mut damaged = Vec::new();
         let mut hooks =
             ReadHooks { damaged: Some(&mut |sector, state| damaged.push((sector, state))), ..ReadHooks::default() };
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         let (window, report) = pass.read_sectors(0, 100, 0, 100, 5, &mut hooks).unwrap();
         assert_eq!(report.sectors[10], SectorState::Skipped);
         assert_eq!(report.skips(), 1);
@@ -669,7 +713,7 @@ mod tests {
         drive.bad_reads.insert(5, 1);
         drive.silent_reads.insert(5, 1);
         let disc = drive.disc[..24 * SECTOR_BYTES].to_vec();
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         let (window, report) = pass.read_sectors(0, 24, 0, 24, 20, &mut ReadHooks::default()).unwrap();
         assert_eq!(window, disc);
         assert_eq!(report.sectors[5], SectorState::Recovered);
@@ -691,7 +735,7 @@ mod tests {
     fn sectors_outside_the_readable_range_stay_zero() {
         let drive = FakeDrive::new(100);
         let disc = drive.disc.clone();
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         let (window, report) = pass.read_sectors(-2, 50, 0, 50, 20, &mut ReadHooks::default()).unwrap();
         assert_eq!(&window[..2 * SECTOR_BYTES], &vec![0u8; 2 * SECTOR_BYTES]);
         assert_eq!(&window[2 * SECTOR_BYTES..], &disc[..50 * SECTOR_BYTES]);
@@ -704,7 +748,7 @@ mod tests {
         drive.dead.insert(10);
         let mut statuses = Vec::new();
         let mut hooks = ReadHooks { retrying: Some(&mut |status| statuses.push(status)), ..ReadHooks::default() };
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         pass.read_sectors(0, 100, 0, 100, 20, &mut hooks).unwrap();
         assert_eq!(pass.source.single_reads[&10], MAX_TRIES);
         assert_eq!(statuses.iter().filter(|status| status.result.is_none()).count(), MAX_TRIES as usize);
@@ -717,7 +761,7 @@ mod tests {
         let mut drive = FakeDrive::new(100);
         drive.same_guess = true;
         drive.dead.insert(10);
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.single_reads[&10], 3);
     }
@@ -728,7 +772,7 @@ mod tests {
         drive.bad_reads.insert(37, 2);
         let mut statuses = Vec::new();
         let mut hooks = ReadHooks { retrying: Some(&mut |status| statuses.push(status)), ..ReadHooks::default() };
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         pass.read_sectors(0, 100, 0, 100, 5, &mut hooks).unwrap();
         let last = statuses.last().unwrap();
         assert_eq!(last.result, Some(SectorState::Recovered));
@@ -743,7 +787,7 @@ mod tests {
         let disc = drive.disc.clone();
         let mut statuses = Vec::new();
         let mut hooks = ReadHooks { retrying: Some(&mut |status| statuses.push(status)), ..ReadHooks::default() };
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         let (window, report) = pass.read_sectors(0, 200, 0, 200, 5, &mut hooks).unwrap();
         assert_eq!(window, disc);
         assert!(report.sectors.iter().all(|state| *state == SectorState::Clean));
@@ -755,7 +799,7 @@ mod tests {
     fn a_sector_given_up_on_gets_its_full_tries_on_later_passes() {
         let mut drive = FakeDrive::new(100);
         drive.dead.insert(10);
-        let mut pass = PassReader::new(drive);
+        let mut pass = PassReader::new(drive, None);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.single_reads[&10], MAX_TRIES);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
@@ -766,15 +810,13 @@ mod tests {
     fn damaged_sectors_are_read_again_slowly_then_back_to_normal_speed() {
         let mut drive = FakeDrive::new(100);
         drive.bad_reads.insert(37, 2);
-        let mut pass = PassReader::new(drive);
-        pass.set_normal_speed(Some(8));
+        let mut pass = PassReader::new(drive, Some(8));
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.speeds, [Some(RETRY_SPEED), Some(8)]);
 
         let mut capped = FakeDrive::new(100);
         capped.bad_reads.insert(37, 2);
-        let mut pass = PassReader::new(capped);
-        pass.set_normal_speed(Some(2));
+        let mut pass = PassReader::new(capped, Some(2));
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert!(pass.source.speeds.is_empty());
     }
@@ -783,8 +825,7 @@ mod tests {
     fn damage_at_the_very_end_still_leaves_the_drive_at_its_speed() {
         let mut drive = FakeDrive::new(100);
         drive.bad_reads.insert(99, 2);
-        let mut pass = PassReader::new(drive);
-        pass.set_normal_speed(None);
+        let mut pass = PassReader::new(drive, None);
         pass.read_sectors(0, 100, 0, 100, 5, &mut ReadHooks::default()).unwrap();
         assert_eq!(pass.source.speeds, [Some(RETRY_SPEED), None]);
     }
@@ -857,7 +898,7 @@ mod tests {
         .unwrap();
         let drive = FakeDrive::new(20);
         let disc = drive.disc.clone();
-        let (audio, report) = read_track(drive, &toc, 1, 667, 5, &mut ReadHooks::default()).unwrap();
+        let (audio, report) = read_track(drive, &toc, 1, 667, 5, None, &mut ReadHooks::default()).unwrap();
         let start = 667 * 4;
         assert_eq!(audio, disc[start..start + 10 * SECTOR_BYTES]);
         assert_eq!(report.skips(), 0);
@@ -868,7 +909,69 @@ mod tests {
     fn a_data_track_is_refused() {
         let toc =
             crate::toc::Toc::new(vec![crate::toc::TocTrack { number: 1, start_lsn: 0, is_audio: false }], 10).unwrap();
-        let err = read_track(FakeDrive::new(10), &toc, 1, 0, 5, &mut ReadHooks::default()).unwrap_err();
+        let err = read_track(FakeDrive::new(10), &toc, 1, 0, 5, None, &mut ReadHooks::default()).unwrap_err();
         assert_eq!(err.to_string(), "Track 1 is data, not audio.");
+    }
+
+    fn one_track(sectors: i32) -> Toc {
+        crate::toc::Toc::new(vec![crate::toc::TocTrack { number: 1, start_lsn: 0, is_audio: true }], sectors).unwrap()
+    }
+
+    /// The speed `read_track` was given, after the drive has been moved in.
+    fn speeds_through_read_track(cap: Option<i32>, sectors: i32, bad_at: i32) -> Vec<Option<i32>> {
+        let mut drive = FakeDrive::new(sectors);
+        drive.bad_reads.insert(bad_at, 2);
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        drive.speed_log = Some(std::rc::Rc::clone(&log));
+        read_track(drive, &one_track(sectors), 1, 0, 5, cap, &mut ReadHooks::default()).unwrap();
+        log.borrow().clone()
+    }
+
+    #[test]
+    fn the_callers_speed_is_what_a_damaged_read_returns_to() {
+        // `read_track` is the function Drive::read_track calls. Eight comes
+        // back after the slow stretch. Two is left alone. With no cap, the
+        // limit is lifted when the damage is the last sector.
+        assert_eq!(speeds_through_read_track(Some(8), 30, 0), vec![Some(RETRY_SPEED), Some(8)]);
+        assert!(speeds_through_read_track(Some(2), 30, 0).is_empty());
+        assert_eq!(speeds_through_read_track(None, 30, 29), vec![Some(RETRY_SPEED), None]);
+    }
+
+    #[test]
+    fn a_stop_before_the_first_command_reads_nothing() {
+        let mut pass = PassReader::new(FakeDrive::new(30), Some(8));
+        let mut stop = || true;
+        let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
+        let err = pass.read_sectors(0, 30, 0, 30, 5, &mut hooks).unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+        assert!(pass.source.speeds.is_empty());
+        assert!(pass.source.cache.is_none());
+
+        let mut logged = FakeDrive::new(30);
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        logged.speed_log = Some(std::rc::Rc::clone(&log));
+        let mut stop = || true;
+        let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
+        let err = read_track(logged, &one_track(30), 1, 0, 5, Some(8), &mut hooks).unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+        assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn stopping_after_a_damaged_sector_puts_the_cap_back() {
+        let mut drive = FakeDrive::new(30);
+        drive.bad_reads.insert(0, 2);
+        let mut pass = PassReader::new(drive, Some(8));
+        let flagged = std::cell::Cell::new(false);
+        let mut retrying = |status: RetryStatus| {
+            if status.result.is_some() {
+                flagged.set(true);
+            }
+        };
+        let mut stop = || flagged.get();
+        let mut hooks = ReadHooks { retrying: Some(&mut retrying), stop: Some(&mut stop), ..ReadHooks::default() };
+        let err = pass.read_sectors(0, 30, 0, 30, 5, &mut hooks).unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+        assert_eq!(pass.source.speeds, [Some(RETRY_SPEED), Some(8)]);
     }
 }

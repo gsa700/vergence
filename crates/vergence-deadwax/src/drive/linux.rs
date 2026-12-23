@@ -10,6 +10,7 @@
 //! and those zeros read as silence. Every command here asks for that check,
 //! including the table of contents.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -71,6 +72,9 @@ pub fn identity(device: &Path) -> Option<DriveIdentity> {
 pub struct Drive {
     file: File,
     device: PathBuf,
+    /// The speed [`Drive::set_speed`] last set. A later read returns to it
+    /// after a damaged stretch. None lifts the limit.
+    normal_speed: Cell<Option<i32>>,
 }
 
 impl Drive {
@@ -83,7 +87,7 @@ impl Drive {
             let errno = err.raw_os_error().unwrap_or(0);
             DriveError::new(format!("Could not open {} (errno {errno}).", device.display()))
         })?;
-        Ok(Self { file, device: device.to_path_buf() })
+        Ok(Self { file, device: device.to_path_buf(), normal_speed: Cell::new(None) })
     }
 
     pub fn device(&self) -> &Path {
@@ -108,11 +112,14 @@ impl Drive {
         read_audio_fd(self.fd(), lsn, count, c2).map_err(|failure| explain_audio(&self.device, &failure))
     }
 
-    /// SET CD SPEED. `None` lifts the limit. A clean read does not call this.
-    /// A damaged sector does, and the limit is lifted when that stretch ends.
+    /// SET CD SPEED. `None` lifts the limit. A later read returns to whatever
+    /// this was last asked for, after a damaged stretch. A clean read does
+    /// not call this. A failed command leaves the remembered speed as it was.
     pub fn set_speed(&self, multiple: Option<i32>) -> Result<(), DriveError> {
         let cdb = set_speed_cdb(multiple)?;
-        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_speed(&self.device, &failure))
+        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_speed(&self.device, &failure))?;
+        self.normal_speed.set(multiple);
+        Ok(())
     }
 
     /// One secure pass over track `number`. `offset_samples` is this drive's
@@ -126,7 +133,15 @@ impl Drive {
         hooks: &mut super::read::ReadHooks<'_>,
     ) -> Result<(Vec<u8>, super::read::ReadReport), DriveError> {
         let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
-        super::read::read_track(source, toc, number, offset_samples, super::read::DEFAULT_MAX_RETRIES, hooks)
+        super::read::read_track(
+            source,
+            toc,
+            number,
+            offset_samples,
+            super::read::DEFAULT_MAX_RETRIES,
+            self.normal_speed.get(),
+            hooks,
+        )
     }
 
     /// The sectors a sample-offset measurement reads: the shortest middle
@@ -140,7 +155,7 @@ impl Drive {
     ) -> Result<(super::OffsetRead, Vec<u8>, super::read::ReadReport), DriveError> {
         let read = super::offset_read(toc)?;
         let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
-        let mut pass = super::read::PassReader::new(source);
+        let mut pass = super::read::PassReader::new(source, self.normal_speed.get());
         let (bytes, report) = pass.read_sectors(
             read.first_sector,
             read.end_sector,
