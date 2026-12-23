@@ -32,6 +32,8 @@ and a person would otherwise have to notice in review:
           'o' as u32). A command's keys are its line in the command table,
           which the toolkit matches; a chord that is no command is allowed
           with its reason
+  APP-33  a window titled "About ..." of the app's own: the toolkit's
+          About shows the app's icon
 
 A hit fails unless tools/app-check-allow.txt lists it with its reason; an
 entry marked "to fix:" is shown as a NOTE (known, not yet fixed), and an
@@ -52,7 +54,7 @@ APPS = (
     "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit "
     "vergence-player vergence-marginal"
 ).split()
-RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30", "APP-31", "APP-32"]
+RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30", "APP-31", "APP-32", "APP-33"]
 
 # Ctrl or Alt tested on the same line as a letter's key: by its number
 # (0x61 to 0x7a, or the capital's), letter('x'), or 'x' as u32.
@@ -99,6 +101,7 @@ RETURN_KEY = re.compile(r"\bRETURN\b|\b0[xX][fF]{2}0[dD]\b")
 KP_ENTER_KEY = re.compile(r"\bKP_ENTER\b|\b0[xX][fF]{2}8[dD]\b")
 SEARCHY = re.compile(r'\.(placeholder|name)\("(Search|Find|Filter|Narrow)')
 SETTINGS_TITLE = re.compile(r'fn title\(&self\) -> String \{\s*(format!\("[^"]*|")[^"]*Settings"')
+ABOUT_TITLE = re.compile(r'fn title\(&self\) -> String \{\s*(format!\()?"About\b')
 
 
 def strip_comment(line):
@@ -312,6 +315,11 @@ def main(argv):
                     for m in SETTINGS_TITLE.finditer(text):
                         n = code[text.count("\n", 0, m.start())][0]
                         hits.append(("APP-15", n, m.group(0), "a settings window of its own (not prefs)"))
+                # APP-33: a window titled "About ..." (the toolkit's is about::About).
+                text = "\n".join(c for _, c in code)
+                for m in ABOUT_TITLE.finditer(text):
+                    n = code[text.count("\n", 0, m.start())][0]
+                    hits.append(("APP-33", n, m.group(0), "an About window of its own (not about::About)"))
                 for rule, n, c, what in hits:
                     e = allowed(entries, rule, path, c)
                     where = f"{path}:{n}"

@@ -18,7 +18,7 @@ needs the same: what was missed, and how it will be checked. What cannot be
 checked or looked at in a minute belongs in the whitepaper, not here.
 
 Third draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23 by
-running each app, and APP-13, 15, 27, 28, 31 and 32 by reading its code
+running each app, and APP-13, 15, 27, 28, 31, 32 and 33 by reading its code
 (`tools/app-check-source.py`, run first; APP-17's colors, APP-20's file
 writes and APP-30's `eprintln!` and dropped results it counts, to be looked
 at); an exception it allows is in `tools/app-check-allow.txt` with its
@@ -178,6 +178,14 @@ one place.
 **APP-14. Open and Save are the toolkit's file dialog; choices are its
 dialogs.** Likewise the color picker and the About window.
 *How:* review.
+
+**APP-33. An app's About shows its icon, and is the toolkit's.**
+`about::About` finds the icon by the app's id, as the dock does, and shows it
+beside the name; an app gives only its id, name, version and a sentence.
+*Why:* About said what an app was in words and never showed the picture it is
+known by.
+*How:* check (the source scan: a window of the app's own titled "About ...";
+scenario 260 opens every About and looks for the icon).
 
 **APP-15. Settings are a window of the toolkit's settings kind,** with
 pages down its side where there is more than one, opened by Ctrl+, and from
