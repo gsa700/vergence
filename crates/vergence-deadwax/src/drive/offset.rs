@@ -7,9 +7,11 @@
 //!
 //! The offset is measured from a disc AccurateRip knows. The shortest
 //! middle track is read once, with sectors to spare on each side, and every
-//! offset in [`OFFSET_RANGE`] takes its checksum from that one read. A
-//! middle track keeps every sample: AccurateRip leaves samples out only on
-//! the first and last tracks. An offset matches when a pressing agrees.
+//! offset in [`OFFSET_RANGE`] takes its checksum from that one read. The
+//! cores check those offsets together. The measurement reports how many
+//! are done, and it can be stopped. A middle track keeps every sample:
+//! AccurateRip leaves samples out only on the first and last tracks. An
+//! offset matches when a pressing agrees.
 //! Several matches are other pressings of the same disc, shifted by a few
 //! samples; [`OffsetSearch::intersect`] keeps the offsets two discs both
 //! allow. The caller supplies the AccurateRip blocks.
@@ -139,28 +141,149 @@ pub fn offset_read(toc: &Toc) -> Result<OffsetRead, DriveError> {
     })
 }
 
+/// News from an offset measurement. Every hook runs on the thread that
+/// asked for the measurement, as offsets finish on the cores.
+///
+/// `progress` is how many offsets have been checked, and how many there
+/// are. `stop` is asked as they finish. Returning true ends the
+/// measurement. An offset a core has already started is finished, and no
+/// offset is returned.
+#[derive(Default)]
+pub struct MeasureHooks<'a> {
+    pub progress: Option<&'a mut dyn FnMut(i32, i32)>,
+    pub stop: Option<&'a mut dyn FnMut() -> bool>,
+}
+
 /// The offsets in [`OFFSET_RANGE`] whose AccurateRip checksums match a
 /// pressing. `audio` is the window [`offset_read`] describes, sector aligned,
-/// unread sectors left zero. Equal confidence keeps the lower offset: a tie
+/// unread sectors left zero. The offsets are checked together, one share of
+/// the range on each core. Equal confidence keeps the lower offset: a tie
 /// has no better offset, and a later disc only asks which offsets appear.
-pub fn measure_offset(read: &OffsetRead, audio: &[u8], blocks: &[Block]) -> Result<OffsetSearch, DriveError> {
+///
+/// A stop ends the measurement with no offset returned.
+pub fn measure_offset(
+    read: &OffsetRead,
+    audio: &[u8],
+    blocks: &[Block],
+    hooks: &mut MeasureHooks<'_>,
+) -> Result<OffsetSearch, DriveError> {
     if blocks.is_empty() {
         return Err(DriveError::new(
             "AccurateRip does not know this disc, so it cannot tell which offset is right. Use a well-known commercial CD.",
         ));
     }
+    // Both ends of the range have to sit inside the read. Every offset
+    // between them then does too, so a short read is refused before any
+    // core starts.
+    piece_at(read, audio, -OFFSET_RANGE)?;
+    piece_at(read, audio, OFFSET_RANGE)?;
+    if hooks.stop.as_mut().is_some_and(|stop| stop()) {
+        return Err(stopped());
+    }
     let pressings = i32::try_from(blocks.len()).map_err(|_| DriveError::new("The pressings do not fit."))?;
-    let mut found = Vec::new();
-    for offset in -OFFSET_RANGE..=OFFSET_RANGE {
-        let piece = piece_at(read, audio, offset)?;
-        let (v1, v2) = accuraterip::checksum(piece, false, false).map_err(DriveError::new)?;
-        let verdict = accuraterip::verdict(blocks, read.track_index, read.track, v1, v2);
-        if verdict.is_accurate() {
-            found.push(OffsetCandidate { offset, confidence: verdict.confidence(), track: read.track });
+    let total = OFFSET_RANGE * 2 + 1;
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = cores.clamp(1, usize::try_from(total).unwrap_or(1));
+    // Signed div_ceil is unstable. The count is positive, so the unsigned method is the ceiling.
+    let width = i32::try_from(u32::try_from(total).unwrap_or(u32::MAX).div_ceil(u32::try_from(cores).unwrap_or(1)))
+        .unwrap_or(total);
+    let (tx, rx) = std::sync::mpsc::sync_channel(cores);
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let done = std::sync::atomic::AtomicI32::new(0);
+    let cancelled = &cancelled;
+    let done = &done;
+    let (mut found, failure, stop_asked) = std::thread::scope(|scope| {
+        let mut from = -OFFSET_RANGE;
+        let end_exclusive = OFFSET_RANGE + 1;
+        while from < end_exclusive {
+            let to = (from + width).min(end_exclusive);
+            let tx = tx.clone();
+            let range = from..to;
+            scope.spawn(move || {
+                let mut hits = Vec::new();
+                for offset in range {
+                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    match candidate_at(read, audio, blocks, offset) {
+                        Ok(Some(candidate)) => hits.push(candidate),
+                        Ok(None) => {}
+                        Err(error) => {
+                            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                            let _ = tx.send(Event::Failed(error));
+                            break;
+                        }
+                    }
+                    let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let _ = tx.send(Event::Checked(n));
+                }
+                let _ = tx.send(Event::Hits(hits));
+            });
+            from = to;
         }
+        drop(tx);
+        let mut found = Vec::new();
+        let mut failure = None;
+        let mut stop_asked = false;
+        let mut seen = 0i32;
+        while let Ok(event) = rx.recv() {
+            match event {
+                Event::Checked(n) => {
+                    if n > seen {
+                        seen = n;
+                        if let Some(progress) = hooks.progress.as_mut() {
+                            progress(seen, total);
+                        }
+                    }
+                }
+                Event::Hits(hits) => found.extend(hits),
+                Event::Failed(error) => {
+                    if failure.is_none() {
+                        failure = Some(error);
+                    }
+                    cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            if !stop_asked && hooks.stop.as_mut().is_some_and(|stop| stop()) {
+                stop_asked = true;
+                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        (found, failure, stop_asked)
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if stop_asked {
+        return Err(stopped());
     }
     found.sort_by(|a, b| b.confidence.cmp(&a.confidence).then(a.offset.cmp(&b.offset)));
     Ok(OffsetSearch { disc_id: read.disc_id.clone(), track: read.track, pressings, candidates: found })
+}
+
+enum Event {
+    Checked(i32),
+    Hits(Vec<OffsetCandidate>),
+    Failed(DriveError),
+}
+
+fn stopped() -> DriveError {
+    DriveError::new("The offset measurement was stopped.")
+}
+
+fn candidate_at(
+    read: &OffsetRead,
+    audio: &[u8],
+    blocks: &[Block],
+    offset: i32,
+) -> Result<Option<OffsetCandidate>, DriveError> {
+    let piece = piece_at(read, audio, offset)?;
+    let (v1, v2) = accuraterip::checksum(piece, false, false).map_err(DriveError::new)?;
+    let verdict = accuraterip::verdict(blocks, read.track_index, read.track, v1, v2);
+    if !verdict.is_accurate() {
+        return Ok(None);
+    }
+    Ok(Some(OffsetCandidate { offset, confidence: verdict.confidence(), track: read.track }))
 }
 
 fn piece_at<'a>(read: &OffsetRead, audio: &'a [u8], offset: i32) -> Result<&'a [u8], DriveError> {
@@ -180,7 +303,9 @@ fn piece_at<'a>(read: &OffsetRead, audio: &'a [u8], offset: i32) -> Result<&'a [
 
 #[cfg(test)]
 mod tests {
-    use super::{OFFSET_RANGE, OffsetCandidate, OffsetSearch, measure_offset, offset_key, offset_read, read_offset};
+    use super::{
+        MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetSearch, measure_offset, offset_key, offset_read, read_offset,
+    };
     use crate::accuraterip::{Block, Entry};
     use crate::toc::{Toc, TocTrack};
 
@@ -307,7 +432,7 @@ mod tests {
         let read = offset_read(&toc).unwrap();
         let audio = vec![0u8; (read.end_sector - read.first_sector) as usize * 2352];
         let blocks = [pressing(3, read.track_index, 1, 5)];
-        let search = measure_offset(&read, &audio, &blocks).unwrap();
+        let search = measure_offset(&read, &audio, &blocks, &mut MeasureHooks::default()).unwrap();
         assert!(search.candidates.is_empty());
         assert_eq!(search.pressings, 1);
         assert_eq!(search.track, read.track);
@@ -323,7 +448,9 @@ mod tests {
         let read = offset_read(&toc).unwrap();
         let audio = framed(&read, 0x0102_0304);
         let (_, v2) = checksum_at(&read, &audio, 0);
-        let search = measure_offset(&read, &audio, &[pressing(3, read.track_index, v2, 7)]).unwrap();
+        let search =
+            measure_offset(&read, &audio, &[pressing(3, read.track_index, v2, 7)], &mut MeasureHooks::default())
+                .unwrap();
         let span = (OFFSET_RANGE * 2 + 1) as usize;
         assert_eq!(search.candidates.len(), span);
         assert_eq!(search.candidates[0].offset, -OFFSET_RANGE);
@@ -355,7 +482,7 @@ mod tests {
             }
         }
         expect.sort_by(|a, b| b.confidence.cmp(&a.confidence).then(a.offset.cmp(&b.offset)));
-        let search = measure_offset(&read, &audio, &blocks).unwrap();
+        let search = measure_offset(&read, &audio, &blocks, &mut MeasureHooks::default()).unwrap();
         assert_eq!(search.pressings, 3);
         assert_eq!(search.candidates, expect);
         assert!(expect.iter().any(|c| c.offset == 12 && c.confidence == 40));
@@ -391,7 +518,7 @@ mod tests {
     fn an_empty_database_cannot_measure_an_offset() {
         let toc = disc(&[(0, true), (10, true), (20, true)], 30);
         let read = offset_read(&toc).unwrap();
-        let err = measure_offset(&read, &[], &[]).unwrap_err();
+        let err = measure_offset(&read, &[], &[], &mut MeasureHooks::default()).unwrap_err();
         assert!(err.to_string().contains("does not know this disc"));
     }
 
@@ -400,7 +527,56 @@ mod tests {
         let toc = disc(&[(0, true), (10, true), (20, true)], 40);
         let read = offset_read(&toc).unwrap();
         let blocks = [pressing(3, 1, 1, 1)];
-        let err = measure_offset(&read, &[0u8; 64], &blocks).unwrap_err();
+        let err = measure_offset(&read, &[0u8; 64], &blocks, &mut MeasureHooks::default()).unwrap_err();
         assert!(err.to_string().contains("shorter than the track"));
+    }
+
+    /// One sector in the middle. The whole range still has to be checked,
+    /// and the read is small enough that the check is quick.
+    fn short_window() -> (super::OffsetRead, Vec<u8>) {
+        let toc = disc(&[(0, true), (1, true), (2, true)], 3);
+        let read = offset_read(&toc).unwrap();
+        let sectors = (read.end_sector - read.first_sector) as usize;
+        (read, vec![0u8; sectors * 2352])
+    }
+
+    #[test]
+    fn progress_counts_up_to_every_offset() {
+        let (read, audio) = short_window();
+        let total = OFFSET_RANGE * 2 + 1;
+        let mut seen = Vec::new();
+        let mut progress = |done: i32, of: i32| seen.push((done, of));
+        let mut hooks = MeasureHooks { progress: Some(&mut progress), ..MeasureHooks::default() };
+        let search = measure_offset(&read, &audio, &[pressing(3, read.track_index, 1, 5)], &mut hooks).unwrap();
+        assert!(search.candidates.is_empty());
+        assert!(!seen.is_empty());
+        assert!(seen.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(seen.iter().all(|(done, of)| *of == total && *done > 0 && *done <= total));
+        assert_eq!(seen.last().map(|pair| pair.0), Some(total));
+    }
+
+    #[test]
+    fn a_stop_before_the_measurement_keeps_no_offset() {
+        let (read, audio) = short_window();
+        let mut progress = |_: i32, _: i32| panic!("an offset was checked");
+        let mut stop = || true;
+        let mut hooks = MeasureHooks { progress: Some(&mut progress), stop: Some(&mut stop) };
+        let err = measure_offset(&read, &audio, &[pressing(3, read.track_index, 1, 1)], &mut hooks).unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+    }
+
+    #[test]
+    fn a_stop_while_offsets_are_checked_keeps_no_offset() {
+        let (read, audio) = short_window();
+        let calls = std::cell::Cell::new(0i32);
+        let mut progress = |done: i32, total: i32| {
+            assert!(done > 0 && done <= total);
+            calls.set(calls.get() + 1);
+        };
+        let mut stop = || calls.get() > 0;
+        let mut hooks = MeasureHooks { progress: Some(&mut progress), stop: Some(&mut stop) };
+        let err = measure_offset(&read, &audio, &[pressing(3, read.track_index, 1, 1)], &mut hooks).unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+        assert!(calls.get() > 0);
     }
 }
