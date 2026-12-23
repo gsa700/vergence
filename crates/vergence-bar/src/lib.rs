@@ -2046,7 +2046,9 @@ mod tests {
         let mut fonts = Fonts::system();
         let faces: Vec<_> = ["Inter", "sans-serif"].iter().filter_map(|f| fonts.face(f, 400, false)).collect();
         assert!(!faces.is_empty(), "a sans-serif face");
-        for note in ["BD-RW BDR-209D \u{b7} no disc", "BD-RW BDR-209D \u{b7} offset +667", "WWW MMM 100%"] {
+        for note in
+            ["BD-RW BDR-209D", "BD-RW BDR-209D \u{b7} no disc", "BD-RW BDR-209D \u{b7} offset +667", "WWW MMM 100%"]
+        {
             let parts = NamedParts { name: "Deadwax", words: &[], views: false, note };
             let l = Layout::row_named(1200.0, &[], &[WinButton::Close], STANDARD, 0.0, &[], &[], &[], parts);
             let room = l.named.unwrap().note.w;
