@@ -187,12 +187,14 @@ pub fn measure_offset(
     // Signed div_ceil is unstable. The count is positive, so the unsigned method is the ceiling.
     let width = i32::try_from(u32::try_from(total).unwrap_or(u32::MAX).div_ceil(u32::try_from(cores).unwrap_or(1)))
         .unwrap_or(total);
-    let (tx, rx) = std::sync::mpsc::sync_channel(cores);
     let cancelled = std::sync::atomic::AtomicBool::new(false);
     let done = std::sync::atomic::AtomicI32::new(0);
     let cancelled = &cancelled;
     let done = &done;
+    // The receiver stays inside the scope. A panicking hook drops it before
+    // the cores are joined, so a send fails instead of waiting on a full channel.
     let (mut found, failure, stop_asked) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(cores);
         let mut from = -OFFSET_RANGE;
         let end_exclusive = OFFSET_RANGE + 1;
         while from < end_exclusive {
@@ -215,7 +217,9 @@ pub fn measure_offset(
                         }
                     }
                     let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    let _ = tx.send(Event::Checked(n));
+                    if tx.send(Event::Checked(n)).is_err() {
+                        break;
+                    }
                 }
                 let _ = tx.send(Event::Hits(hits));
             });
@@ -578,5 +582,16 @@ mod tests {
         let err = measure_offset(&read, &audio, &[pressing(3, read.track_index, 1, 1)], &mut hooks).unwrap_err();
         assert!(err.to_string().contains("stopped"), "{err}");
         assert!(calls.get() > 0);
+    }
+
+    #[test]
+    fn a_panicking_hook_fails_instead_of_hanging() {
+        let (read, audio) = short_window();
+        let mut progress = |_: i32, _: i32| panic!("the progress hook failed");
+        let mut hooks = MeasureHooks { progress: Some(&mut progress), ..MeasureHooks::default() };
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = measure_offset(&read, &audio, &[pressing(3, read.track_index, 1, 1)], &mut hooks);
+        }));
+        assert!(panicked.is_err());
     }
 }
