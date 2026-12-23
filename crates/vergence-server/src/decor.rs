@@ -1116,6 +1116,7 @@ impl Server {
                     UniformName::new("split", UniformType::_1f),
                     UniformName::new("cap", UniformType::_1f),
                     UniformName::new("clear", UniformType::_1f),
+                    UniformName::new("level", UniformType::_1f),
                 ];
                 let p = match renderer.compile_custom_texture_shader(vergence_render::blur::FROST_SHADER, &uniforms) {
                     Ok(p) => {
@@ -1931,6 +1932,7 @@ impl Server {
                             corner: if rounded { vergence_look::RADIUS * scale as f32 } else { 0.0 },
                             bottom: true,
                             cap: light && !own_glass,
+                            level: !own_glass,
                         };
                         body_frost = Some((look, bar_px, ground));
                     }
@@ -1956,6 +1958,7 @@ impl Server {
                             bottom: false,
                             // As a native bar's: a light bar no lighter than its shade.
                             cap: light,
+                            level: true,
                         };
                         let dst = bar_px;
                         bar_look = Some(look);
@@ -2030,6 +2033,7 @@ impl Server {
                             // page under it.
                             Uniform::new("cap", UniformValue::_1f(if light { 1.0 } else { 0.0 })),
                             Uniform::new("clear", UniformValue::_1f(0.0)),
+                            Uniform::new("level", UniformValue::_1f(1.0)),
                         ];
                         elements.push(SceneElement::Shaded(crate::backdrop::Shaded::new(
                             &mut d.frost,
@@ -2085,6 +2089,7 @@ impl Server {
                             ),
                             Uniform::new("cap", UniformValue::_1f(0.0)),
                             Uniform::new("clear", UniformValue::_1f(1.0)),
+                            Uniform::new("level", UniformValue::_1f(0.0)),
                         ];
                         elements.push(SceneElement::Shaded(crate::backdrop::Shaded::new(
                             &mut d.frost,

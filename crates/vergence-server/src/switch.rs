@@ -479,6 +479,7 @@ impl Server {
                 corner: vergence_look::RADIUS * scale as f32,
                 bottom: true,
                 cap: false,
+                level: false,
             };
             let mut slot = self.input.switching.as_mut().unwrap().backdrop.take();
             if let Some(e) = crate::backdrop::element(renderer, &mut slot, whole, program, &look) {

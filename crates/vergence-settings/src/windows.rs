@@ -166,7 +166,8 @@ fn preview(l: winbar::Layout, line: Color) -> Element<Message> {
         let w = 420.0f32.min(r.w - 28.0);
         let win = Rect::new(r.x + (r.w - w) / 2.0, r.y + 14.0, w, 88.0);
         let bar = Rect::new(win.x, win.y, win.w, 32.0);
-        scene.fill(bar, Color::rgb(51, 61, 82));
+        let ground = vergence_look::BAR_FOCUSED;
+        scene.fill(bar, Color::rgb(ground.0, ground.1, ground.2));
         scene.fill(Rect::new(win.x, win.y + 32.0, win.w, 56.0), rgb(0x1e1e2e));
         scene.stroke(win, 0.0, 1.0, line);
         // The buttons: close in red, the others gray; on the chosen side.

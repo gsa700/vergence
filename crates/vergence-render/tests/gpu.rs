@@ -552,6 +552,7 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
             invert: false,
             clear: false,
             cap: false,
+            level: false,
         },
         Frost {
             tint: [228, 230, 235],
@@ -562,6 +563,7 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
             invert: false,
             clear: false,
             cap: false,
+            level: false,
         },
         Frost {
             tint: [228, 230, 235],
@@ -572,6 +574,7 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
             invert: true,
             clear: false,
             cap: false,
+            level: false,
         },
         Frost {
             tint: [216, 219, 226],
@@ -582,6 +585,19 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
             invert: false,
             clear: false,
             cap: true,
+            level: false,
+        },
+        // A dark bar over a bright page, brought down as a whole.
+        Frost {
+            tint: [56, 56, 56],
+            strength: 0.5,
+            ink: [235, 235, 235],
+            need: 7.0,
+            radius: 10.0,
+            invert: false,
+            clear: false,
+            cap: false,
+            level: true,
         },
         // The blur alone over a see-through picture (the frosted terminal's text under its bar).
         Frost {
@@ -593,6 +609,7 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
             invert: false,
             clear: true,
             cap: false,
+            level: false,
         },
     ] {
         // The clear frost is over a see-through picture, alpha multiplied in.
@@ -602,6 +619,9 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
                     [p[0] as u32, p[1] as u32, p[2] as u32].map(|c| (c * 230 / 255) as u8).into_iter().chain([230u8])
                 })
                 .collect()
+        } else if f.level {
+            // Dark letters on white paper.
+            rgba.chunks_exact(4).flat_map(|p| if p[0] == 235 { [20, 20, 20, 255] } else { [255u8; 4] }).collect()
         } else {
             rgba.clone()
         };
@@ -622,6 +642,7 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
                 ("corner", &[0.0]),
                 ("invert", &[if f.invert { 1.0 } else { 0.0 }]),
                 ("cap", &[if f.cap { 1.0 } else { 0.0 }]),
+                ("level", &[if f.level { 1.0 } else { 0.0 }]),
                 ("clear", &[if f.clear { 1.0 } else { 0.0 }]),
             ],
         ) {

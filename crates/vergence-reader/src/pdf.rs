@@ -968,6 +968,37 @@ impl Layout {
         )
     }
 
+    /// What of the pages has gone up past `r` (the page view), drawn in
+    /// `strip` above it: they pass behind the toolbar and show again under
+    /// the title bar, which the server frosts. Pictures already drawn only:
+    /// the frost needs no more.
+    pub fn draw_above(&self, scene: &mut Scene, strip: Rect, r: Rect, ground: Color) {
+        scene.push_clip(strip, 0.0);
+        scene.fill(strip, ground);
+        let z = self.zoom(r);
+        let look = self.look();
+        let paper = if self.night { Color::rgb(28, 28, 28) } else { Color::rgb(0xff, 0xff, 0xff) };
+        let spots = self.spots();
+        // One page at a time: the others stay out of sight here too.
+        let (lo, hi) = if self.view == View::Single { self.bounds(r) } else { (f32::MIN, f32::MAX) };
+        let done = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
+        for (p, spot) in spots.iter().enumerate() {
+            let dest = self.dest(r, z, &spots, p);
+            let shown = spot.1 + self.pages[p].1 > lo && spot.1 < hi;
+            if !shown || dest.y >= strip.y + strip.h || dest.y + dest.h <= strip.y {
+                continue;
+            }
+            scene.fill(dest, paper);
+            if let Some((_, l, img)) = done.get(&p)
+                && *l == look
+            {
+                let id = scene.image(img.clone());
+                scene.draw_image(id, dest, 1.0);
+            }
+        }
+        scene.pop_clip();
+    }
+
     /// Draws the pages in `r` and asks the worker for what is missing.
     #[allow(clippy::needless_range_loop)]
     /// `wide`: the bar the pointer rests on, drawn wider (toward the pages),
@@ -1578,6 +1609,24 @@ mod tests {
         let view = (r.h - 2.0 * MARGIN) / d.zoom(r);
         assert!((d.top - (d.total() - view)).abs() < 1e-3);
         assert_eq!(d.in_sight(r).1, 2);
+    }
+
+    /// At the top nothing has gone up under the title bar; scrolled, the
+    /// page behind the toolbar shows there.
+    #[test]
+    fn pages_gone_up_show_under_the_title_bar() {
+        let mut d = Layout::sized(vec![LETTER; 3]);
+        let r = Rect::new(0.0, 76.0, 644.0, 500.0);
+        let strip = Rect::new(0.0, 0.0, 644.0, 36.0);
+        let paper = |d: &Layout| {
+            let mut s = Scene::new(644.0, 576.0);
+            d.draw_above(&mut s, strip, r, Color::rgb(0x2a, 0x2a, 0x2c));
+            let white = Color::rgb(0xff, 0xff, 0xff);
+            s.commands.iter().any(|c| matches!(c, vergence_scene::Command::Fill { color, .. } if *color == white))
+        };
+        assert!(!paper(&d));
+        d.scroll(100.0, 0.0, r);
+        assert!(paper(&d));
     }
 
     #[test]
