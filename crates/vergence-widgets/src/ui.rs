@@ -908,13 +908,22 @@ impl<M: Clone> Ui<M> {
 
     pub fn layout(&mut self, root: Element<M>, width: f32, height: f32, measure: &mut dyn Measure, text_size: f32) {
         let mut nodes = Vec::new();
+        // Where each scroll will be: a place the program asked for already
+        // counts, or a grid jumped more than a screen would have only the
+        // rows around where it was, and show none.
+        let mut offsets: HashMap<Id, f32> = self.scrolls.iter().map(|(id, s)| (*id, s.offset)).collect();
+        for n in self.nodes.iter().filter(|n| matches!(n.what, What::Scroll { .. })) {
+            if let Some(&wanted) = n.name.as_ref().and_then(|name| self.scroll_wanted.get(name)) {
+                offsets.insert(n.id, wanted);
+            }
+        }
         let mut l = Layout {
             measure,
             text_size,
             factor: self.text_factor,
             lines_seen: Default::default(),
             rich_seen: Default::default(),
-            offsets: self.scrolls.iter().map(|(id, s)| (*id, s.offset)).collect(),
+            offsets,
             window: None,
             grid_seen: false,
             built: Vec::new(),

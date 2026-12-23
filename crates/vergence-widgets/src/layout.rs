@@ -955,11 +955,6 @@ impl Layout<'_> {
             }
             Kind::Scroll { child, across: false } => {
                 push(out, What::Scroll { content: rect.h, across: false });
-                // What is worth building of a grid inside: what shows and a
-                // screen either side (scrolled further, it is laid out again).
-                let offset = self.offsets.get(&id).copied().unwrap_or(0.0).max(0.0);
-                let window = (rect.y + offset - rect.h, rect.y + offset + 2.0 * rect.h);
-                let (outer_window, outer_seen) = (self.window.replace(window), std::mem::take(&mut self.grid_seen));
                 // The child as tall as it needs (or the place, if more), at the place's width.
                 let w = clamp_w(
                     &child,
@@ -984,6 +979,12 @@ impl Layout<'_> {
                     }
                 }
                 let h = natural.max(rect.h);
+                // What is worth building of a grid inside: what shows and a
+                // screen either side (scrolled further, it is laid out again).
+                // Never past the end: the content may be shorter than it was.
+                let offset = self.offsets.get(&id).copied().unwrap_or(0.0).clamp(0.0, h - rect.h);
+                let window = (rect.y + offset - rect.h, rect.y + offset + 2.0 * rect.h);
+                let (outer_window, outer_seen) = (self.window.replace(window), std::mem::take(&mut self.grid_seen));
                 let cid = child_id(id, 0, child.key);
                 self.arrange(*child, Rect::new(rect.x, rect.y, w, h), Some(me), cid, out);
                 if let What::Scroll { content, .. } = &mut out[me].what {
