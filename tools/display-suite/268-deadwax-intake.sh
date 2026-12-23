@@ -40,6 +40,19 @@ scenario() {
         logx=${1:-0}
         set -- $(box 'button "Eject, next disc"')
         check "$(yes_if "[ ${1:-0} -gt $logx ] && [ $logx -gt 0 ]")" "$look x$tag intake: Eject is to the right of View log (${1}, $logx)"
+        set -- $(box 'label "FILES"')
+        filesx=${1:-0}
+        set -- $(box 'label "~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)/"')
+        check "$(yes_if "[ $filesx -gt 0 ] && [ ${1:-0} -ge $((filesx + 12)) ] && [ ${1:-0} -le $((filesx + 28)) ]")" \
+            "$look x$tag intake: the folder starts inside the card (${1}, FILES at $filesx)"
+        set -- $(box 'label "Harbor - The Early Years (Disc 2 of 2).cue"')
+        cuey=${2:-0}
+        cueh=${4:-0}
+        set -- $(box 'label "Harbor - The Early Years (Disc 2 of 2).log"')
+        logy=${2:-0}
+        if [ "$logy" -eq "$cuey" ]; then gap=0; else gap=$((logy - cuey - cueh)); fi
+        check "$(yes_if "[ $cueh -gt 0 ] && [ $gap -ge 0 ] && [ $gap -le 10 ]")" \
+            "$look x$tag intake: the file lines sit close ($gap)"
     }
     box() {
         grep -F "$1" "$tree" | head -1 | sed -nE 's/.* at (-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+).*/\1 \2 \3 \4/p'

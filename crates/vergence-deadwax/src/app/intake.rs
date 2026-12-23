@@ -103,9 +103,12 @@ fn main(page: &Intake, t: &Theme) -> Element<Msg> {
                 t,
                 column(vec![
                     label(page.folder).mono().size(13.0).wrap().width(Length::FILL),
-                    files(page).spacing(24.0).wrap().width(Length::FILL),
+                    // The wide gap is each name's own right margin. The row's
+                    // spacing is also the gap between lines, so it stays small.
+                    files(page).spacing(0.0).wrap().width(Length::FILL),
                 ])
                 .spacing(6.0)
+                .padding(Padding::hv(16.0, 20.0))
                 .width(Length::FILL),
             ),
         ])
@@ -183,9 +186,14 @@ fn buttons() -> Element<Msg> {
     .align(Align::Center)
 }
 
+/// One name in the wrap: 24 points before the next name, 4 before the next line.
+fn file_name(words: &str) -> Element<Msg> {
+    panel(label(words).dim().mono().size(13.0)).padding(Padding { top: 0.0, right: 24.0, bottom: 4.0, left: 0.0 })
+}
+
 fn files(page: &Intake) -> Element<Msg> {
-    let mut names = vec![label(page.summary).dim().mono().size(13.0)];
-    names.extend(page.files.iter().map(|name| label(*name).dim().mono().size(13.0)));
+    let mut names = vec![file_name(page.summary)];
+    names.extend(page.files.iter().copied().map(file_name));
     row(names)
 }
 
