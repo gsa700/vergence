@@ -123,6 +123,7 @@ impl Terminal {
         self.px_scale = frame.scale;
         let cell_px = ((cw * frame.scale).round() as u16, (ch * frame.scale).round() as u16);
         let fitted = (frame.width, frame.height, cw, ch);
+        let mut resized = false;
         if self.fitted != fitted {
             self.fitted = fitted;
             let room = self.room();
@@ -130,7 +131,7 @@ impl Terminal {
                 for (id, area) in tab.tree.layout(room).0 {
                     if let Some(session) = tab.session(id) {
                         let (cols, rows) = fit(area.w, area.h);
-                        session.fit(&mut lock(&session.screen), cols, rows, cell_px);
+                        resized |= session.fit(&mut lock(&session.screen), cols, rows, cell_px);
                     }
                 }
             }
@@ -189,7 +190,7 @@ impl Terminal {
             let s = &mut *guard;
             // The terminal's grid follows its room, and its program is told.
             let (cols, rows) = fit(area.w, area.h);
-            session.fit(s, cols, rows, cell_px);
+            resized |= session.fit(s, cols, rows, cell_px);
             if active && let Some((up, col)) = scroll_edge {
                 s.scroll_by(if up { 1 } else { -1 });
                 let row = s.top_line() + if up { 0 } else { s.grid.rows - 1 };
@@ -288,6 +289,13 @@ impl Terminal {
             self.agents.mark = Some((r, tab));
         }
         self.last_commands = scene.commands.len();
+        // A terminal has another size: the window is woken to set the timer that keeps it.
+        if resized {
+            self.resized = true;
+            if let Some(w) = &self.waker {
+                w.wake();
+            }
+        }
         // Blinking text on the screen: the window is woken to set its timer.
         if self.text_blink_seen
             && !self.text_blink_set

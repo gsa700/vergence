@@ -242,6 +242,7 @@ impl Server {
             };
             state.native_attach_gpu_damaged(&n, vec![plane], s.width, s.height, s.format, s.modifier, damage)
         };
+        let same = matches!(done, Done::Same { .. });
         let result = if n.scenes_off() {
             Ok(())
         } else {
@@ -293,7 +294,11 @@ impl Server {
             }
         };
         match result {
-            Ok(()) => self.native_picture_came(&w, &n, n.id),
+            Ok(()) => {
+                // Its answers go with it to the screen (latency.rs).
+                self.latency.picture(n.client, n.id, &n.app_id, same);
+                self.native_picture_came(&w, &n, n.id)
+            }
             Err(why) => {
                 if !n.scenes_off() {
                     tracing::warn!("native: client {} window {}: scene refused: {why}", n.client, n.id);

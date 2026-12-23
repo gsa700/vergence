@@ -1092,6 +1092,7 @@ impl Server {
                     return self.bus_end(client);
                 }
                 let n = n.clone();
+                self.latency.picture(client, window, &n.app_id, false);
                 self.native_picture_came(&w, &n, window);
             }
             WinRequest::Maximize { window, on } => {
@@ -1883,8 +1884,6 @@ impl Server {
     /// A new picture came (attached, or drawn from a scene): the next frame
     /// is wanted, and the first one puts the window on the screen.
     pub(crate) fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
-        // Its answers go with it to the screen (latency.rs).
-        self.latency.picture(n.client, window, &n.app_id);
         let show = {
             let mut s = n.state.lock().unwrap();
             s.frame_wanted = true;

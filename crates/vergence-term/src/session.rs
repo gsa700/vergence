@@ -526,10 +526,12 @@ impl Session {
 
     /// Makes the terminal's grid cols x rows, if it is not, and tells its
     /// program, with the text area's size in pixels (cells of `cell_px`).
-    pub(crate) fn fit(&self, s: &mut Screen, cols: usize, rows: usize, cell_px: (u16, u16)) {
+    /// True if the grid's size changed.
+    pub(crate) fn fit(&self, s: &mut Screen, cols: usize, rows: usize, cell_px: (u16, u16)) -> bool {
         if (cols, rows, cell_px) == (s.grid.cols, s.grid.rows, s.grid.cell_px) {
-            return;
+            return false;
         }
+        let changed = (cols, rows) != (s.grid.cols, s.grid.rows);
         s.grid.cell_px = cell_px;
         if cols != s.grid.cols {
             // Lines are cut or padded: the selection's cells are not what they were.
@@ -539,6 +541,7 @@ impl Session {
         s.clamp_scroll();
         let px = |n: usize, c: u16| (n * c as usize).min(u16::MAX as usize) as u16;
         self.pty.resize(cols as u16, rows as u16, (px(cols, cell_px.0), px(rows, cell_px.1)));
+        changed
     }
 }
 

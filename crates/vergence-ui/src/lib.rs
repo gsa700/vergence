@@ -929,6 +929,15 @@ pub trait App {
         false
     }
 
+    /// When the picture next changes by itself, if that is slower than frame
+    /// after frame (a color fading over seconds, a step of it now and then):
+    /// asked after each picture, and one is drawn then. A picture drawn every
+    /// frame in between would be the same one, sent and compared for nothing.
+    /// None: not by itself.
+    fn changes_at(&self) -> Option<Instant> {
+        None
+    }
+
     /// The pointer's shape now, if the window is under it: asked after each
     /// frame, so a shape that changed under a pointer at rest (a hand let
     /// go) is shown without waiting for it to move. None: no opinion.

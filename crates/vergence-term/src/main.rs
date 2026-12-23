@@ -117,6 +117,9 @@ const TIMER_FLICK: u64 = 2;
 /// nothing.
 const TIMER_ROOT: u64 = 3;
 const ROOT_TICK: Duration = Duration::from_secs(1);
+/// The terminals' sizes are kept this long after they change.
+const TIMER_SIZES: u64 = 0x517E;
+const SIZES_AFTER: Duration = Duration::from_millis(500);
 /// At most one notification a terminal this often (a program's output
 /// can ask for many: notify.rs).
 const NOTE_EVERY: Duration = Duration::from_secs(5);
@@ -182,6 +185,12 @@ struct Terminal {
     start_dirs: Vec<String>,
     /// The keeper's shell for each of those tabs, if it held one (attached again).
     start_keeps: Vec<Option<u64>>,
+    /// And the size each had (program.rs).
+    start_sizes: Vec<Option<(u16, u16)>>,
+    /// The terminals' sizes changed since they were last kept, and a timer
+    /// is set to keep them (once, not at every step of a drag).
+    resized: bool,
+    resized_timer: bool,
     start_cwd: Option<String>,
     /// The folder the next new tab or split starts in: the front terminal's
     /// (tabs.rs front_folder), taken by the start.
@@ -395,6 +404,9 @@ impl Terminal {
             kept_for_session: false,
             start_dirs: Vec::new(),
             start_keeps: Vec::new(),
+            start_sizes: Vec::new(),
+            resized: false,
+            resized_timer: false,
             start_cwd: None,
             next_cwd: None,
             wid: 0,
@@ -822,6 +834,11 @@ impl App for Terminal {
         if self.suggest.fresh() {
             window.redraw();
         }
+        // The terminals have other sizes: kept once they settle.
+        if self.resized && !self.resized_timer {
+            self.resized_timer = true;
+            window.wake_after(TIMER_SIZES, SIZES_AFTER);
+        }
         // Blinking text was drawn: its next turn.
         if std::mem::take(&mut self.text_blink_seen) && !self.text_blink_set {
             self.text_blink_set = true;
@@ -1110,6 +1127,7 @@ fn main() {
                         token: String::new(),
                         tabs: vec![String::new(); left.len()],
                         keeps: left.into_iter().enumerate().collect(),
+                        sizes: Vec::new(),
                     });
                 }
             }
@@ -1117,6 +1135,7 @@ fn main() {
                 let first = kept.remove(0);
                 terminal.open_with = first.tabs.len().max(1);
                 terminal.start_keeps = (0..first.tabs.len()).map(|i| first.keep_of(i)).collect();
+                terminal.start_sizes = (0..first.tabs.len()).map(|i| first.size_of(i)).collect();
                 terminal.present = first.token;
                 terminal.start_dirs = first.tabs;
                 terminal.program.borrow_mut().restore = kept;

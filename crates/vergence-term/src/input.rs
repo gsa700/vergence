@@ -179,6 +179,10 @@ impl Terminal {
                 self.text_blink_on = !self.text_blink_on;
                 window.redraw();
             }
+            crate::TIMER_SIZES => {
+                (self.resized, self.resized_timer) = (false, false);
+                self.keep();
+            }
             // The cursor blinks while the window has the keyboard.
             TIMER_BLINK => {
                 if self.focused && self.blink {

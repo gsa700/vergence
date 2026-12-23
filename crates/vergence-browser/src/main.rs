@@ -446,6 +446,8 @@ struct Navigate {
     /// The toolbar's tones as last drawn (None: the gray) and the tab they
     /// were for, and a fade under way: from, to, the tab, when it began.
     drawn_tones: Cell<Option<Tones>>,
+    /// When they were drawn: a fade's next step is looked for from there.
+    tones_at: Cell<std::time::Instant>,
     /// What the web service was last told of the pages' style (dark or
     /// not), and with how many tabs open (a new one may be the first view
     /// of a service started again): told again when either changes.
@@ -606,6 +608,7 @@ impl Navigate {
             pages_told: Cell::new(None),
             drawn_for: Cell::new(None),
             fade: Cell::new(None),
+            tones_at: Cell::new(std::time::Instant::now()),
             size: (0.0, 0.0),
             load: LoadLine::new(),
             top: Cell::new(0.0),
@@ -2757,6 +2760,37 @@ struct Fade {
     at: std::time::Instant,
 }
 
+impl Fade {
+    /// The tones at `now`, for a fade that takes `whole`: eased in and out
+    /// along a half cosine, no step at either end.
+    fn tones(&self, now: std::time::Instant, whole: std::time::Duration) -> Tones {
+        let k = (now.saturating_duration_since(self.at).as_secs_f64() / whole.as_secs_f64().max(1e-3)).min(1.0);
+        let eased = (1.0 - (std::f64::consts::PI * k).cos()) / 2.0;
+        Tones::between(self.from.unwrap_or(GRAY_TONES), self.to.unwrap_or(GRAY_TONES), eased)
+    }
+
+    /// The first moment after `since`, when `drawn` was drawn, that the
+    /// tones are others (None: they stay). Colors are whole steps, and a fade
+    /// of seconds takes a few of them a second.
+    fn next_step(
+        &self,
+        drawn: Tones,
+        since: std::time::Instant,
+        whole: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(8);
+        let end = self.at + whole;
+        let mut at = since.max(self.at);
+        while at < end {
+            at = (at + LOOK).min(end);
+            if self.tones(at, whole) != drawn {
+                return Some(at);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Tones {
     strip: vergence_scene::Color,
@@ -4413,9 +4447,9 @@ impl Program for Navigate {
         // should match it.
         let target = tones;
         let drawn = self.drawn_tones.get();
+        let now = std::time::Instant::now();
         let mut fade = self.fade.get().filter(|f| f.tab == self.front);
         if fade.map_or(drawn, |f| f.to) != target {
-            let now = std::time::Instant::now();
             fade = (self.drawn_for.get() == Some(self.front)).then_some(Fade {
                 from: drawn,
                 to: target,
@@ -4425,12 +4459,7 @@ impl Program for Navigate {
         }
         let fade_for = self.prefs.page_color_fade();
         let tones = match fade {
-            Some(f) if f.from != f.to && f.at.elapsed() < fade_for => {
-                // Eased in and out along a half cosine: no step at either end.
-                let k = f.at.elapsed().as_secs_f64() / fade_for.as_secs_f64();
-                let eased = (1.0 - (std::f64::consts::PI * k).cos()) / 2.0;
-                Some(Tones::between(f.from.unwrap_or(GRAY_TONES), target.unwrap_or(GRAY_TONES), eased))
-            }
+            Some(f) if f.from != f.to && now.saturating_duration_since(f.at) < fade_for => Some(f.tones(now, fade_for)),
             _ => {
                 fade = None;
                 target
@@ -4439,6 +4468,7 @@ impl Program for Navigate {
         self.fade.set(fade);
         self.drawn_for.set(Some(self.front));
         self.drawn_tones.set(tones);
+        self.tones_at.set(now);
         self.page_tone.set(tones.map(|x| (x.tab.r as u32) << 16 | (x.tab.g as u32) << 8 | x.tab.b as u32));
         let address = panel(
             stack(vec![
@@ -4937,12 +4967,16 @@ impl Program for Navigate {
     }
 
     fn animating(&self) -> bool {
-        // The load line; Mood Lighting's fade; the fullscreen notice's time; a permission bar's
-        // Allow coming alive.
+        // The load line alone: Mood Lighting's fade steps now and then
+        // (changes_at), and the fullscreen notice's end and a permission
+        // bar's Allow coming alive have timers.
         self.load.moving(std::time::Instant::now())
-            || self.fade.get().is_some_and(|f| f.at.elapsed() < self.prefs.page_color_fade())
-            || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
-            || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
+    }
+
+    fn changes_at(&self) -> Option<std::time::Instant> {
+        let fade = self.fade.get().filter(|f| f.tab == self.front && f.from != f.to)?;
+        let drawn = self.drawn_tones.get().unwrap_or(GRAY_TONES);
+        fade.next_step(drawn, self.tones_at.get(), self.prefs.page_color_fade())
     }
 
     fn resized(&mut self, width: f32, height: f32) {
@@ -5803,6 +5837,28 @@ mod handoff {
 mod tests {
     use super::*;
     use vergence_look::Rgb;
+
+    #[test]
+    fn a_fade_is_drawn_when_its_color_steps_and_at_its_end() {
+        use std::time::{Duration, Instant};
+        use vergence_scene::Color;
+        let start = Instant::now();
+        let whole = Duration::from_secs(8);
+        let to = Tones { strip: Color::rgb(0xD5, 0xBA, 0xC3), ..GRAY_TONES };
+        let f = Fade { from: Some(GRAY_TONES), to: Some(to), tab: 1, at: start };
+        let (mut drawn, mut since, mut steps) = (GRAY_TONES, start, 0);
+        while let Some(at) = f.next_step(drawn, since, whole) {
+            let now = f.tones(at, whole);
+            assert!(at > since && now != drawn, "each is another picture, later");
+            (drawn, since, steps) = (now, at, steps + 1);
+        }
+        assert_eq!(drawn, to, "it ends where it was going");
+        // Sixteen steps of three channels, where 120 frames a second drew 960.
+        assert!((16..=48).contains(&steps), "{steps}");
+        assert_eq!(f.next_step(to, start + whole, whole), None, "over: nothing more");
+        let still = Fade { to: Some(GRAY_TONES), ..f };
+        assert_eq!(still.next_step(GRAY_TONES, start, whole), None, "a fade to the same color");
+    }
     use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT, TEXT, luminance, ratio};
 
     #[test]
