@@ -16,11 +16,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use crate::drops::{self, Dropped, Landing, Spot};
 use vergence_protocol::web::{BOOKMARKS_OTHER, BOOKMARKS_TOOLBAR, BookmarkInfo, VisitInfo};
 use vergence_ui::MenuLine;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, choice, column, field,
-    label, panel, row, scroll, space,
+    Align, ButtonLook, DropOn, Edge, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, choice,
+    column, field, label, panel, row, scroll, space,
 };
 
 /// The right-click menu's lines.
@@ -44,7 +45,9 @@ pub enum Ask {
     /// A bookmark's name and address (a folder's name), its folder and place
     /// in it, removed; a folder made in a folder.
     Edit(u64, String, String),
-    Move(u64, u64),
+    Move(u64, u64, u32),
+    /// A page dropped in a folder: its folder and place, name and address.
+    Keep(u64, u32, String, String),
     Remove(u64),
     NewFolder(u64, String),
     /// A page of history kept as a bookmark.
@@ -72,6 +75,8 @@ pub struct Link {
     /// The window is open (one at a time), and the place it opens on.
     pub open: bool,
     pub start_on_history: bool,
+    /// The bookmark being dragged, from this window or the bookmarks bar.
+    pub dragging: Option<u64>,
     pub browser: Option<Waker>,
     pub library: Option<Waker>,
 }
@@ -87,6 +92,7 @@ impl Link {
             asks: Vec::new(),
             open: false,
             start_on_history: false,
+            dragging: None,
             browser: None,
             library: None,
         }))
@@ -119,6 +125,10 @@ pub enum Msg {
     /// A right click on a line: it is chosen, and its menu opens.
     MarkMenu(u64),
     VisitMenu(String),
+    /// A bookmark or folder pulled away: a drag starts.
+    MarkDrag(u64),
+    /// The list's ground, under a drag.
+    Ground,
     Open,
     OpenTab,
     Edit,
@@ -154,6 +164,8 @@ pub struct Library {
     forgetting: Option<String>,
     /// Where the last right press was (the menu opens there).
     right_at: (f32, f32),
+    /// Where what is dragged over the window would land.
+    landing: Option<Landing>,
     /// A folder just made, chosen and edited once it is told.
     named_folder: Option<String>,
     /// Paths an Open dialog chose (handed back when it closes).
@@ -264,6 +276,7 @@ impl Library {
             editing: None,
             forgetting: None,
             right_at: (0.0, 0.0),
+            landing: None,
             named_folder: None,
             picked: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -288,10 +301,17 @@ impl Library {
                 row(vec![space().width(Length::Fixed(14.0 * level as f32)), words, space().width(Length::FILL)])
                     .width(Length::FILL),
             )
-            .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
+            .look(if self.lit(place) {
+                ButtonLook::Chosen
+            } else if picked {
+                ButtonLook::Selected
+            } else {
+                ButtonLook::Plain
+            })
             .padding(Padding::hv(5.0, 10.0))
             .width(Length::FILL)
             .on_press(Msg::Place(place))
+            .on_drop(Msg::Place(place))
             .name(name)
         };
         if let Some(list) = list {
@@ -312,9 +332,37 @@ impl Library {
             .name("Folders")
     }
 
+    /// What is dragged would go into the folder `place`.
+    fn lit(&self, place: Place) -> bool {
+        matches!(place, Place::Folder(id) if self.landing.is_some_and(|l| l.lights(id)))
+    }
+
+    /// Where a drop on `on` lands. What a search found is in no order of its
+    /// own: only the folders at the left take a drop then.
+    fn landing(&self, kinds: &[String], on: Option<DropOn<Msg>>) -> Option<Landing> {
+        let action = drops::action(kinds);
+        let (on, list) = (on?, self.bookmarks()?);
+        let listed = self.query.trim().is_empty();
+        let spot = match (on.message, self.place) {
+            (Msg::Place(Place::Folder(id)), _) => Spot::Folder(id),
+            (Msg::MarkMenu(id), Place::Folder(_)) if listed => Spot::Item(id, on.down),
+            (Msg::Ground, Place::Folder(id)) if listed => Spot::End(id),
+            _ => return None,
+        };
+        let moved = self.link.borrow().dragging.filter(|_| action == vergence_ui::DROP_MOVE);
+        drops::landing(&list, spot, moved).filter(|_| action != vergence_ui::DROP_NONE)
+    }
+
     /// A bookmark's or folder's line in the list.
     fn mark_row(&self, b: &BookmarkInfo, t: &Theme) -> Element<Msg> {
         let picked = self.chosen == Some(b.id);
+        let look = if b.folder && self.lit(Place::Folder(b.id)) {
+            ButtonLook::Chosen
+        } else if picked {
+            ButtonLook::Selected
+        } else {
+            ButtonLook::Plain
+        };
         let words = if b.folder {
             row(vec![label(format!("▸ {}", b.name)).weight(600).elide().width(Length::FILL)])
         } else {
@@ -325,11 +373,12 @@ impl Library {
             .spacing(12.0)
         };
         button(words.width(Length::FILL))
-            .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
+            .look(look)
             .padding(Padding::hv(5.0, 10.0))
             .width(Length::FILL)
             .on_press(Msg::Choose(b.id))
             .on_menu(Msg::MarkMenu(b.id))
+            .on_drag(Msg::MarkDrag(b.id))
             .name(if b.folder { format!("folder {}", b.name) } else { format!("bookmark {}", shown_name(b)) })
     }
 
@@ -403,7 +452,12 @@ impl Library {
                                 "Nothing in this folder yet."
                             }));
                         }
-                        lines.extend(items.into_iter().map(|b| self.mark_row(b, t)));
+                        let count = items.len();
+                        lines.extend(items.into_iter().enumerate().map(|(i, b)| {
+                            let line = self.landing.and_then(|l| l.line(id, i, count));
+                            let edge = line.map(|after| if after { Edge::Bottom } else { Edge::Top });
+                            self.mark_row(b, t).drop_line(edge)
+                        }));
                     }
                 },
                 Place::History => match &history {
@@ -439,6 +493,7 @@ impl Library {
             .padding(6.0)
             .width(Length::FILL)
             .height(Length::FILL)
+            .on_drop(Msg::Ground)
             .name("List")
     }
 
@@ -650,6 +705,13 @@ impl Program for Library {
                     self.chosen_visit = Some(uri);
                 }
             }
+            Msg::MarkDrag(id) => {
+                let Some(b) = list.as_ref().and_then(|l| l.get(id)) else { return };
+                self.link.borrow_mut().dragging = Some(id);
+                window.start_drag(&shown_name(b), drops::mark(b));
+            }
+            // Only ever under a drag.
+            Msg::Ground => {}
             Msg::MarkMenu(id) => {
                 let Some(list) = &list else { return };
                 let Some(b) = list.get(id) else { return };
@@ -729,7 +791,7 @@ impl Program for Library {
                     && let Some((folder, _, _)) = Library::folders(list).get(i)
                     && *folder != c.parent
                 {
-                    Link::ask(&self.link, Ask::Move(c.id, *folder));
+                    Link::ask(&self.link, Ask::Move(c.id, *folder, u32::MAX));
                 }
             }
             Msg::Remove => {
@@ -776,6 +838,40 @@ impl Program for Library {
             }
             Msg::MoreHistory => Link::ask(&self.link, Ask::MoreHistory),
         }
+    }
+
+    fn drag_over_on(&mut self, _x: f32, _y: f32, kinds: &[String], _ctrl: bool, on: Option<DropOn<Msg>>) -> u8 {
+        self.landing = self.landing(kinds, on);
+        self.landing.map_or(vergence_ui::DROP_NONE, |_| drops::action(kinds))
+    }
+
+    fn drag_left(&mut self) {
+        self.landing = None;
+    }
+
+    fn dropped_on(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _action: u8,
+        items: &[(String, Vec<u8>)],
+        on: Option<DropOn<Msg>>,
+        _window: &mut Window,
+    ) {
+        self.landing = None;
+        let kinds: Vec<String> = items.iter().map(|(k, _)| k.clone()).collect();
+        let Some(l) = self.landing(&kinds, on) else { return };
+        let ask = match drops::dropped(items) {
+            Some(Dropped::Mark(id)) => Ask::Move(id, l.folder, l.index as u32),
+            Some(Dropped::Page { name, uri }) => Ask::Keep(l.folder, l.index as u32, name, uri),
+            None => return,
+        };
+        Link::ask(&self.link, ask);
+    }
+
+    fn drag_ended(&mut self, _action: u8, _window: &mut Window) {
+        self.landing = None;
+        self.link.borrow_mut().dragging = None;
     }
 
     /// Where a right press was, before its line's message comes.

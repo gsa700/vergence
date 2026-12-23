@@ -1098,12 +1098,12 @@ pub trait App {
 
     /// A drag is over the window at (x, y) with these kinds: what a drop
     /// would do ([`DROP_NONE`], [`DROP_COPY`], [`DROP_MOVE`]).
-    fn drag_over(&mut self, _x: f32, _y: f32, _kinds: &[String], _ctrl: bool) -> u8 {
+    fn drag_over(&mut self, _x: f32, _y: f32, _kinds: &[String], _ctrl: bool, _window: &mut Window) -> u8 {
         DROP_NONE
     }
 
     /// The drag left the window.
-    fn drag_left(&mut self) {}
+    fn drag_left(&mut self, _window: &mut Window) {}
 
     /// Dropped here, as this window said it would take it: the data.
     fn dropped(&mut self, _x: f32, _y: f32, _action: u8, _items: &[(String, Vec<u8>)], _window: &mut Window) {}

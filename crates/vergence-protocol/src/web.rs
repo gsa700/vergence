@@ -92,6 +92,8 @@
 //! heard (`WebEvent::Media`), to keep the screens or the machine awake.
 //! Version 30: the pages Back and Forward can reach are listed, and one of
 //! them gone to at once.
+//! Version 32: a page is kept at a place among a folder's bookmarks, not
+//! only at its end (dropped there).
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -108,7 +110,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 31;
+pub const VERSION: u32 = 32;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -841,6 +843,14 @@ pub enum WebRequest {
         name: String,
         uri: String,
     },
+    /// A page kept in `folder` at `index` among its items (past the end:
+    /// last), where it was dropped (version 32).
+    AddBookmarkAt {
+        folder: u64,
+        index: u32,
+        name: String,
+        uri: String,
+    },
     /// A bookmark's name and address, or a folder's name (`uri` not read).
     EditBookmark {
         id: u64,
@@ -978,6 +988,7 @@ impl WebRequest {
             WebRequest::SetPagesDark { .. } => 29,
             WebRequest::Places { .. } | WebRequest::GoTo { .. } => 30,
             WebRequest::RemovePage { .. } => 31,
+            WebRequest::AddBookmarkAt { .. } => 32,
             _ => OLDEST,
         }
     }
@@ -1400,6 +1411,7 @@ mod op {
     pub const PLACES_ASK: u16 = 74;
     pub const GO_TO: u16 = 75;
     pub const REMOVE_PAGE: u16 = 76;
+    pub const ADD_BOOKMARK_AT: u16 = 77;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1660,6 +1672,11 @@ impl WebRequest {
                 e.u64(*folder).str(name).str(uri);
                 e
             }
+            WebRequest::AddBookmarkAt { folder, index, name, uri } => {
+                let mut e = Encoder::frame(op::ADD_BOOKMARK_AT);
+                e.u64(*folder).u32(*index).str(name).str(uri);
+                e
+            }
             WebRequest::EditBookmark { id, name, uri } => {
                 let mut e = Encoder::frame(op::EDIT_BOOKMARK);
                 e.u64(*id).str(name).str(uri);
@@ -1869,6 +1886,9 @@ impl WebRequest {
             op::REMOVE_BRANCH => WebRequest::RemoveBranch { trail: d.u64()?, uri: d.str()? },
             op::BOOKMARKS_ASK => WebRequest::Bookmarks { from: d.u32()? },
             op::ADD_BOOKMARK => WebRequest::AddBookmark { folder: d.u64()?, name: d.str()?, uri: d.str()? },
+            op::ADD_BOOKMARK_AT => {
+                WebRequest::AddBookmarkAt { folder: d.u64()?, index: d.u32()?, name: d.str()?, uri: d.str()? }
+            }
             op::EDIT_BOOKMARK => WebRequest::EditBookmark { id: d.u64()?, name: d.str()?, uri: d.str()? },
             op::MOVE_BOOKMARK => WebRequest::MoveBookmark { id: d.u64()?, folder: d.u64()?, index: d.u32()? },
             op::REMOVE_BOOKMARK => WebRequest::RemoveBookmark { id: d.u64()? },
@@ -3036,6 +3056,12 @@ mod tests {
             WebRequest::Bookmarks { from: 2000 },
             WebRequest::AddBookmark { folder: 0, name: "Mail".into(), uri: "https://mail.example/".into() },
             WebRequest::EditBookmark { id: 3, name: "Inbox".into(), uri: "https://mail.example/inbox".into() },
+            WebRequest::AddBookmarkAt {
+                folder: BOOKMARKS_TOOLBAR,
+                index: 2,
+                name: "A page".into(),
+                uri: "https://example.org/a".into(),
+            },
             WebRequest::MoveBookmark { id: 3, folder: BOOKMARKS_TOOLBAR, index: u32::MAX },
             WebRequest::RemoveBookmark { id: 3 },
             WebRequest::NewFolder { parent: BOOKMARKS_OTHER, name: "Work".into() },

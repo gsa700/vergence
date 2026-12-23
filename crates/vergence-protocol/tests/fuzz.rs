@@ -441,7 +441,13 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(67) {
+        match rng.below(68) {
+            67 => WebRequest::AddBookmarkAt {
+                folder: rng.next(),
+                index: rng.next() as u32,
+                name: rng.string(40),
+                uri: rng.string(80),
+            },
             66 => WebRequest::RemovePage { uri: rng.string(80) },
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },

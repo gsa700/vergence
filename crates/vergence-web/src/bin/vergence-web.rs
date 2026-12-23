@@ -881,6 +881,11 @@ impl Service {
                 self.bookmarks_changed(done);
                 return true;
             }
+            WebRequest::AddBookmarkAt { folder, index, name, uri } => {
+                let done = self.bookmarks.add_at(Some(folder), index as usize, &name, &uri, now_secs()).is_some();
+                self.bookmarks_changed(done);
+                return true;
+            }
             WebRequest::EditBookmark { id, name, uri } => {
                 let done = self.bookmarks.edit(id, &name, &uri);
                 self.bookmarks_changed(done);
@@ -1245,6 +1250,7 @@ impl Service {
             | WebRequest::Trails { .. }
             | WebRequest::Bookmarks { .. }
             | WebRequest::AddBookmark { .. }
+            | WebRequest::AddBookmarkAt { .. }
             | WebRequest::EditBookmark { .. }
             | WebRequest::MoveBookmark { .. }
             | WebRequest::RemoveBookmark { .. }
@@ -1431,6 +1437,7 @@ impl Service {
             | WebRequest::Trails { .. }
             | WebRequest::Bookmarks { .. }
             | WebRequest::AddBookmark { .. }
+            | WebRequest::AddBookmarkAt { .. }
             | WebRequest::EditBookmark { .. }
             | WebRequest::MoveBookmark { .. }
             | WebRequest::RemoveBookmark { .. }

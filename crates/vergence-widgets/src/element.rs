@@ -277,6 +277,25 @@ pub(crate) type GridFit = Box<dyn Fn(f32) -> (usize, f32, f32)>;
 /// A [grid]'s cell: built for its number and its width, only when in view.
 pub(crate) type GridBuild<M> = std::rc::Rc<dyn Fn(usize, f32) -> Element<M>>;
 
+/// An element's edge ([`Element::drop_line`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// What is under a drag: the place's message ([`Element::on_drop`]), and how
+/// far across and down it the pointer is (0 to 1), for a drop between two
+/// items or into one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropOn<M> {
+    pub message: M,
+    pub across: f32,
+    pub down: f32,
+}
+
 pub(crate) enum Kind<M> {
     Space,
     Rule {
@@ -427,6 +446,10 @@ pub struct Element<M> {
     pub(crate) on_menu: Option<M>,
     /// The same menu by holding the button down ([`Element::menu_on_hold`]).
     pub(crate) menu_on_hold: bool,
+    /// What a drag over it is told ([`Element::on_drop`]).
+    pub(crate) on_drop: Option<M>,
+    /// The edge a drop would land at ([`Element::drop_line`]).
+    pub(crate) drop_line: Option<Edge>,
     /// How opaque it is with everything in it ([`Element::opacity`]).
     pub(crate) fade: f32,
     /// What it draws, blurred by this many points ([`Element::blur`]).
@@ -560,6 +583,8 @@ impl<M: 'static> Element<M> {
             pointer: self.pointer,
             on_menu: one(self.on_menu),
             menu_on_hold: self.menu_on_hold,
+            on_drop: one(self.on_drop),
+            drop_line: self.drop_line,
             fade: self.fade,
             blur: self.blur,
             over: self.over,
@@ -583,6 +608,8 @@ impl<M> Element<M> {
             pointer: None,
             on_menu: None,
             menu_on_hold: false,
+            on_drop: None,
+            drop_line: None,
             fade: 1.0,
             blur: 0.0,
             over: false,
@@ -679,6 +706,23 @@ impl<M> Element<M> {
     /// the focus: a browser's Back. `Window::from` says where the button is.
     pub fn menu_on_hold(mut self) -> Self {
         self.menu_on_hold = true;
+        self
+    }
+
+    /// A place things are dropped: `message` says which place, to
+    /// [`crate::Program::drag_over_on`] and `dropped_on` (nothing sends it).
+    /// Without one, an element's menu message says it. On a list's or a bar's
+    /// ground, it is the ground's own place; a point just beside an item in
+    /// it (the gap between two) is still the item's.
+    pub fn on_drop(mut self, message: M) -> Self {
+        self.on_drop = Some(message);
+        self
+    }
+
+    /// A line along this edge, in front of everything: what is being dragged
+    /// would land there, between this element and the next.
+    pub fn drop_line(mut self, edge: Option<Edge>) -> Self {
+        self.drop_line = edge;
         self
     }
 

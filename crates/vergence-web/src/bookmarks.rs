@@ -163,13 +163,18 @@ impl Bookmarks {
 
     /// A page kept in `folder` (None: where the star saves), at its end.
     pub fn add(&mut self, folder: Option<u64>, name: &str, uri: &str, now: u64) -> Option<u64> {
+        self.add_at(folder, usize::MAX, name, uri, now)
+    }
+
+    /// The same, at `index` among the folder's items (past the end: last).
+    pub fn add_at(&mut self, folder: Option<u64>, index: usize, name: &str, uri: &str, now: u64) -> Option<u64> {
         let parent = folder.unwrap_or_else(|| self.last_folder());
         if !kept(uri) || !self.is_folder(parent) || self.items.len() - 2 >= MAX_ITEMS {
             return None;
         }
         let name = clean_name(name);
         let item = Item { id: 0, parent, folder: false, name, uri: uri.into(), added: now, children: Vec::new() };
-        let id = self.insert(item, usize::MAX);
+        let id = self.insert(item, index);
         if folder.is_some() {
             self.last_folder = parent;
         }
@@ -637,6 +642,18 @@ mod tests {
         b.remove(f);
         b.last_folder = f;
         assert_eq!(b.last_folder(), OTHER);
+    }
+
+    #[test]
+    fn a_page_dropped_between_two_is_kept_there() {
+        let mut b = Bookmarks::default();
+        b.add(Some(TOOLBAR), "A", "https://a.example/", 1).unwrap();
+        b.add(Some(TOOLBAR), "B", "https://b.example/", 2).unwrap();
+        b.add_at(Some(TOOLBAR), 1, "Between", "https://c.example/", 3).unwrap();
+        b.add_at(Some(TOOLBAR), 0, "First", "https://d.example/", 4).unwrap();
+        b.add_at(Some(TOOLBAR), 99, "Last", "https://e.example/", 5).unwrap();
+        assert_eq!(names(&b, TOOLBAR), ["First", "A", "Between", "B", "Last"]);
+        assert!(b.add_at(Some(TOOLBAR), 0, "No", "javascript:alert(1)", 6).is_none());
     }
 
     #[test]

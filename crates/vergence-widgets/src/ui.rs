@@ -1144,14 +1144,68 @@ impl<M: Clone> Ui<M> {
         out
     }
 
-    /// The menu message of the innermost element at `x`, `y` that has one.
-    pub(crate) fn menu_at(&self, x: f32, y: f32) -> Option<M> {
-        self.menu_node(x, y).and_then(|i| self.nodes[i].on_menu.clone())
-    }
-
     /// The innermost element at `x`, `y` that has a menu message.
     fn menu_node(&self, x: f32, y: f32) -> Option<usize> {
         (0..self.nodes.len()).rev().find(|&i| self.nodes[i].on_menu.is_some() && self.hit(i, x, y))
+    }
+
+    /// What a drag at `x`, `y` is over, and which element that is.
+    pub(crate) fn drop_at(&self, x: f32, y: f32) -> Option<(Id, crate::DropOn<M>)> {
+        // How far from an item a point on the ground around it is still its.
+        const NEAR: f32 = 8.0;
+        let takes = |i: usize| self.nodes[i].on_drop.is_some() || self.nodes[i].on_menu.is_some();
+        let mut i = (0..self.nodes.len()).rev().find(|&i| takes(i) && self.hit(i, x, y))?;
+        if self.nodes[i].on_drop.is_some() {
+            let inside = |mut k: usize| {
+                while let Some(p) = self.nodes[k].parent {
+                    if p == i {
+                        return true;
+                    }
+                    k = p;
+                }
+                false
+            };
+            let away = |k: usize| {
+                let r = meet(self.shown(k), self.clip_of(k));
+                let (dx, dy) = ((r.x - x).max(x - r.x - r.w).max(0.0), (r.y - y).max(y - r.y - r.h).max(0.0));
+                (r.w > 0.0 && r.h > 0.0).then_some(dx.max(dy))
+            };
+            let near = (i + 1..self.nodes.len())
+                .filter(|&k| takes(k) && inside(k))
+                .filter_map(|k| away(k).filter(|d| *d <= NEAR).map(|d| (k, d)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            i = near.map_or(i, |(k, _)| k);
+        }
+        let n = &self.nodes[i];
+        let r = self.shown(i);
+        let part = |at: f32, of: f32| if of > 0.0 { (at / of).clamp(0.0, 1.0) } else { 0.0 };
+        let message = n.on_drop.clone().or_else(|| n.on_menu.clone())?;
+        Some((n.id, crate::DropOn { message, across: part(x - r.x, r.w), down: part(y - r.y, r.h) }))
+    }
+
+    /// The line where a drop would land, in front of everything, whole
+    /// inside what its element can be seen in.
+    fn draw_drop_line(&self, scene: &mut Scene, theme: &Theme) {
+        use crate::Edge;
+        const THICK: f32 = 2.0;
+        for (i, n) in self.nodes.iter().enumerate() {
+            let Some(edge) = n.drop_line else { continue };
+            let (r, c) = (self.shown(i), self.clip_of(i));
+            let seen = meet(r, c);
+            if seen.w <= 0.0 || seen.h <= 0.0 {
+                continue;
+            }
+            let (x, y) = match edge {
+                Edge::Left | Edge::Top => (r.x - THICK / 2.0, r.y - THICK / 2.0),
+                Edge::Right => (r.x + r.w - THICK / 2.0, r.y),
+                Edge::Bottom => (r.x, r.y + r.h - THICK / 2.0),
+            };
+            let line = match edge {
+                Edge::Left | Edge::Right => Rect::new(x.min(c.x + c.w - THICK).max(c.x), seen.y, THICK, seen.h),
+                Edge::Top | Edge::Bottom => Rect::new(seen.x, y.min(c.y + c.h - THICK).max(c.y), seen.w, THICK),
+            };
+            scene.fill_rounded(line, THICK / 2.0, theme.accent);
+        }
     }
 
     /// Element `i`'s menu message sent, with where it is.
@@ -3728,6 +3782,7 @@ impl<M: Clone> Ui<M> {
                 f.shift = shift;
             }
         }
+        self.draw_drop_line(scene, theme);
         self.draw_list(scene, fonts, theme);
         self.draw_field_menu(scene, fonts, theme);
     }

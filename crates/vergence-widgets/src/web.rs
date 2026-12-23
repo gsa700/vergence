@@ -617,6 +617,11 @@ impl WebView {
         self.ask(WebRequest::AddBookmark { folder, name: name.into(), uri: uri.into() });
     }
 
+    /// The same, at `index` among the folder's items (u32::MAX: last).
+    pub fn add_bookmark_at(&self, folder: u64, index: u32, name: &str, uri: &str) {
+        self.ask(WebRequest::AddBookmarkAt { folder, index, name: name.into(), uri: uri.into() });
+    }
+
     /// A bookmark's name and address, or a folder's name.
     pub fn edit_bookmark(&self, id: u64, name: &str, uri: &str) {
         self.ask(WebRequest::EditBookmark { id, name: name.into(), uri: uri.into() });
