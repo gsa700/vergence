@@ -2,8 +2,8 @@
 //!
 //! The cover fills the side column. The verdict, the steps into the library,
 //! and the files sit on the right, and the buttons stay at the bottom.
-//! Back cover, embedding the cover, and lyrics are not steps yet: each comes
-//! in with its own work. A set that stays together has no "filed as its own
+//! The back cover is a step only when it was asked for. Lyrics are not a step
+//! yet: they come in with their own work. A set that stays together has no "filed as its own
 //! album" step.
 //!
 //! The picture build fills it from `DEADWAX_SHOW`. A rip that finished
@@ -82,6 +82,8 @@ pub(crate) struct Counts {
     pub min_conf: i32,
     pub max_conf: i32,
     pub issues: Vec<String>,
+    /// The rip looked for a back cover.
+    pub back_asked: bool,
 }
 
 /// The album a rip just wrote, in the Avalonia window's words. The picture's
@@ -164,6 +166,14 @@ fn from_counts(
         detail: if saved { "cover.jpg".into() } else { "No cover came for this album".into() },
         ok: saved,
     });
+    if counts.back_asked {
+        let saved = files.iter().any(|name| name == "back.jpg");
+        steps.push(Step {
+            name: "Back cover".into(),
+            detail: if saved { "back.jpg".into() } else { "None came for this album; the engine log says why".into() },
+            ok: saved,
+        });
+    }
     let verdict = if counts.all_ok {
         if counts.tracks > 0 && counts.accurate == counts.tracks {
             format!("All {} tracks accurately ripped", counts.tracks)
@@ -388,7 +398,17 @@ mod tests {
     }
 
     fn counts(all_ok: bool, tracks: usize, copy_ok: usize, accurate: usize, once: usize) -> Counts {
-        Counts { all_ok, tracks, copy_ok, accurate, once, min_conf: 19, max_conf: 44, issues: Vec::new() }
+        Counts {
+            all_ok,
+            tracks,
+            copy_ok,
+            accurate,
+            once,
+            min_conf: 19,
+            max_conf: 44,
+            issues: Vec::new(),
+            back_asked: false,
+        }
     }
 
     #[test]
@@ -423,6 +443,17 @@ mod tests {
         assert!(!page.steps[3].ok);
         let page = from_counts("f".into(), vec!["cover.jpg".into()], String::new(), counts(true, 8, 8, 8, 8), None);
         assert!(page.steps[3].ok);
+        assert_eq!(page.steps.len(), 4);
+
+        let mut asked = counts(true, 8, 8, 8, 8);
+        asked.back_asked = true;
+        let page = from_counts("f".into(), vec!["back.jpg".into()], String::new(), asked, None);
+        assert_eq!(page.steps[4].name, "Back cover");
+        assert!(page.steps[4].ok && page.all_good);
+        let mut asked = counts(true, 8, 8, 8, 8);
+        asked.back_asked = true;
+        let page = from_counts("f".into(), Vec::new(), String::new(), asked, None);
+        assert!(!page.steps[4].ok && page.all_good);
 
         let mut same = counts(true, 12, 12, 12, 12);
         same.min_conf = 200;

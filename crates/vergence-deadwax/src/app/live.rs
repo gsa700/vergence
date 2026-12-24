@@ -89,6 +89,7 @@ pub(crate) struct Seat {
     /// Close the window once the read in flight has ended.
     close_when_done: bool,
     filing: Filing,
+    wants_back: bool,
     described: bool,
     artists: Option<(PathBuf, BTreeMap<String, String>)>,
     /// Disc id, and the album folder whose log records it.
@@ -136,6 +137,7 @@ impl Seat {
             said: Rc::new(Cell::new(None)),
             close_when_done: false,
             filing: Filing::default(),
+            wants_back: false,
             described: false,
             artists: None,
             disc_hit: None,
@@ -446,6 +448,7 @@ fn start_rip(app: &mut Deadwax) {
     app.seat.handle = Some(handle.share());
     app.seat.library = prepared.choices.library.clone();
     app.seat.filing = prepared.choices.filing;
+    app.seat.wants_back = prepared.choices.wants_back();
     app.seat.described = prepared.described;
     stop_watch(app);
     let spawned = std::thread::Builder::new().name("deadwax-rip".into()).spawn(move || {
@@ -1087,6 +1090,7 @@ fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack]) {
                 min_conf: conf.iter().copied().min().unwrap_or(0),
                 max_conf: conf.iter().copied().max().unwrap_or(0),
                 issues: Vec::new(),
+                back_asked: all_ok && app.seat.wants_back,
             };
             app.seat.folder = Some(directory.clone());
             app.seat.checking = true;

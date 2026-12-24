@@ -84,6 +84,15 @@ pub(crate) struct Choices {
     pub one_read: Option<i32>,
 }
 
+impl Choices {
+    /// Whether an album that ripped right gets its back cover. It is part of
+    /// finishing the album, so both switches are asked.
+    #[cfg_attr(any(test, feature = "show"), allow(dead_code))]
+    pub(crate) fn wants_back(&self) -> bool {
+        self.post_rip && self.filing.back_cover
+    }
+}
+
 pub(crate) fn choices_from(text: &str) -> Choices {
     Choices {
         library: library_dir(text),
@@ -564,8 +573,7 @@ pub(crate) fn execute(
     search: Option<&Json>,
     waker: Option<&Waker>,
 ) -> Outcome {
-    handle.set_one_read(choices.one_read.is_some());
-    let outcome = execute_inner(album, choices, source, handle, keep_as_own, search, waker);
+    let outcome = file_album(album, choices, source, handle, keep_as_own, search, waker);
     handle.set_outcome(outcome.clone());
     if let Some(waker) = waker {
         waker.wake();
@@ -573,7 +581,9 @@ pub(crate) fn execute(
     outcome
 }
 
-fn execute_inner(
+/// [`execute`] without saying it has ended, for a caller with more to do to
+/// the album first: the window turns to Intake as soon as an outcome is set.
+pub(crate) fn file_album(
     album: &Album,
     choices: &Choices,
     source: &mut dyn TrackSource,
@@ -582,6 +592,7 @@ fn execute_inner(
     search: Option<&Json>,
     waker: Option<&Waker>,
 ) -> Outcome {
+    handle.set_one_read(choices.one_read.is_some());
     let Some(offset) = album.offset else {
         handle.push("This drive's offset is not known yet, so a track is not called accurate.");
         return Outcome::Held(Held::NoOffset);

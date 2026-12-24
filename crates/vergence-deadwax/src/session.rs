@@ -9,8 +9,8 @@
 //! A FLAC is written beside its final name and checked by reading that file
 //! back. It takes the final name only after the check. ReplayGain tags are
 //! written the same way, so a failed write leaves the ripped file as it was.
-//! Embedding the cover and the back cover are not done. When the filing asks
-//! to embed the cover, the rip says so. The `.toc` text is written only when
+//! The cover goes into each file as it is written, when the filing asks for
+//! that. The back cover is the caller's to fetch. The `.toc` text is written only when
 //! the caller has it, because the subchannel reader is not in this crate.
 
 use std::path::{Path, PathBuf};
@@ -216,7 +216,8 @@ pub fn rip(
     }
     std::fs::create_dir_all(&album_dir)
         .map_err(|err| SessionError::new(format!("Could not create {album_text} ({err}).")))?;
-    write_cover(request, &album_dir, &album_text, hooks)?;
+    write_cover(request, &album_dir, hooks)?;
+    let front = front_to_embed(request, hooks);
 
     let blocks = match request.pressings {
         Pressings::OnFile(blocks) => Some(blocks),
@@ -303,7 +304,7 @@ pub fn rip(
             let (version, measure, to) = (request.version, request.filing.replay_gain, path.clone());
             let audio = settled.audio;
             behind = Some(scope.spawn(move || {
-                write_flac(&to, &audio, &tags, version)?;
+                write_flac(&to, &audio, &tags, front, version)?;
                 let meter = measure.then(|| {
                     let mut meter = LoudnessMeter::new();
                     meter.add(&audio);
@@ -339,6 +340,9 @@ pub fn rip(
         Ok(())
     })?;
 
+    if front.is_some() {
+        say(hooks, &format!("Front cover embedded in {} files.", ripped.len()));
+    }
     if request.filing.replay_gain && !loudness.is_empty() {
         write_replay_gain(&loudness, hooks)?;
     }
@@ -624,15 +628,18 @@ fn library_relative(library: &Path, file: &Path) -> String {
     file.strip_prefix(library).unwrap_or(file).to_string_lossy().replace('\\', "/")
 }
 
-fn write_cover(
-    request: &RipRequest<'_>,
-    album_dir: &Path,
-    _album_text: &str,
-    hooks: &mut Hooks<'_>,
-) -> Result<(), SessionError> {
-    if request.filing.embed_cover {
-        say(hooks, "The filing asks to embed the front cover. That is not done yet.");
+/// The cover each file carries, when that was asked for and one came. One too
+/// large for a FLAC stays beside the files, and the rip goes on.
+fn front_to_embed<'a>(request: &RipRequest<'a>, hooks: &mut Hooks<'_>) -> Option<&'a [u8]> {
+    let cover = request.cover.filter(|_| request.filing.embed_cover)?;
+    if cover.len() > flac::MAX_PICTURE {
+        say(hooks, "The front cover is too large to embed; it is beside the files only.");
+        return None;
     }
+    Some(cover)
+}
+
+fn write_cover(request: &RipRequest<'_>, album_dir: &Path, hooks: &mut Hooks<'_>) -> Result<(), SessionError> {
     if let Some(cover) = request.cover {
         let path = album_dir.join("cover.jpg");
         std::fs::write(&path, cover).map_err(|err| io_err(&path, err))?;
@@ -645,10 +652,19 @@ fn write_cover(
     Ok(())
 }
 
-fn write_flac(path: &Path, audio: &[u8], tags: &[Tag], version: &str) -> Result<(), SessionError> {
+fn write_flac(
+    path: &Path,
+    audio: &[u8],
+    tags: &[Tag],
+    front: Option<&[u8]>,
+    version: &str,
+) -> Result<(), SessionError> {
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track").to_string();
     let encoded = flac::encode(audio, &format!("Deadwax {version}")).map_err(SessionError::new)?;
-    let tagged = flac::write_tags(&encoded, tags).map_err(SessionError::new)?;
+    let mut tagged = flac::write_tags(&encoded, tags).map_err(SessionError::new)?;
+    if let Some(front) = front {
+        tagged = flac::embed_front(&tagged, front).map_err(SessionError::new)?;
+    }
     // The MD5 and the frames are checked on the bytes read back from the
     // file. A partial write never has the final name.
     commit_file(path, &tagged, |read_back| check_written_flac(&name, audio, read_back))

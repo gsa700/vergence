@@ -44,8 +44,6 @@ scenario() {
     }
     has() { grep -qF "$1" "$tree"; }
     absent() {
-        has 'Also embed' && return 1
-        has 'Fetch the back cover' && return 1
         has 'Look up lyrics' && return 1
         has 'Measure from the disc' && return 1
         has 'Look for a newer release' && return 1
@@ -53,8 +51,6 @@ scenario() {
         has 'page: Updates' && return 1
         has 'page: About' && return 1
         has 'page: Accessibility' && return 1
-        has 'back.jpg' && return 1
-        has 'back cover' && return 1
         return 0
     }
     words() {
@@ -70,7 +66,7 @@ scenario() {
                 "$look x$tag settings: the library page"
             ;;
         filing)
-            check "$(yes_if "has 'Album folder' && has 'Artist / 1976 - Album' && has 'Track files' && has 'Artist - 01 - Title.flac' && has 'Thin Lizzy/1976 - Jailbreak' && has 'For new rips only' && has 'Write ReplayGain tags' && has '.cue sheet' && has '.m3u playlist' && has 'always written'")" \
+            check "$(yes_if "has 'Album folder' && has 'Artist / 1976 - Album' && has 'Track files' && has 'Artist - 01 - Title.flac' && has 'Thin Lizzy/1976 - Jailbreak' && has 'For new rips only' && has 'Also embed the front cover' && has 'Fetch the back cover as back.jpg' && has 'Write ReplayGain tags' && has '.cue sheet' && has '.m3u playlist' && has 'always written'")" \
                 "$look x$tag settings: the filing page"
             ;;
         drive)

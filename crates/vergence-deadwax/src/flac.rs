@@ -17,7 +17,7 @@ mod tags;
 
 pub use decode::{StreamInfo, decode_pcm};
 pub use encode::encode;
-pub use tags::{has_front_cover, read_tags, read_tags_from, write_tags};
+pub use tags::{MAX_PICTURE, embed_front, has_front_cover, read_tags, read_tags_from, write_tags};
 
 /// Samples in one block, except a short last block.
 pub const BLOCK_SIZE: usize = 4096;

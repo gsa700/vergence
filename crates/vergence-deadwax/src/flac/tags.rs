@@ -2,9 +2,9 @@
 //!
 //! Replacing the comments copies the audio frames after the last metadata
 //! block unchanged. A picture already in the file is kept as the bytes it
-//! was. This does not add one: cover art stays beside the files. An ID3v2
-//! tag in front of `fLaC` is dropped, which is what writing a track's tags
-//! does.
+//! was. A front cover can be put in, which replaces only a front that was
+//! there. An ID3v2 tag in front of `fLaC` is dropped, which is what writing
+//! a track's tags does.
 
 use std::collections::HashMap;
 
@@ -110,16 +110,49 @@ pub fn write_tags(flac: &[u8], tags: &[Tag]) -> Result<Vec<u8>, String> {
     render(flac, &meta, &group_tags(tags))
 }
 
+/// The largest picture a FLAC can hold. A metadata block is at most 16 MB, and
+/// the picture's own fields take 42 bytes of it.
+pub const MAX_PICTURE: usize = 0x00FF_FFFF - 42;
+
+const FRONT_COVER: u32 = 3;
+
+/// Puts `image` in as the front cover, byte for byte, ahead of the pictures
+/// the file already had. An earlier front is replaced and any other picture
+/// is kept. The comments and the frames are not changed. The size and depth
+/// fields stay 0, which the format allows for a picture nobody measured.
+pub fn embed_front(flac: &[u8], image: &[u8]) -> Result<Vec<u8>, String> {
+    if image.len() > MAX_PICTURE {
+        return Err("The cover is too large for a FLAC (over 16 MB).".into());
+    }
+    let mut meta = parse(flac)?;
+    meta.pictures.retain(|picture| picture_type(picture) != Some(FRONT_COVER));
+    meta.pictures.insert(0, front_block(image));
+    render(flac, &meta, &meta.fields)
+}
+
+fn front_block(image: &[u8]) -> Vec<u8> {
+    let mime: &[u8] = if image.starts_with(b"\x89PNG\r\n\x1a\n") { b"image/png" } else { b"image/jpeg" };
+    let mut block = Vec::with_capacity(image.len() + 42);
+    block.extend_from_slice(&FRONT_COVER.to_be_bytes());
+    block.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+    block.extend_from_slice(mime);
+    // No description, then width, height, depth and palette size.
+    block.extend_from_slice(&[0u8; 20]);
+    block.extend_from_slice(&(image.len() as u32).to_be_bytes());
+    block.extend_from_slice(image);
+    block
+}
+
 /// Whether any picture block is a front cover.
 ///
 /// The type is the first four bytes of the block, and 3 is the front cover.
 /// A file that cannot be read counts as having none, so a check can say the
-/// cover is missing. This does not add a picture.
+/// cover is missing.
 pub fn has_front_cover(flac: &[u8]) -> bool {
     let Ok(meta) = parse(flac) else {
         return false;
     };
-    meta.pictures.iter().any(|picture| picture_type(picture) == Some(3))
+    meta.pictures.iter().any(|picture| picture_type(picture) == Some(FRONT_COVER))
 }
 
 fn picture_type(block: &[u8]) -> Option<u32> {
@@ -391,6 +424,34 @@ mod tests {
         assert_eq!(rewritten.vendor, "Deadwax test");
         let (pcm, _) = decode_pcm(&twice).unwrap();
         assert_eq!(pcm, audio);
+    }
+
+    #[test]
+    fn a_front_cover_goes_in_first_and_replaces_only_a_front() {
+        let audio = vec![0u8; 64 * 4];
+        let flac = write_tags(&encode(&audio, "Deadwax test").unwrap(), &sample_tags()).unwrap();
+        assert!(!has_front_cover(&flac));
+        let mut with_back = parse(&flac).unwrap();
+        let mut back = front_block(b"the back");
+        back[3] = 4;
+        with_back.pictures.push(back.clone());
+        let fields = parse(&flac).unwrap().fields;
+        let flac = render(&flac, &with_back, &fields).unwrap();
+
+        let once = embed_front(&flac, b"\xff\xd8\xffone").unwrap();
+        let twice = embed_front(&once, b"\xff\xd8\xfftwo").unwrap();
+        assert!(has_front_cover(&twice));
+        let meta = parse(&twice).unwrap();
+        assert_eq!(meta.pictures.len(), 2);
+        assert!(meta.pictures[0].ends_with(b"two"));
+        assert_eq!(meta.pictures[1], back);
+        assert_eq!(meta.pictures[0].len(), 42 + 6);
+        assert_eq!(&meta.pictures[0][8..18], b"image/jpeg");
+        assert_eq!(read_tags(&twice).unwrap(), read_tags(&flac).unwrap());
+        assert_eq!(decode_pcm(&twice).unwrap().0, audio);
+        // New tags leave the cover in.
+        assert!(has_front_cover(&write_tags(&twice, &sample_tags()).unwrap()));
+        assert!(embed_front(&flac, &vec![0u8; MAX_PICTURE + 1]).is_err());
     }
 
     #[test]

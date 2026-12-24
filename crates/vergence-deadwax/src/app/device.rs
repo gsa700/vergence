@@ -6,12 +6,13 @@
 //! version, and the public project address, and nothing else.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use vergence_deadwax::accuraterip::{self, Block};
+use vergence_deadwax::back_cover;
 use vergence_deadwax::disc_id;
 use vergence_deadwax::drive::{self, DiscCodes, Drive, DriveIdentity, ReadHooks};
 use vergence_deadwax::json::{self, Json, JsonRead};
@@ -350,7 +351,14 @@ pub(crate) fn run_rip(
     }
     waker.wake();
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
-    let outcome = run::execute(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
+    let outcome = run::file_album(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
+    if let Outcome::Filed { directory, all_ok: true, .. } = &outcome
+        && choices.wants_back()
+    {
+        fetch_back(directory, tls.as_ref(), handle, waker);
+    }
+    handle.set_outcome(outcome.clone());
+    waker.wake();
     if let Outcome::Filed { eject: true, .. } = &outcome
         && let Err(err) = drive.eject()
     {
@@ -600,6 +608,156 @@ fn fetch_front(album: &Album, tls: Option<&Arc<dyn vergence_http::Connector>>, h
         }
         None => tell(handle, waker, "No front cover reachable; ripping without it."),
     }
+}
+
+/// The archive's image host drops connections for minutes at a time, so the
+/// other editions are asked for this long at most, and three failures in a
+/// row end it.
+const BACK_BUDGET: Duration = Duration::from_secs(90);
+const BACK_FAILURES: u32 = 3;
+/// An album with no small copy of its back sends the full scan.
+const BACK_CAP: u64 = 20 * 1024 * 1024;
+
+/// Saves `back.jpg` in a filed album, looked up by the ids in its own tags.
+/// An answer of none and no answer are told apart. Neither fails the rip.
+fn fetch_back(album: &Path, tls: Option<&Arc<dyn vergence_http::Connector>>, handle: &Handle, waker: &Waker) {
+    let place = album.join("back.jpg");
+    if place.exists() {
+        return;
+    }
+    let (release, group) = album_ids(album);
+    if release.is_none() && group.is_none() {
+        tell(handle, waker, "No back cover: the album has no MusicBrainz ids to look it up by.");
+        return;
+    }
+    tell(handle, waker, "Looking for the back cover.");
+    let found = match tls {
+        Some(tls) => find_back(release.as_deref(), group.as_deref(), tls, handle),
+        None => Err("HTTPS is not available".into()),
+    };
+    match found {
+        Ok(Some((image, source))) => {
+            let part = album.join("back.jpg.part");
+            let saved = std::fs::write(&part, &image).and_then(|()| std::fs::rename(&part, &place));
+            match saved {
+                Ok(()) => tell(handle, waker, &format!("Back cover saved, from {source}.")),
+                Err(err) => {
+                    let _ = std::fs::remove_file(&part);
+                    tell(handle, waker, &format!("The back cover could not be saved ({err})."));
+                }
+            }
+        }
+        Ok(None) => tell(handle, waker, "No back cover: the Cover Art Archive has none for this album."),
+        Err(_) if handle.stop_flag().load(Ordering::Relaxed) => {
+            tell(handle, waker, "Stopped looking for the back cover.");
+        }
+        Err(why) => tell(handle, waker, &format!("No back cover: the Cover Art Archive did not answer ({why}).")),
+    }
+}
+
+/// The release and release group ids in the album's first track.
+fn album_ids(album: &Path) -> (Option<String>, Option<String>) {
+    let mut tracks: Vec<PathBuf> = std::fs::read_dir(album)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    tracks.retain(|path| path.extension().is_some_and(|ext| ext == "flac"));
+    tracks.sort();
+    let tags = tracks
+        .first()
+        .and_then(|path| std::fs::File::open(path).ok())
+        .and_then(|file| vergence_deadwax::flac::read_tags_from(&mut std::io::BufReader::new(file)).ok())
+        .unwrap_or_default();
+    let id = |key: &str| {
+        tags.iter().find(|tag| tag.key == key).map(|tag| tag.value.clone()).filter(|id| disc_id::is_mbid(id))
+    };
+    (id("MUSICBRAINZ_ALBUMID"), id("MUSICBRAINZ_RELEASEGROUPID"))
+}
+
+/// The image and where it came from. None is an answer: no edition has one.
+fn find_back(
+    release: Option<&str>,
+    group: Option<&str>,
+    tls: &Arc<dyn vergence_http::Connector>,
+    handle: &Handle,
+) -> Result<Option<(Vec<u8>, String)>, String> {
+    if let Some(id) = release
+        && let Some(image) = back_of(id, tls)?
+    {
+        return Ok(Some((image, "this release".into())));
+    }
+    let Some(group) = group else { return Ok(None) };
+    let mut mb = Mb { tls: Arc::clone(tls), last: None };
+    let (status, body) =
+        mb.get(&back_cover::editions_url(group)).map_err(|()| "MusicBrainz could not be reached".to_string())?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("MusicBrainz answered {status}"));
+    }
+    let browse = read_json(&body).ok_or("MusicBrainz's answer could not be read")?;
+    let started = Instant::now();
+    let mut failed = 0;
+    let mut last = None;
+    for edition in back_cover::ranked(&browse, release) {
+        if handle.stop_flag().load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        if started.elapsed() > BACK_BUDGET {
+            return Err(format!("gave up after {} seconds", BACK_BUDGET.as_secs()));
+        }
+        match back_of(&edition.id, tls) {
+            Ok(Some(image)) => return Ok(Some((image, edition.source()))),
+            Ok(None) => failed = 0,
+            Err(why) => {
+                failed += 1;
+                if failed >= BACK_FAILURES {
+                    return Err(why);
+                }
+                last = Some(why);
+            }
+        }
+    }
+    // An edition that never answered may have been the one with a back.
+    last.map_or(Ok(None), Err)
+}
+
+/// One release's back. None when the archive has none for it.
+fn back_of(id: &str, tls: &Arc<dyn vergence_http::Connector>) -> Result<Option<Vec<u8>>, String> {
+    let Some(index) = archive_get(&back_cover::index_url(id), tls, json::MAX_BYTES as u64)? else { return Ok(None) };
+    let index = read_json(&index).ok_or("its image list could not be read")?;
+    let Some(url) = back_cover::pick(&index) else { return Ok(None) };
+    if !back_cover::is_archive_url(&url) {
+        return Err("the image is not on the archive".into());
+    }
+    Ok(archive_get(&url, tls, BACK_CAP)?.filter(|image| back_cover::is_image(image)))
+}
+
+/// The body, or None when the archive has no such thing: 404, or the 400 it
+/// gives a question it cannot serve. No answer, or a 5xx, is asked once more.
+fn archive_get(url: &str, tls: &Arc<dyn vergence_http::Connector>, max: u64) -> Result<Option<Vec<u8>>, String> {
+    let mut why = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        match cover_get(url, tls, max) {
+            Ok((200..=299, body)) => return Ok(Some(body)),
+            Ok((400 | 404, _)) => return Ok(None),
+            Ok((status, _)) => {
+                why = format!("it answered {status}");
+                if status < 500 {
+                    break;
+                }
+            }
+            Err(err) => why = err,
+        }
+    }
+    Err(why)
+}
+
+fn read_json(body: &[u8]) -> Option<Json> {
+    json::parse(std::str::from_utf8(body).ok()?).ok()
 }
 
 /// The front cover for the Disc page, as soon as a release is picked.

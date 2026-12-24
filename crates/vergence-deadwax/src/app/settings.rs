@@ -2,9 +2,9 @@
 //!
 //! The window is the toolkit's. Each part is one of its cards. The choices
 //! are kept in the `[deadwax]` table, one key per row, and a key that is
-//! absent means the Avalonia app's default. Embedding the cover, the back
-//! cover, lyrics, and measuring the offset from this window are not rows:
-//! that work is not built, so no switch here does nothing.
+//! absent means the Avalonia app's default on a fresh install. Lyrics, and
+//! measuring the offset from this window, are not rows: that work is not
+//! built, so no switch here does nothing.
 //!
 //! No page opens a drive. The drive's name is read from sysfs, and with no
 //! drive the page says so. The picture build does not ask the machine.
@@ -42,10 +42,19 @@ files, the cover and the rip log inside. If an artist is already in the library,
 way it is there.";
 
 const POST_RIP: &str = "A disc from a set, when you chose to file it as the album it originally was, is \
-retagged with that album's own title, year and front cover, and its folder renamed. Runs only after a rip \
+retagged with that album's own title, year and front cover, and its folder renamed. Then, if chosen on the Filing page, the back cover is \
+fetched from the Cover Art Archive as back.jpg: this pressing's when it has one, otherwise another edition's \
+of the same album. Runs only after a rip \
 where every track was proven: by AccurateRip, or by two reads that agree.";
 
 const NEW_RIPS: &str = "For new rips only: albums already in the library are never renamed.";
+
+const EMBED: &str = "The front cover is always saved as cover.jpg in the album's folder, where most players look \
+for it. Phones, car stereos and some players show only a cover stored inside the file. Adds the size of \
+cover.jpg to every track, usually 50 to 300 KB.";
+
+const BACK: &str = "The back of the CD case, usually the track list as printed. AlbumWall turns the sleeve over \
+to show it when you open an album; other players may not use it.";
 
 const REPLAY: &str = "Deadwax measures how loud each track and the whole album are while it rips, so players \
 that read ReplayGain play one album as loud as the next, with no volume to adjust between discs. The audio \
@@ -327,14 +336,14 @@ impl Rows for DeadwaxRows {
     }
 }
 
-/// The filing a new rip uses. Absent keys are the Avalonia defaults. Cover
-/// embedding, the back cover and lyrics stay off: those rows are not offered.
+/// The filing a new rip uses. Absent keys are what the Avalonia app gives a
+/// fresh install. Lyrics stay off: that row is not offered.
 pub(crate) fn filing_from(text: &str) -> Filing {
     Filing {
         folder: folder_of(table(text, "folder-style").as_deref()),
         track: track_of(table(text, "track-style").as_deref()),
-        embed_cover: false,
-        back_cover: false,
+        embed_cover: flag(text, "embed-cover", true),
+        back_cover: flag(text, "back-cover", true),
         cue: flag(text, "cue", true),
         m3u: flag(text, "m3u", true),
         replay_gain: flag(text, "replay-gain", true),
@@ -423,6 +432,18 @@ fn filing_parts() -> Vec<Part> {
                 Row::new("folder-style", "Album folder", "", folder_choices()),
                 Row::new("track-style", "Track files", "", track_choices()),
                 Row::wide(VIEW_EXAMPLE),
+            ],
+        },
+        Part {
+            title: "Cover art".into(),
+            rows: vec![
+                Row::new(
+                    "embed-cover",
+                    "Also embed the front cover in each file",
+                    EMBED,
+                    Control::Switch { default: true },
+                ),
+                Row::new("back-cover", "Fetch the back cover as back.jpg", BACK, Control::Switch { default: true }),
             ],
         },
         Part {
@@ -709,7 +730,9 @@ mod tests {
         assert_eq!(filing.folder, FolderStyle::ArtistYearAlbum);
         assert_eq!(filing.track, TrackStyle::ArtistNumberTitle);
         assert!(filing.cue && filing.m3u && filing.replay_gain);
-        assert!(!filing.embed_cover && !filing.back_cover && !filing.lyrics);
+        assert!(filing.embed_cover && filing.back_cover && !filing.lyrics);
+        let off = filing_from("[deadwax]\nembed-cover = false\nback-cover = false\n");
+        assert!(!off.embed_cover && !off.back_cover);
         assert!(post_rip(""));
         assert!(eject_after(""));
         assert!(!two_passes(""));
@@ -747,7 +770,7 @@ mod tests {
             .map(|row| row.key.as_str())
             .filter(|key| !key.is_empty())
             .collect();
-        for absent in ["embed-cover", "back-cover", "lyrics", "plain-lyrics", "measure"] {
+        for absent in ["lyrics", "plain-lyrics", "measure"] {
             assert!(!keys.contains(&absent), "{absent} in {keys:?}");
         }
         let blob: Vec<_> = pages
@@ -758,9 +781,8 @@ mod tests {
             .collect();
         let blob = blob.join("\n");
         assert!(!blob.contains("Measure"));
-        assert!(!blob.contains("embed the front"));
+        assert!(keys.contains(&"embed-cover") && keys.contains(&"back-cover"));
         assert!(!blob.contains("Look up lyrics"));
-        assert!(!blob.contains("Fetch the back cover"));
         let desktop = pages.iter().find(|page| page.title == "On this desktop").unwrap();
         for key in ["style", "bar-style"] {
             let row = desktop.parts.iter().flat_map(|part| &part.rows).find(|row| row.key == key).unwrap();
@@ -805,7 +827,7 @@ mod tests {
         let said = MAIN_KEYS.iter().chain(DIALOG_KEYS).map(|(_, does)| *does).collect::<Vec<_>>().join("\n");
         assert!(said.contains("Settings"));
         assert!(!said.contains("Preferences"));
-        assert!(!POST_RIP.to_lowercase().contains("back"));
+        assert!(POST_RIP.contains("back.jpg"));
     }
 
     #[test]
