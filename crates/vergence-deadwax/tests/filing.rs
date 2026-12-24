@@ -2,6 +2,7 @@
 //! tag rewrite. The fixtures are Deadwax's golden files. Nothing is written
 //! under a home Music directory.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use vergence_deadwax::disc_id;
@@ -289,6 +290,34 @@ fn a_bad_catalog_or_isrc_adds_no_cue_line() {
     let zeros = CueDisc { catalog: Some("0000000000000".into()), tracks: disc.tracks.clone() };
     let quiet = sidecars::cue(&zeros, 0, "A", "B", &tracks, "x").unwrap();
     assert!(!quiet.contains("CATALOG"), "{quiet}");
+}
+
+#[test]
+fn the_table_of_contents_reads_as_the_ones_from_real_discs() {
+    for name in ["52nd-street.toc", "anthology-of-bread.toc", "back-in-black.toc"] {
+        let golden = fixture(name);
+        let (disc, toc) = disc_from_toc(&golden);
+        let ours = sidecars::toc(&toc, &disc, &BTreeSet::new()).unwrap();
+        let all = tokenize(&golden);
+        let (mut want, mut i) = (Vec::new(), 0);
+        while i < all.len() {
+            if all[i] == "CD_TEXT" {
+                skip_block(&all, &mut i);
+            } else {
+                want.push(all[i].clone());
+                i += 1;
+            }
+        }
+        assert_eq!(tokenize(&ours), want, "{name}");
+    }
+
+    let (mut disc, toc) = disc_from_toc(&fixture("52nd-street.toc"));
+    disc.catalog = Some("886919012927".into());
+    disc.tracks[1].pre_emphasis = true;
+    disc.tracks[1].isrc = Some("USWB22400099\"\nFILE".into());
+    let text = sidecars::toc(&toc, &disc, &BTreeSet::from([2])).unwrap();
+    assert!(text.contains("CATALOG \"0886919012927\""), "{text}");
+    assert_eq!(text.matches("\nCOPY\nPRE_EMPHASIS\nTWO_CHANNEL_AUDIO\nFILE").count(), 1, "{text}");
 }
 
 #[test]

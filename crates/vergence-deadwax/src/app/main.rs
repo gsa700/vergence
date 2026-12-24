@@ -19,6 +19,9 @@ mod intake;
 /// scenario never opens the drive.
 #[cfg(not(any(test, feature = "show")))]
 mod live;
+/// Lyrics after a rip. The picture build asks for none.
+#[cfg(any(test, not(feature = "show")))]
+mod lyrics;
 mod rip;
 /// The rip a window asked for. The picture build does not carry it: that
 /// binary never files an album. Tests still run it, including under `show`.

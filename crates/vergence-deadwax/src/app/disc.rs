@@ -444,7 +444,7 @@ impl Known {
             Some(_) => "the first track's name is still blank".into(),
             None => "no tracks".into(),
         };
-        format!("{track} · cue, playlist, log, and cover.jpg beside the music")
+        format!("{track} · cue, playlist, log, toc and cover.jpg beside the music")
     }
 
     fn releases_heading(&self) -> String {

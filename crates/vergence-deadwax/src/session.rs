@@ -717,9 +717,12 @@ const GAIN_AT_ONCE: usize = 4;
 fn add_gain(path: &Path, meter: &LoudnessMeter, album_lufs: Option<f64>, album_peak: f64) -> Result<(), SessionError> {
     let extra: Vec<Tag> =
         loudness::tags(meter, album_lufs, album_peak).into_iter().map(|(key, value)| Tag::new(key, value)).collect();
-    if extra.is_empty() {
-        return Ok(());
-    }
+    if extra.is_empty() { Ok(()) } else { add_tags(path, extra) }
+}
+
+/// Adds tags to a filed track. The file is written again beside itself, and
+/// takes its place only when the audio read back is the same.
+pub fn add_tags(path: &Path, extra: Vec<Tag>) -> Result<(), SessionError> {
     let bytes = std::fs::read(path).map_err(|err| io_err(path, err))?;
     let before = flac::decode_pcm(&bytes).map_err(SessionError::new)?.0;
     let mut tags = flac::read_tags(&bytes).map_err(SessionError::new)?;

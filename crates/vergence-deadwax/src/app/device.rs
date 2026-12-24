@@ -23,6 +23,7 @@ use vergence_http::Options;
 use vergence_scene::Image;
 use vergence_widgets::Waker;
 
+use super::lyrics;
 use super::run::{self, Album, Choices, Handle, Outcome};
 use super::settings;
 
@@ -356,6 +357,14 @@ pub(crate) fn run_rip(
         && choices.wants_back()
     {
         fetch_back(directory, tls.as_ref(), handle, waker);
+    }
+    // Last, when the album is as it stays. The next disc need not wait for them.
+    if let Outcome::Filed { directory, all_ok: true, .. } = &outcome
+        && choices.filing.lyrics
+        && let Some(list) = lyrics::list_path()
+    {
+        lyrics::add_album(&list, directory);
+        lyrics::wake();
     }
     handle.set_outcome(outcome.clone());
     waker.wake();

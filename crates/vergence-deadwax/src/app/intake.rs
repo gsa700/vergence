@@ -2,8 +2,7 @@
 //!
 //! The cover fills the side column. The verdict, the steps into the library,
 //! and the files sit on the right, and the buttons stay at the bottom.
-//! The back cover is a step only when it was asked for. Lyrics are not a step
-//! yet: they come in with their own work. A set that stays together has no "filed as its own
+//! The back cover and the lyrics are steps only when they were asked for. A set that stays together has no "filed as its own
 //! album" step.
 //!
 //! The picture build fills it from `DEADWAX_SHOW`. A rip that finished
@@ -84,6 +83,8 @@ pub(crate) struct Counts {
     pub issues: Vec<String>,
     /// The rip looked for a back cover.
     pub back_asked: bool,
+    /// The tracks were put on the list to look up.
+    pub lyrics_asked: bool,
 }
 
 /// The album a rip just wrote, in the Avalonia window's words. The picture's
@@ -172,6 +173,13 @@ fn from_counts(
             name: "Back cover".into(),
             detail: if saved { "back.jpg".into() } else { "None came for this album; the engine log says why".into() },
             ok: saved,
+        });
+    }
+    if counts.lyrics_asked {
+        steps.push(Step {
+            name: "Lyrics".into(),
+            detail: format!("Looking up {} tracks on LRCLIB in the background (see the engine log)", counts.tracks),
+            ok: true,
         });
     }
     let verdict = if counts.all_ok {
@@ -408,6 +416,7 @@ mod tests {
             max_conf: 44,
             issues: Vec::new(),
             back_asked: false,
+            lyrics_asked: false,
         }
     }
 
@@ -454,6 +463,12 @@ mod tests {
         asked.back_asked = true;
         let page = from_counts("f".into(), Vec::new(), String::new(), asked, None);
         assert!(!page.steps[4].ok && page.all_good);
+
+        let mut asked = counts(true, 8, 8, 8, 8);
+        asked.lyrics_asked = true;
+        let page = from_counts("f".into(), Vec::new(), String::new(), asked, None);
+        assert_eq!(page.steps[4].name, "Lyrics");
+        assert!(page.steps[4].detail.starts_with("Looking up 8 tracks"));
 
         let mut same = counts(true, 12, 12, 12, 12);
         same.min_conf = 200;

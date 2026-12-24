@@ -6,7 +6,7 @@
 //! already exists is left untouched. Without a sample offset, nothing is
 //! filed and no track is called accurate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ use vergence_deadwax::names;
 use vergence_deadwax::one_read;
 use vergence_deadwax::release;
 use vergence_deadwax::session::{self, Hooks, Pass, Pressings, RipRequest, SessionError, TrackSource};
-use vergence_deadwax::sidecars::{CueDisc, CueTrack};
+use vergence_deadwax::sidecars::{self, CueDisc, CueTrack};
 use vergence_deadwax::toc::Toc;
 use vergence_deadwax::unbox;
 use vergence_widgets::Waker;
@@ -131,6 +131,8 @@ pub(crate) struct Album {
     pub medium: Json,
     pub year: String,
     pub cue: CueDisc,
+    /// Tracks the disc allows a digital copy of, for the table of contents.
+    pub copy_permitted: BTreeSet<i32>,
     pub blocks: Vec<Block>,
     /// AccurateRip was asked and the disc is not there.
     pub absent: bool,
@@ -164,6 +166,12 @@ impl Album {
                 .collect(),
         }
     }
+}
+
+/// The tracks whose CONTROL nibble allows a digital copy.
+#[cfg_attr(any(test, feature = "show"), allow(dead_code))]
+pub(crate) fn copy_permitted(control: &BTreeMap<i32, u8>) -> BTreeSet<i32> {
+    control.iter().filter(|(_, bits)| *bits & 0x02 != 0).map(|(number, _)| *number).collect()
 }
 
 /// The Disc page's word for the disc.
@@ -624,6 +632,10 @@ pub(crate) fn file_album(
         Pressings::Off
     };
     let created = created_utc();
+    let toc_text = match sidecars::toc(&album.toc, &album.cue, &album.copy_permitted) {
+        Ok(text) => Some(text),
+        Err(message) => return Outcome::Failed { message, folder: None },
+    };
     let request = RipRequest {
         toc: &album.toc,
         release: &album.release,
@@ -645,7 +657,7 @@ pub(crate) fn file_album(
         speed_limit: album.speed_limit,
         version: env!("CARGO_PKG_VERSION"),
         created_utc: &created,
-        toc_text: None,
+        toc_text: toc_text.as_deref(),
     };
 
     let mut talking = Talking { inner: source, handle, waker, full: Vec::new() };
@@ -1125,6 +1137,7 @@ mod tests {
             medium,
             year: "1986".into(),
             cue: Album::cue_from_toc(&toc(), &BTreeMap::new()),
+            copy_permitted: BTreeSet::new(),
             blocks: vec![Block {
                 track_count: 2,
                 id1: 1,
@@ -1203,6 +1216,8 @@ mod tests {
         assert!(!eject);
         assert!(directory.ends_with("Harbor/1986 - North Wind"));
         assert!(directory.join("Harbor - North Wind.log").is_file());
+        let contents = std::fs::read_to_string(directory.join("Harbor - North Wind.toc")).unwrap();
+        assert!(contents.starts_with("CD_DA\n") && contents.matches("TRACK AUDIO").count() == 2, "{contents}");
         assert!(!directory.join("Harbor - North Wind.cue").exists());
         assert!(!directory.join("Harbor - North Wind.m3u").exists());
         let log = std::fs::read_to_string(directory.join("Harbor - North Wind.log")).unwrap();

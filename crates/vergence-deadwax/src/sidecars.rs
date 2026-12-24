@@ -1,10 +1,12 @@
-//! The `.cue` and `.m3u` beside a rip.
+//! The `.cue`, `.m3u` and `.toc` beside a rip.
 //!
 //! Each file runs from one track's index 01 to the next, so a later track's
 //! pregap sits at the end of the previous file. That is the layout the TOC
 //! lengths already assume. The gap before track 1 is a PREGAP line. One
 //! catalog and one ISRC are written, and only when they have the shape a disc
 //! code has, so a stray line break cannot add a cue line.
+
+use std::collections::BTreeSet;
 
 use crate::toc::Toc;
 
@@ -103,6 +105,60 @@ pub fn cue(
             push(&mut out, &format!("FILE {} WAVE", quote(&track.file_name)));
         }
         push(&mut out, "    INDEX 01 00:00:00");
+    }
+    Ok(out)
+}
+
+/// The disc's table of contents, in the text form cdrdao's manual describes.
+/// It is a record, not a way to play the album: `data.wav` stands for the
+/// disc read whole, from track 1's start, and each track begins at its gap.
+/// `copy_permitted` are the tracks whose control bits allow a digital copy.
+/// Only audio tracks are listed.
+pub fn toc(toc: &Toc, disc: &CueDisc, copy_permitted: &BTreeSet<i32>) -> Result<String, String> {
+    let mut out = String::from("CD_DA\n\n");
+    if let Some(catalog) =
+        disc.catalog.as_deref().and_then(catalog_number).filter(|code| code.chars().any(|c| c != '0'))
+    {
+        // The field is 13 digits; a 12-digit code is one with its first 0 left off.
+        push(&mut out, &format!("CATALOG \"{catalog:0>13}\""));
+    }
+    let origin = disc
+        .tracks
+        .first()
+        .and_then(|track| toc.track(track.number))
+        .ok_or("The disc has no audio track to list.")?
+        .start_lsn;
+    for (i, info) in disc.tracks.iter().enumerate() {
+        let number = info.number;
+        let start = toc.track(number).ok_or_else(|| format!("Track {number} is not on the disc."))?.start_lsn;
+        let end = toc.end_lsn(number).ok_or_else(|| format!("Track {number} has no end."))?;
+        // The next track's gap is the next track's, when it follows directly.
+        let next_gap = disc
+            .tracks
+            .get(i + 1)
+            .filter(|next| toc.track(next.number).is_some_and(|track| track.start_lsn == end))
+            .map_or(0, |next| next.pregap_sectors);
+        let gap = info.pregap_sectors;
+        push(&mut out, &format!("\n// Track {number}"));
+        push(&mut out, "TRACK AUDIO");
+        push(&mut out, if copy_permitted.contains(&number) { "COPY" } else { "NO COPY" });
+        push(&mut out, if info.pre_emphasis { "PRE_EMPHASIS" } else { "NO PRE_EMPHASIS" });
+        push(&mut out, "TWO_CHANNEL_AUDIO");
+        if let Some(isrc) = info.isrc.as_deref().and_then(isrc_code) {
+            push(&mut out, &format!("ISRC \"{isrc}\""));
+        }
+        // What lies before track 1 is not in the file, so its length stands in.
+        let in_file = if i == 0 { 0 } else { gap };
+        if i == 0 && gap > 0 {
+            push(&mut out, &format!("SILENCE {}", msf(gap)));
+        }
+        let from = start - in_file - origin;
+        let from = if from == 0 { "0".to_string() } else { msf(from) };
+        push(&mut out, &format!("FILE \"data.wav\" {from} {}", msf(end - next_gap - (start - in_file))));
+        if gap > 0 {
+            push(&mut out, &format!("START {}", msf(gap)));
+        }
+        out.push('\n');
     }
     Ok(out)
 }

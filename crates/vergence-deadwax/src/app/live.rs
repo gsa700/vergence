@@ -21,7 +21,7 @@ use super::device::{self, Seen, Shelf};
 use super::disc::{self, Msg};
 use super::inbox::Inbox;
 use super::run::{self, Album, Outcome};
-use super::{APP_ID, Deadwax, bar, intake, rip};
+use super::{APP_ID, Deadwax, bar, intake, lyrics, rip};
 
 enum Mail {
     Look(Seen),
@@ -184,6 +184,7 @@ fn kick(app: &mut Deadwax) {
         return;
     }
     app.seat.started = true;
+    lyrics::start();
     app.disc.page = disc::Page::Reading;
     spawn_look(app);
 }
@@ -531,6 +532,7 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
     let folder_artist = spelling_for(app, &release, choices);
     let album = Album {
         cue: Album::cue_from_toc(&shelf.toc, &shelf.control),
+        copy_permitted: run::copy_permitted(&shelf.control),
         toc: shelf.toc.clone(),
         release,
         medium,
@@ -1166,6 +1168,7 @@ fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack]) {
                 max_conf: conf.iter().copied().max().unwrap_or(0),
                 issues: Vec::new(),
                 back_asked: all_ok && app.seat.wants_back,
+                lyrics_asked: all_ok && app.seat.filing.lyrics,
             };
             app.seat.folder = Some(directory.clone());
             app.seat.checking = true;

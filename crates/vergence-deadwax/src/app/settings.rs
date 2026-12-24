@@ -2,9 +2,9 @@
 //!
 //! The window is the toolkit's. Each part is one of its cards. The choices
 //! are kept in the `[deadwax]` table, one key per row, and a key that is
-//! absent means the Avalonia app's default on a fresh install. Lyrics, and
-//! measuring the offset from this window, are not rows: that work is not
-//! built, so no switch here does nothing.
+//! absent means the Avalonia app's default on a fresh install. Measuring the
+//! offset from this window is not a row: that work is not built, so no
+//! switch here does nothing.
 //!
 //! No page opens a drive. The drive's name is read from sysfs, and with no
 //! drive the page says so. The picture build does not ask the machine.
@@ -55,6 +55,11 @@ cover.jpg to every track, usually 50 to 300 KB.";
 
 const BACK: &str = "The back of the CD case, usually the track list as printed. AlbumWall turns the sleeve over \
 to show it when you open an album; other players may not use it.";
+
+const LYRICS: &str = "From LRCLIB, a free lyrics library, once the album is filed, while you get on with the \
+next disc. Only lyrics that match a track's artist, title and length are used: synced lyrics as a .lrc file \
+beside the track (AlbumWall shows them line by line) and their words in the track's tags. Nothing already \
+there is replaced. When LRCLIB does not answer, Deadwax asks again later.";
 
 const REPLAY: &str = "Deadwax measures how loud each track and the whole album are while it rips, so players \
 that read ReplayGain play one album as loud as the next, with no volume to adjust between discs. The audio \
@@ -337,7 +342,7 @@ impl Rows for DeadwaxRows {
 }
 
 /// The filing a new rip uses. Absent keys are what the Avalonia app gives a
-/// fresh install. Lyrics stay off: that row is not offered.
+/// fresh install: lyrics are off until they are asked for.
 pub(crate) fn filing_from(text: &str) -> Filing {
     Filing {
         folder: folder_of(table(text, "folder-style").as_deref()),
@@ -347,8 +352,8 @@ pub(crate) fn filing_from(text: &str) -> Filing {
         cue: flag(text, "cue", true),
         m3u: flag(text, "m3u", true),
         replay_gain: flag(text, "replay-gain", true),
-        lyrics: false,
-        plain_lyrics: false,
+        lyrics: flag(text, "lyrics", false),
+        plain_lyrics: flag(text, "plain-lyrics", true),
     }
 }
 
@@ -449,6 +454,18 @@ fn filing_parts() -> Vec<Part> {
         Part {
             title: "Volume".into(),
             rows: vec![Row::new("replay-gain", "Write ReplayGain tags", REPLAY, Control::Switch { default: true })],
+        },
+        Part {
+            title: "Lyrics".into(),
+            rows: vec![
+                Row::new("lyrics", "Look up lyrics after each rip", LYRICS, Control::Switch { default: false }),
+                Row::new(
+                    "plain-lyrics",
+                    "Lyrics without times too, when there are no synced ones",
+                    "",
+                    Control::Switch { default: true },
+                ),
+            ],
         },
         Part {
             title: "Beside the music".into(),
@@ -730,7 +747,8 @@ mod tests {
         assert_eq!(filing.folder, FolderStyle::ArtistYearAlbum);
         assert_eq!(filing.track, TrackStyle::ArtistNumberTitle);
         assert!(filing.cue && filing.m3u && filing.replay_gain);
-        assert!(filing.embed_cover && filing.back_cover && !filing.lyrics);
+        assert!(filing.embed_cover && filing.back_cover && !filing.lyrics && filing.plain_lyrics);
+        assert!(filing_from("[deadwax]\nlyrics = true\n").lyrics);
         let off = filing_from("[deadwax]\nembed-cover = false\nback-cover = false\n");
         assert!(!off.embed_cover && !off.back_cover);
         assert!(post_rip(""));
@@ -770,9 +788,8 @@ mod tests {
             .map(|row| row.key.as_str())
             .filter(|key| !key.is_empty())
             .collect();
-        for absent in ["lyrics", "plain-lyrics", "measure"] {
-            assert!(!keys.contains(&absent), "{absent} in {keys:?}");
-        }
+        assert!(!keys.contains(&"measure"), "{keys:?}");
+        assert!(keys.contains(&"lyrics") && keys.contains(&"plain-lyrics"));
         let blob: Vec<_> = pages
             .iter()
             .flat_map(|page| &page.parts)
@@ -782,7 +799,6 @@ mod tests {
         let blob = blob.join("\n");
         assert!(!blob.contains("Measure"));
         assert!(keys.contains(&"embed-cover") && keys.contains(&"back-cover"));
-        assert!(!blob.contains("Look up lyrics"));
         let desktop = pages.iter().find(|page| page.title == "On this desktop").unwrap();
         for key in ["style", "bar-style"] {
             let row = desktop.parts.iter().flat_map(|part| &part.rows).find(|row| row.key == key).unwrap();

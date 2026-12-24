@@ -145,9 +145,15 @@ pub struct Web {
 impl Web {
     /// None when the TLS helper is not installed (HTTPS cannot be spoken).
     pub fn new() -> Option<Web> {
+        Web::named(AGENT)
+    }
+
+    /// The same, for another of Vergence's apps: each says its own name to
+    /// the services it asks.
+    pub fn named(agent: &str) -> Option<Web> {
         let tls = vergence_tls::Tls::system()?;
         let opts = Options {
-            agent: AGENT.into(),
+            agent: agent.into(),
             tls: Some(Arc::new(tls)),
             connect: Duration::from_secs(10),
             answer: Duration::from_secs(60),

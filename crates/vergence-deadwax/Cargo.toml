@@ -12,6 +12,9 @@ description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, Re
 vergence-config.workspace = true
 vergence-decode.workspace = true
 vergence-http.workspace = true
+# Its LRCLIB client and the rule for which lyrics fit a track, so the two apps
+# agree on what a match is. Only the program uses it, for lyrics after a rip.
+vergence-marginal.workspace = true
 vergence-tls.workspace = true
 vergence-scene.workspace = true
 vergence-text.workspace = true
