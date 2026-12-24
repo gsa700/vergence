@@ -422,7 +422,12 @@ fn start_rip(app: &mut Deadwax) {
     }
     app.rip = Some(rip::Rip::begin(
         prepared.title.clone(),
-        prepared.line.clone(),
+        // The page shows the year too. The line alone names the folder.
+        if prepared.album.year.is_empty() {
+            prepared.line.clone()
+        } else {
+            format!("{} · {}", prepared.line, prepared.album.year)
+        },
         prepared.rows.clone(),
         &prepared.album.toc,
     ));

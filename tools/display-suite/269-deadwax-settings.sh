@@ -102,7 +102,7 @@ scenario() {
         case "$bar" in '' | *[!0-9]*) bar=0 ;; esac
         gap=$(($6 + $8 - ($2 + $4)))
         top=$(($2 - bar))
-        check "$(yes_if "inside Deadwax MEM-1 && [ $3 -ge 1100 ] && [ $3 -le 1300 ] && [ $4 -ge 640 ] && [ $4 -le 860 ] && [ $gap -ge 36 ] && [ $top -ge 0 ]")" \
+        check "$(yes_if "inside Deadwax MEM-1 && [ $3 -ge 1100 ] && [ $3 -le 1444 ] && [ $4 -ge 640 ] && [ $4 -le 1044 ] && [ $gap -ge 36 ] && [ $top -ge 0 ]")" \
             "$look x$tag settings: main ${3}x$4 at $1,$2, bar $bar, ${gap}pt clear, title at $top"
         check "$(yes_if "inside 'Deadwax Settings' MEM-1")" "$look x$tag settings: the settings window is on the screen"
         pid=$(win_line Deadwax | sed -E 's/.* pid ([0-9]+).*/\1/')

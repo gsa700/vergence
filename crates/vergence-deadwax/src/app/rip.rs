@@ -74,9 +74,18 @@ pub(crate) struct Track {
     progress: Option<f32>,
     status: String,
     detail: String,
-    /// The status is a track that was proven.
+    /// Its reads agreed, or AccurateRip knows its one read.
     proven: bool,
+    /// The worker called it accurate.
+    #[cfg_attr(any(test, feature = "show"), allow(dead_code))]
+    accurate: bool,
     active: bool,
+}
+
+impl Track {
+    fn finished(&self) -> bool {
+        !self.active && !self.crc1.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -242,6 +251,7 @@ pub(crate) fn reread() -> Rip {
         status: "✓ Accurate".into(),
         detail: format!("{n} matching rips · one read"),
         proven: true,
+        accurate: true,
         active: false,
     };
     let tracks = vec![
@@ -262,6 +272,7 @@ pub(crate) fn reread() -> Rip {
             status: String::new(),
             detail: "reading again".into(),
             proven: false,
+            accurate: false,
             active: true,
         },
         Track {
@@ -275,6 +286,7 @@ pub(crate) fn reread() -> Rip {
             status: "Waiting".into(),
             detail: String::new(),
             proven: false,
+            accurate: false,
             active: false,
         },
     ];
@@ -436,7 +448,7 @@ fn headings() -> Element<Msg> {
 }
 
 fn track_row(track: &Track, t: &Theme) -> Element<Msg> {
-    let ink = if track.active || track.proven { t.text } else { t.dim };
+    let ink = if track.active || track.finished() { t.text } else { t.dim };
     let cells = vec![
         label(format!("{:02}", track.number)).mono().dim().size(14.0).width(Length::Fixed(COL_NUM)),
         label(&track.title).size(14.0).weight(500).color(ink).elide().width(Length::FILL),
@@ -475,6 +487,8 @@ fn proof(track: &Track, t: &Theme) -> Element<Msg> {
         let mut status = label(&track.status).size(14.0).weight(600);
         if track.proven {
             status = status.color(t.green);
+        } else if track.finished() {
+            status = status.color(t.red);
         } else {
             status = status.dim();
         }
@@ -717,9 +731,10 @@ impl Rip {
                     crc2: String::new(),
                     speed: String::new(),
                     progress: None,
-                    status: String::new(),
+                    status: "Waiting".into(),
                     detail: String::new(),
                     proven: false,
+                    accurate: false,
                     active: false,
                 })
                 .collect(),
@@ -741,7 +756,7 @@ impl Rip {
     #[cfg(not(test))]
     #[allow(dead_code)]
     pub(crate) fn confirmed(&self) -> usize {
-        self.tracks.iter().filter(|track| track.proven).count()
+        self.tracks.iter().filter(|track| track.accurate).count()
     }
 
     /// Copies the worker's news onto the page. A track is called accurate
@@ -766,20 +781,25 @@ impl Rip {
             let Some(row) = self.tracks.iter_mut().find(|track| track.number == done.number as u32) else {
                 continue;
             };
-            row.proven = done.accurate;
+            let once = done.copy_ok && done.passes == 1;
+            row.accurate = done.accurate;
+            row.proven = done.copy_ok;
+            row.progress = None;
             row.crc1 = format!("{:08X}", done.crc);
-            row.detail = if done.accurate {
-                format!("{} matching rips", done.confidence)
+            // Read once: there is no second sum to show.
+            row.crc2 = if once { "—".into() } else { row.crc1.clone() };
+            (row.status, row.detail) = if !done.copy_ok {
+                ("Never read alike".into(), format!("{} passes", done.passes))
+            } else if done.accurate {
+                ("✓ Accurate".into(), format!("{} matching rips", done.confidence))
             } else {
-                format!("{} reads", done.passes)
+                ("Copy OK".into(), "no AccurateRip match".into())
             };
-            row.status = if done.accurate {
-                "Accurate".into()
-            } else if done.copy_ok {
-                "Read twice".into()
-            } else {
-                "Not confirmed".into()
-            };
+            if once {
+                row.detail.push_str(" · one read");
+            } else if done.copy_ok && done.passes > 2 {
+                row.detail.push_str(&format!(" · {} passes", done.passes));
+            }
         }
         let reading = state.track();
         let mut active = false;
@@ -789,14 +809,8 @@ impl Rip {
         {
             row.active = true;
             active = true;
-            row.status = if state.stopping {
-                "Stopping".into()
-            } else if state.confirming {
-                "Reading again".into()
-            } else {
-                "Reading".into()
-            };
-            row.detail.clear();
+            row.status = if state.stopping { "Stopping".into() } else { String::new() };
+            row.detail = if state.confirming { "reading again".into() } else { "reading".into() };
             // None until the drive has reported a fraction. Nothing is invented.
             row.progress = state.progress;
             // The short edge read would replace the full read's speed with
@@ -1028,7 +1042,7 @@ mod tests {
         };
         rip.show(&state);
         assert!(rip.tracks[0].progress.is_none());
-        assert_eq!(rip.tracks[0].status, "Reading");
+        assert_eq!(rip.tracks[0].detail, "reading");
         assert!(rip.speed.is_empty());
         assert!(rip.cells.iter().all(|cell| *cell == Cell::Unread));
         state.progress = Some(0.5);
@@ -1041,8 +1055,7 @@ mod tests {
         state.retry_note = "re-reading damaged sector 12 (try 2 of 5)".into();
         rip.show(&state);
         assert_eq!(rip.tracks[0].progress, Some(0.5));
-        assert_eq!(rip.tracks[0].status, "Reading");
-        assert_eq!(rip.tracks[0].status, "Reading");
+        assert_eq!((rip.tracks[0].status.as_str(), rip.tracks[0].detail.as_str()), ("", "reading"));
         assert_eq!(rip.tracks[0].speed, "9.0×");
         assert_eq!(rip.speed, "9.0×");
         assert_eq!(rip.elapsed, "0:04");
@@ -1063,7 +1076,7 @@ mod tests {
         state.confirming = true;
         state.one_read = true;
         rip.show(&state);
-        assert_eq!(rip.tracks[0].status, "Reading again");
+        assert_eq!(rip.tracks[0].detail, "reading again");
         assert!(rip.now.contains("reading again, to confirm it"), "{}", rip.now);
         assert!(rip.cells.contains(&Cell::Again));
         state.one_read = false;
@@ -1082,12 +1095,22 @@ mod tests {
         state.log.push(super::STOPPING.into());
         rip.show(&state);
         assert!(rip.stopping);
-        assert_eq!(rip.tracks[0].status, "Read twice");
+        assert_eq!((rip.tracks[0].status.as_str(), rip.tracks[0].detail.as_str()), ("Copy OK", "no AccurateRip match"));
+        assert_eq!(rip.tracks[0].crc2, rip.tracks[0].crc1);
+        assert!(rip.tracks[0].progress.is_none(), "a finished track has no bar");
         assert!(!rip.tracks[0].status.contains("Accurate"));
         state.done[0].accurate = true;
         state.done[0].confidence = 8;
         rip.show(&state);
-        assert_eq!(rip.tracks[0].status, "Accurate");
+        assert_eq!((rip.tracks[0].status.as_str(), rip.tracks[0].detail.as_str()), ("✓ Accurate", "8 matching rips"));
+        state.done[0].passes = 1;
+        rip.show(&state);
+        assert_eq!((rip.tracks[0].crc2.as_str(), rip.tracks[0].detail.as_str()), ("—", "8 matching rips · one read"));
+        state.done[0].copy_ok = false;
+        state.done[0].accurate = false;
+        state.done[0].passes = 5;
+        rip.show(&state);
+        assert_eq!((rip.tracks[0].status.as_str(), rip.tracks[0].detail.as_str()), ("Never read alike", "5 passes"));
     }
 
     #[test]

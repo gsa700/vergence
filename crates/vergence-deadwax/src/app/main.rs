@@ -36,8 +36,9 @@ use vergence_widgets::{Element, Program, Theme, Window};
 
 use bar::bar_for;
 
-/// The content size to open at. The server draws the bar above it.
-const OPENING: (u32, u32) = (1200, 800);
+/// The content size to open at: with the bar the server draws above it, the
+/// Avalonia window's 1444 by 1080. The server fits it to a smaller screen.
+const OPENING: (u32, u32) = (1444, 1044);
 /// Small enough that the window, its bar and the dock still fit on a
 /// 1920×1080 screen at 1.25 (1536×864 points).
 const MIN: (f64, f64) = (1000.0, 640.0);
