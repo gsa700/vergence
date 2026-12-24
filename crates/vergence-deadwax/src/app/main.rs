@@ -138,18 +138,22 @@ impl Deadwax {
     /// than last time, or the list changed size.
     fn follow_track(&mut self, resized: bool) {
         let Some(view) = self.tracks_view else { return };
-        let Some(rip) = &self.rip else { return };
+        let still = self.theme().reduced_motion;
+        let Some(rip) = &mut self.rip else { return };
         let Some(index) = rip.active_index() else { return };
         if !resized && self.tracks_index == Some(index) {
             return;
         }
-        self.tracks_index = Some(index);
-        if self.hand_at.is_some_and(|at| at.elapsed() < HANDS_OFF) {
-            return;
-        }
-        self.track_at = rip.follow_offset(view, self.track_offset);
-        if self.track_at.is_some() {
-            self.placed = self.track_at;
+        let first = self.tracks_index.replace(index).is_none();
+        let hand = self.hand_at.is_some_and(|at| at.elapsed() < HANDS_OFF);
+        let to = if hand { None } else { rip.follow_offset(view, self.track_offset) };
+        if resized || first {
+            // No track went by, so nothing is shown to move.
+            rip.turn_to(index, None, true);
+            self.track_at = to;
+            self.placed = to.or(self.placed);
+        } else {
+            rip.turn_to(index, to.map(|to| (self.track_offset, to)), still);
         }
     }
 
@@ -328,7 +332,11 @@ impl Program for Deadwax {
         // The next track is news of the rip, not of the list's size.
         self.follow_track(false);
         // A list's place was worked out after this frame was laid out.
-        from_live || self.track_at.is_some() || self.log_at.is_some()
+        from_live || self.track_at.is_some() || self.log_at.is_some() || self.animating()
+    }
+
+    fn animating(&self) -> bool {
+        self.rip.as_ref().is_some_and(rip::Rip::moving)
     }
 
     /// The track list follows the track in hand. The engine log follows its
@@ -336,6 +344,9 @@ impl Program for Deadwax {
     fn scroll_to(&mut self) -> Vec<(String, f32)> {
         let mut places = Vec::new();
         if let Some(offset) = self.track_at.take() {
+            places.push(("Tracks".into(), offset));
+        } else if let Some(offset) = self.rip.as_mut().and_then(|rip| rip.list_place(Instant::now())) {
+            self.placed = Some(offset);
             places.push(("Tracks".into(), offset));
         }
         if let Some(offset) = self.log_at.take() {
@@ -639,6 +650,7 @@ mod tests {
             let state = run::State { current: format!("Track {number}: reading."), ..Default::default() };
             app.rip.as_mut().unwrap().show(&state);
             app.follow_track(false);
+            app.rip.as_mut().unwrap().settle();
             for (_, offset) in app.scroll_to() {
                 at = offset;
                 app.scrolled("Tracks", offset);
@@ -647,6 +659,24 @@ mod tests {
             assert!(top >= at && top + 48.0 <= at + 200.0, "track {number} at {top}, list at {at}");
         }
         assert_eq!(at, 568.0);
+    }
+
+    /// The words must not be swapped under the mark: the mark goes down its
+    /// row exactly as fast as the list goes up.
+    #[test]
+    fn the_mark_holds_still_on_the_screen_while_the_list_moves() {
+        let mut page = rip::reread();
+        page.turn_to(5, None, true);
+        page.turn_to(6, Some((192.0, 240.0)), false);
+        let start = Instant::now();
+        for ms in [0, 40, 90, 160, 230, 300, 400] {
+            let now = start + Duration::from_millis(ms);
+            let mark = page.marked_row(now).unwrap() * rip::ROW_H;
+            let Some(list) = page.list_place(now) else { panic!("no place at {ms} ms") };
+            assert!((mark - list - 48.0).abs() < 0.1, "at {ms} ms: mark {mark}, list {list}");
+        }
+        assert!(page.list_place(start + Duration::from_millis(500)).is_none(), "the last place is given once");
+        assert_eq!(page.marked_row(start + Duration::from_millis(500)), Some(6.0));
     }
 
     #[test]

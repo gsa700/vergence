@@ -9,8 +9,10 @@
 //! is running fills it from the worker. Nothing here opens a drive.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use vergence_scene::{Color, Image, Rect};
+use vergence_widgets::motion::{Tween, mix};
 use vergence_widgets::{
     Align, Element, Length, Padding, Span, Theme, button, column, drawing, label, panel, picture, rich, row, rule,
     scroll, space, stack,
@@ -21,7 +23,7 @@ use crate::disc::Msg;
 /// The header's cover, and the padding around the header (28 down, 40 across).
 const COVER: f32 = 112.0;
 const HEADER_PAD: Padding = Padding::hv(28.0, 40.0);
-const ROW_H: f32 = 48.0;
+pub(crate) const ROW_H: f32 = 48.0;
 
 /// The table's columns, after the title which takes what remains.
 const COL_NUM: f32 = 44.0;
@@ -29,6 +31,7 @@ const COL_LEN: f32 = 80.0;
 const COL_CRC: f32 = 110.0;
 const COL_SPEED: f32 = 84.0;
 const COL_AR: f32 = 300.0;
+const HEAD_SPEED: f32 = 42.0;
 const ROW_PAD: Padding = Padding { top: 0.0, right: 32.0, bottom: 0.0, left: 16.0 };
 
 /// Cells across one row of the disc map. A cell is 150 sectors, about two
@@ -102,6 +105,29 @@ pub(crate) struct Rip {
     leadout: i32,
     #[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
     spans: Vec<MapSpan>,
+    /// The last change of track, while it is shown and after.
+    turn: Option<Turn>,
+    /// The map as it was when the last track finished, fading into the map now.
+    fade: Option<(Tween, Vec<Cell>)>,
+    /// Tracks finished when the page was last brought up to date.
+    #[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
+    done_seen: usize,
+}
+
+/// How long a change of track takes to show.
+const TURN_MS: u64 = 320;
+
+/// The page going from one track to the next. The mark moves down a row while
+/// the list moves up one, on one clock, so the mark holds still on the screen
+/// and the rows are seen to pass under it. Done in one frame, the words
+/// seemed to be swapped in place.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    tween: Tween,
+    /// The marked row, from and to.
+    rows: (f32, f32),
+    /// Where the list sits, from and to. None leaves it alone.
+    list: Option<(f32, f32)>,
 }
 
 /// One audio track on the map: its number and the sectors it occupies,
@@ -125,6 +151,48 @@ impl Rip {
 
     pub(crate) fn active_index(&self) -> Option<usize> {
         self.tracks.iter().position(|track| track.active)
+    }
+
+    /// Marks row `index`, and moves the list if `list` says where from and to.
+    /// `at_once` is for reduced motion, and for the first track.
+    pub(crate) fn turn_to(&mut self, index: usize, list: Option<(f32, f32)>, at_once: bool) {
+        let to = index as f32;
+        let from = self.marked_row(Instant::now()).unwrap_or(to);
+        self.turn = Some(Turn { tween: Tween::new(TURN_MS, at_once), rows: (from, to), list });
+    }
+
+    /// The marked row, between two while the mark moves. It stays on a
+    /// finished track until the next one starts.
+    pub(crate) fn marked_row(&self, now: Instant) -> Option<f32> {
+        match &self.turn {
+            Some(turn) => Some(mix(turn.rows.0, turn.rows.1, turn.tween.in_out(now))),
+            None => self.active_index().map(|index| index as f32),
+        }
+    }
+
+    /// Where the moving list belongs now. The last place is given once.
+    pub(crate) fn list_place(&mut self, now: Instant) -> Option<f32> {
+        let turn = self.turn.as_mut()?;
+        let (from, to) = turn.list?;
+        if !turn.tween.running(now) {
+            turn.list = None;
+        }
+        Some(mix(from, to, turn.tween.in_out(now)))
+    }
+
+    /// Whether a change of track is still being shown, and a moment past its
+    /// end, so the last frame drawn is the settled one.
+    pub(crate) fn moving(&self) -> bool {
+        let busy = |tween: &Tween| tween.start.elapsed() < tween.duration + Duration::from_millis(60);
+        self.turn.as_ref().is_some_and(|turn| busy(&turn.tween)) || self.fade.as_ref().is_some_and(|(t, _)| busy(t))
+    }
+
+    /// Ends the motion now, as its last frame would.
+    #[cfg(test)]
+    pub(crate) fn settle(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.tween.duration = Duration::ZERO;
+        }
     }
 
     pub(crate) fn map_spoken(&self) -> String {
@@ -251,6 +319,9 @@ pub(crate) fn reread() -> Rip {
         cover: None,
         leadout: 0,
         spans: Vec::new(),
+        turn: None,
+        fade: None,
+        done_seen: 0,
     }
 }
 
@@ -301,7 +372,8 @@ fn header(rip: &Rip, t: &Theme) -> Element<Msg> {
         bar(t.accent, t.line, rip.overall, 10.0, "Whole disc"),
         row(vec![
             label(&rip.now).size(13.0).weight(600),
-            label(&rip.speed).dim().mono().size(13.0),
+            // As wide as any speed, so the time beside it holds still.
+            label(&rip.speed).dim().mono().size(13.0).width(Length::Fixed(HEAD_SPEED)),
             label(&rip.elapsed).dim().mono().size(13.0),
         ])
         .spacing(28.0)
@@ -322,13 +394,25 @@ fn tracks(rip: &Rip, t: &Theme, content_w: f32) -> Element<Msg> {
     // padding: a fixed width is not narrowed for the gutter.
     let inner = (content_w - 80.0).max(0.0);
     let rows: Vec<_> = rip.tracks.iter().map(|track| track_row(track, t)).collect();
+    // One mark under all the rows, not a ground on one of them: it moves
+    // between rows. See [`Turn`].
+    let mark = rip.marked_row(Instant::now());
+    let color = t.hover;
+    let height = rip.tracks.len() as f32 * ROW_H;
+    let ground = drawing(move |scene, _, rect, _| {
+        if let Some(row) = mark {
+            scene.fill(Rect::new(rect.x, rect.y + row * ROW_H, rect.w, ROW_H), color);
+        }
+    })
+    .width(Length::FILL)
+    .height(Length::FILL);
+    let list = stack(vec![ground, column(rows).spacing(0.0).width(Length::FILL)])
+        .width(Length::Fixed(inner))
+        .height(Length::Fixed(height));
     column(vec![
         headings(),
         rule().width(Length::FILL),
-        scroll(column(rows).spacing(0.0).width(Length::Fixed(inner)))
-            .width(Length::FILL)
-            .height(Length::FILL)
-            .name("Tracks"),
+        scroll(list).width(Length::FILL).height(Length::FILL).name("Tracks"),
     ])
     .padding(Padding { top: 24.0, right: 40.0, bottom: 20.0, left: 40.0 })
     .width(Length::FILL)
@@ -364,14 +448,10 @@ fn track_row(track: &Track, t: &Theme) -> Element<Msg> {
     ];
     let row = row(cells).padding(ROW_PAD).width(Length::FILL).height(Length::Fixed(ROW_H)).align(Align::Center);
     // The row's name is this drawing: a panel is not in the meaning tree.
-    let ground = track.active.then_some(t.hover);
     let rule_color = t.line;
     let name = spoken(track);
     stack(vec![
         drawing(move |scene, _, rect, _| {
-            if let Some(color) = ground {
-                scene.fill(rect, color);
-            }
             let line = Rect::new(rect.x, rect.y + rect.h - 1.0, rect.w, 1.0);
             scene.fill(line, rule_color);
         })
@@ -386,7 +466,9 @@ fn track_row(track: &Track, t: &Theme) -> Element<Msg> {
 
 fn proof(track: &Track, t: &Theme) -> Element<Msg> {
     let mut kids = Vec::new();
-    if let Some(fraction) = track.progress {
+    // The track in hand has its bar from the start, empty, so the words beside
+    // it do not move when the drive first reports.
+    if let Some(fraction) = track.progress.or(track.active.then_some(0.0)) {
         kids.push(bar(t.accent, t.line, fraction, 6.0, &format!("Track {}", track.number)).width(Length::Fixed(110.0)));
     }
     if !track.status.is_empty() {
@@ -421,7 +503,16 @@ fn surface(rip: &Rip, t: &Theme) -> Element<Msg> {
 }
 
 fn map(rip: &Rip, t: &Theme) -> Element<Msg> {
-    let colors: Vec<Color> = rip.cells.iter().map(|cell| cell_color(*cell, t)).collect();
+    let mut colors: Vec<Color> = rip.cells.iter().map(|cell| cell_color(*cell, t)).collect();
+    if let Some((tween, before)) = &rip.fade
+        && !t.reduced_motion
+        && tween.running(Instant::now())
+    {
+        let p = tween.in_out(Instant::now());
+        for (color, was) in colors.iter_mut().zip(before) {
+            *color = between(cell_color(*was, t), *color, p);
+        }
+    }
     let spoken = rip.map_spoken();
     let rows = colors.len().div_ceil(MAP_COLS).max(1);
     let height = rows as f32 * MAP_PITCH;
@@ -582,6 +673,12 @@ fn cell_color(cell: Cell, t: &Theme) -> Color {
     }
 }
 
+/// A color `t` of the way from one to another.
+fn between(from: Color, to: Color, t: f32) -> Color {
+    let part = |a: u8, b: u8| mix(f32::from(a), f32::from(b), t).round() as u8;
+    Color { r: part(from.r, to.r), g: part(from.g, to.g), b: part(from.b, to.b), a: part(from.a, to.a) }
+}
+
 /// A rip the window is running. The picture's page is built separately.
 #[cfg(any(test, not(feature = "show")))]
 impl Rip {
@@ -634,6 +731,9 @@ impl Rip {
             cover: None,
             leadout: toc.leadout_lsn(),
             spans,
+            turn: None,
+            fade: None,
+            done_seen: 0,
         }
     }
 
@@ -653,7 +753,10 @@ impl Rip {
             self.trouble_shown = true;
             self.show_log = true;
         }
-        if !state.current.is_empty() {
+        // A finished track's own line is for the log. Up here it would flash
+        // by between two tracks.
+        let finished = state.track().is_some_and(|number| state.done.iter().any(|done| done.number as u32 == number));
+        if !state.current.is_empty() && !finished {
             self.now = state.current.clone();
         }
         for track in &mut self.tracks {
@@ -686,8 +789,14 @@ impl Rip {
         {
             row.active = true;
             active = true;
-            row.status = if state.stopping { "Stopping".into() } else { "Reading".into() };
-            row.detail = if state.confirming { "reading again".into() } else { "reading".into() };
+            row.status = if state.stopping {
+                "Stopping".into()
+            } else if state.confirming {
+                "Reading again".into()
+            } else {
+                "Reading".into()
+            };
+            row.detail.clear();
             // None until the drive has reported a fraction. Nothing is invented.
             row.progress = state.progress;
             // The short edge read would replace the full read's speed with
@@ -711,10 +820,18 @@ impl Rip {
                 format!("Track {number} of {total} · reading")
             };
         }
-        self.speed.clone_from(&state.speed);
+        // Between two reads the last speed stays, instead of a gap.
+        if !state.speed.is_empty() {
+            self.speed.clone_from(&state.speed);
+        }
         self.elapsed.clone_from(&state.elapsed);
         self.overall = self.overall.max(overall(&self.spans, state, reading.filter(|_| active)));
-        self.cells = map_from(self, state);
+        let cells = map_from(self, state);
+        let before = std::mem::replace(&mut self.cells, cells);
+        if state.done.len() > self.done_seen {
+            self.done_seen = state.done.len();
+            self.fade = Some((Tween::new(TURN_MS, false), before));
+        }
     }
 
     /// The decoded front cover, for the Intake page once the rip is filed.
@@ -925,7 +1042,7 @@ mod tests {
         rip.show(&state);
         assert_eq!(rip.tracks[0].progress, Some(0.5));
         assert_eq!(rip.tracks[0].status, "Reading");
-        assert_eq!(rip.tracks[0].detail, "reading");
+        assert_eq!(rip.tracks[0].status, "Reading");
         assert_eq!(rip.tracks[0].speed, "9.0×");
         assert_eq!(rip.speed, "9.0×");
         assert_eq!(rip.elapsed, "0:04");
@@ -946,7 +1063,7 @@ mod tests {
         state.confirming = true;
         state.one_read = true;
         rip.show(&state);
-        assert_eq!(rip.tracks[0].detail, "reading again");
+        assert_eq!(rip.tracks[0].status, "Reading again");
         assert!(rip.now.contains("reading again, to confirm it"), "{}", rip.now);
         assert!(rip.cells.contains(&Cell::Again));
         state.one_read = false;
