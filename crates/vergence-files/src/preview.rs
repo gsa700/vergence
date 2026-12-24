@@ -22,7 +22,8 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use vergence_scene::{Image, Rect};
 use vergence_ui::keyboard::sym;
@@ -110,6 +111,48 @@ const WAVE_H: f32 = 150.0;
 /// A picture decoded apart: for which file, and the picture (None: it would not decode).
 type Decoded = Arc<Mutex<Option<(PathBuf, Option<Arc<Image>>)>>>;
 
+/// How long a picture may take before the preview says it is waiting: until
+/// then the one before stays up, so stepping through a folder does not flash.
+const PATIENCE: Duration = Duration::from_millis(400);
+
+/// How a file's picture stands.
+enum Look {
+    Waiting,
+    Here(Arc<Image>),
+    /// It would not decode.
+    Failed,
+}
+
+/// The most pictures decoded at once. A key held down steps past many files,
+/// each large one a helper of its own at work for a second; those that wait
+/// here and are stepped past meanwhile are never begun.
+const AT_ONCE: usize = 3;
+static DECODING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// One of the [`AT_ONCE`] places, given back when dropped.
+struct Place;
+
+impl Place {
+    fn take() -> Place {
+        let (count, freed) = &DECODING;
+        let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= AT_ONCE {
+            n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Place
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let (count, freed) = &DECODING;
+        *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        // All of them: the one woken may be one no longer wanted.
+        freed.notify_all();
+    }
+}
+
 /// A PDF's pages as the helper draws them: for which file, each page's size
 /// in points, the pages drawn so far, and how many the document has.
 #[derive(Default)]
@@ -136,6 +179,10 @@ pub struct Peek {
     /// one's picture is kept (a larger file stepped past, done after the one
     /// shown, took its place, and the one shown stayed three dots).
     wanted: Arc<Mutex<Option<PathBuf>>>,
+    /// The picture before, by its file's name, up until the wanted one is
+    /// here or [`PATIENCE`] is over; and since when one has been waited for.
+    held: Option<(String, Arc<Image>)>,
+    since: Option<Instant>,
     pages: Arc<Mutex<Pages>>,
     /// The app chosen for the file's type: its desktop id and name.
     app: Option<(String, String)>,
@@ -152,10 +199,10 @@ pub struct Peek {
     by_hand: bool,
     /// A thumbnail clicked: the page scroll's place to go to.
     jump: Option<f32>,
-    /// What had come from the workers when last drawn: whether the picture
-    /// had, how many pages, and the sound's state (a wake with nothing new
+    /// What had come from the workers when last drawn: how the picture
+    /// stood (`stand`), how many pages, and the sound's state (a wake with nothing new
     /// draws nothing).
-    had: (bool, usize, (bool, usize, bool, u64, bool)),
+    had: (u8, usize, (bool, usize, bool, u64, bool)),
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +225,8 @@ impl Peek {
             shows: Shows::Facts,
             picture: Arc::default(),
             wanted: Arc::default(),
+            held: None,
+            since: None,
             pages: Arc::default(),
             app: None,
             waker: None,
@@ -187,7 +236,7 @@ impl Peek {
             given: None,
             by_hand: false,
             jump: None,
-            had: (false, 0, (false, 0, false, 0, false)),
+            had: (0, 0, (false, 0, false, 0, false)),
         };
         p.follow();
         p
@@ -203,6 +252,17 @@ impl Peek {
             return false;
         }
         self.seen = serial;
+        // The picture shown stays up while the next one is decoded. One
+        // stepped past before it came leaves things as they were, the time
+        // waited too: the wait is told however many are stepped past.
+        match (&self.shows, self.look()) {
+            (Shows::Picture, Look::Here(img)) => {
+                self.held = self.entry.as_ref().map(|e| (e.name.clone(), img));
+                self.since = None;
+            }
+            (Shows::Picture, Look::Waiting) => {}
+            _ => (self.held, self.since) = (None, None),
+        }
         self.entry = entry;
         self.jump = None;
         self.app = self.entry.as_ref().filter(|e| !e.dir).and_then(|e| app_for(&e.path));
@@ -215,6 +275,7 @@ impl Peek {
             }
             Some(e) if vergence_thumbs::has_thumbnail(e.mime) => {
                 self.decode(e.path.clone());
+                self.since.get_or_insert_with(Instant::now);
                 Shows::Picture
             }
             Some(e) if e.kind() == Kind::Sound && vergence_play::hymie_plays(e.mime) => self.listen(e.path.clone()),
@@ -284,11 +345,23 @@ impl Peek {
         if out.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
+        // Woken when the patience is over, to say it is waiting.
+        if let Some(w) = waker.clone() {
+            std::thread::spawn(move || {
+                std::thread::sleep(PATIENCE + Duration::from_millis(10));
+                w.wake();
+            });
+        }
         std::thread::spawn(move || {
+            let place = Place::take();
+            if wanted.lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&path) {
+                return;
+            }
             let img = vergence_decode::decode_file(&path, Some((2400, 1800))).ok().and_then(|p| {
                 let f = p.frames.into_iter().next()?;
                 Some(Arc::new(Image { width: p.width, height: p.height, rgba: f.rgba }))
             });
+            drop(place);
             // Kept only if it is still the one wanted (held while it is put
             // there, so a step in between cannot be overtaken).
             let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,14 +428,27 @@ impl Peek {
         });
     }
 
-    fn picture(&self) -> Option<Arc<Image>> {
-        let path = &self.entry.as_ref()?.path;
-        self.picture
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .filter(|(p, _)| p == path)
-            .and_then(|(_, i)| i.clone())
+    fn look(&self) -> Look {
+        let Some(e) = &self.entry else { return Look::Waiting };
+        match self.picture.lock().unwrap_or_else(|x| x.into_inner()).as_ref() {
+            Some((p, img)) if *p == e.path => img.clone().map_or(Look::Failed, Look::Here),
+            _ => Look::Waiting,
+        }
+    }
+
+    /// Waited for longer than [`PATIENCE`].
+    fn late(&self) -> bool {
+        self.since.is_some_and(|s| s.elapsed() >= PATIENCE)
+    }
+
+    /// How the picture stands, as a number that changes when the view does.
+    fn stand(&self) -> u8 {
+        match self.look() {
+            Look::Waiting if !self.late() => 0,
+            Look::Waiting => 1,
+            Look::Here(_) => 2,
+            Look::Failed => 3,
+        }
     }
 
     /// The size the window wants for what it shows, in points (the server
@@ -370,14 +456,19 @@ impl Peek {
     fn wanted(&self) -> (u32, u32) {
         let (w, h) = match &self.shows {
             Shows::Facts => (440.0, 300.0),
-            Shows::Picture => match self.picture() {
-                Some(img) => {
+            Shows::Picture => match self.look() {
+                Look::Here(img) => {
                     let (w, h) = (img.width as f32, img.height as f32);
                     // Small pictures shown at least this big; large ones as they are, the server shrinks them.
                     let up = (360.0 / w.max(h)).max(1.0);
                     (w * up, h * up)
                 }
-                None => (640.0, 480.0),
+                Look::Failed => (440.0, 300.0),
+                // The window keeps its size until the picture's is known.
+                Look::Waiting => match self.asked {
+                    Some(size) => return size,
+                    None => (640.0, 480.0),
+                },
             },
             Shows::Pages => {
                 let first = self
@@ -644,6 +735,9 @@ impl Peek {
         } else {
             lines.push(label(files::size_words(e.size)).size(12.0).dim());
         }
+        if matches!(self.shows, Shows::Picture) {
+            lines.push(label("This picture cannot be shown.").size(12.0).dim().wrap().width(Length::FILL));
+        }
         if let Some(c) = e.changed {
             lines.push(label(format!("Changed {}", files::when(c))).size(12.0).dim());
         }
@@ -872,9 +966,9 @@ impl Program for Peek {
             }
             _ => (false, 0, false, 0, false),
         };
-        let now = (self.picture().is_some(), self.pages.lock().unwrap_or_else(|e| e.into_inner()).drawn.len(), sound);
+        let now = (self.stand(), self.pages.lock().unwrap_or_else(|e| e.into_inner()).drawn.len(), sound);
         let changed = self.follow() | (now != self.had);
-        self.had = now;
+        self.had = (self.stand(), now.1, now.2);
         let want = self.wanted();
         if !self.by_hand && self.asked != Some(want) {
             self.asked = Some(want);
@@ -952,9 +1046,16 @@ impl Program for Peek {
             Shows::Facts => panel(self.facts_view()).color(theme.card).padding(PAD),
             // A picture is the card itself, its own corners rounded; the frost
             // shows where the window is not of its proportions.
-            Shows::Picture => match self.picture() {
-                Some(img) => panel(rounded(img, CARD_R)),
-                None => panel(label("…").size(14.0).dim()).color(theme.page).padding(PAD),
+            Shows::Picture => match (self.look(), &self.held) {
+                (Look::Here(img), _) => {
+                    panel(rounded(img, CARD_R).name(self.entry.as_ref().map(|e| e.name.clone()).unwrap_or_default()))
+                }
+                (Look::Failed, _) => panel(self.facts_view()).color(theme.card).padding(PAD),
+                (Look::Waiting, _) if self.late() => {
+                    panel(label("…").size(14.0).dim()).align(Align::Center).color(theme.page).padding(PAD)
+                }
+                (Look::Waiting, Some((name, img))) => panel(rounded(img.clone(), CARD_R).name(name.clone())),
+                (Look::Waiting, None) => panel(space()).color(theme.page),
             },
             Shows::Pages => panel(self.pages_view()).color(theme.card).padding(PAD),
             // The text area has no ground of its own: the page color under it.
