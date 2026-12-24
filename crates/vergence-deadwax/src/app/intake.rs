@@ -85,7 +85,7 @@ pub(crate) struct Counts {
 }
 
 /// The album a rip just wrote, in the Avalonia window's words. The picture's
-/// verdict is built on its own. Cover steps stay out until that work exists.
+/// verdict is built on its own.
 #[cfg(not(any(test, feature = "show")))]
 pub(crate) fn filed(
     folder: String,
@@ -155,7 +155,15 @@ fn from_counts(
             ok: false,
         },
     };
-    let steps = vec![read, accurate, filed];
+    let mut steps = vec![read, accurate, filed];
+    // Decided before the cover: a disc read right with no cover anywhere is still all good.
+    let all_good = steps.iter().all(|step| step.ok);
+    let saved = files.iter().any(|name| name == "cover.jpg");
+    steps.push(Step {
+        name: "Front cover".into(),
+        detail: if saved { "cover.jpg".into() } else { "No cover came for this album".into() },
+        ok: saved,
+    });
     let verdict = if counts.all_ok {
         if counts.tracks > 0 && counts.accurate == counts.tracks {
             format!("All {} tracks accurately ripped", counts.tracks)
@@ -176,17 +184,7 @@ fn from_counts(
     } else {
         "Some tracks never read the same way twice. Clean the disc and rip it again.".into()
     };
-    Intake {
-        verdict,
-        detail,
-        all_good: steps.iter().all(|step| step.ok),
-        steps,
-        folder,
-        summary,
-        files,
-        trouble: None,
-        cover,
-    }
+    Intake { verdict, detail, all_good, steps, folder, summary, files, trouble: None, cover }
 }
 
 /// One number when every accurate track was confirmed by the same count.
@@ -420,6 +418,11 @@ mod tests {
         assert!(page.detail.contains("one read matched"));
         assert!(page.all_good);
         assert!(page.steps[1].detail.contains("19\u{2013}44"));
+
+        assert_eq!(page.steps[3].detail, "No cover came for this album");
+        assert!(!page.steps[3].ok);
+        let page = from_counts("f".into(), vec!["cover.jpg".into()], String::new(), counts(true, 8, 8, 8, 8), None);
+        assert!(page.steps[3].ok);
 
         let mut same = counts(true, 12, 12, 12, 12);
         same.min_conf = 200;

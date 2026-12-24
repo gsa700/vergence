@@ -48,6 +48,11 @@ enum Mail {
         path: PathBuf,
         exists: bool,
     },
+    /// The front cover of one release, or that none came.
+    Cover {
+        release: String,
+        cover: Option<Arc<run::SavedCover>>,
+    },
     Removed(Result<bool, String>),
     Filed(FiledNews),
     LogOpened(bool),
@@ -97,6 +102,10 @@ pub(crate) struct Seat {
     watch_gen: u64,
     watch_stop: Option<Arc<AtomicBool>>,
     checking: bool,
+    /// The release last asked about, and the cover that came for it.
+    cover: Option<(String, Option<Arc<run::SavedCover>>)>,
+    /// The release a cover is being fetched for. An answer for another is dropped.
+    cover_pending: Option<String>,
 }
 
 impl Seat {
@@ -137,6 +146,8 @@ impl Seat {
             watch_gen: 0,
             watch_stop: None,
             checking: false,
+            cover: None,
+            cover_pending: None,
         }
     }
 }
@@ -372,6 +383,9 @@ fn start_rip(app: &mut Deadwax) {
     let Some(prepared) = prepare(app) else { return };
     let Some(waker) = app.waker.clone() else { return };
     let handle = run::Handle::new();
+    if let Some(cover) = picked_cover(app) {
+        handle.set_cover(cover);
+    }
     app.rip = Some(rip::Rip::begin(
         prepared.title.clone(),
         prepared.line.clone(),
@@ -583,6 +597,13 @@ fn apply(app: &mut Deadwax, mail: Mail) {
                 disc::set_already(&mut app.disc.page, already);
             }
         }
+        Mail::Cover { release, cover } => {
+            if app.seat.cover_pending.as_ref() == Some(&release) {
+                app.seat.cover_pending = None;
+                app.seat.cover = Some((release, cover));
+                want_cover(app);
+            }
+        }
         Mail::Removed(Ok(true)) => {
             app.disc.partial = None;
             app.seat.made = None;
@@ -743,6 +764,7 @@ fn page_for(app: &Deadwax) -> disc::Page {
 }
 
 fn place(app: &mut Deadwax) {
+    want_cover(app);
     let choices = run::choices_from(&vergence_widgets::desktop_text());
     if app.seat.library != choices.library {
         app.seat.artists = None;
@@ -773,6 +795,60 @@ fn place(app: &mut Deadwax) {
     disc::retarget(&mut app.disc.page, session.display().to_string(), show.clone(), show.clone(), show, already);
     ensure_scan(app, choices.library, shelf.disc_id, choices.filing.folder);
     check_path(app, session);
+}
+
+/// The id of the release picked on the Disc page.
+fn picked_release(app: &Deadwax) -> Option<String> {
+    let index = disc::chosen_index(&app.disc.page)?;
+    Some(app.seat.shelf.as_ref()?.options.get(index)?.candidate.id.clone())
+}
+
+/// The cover already fetched for the picked release.
+fn picked_cover(app: &Deadwax) -> Option<Arc<run::SavedCover>> {
+    let picked = picked_release(app)?;
+    let (release, cover) = app.seat.cover.as_ref()?;
+    if *release == picked { cover.clone() } else { None }
+}
+
+/// Shows the picked release's cover, and fetches it when it is not here yet.
+fn want_cover(app: &mut Deadwax) {
+    app.disc.cover = None;
+    let Some(release) = picked_release(app) else {
+        app.seat.cover_pending = None;
+        let several = app.seat.shelf.as_ref().is_some_and(|shelf| shelf.options.len() > 1);
+        app.disc.cover_note = several.then_some(disc::PICK_FOR_COVER);
+        return;
+    };
+    if app.seat.cover.as_ref().is_some_and(|(had, _)| *had == release) {
+        app.disc.cover = picked_cover(app).and_then(|cover| cover.image.clone());
+        app.disc.cover_note = Some(disc::NO_COVER_CAME);
+        return;
+    }
+    app.disc.cover_note = Some(disc::FETCHING_COVER);
+    if app.seat.cover_pending.as_ref() != Some(&release) {
+        spawn_cover(app, release);
+    }
+}
+
+fn spawn_cover(app: &mut Deadwax, release: String) {
+    let Some(waker) = app.waker.clone() else { return };
+    let Some(document) = disc::chosen_index(&app.disc.page)
+        .and_then(|index| app.seat.shelf.as_ref()?.options.get(index))
+        .map(|option| option.release.clone())
+    else {
+        return;
+    };
+    app.seat.cover_pending = Some(release.clone());
+    let mail = app.seat.mail.clone();
+    let spawned = std::thread::Builder::new().name("deadwax-cover".into()).spawn(move || {
+        let cover = device::front_cover(&document);
+        mail.post(Mail::Cover { release, cover });
+        waker.wake();
+    });
+    if spawned.is_err() {
+        app.seat.cover_pending = None;
+        app.disc.cover_note = Some(disc::NO_COVER_CAME);
+    }
 }
 
 fn already_now(app: &Deadwax, session: &Path) -> Option<String> {

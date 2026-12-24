@@ -196,7 +196,10 @@ pub(crate) fn run_rip(
     // fetched again, with performers and works, and kept only when this disc
     // is on it. The cover is asked for once, then the rip starts.
     adopt_release(&mut album, tls.as_ref(), handle, waker);
-    fetch_front(&album, tls.as_ref(), handle, waker);
+    // The Disc page has usually fetched the cover already.
+    if handle.snapshot().cover.is_none() {
+        fetch_front(&album, tls.as_ref(), handle, waker);
+    }
     let Some(offset) = album.offset else {
         return run::execute(&album, choices, &mut Idle, handle, keep_as_own, None, Some(waker));
     };
@@ -446,28 +449,35 @@ fn adopt_release(album: &mut Album, tls: Option<&Arc<dyn vergence_http::Connecto
 /// The bytes are kept even when they cannot be decoded: the file is still
 /// written, and the page keeps its placeholder.
 fn fetch_front(album: &Album, tls: Option<&Arc<dyn vergence_http::Connector>>, handle: &Handle, waker: &Waker) {
-    let Some(id) = mbid_of(&album.release) else {
+    if mbid_of(&album.release).is_none() {
         tell(handle, waker, "No front cover: the disc is self-described.");
         return;
-    };
-    let Some(tls) = tls else {
-        tell(handle, waker, "No front cover reachable; ripping without it.");
-        return;
-    };
-    let group = album
-        .release
-        .get("release-group")
-        .and_then(|group| group.get("id"))
-        .and_then(JsonRead::as_str)
-        .filter(|id| disc_id::is_mbid(id));
-    match cover_bytes(id, group, tls) {
-        Some(jpeg) => {
-            let image = decode_cover(&jpeg);
-            handle.set_cover(jpeg, image);
+    }
+    match tls.and_then(|tls| front_of(&album.release, tls)) {
+        Some(cover) => {
+            handle.set_cover(cover);
             waker.wake();
         }
         None => tell(handle, waker, "No front cover reachable; ripping without it."),
     }
+}
+
+/// The front cover for the Disc page, as soon as a release is picked.
+pub(crate) fn front_cover(release: &Json) -> Option<Arc<run::SavedCover>> {
+    let tls = Arc::new(vergence_tls::Tls::system()?) as Arc<dyn vergence_http::Connector>;
+    front_of(release, &tls)
+}
+
+fn front_of(release: &Json, tls: &Arc<dyn vergence_http::Connector>) -> Option<Arc<run::SavedCover>> {
+    let id = mbid_of(release)?;
+    let group = release
+        .get("release-group")
+        .and_then(|group| group.get("id"))
+        .and_then(JsonRead::as_str)
+        .filter(|id| disc_id::is_mbid(id));
+    let jpeg = cover_bytes(id, group, tls)?;
+    let image = decode_cover(&jpeg);
+    Some(Arc::new(run::SavedCover { jpeg, image }))
 }
 
 fn mbid_of(release: &Json) -> Option<&str> {

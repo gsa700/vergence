@@ -209,6 +209,11 @@ pub(crate) struct State {
     pub marks: Vec<(i32, SectorState)>,
     /// The front cover, once a fetch has returned its bytes.
     pub cover: Option<Arc<SavedCover>>,
+    /// Something went wrong that the engine log explains: a damaged sector, or
+    /// two reads that differ. The page opens the log for it once.
+    pub trouble: bool,
+    /// When the first pass began. The time shown is the whole rip's.
+    pub(crate) rip_started: Option<std::time::Instant>,
     /// When this pass first reported, and when the window was last woken for it.
     pub(crate) pass_started: Option<std::time::Instant>,
     pub(crate) last_paint: Option<std::time::Instant>,
@@ -217,8 +222,27 @@ pub(crate) struct State {
 /// A cover the archive returned, and the picture decoded from it when that worked.
 #[derive(Clone, Debug)]
 pub(crate) struct SavedCover {
-    pub jpeg: Arc<Vec<u8>>,
+    pub jpeg: Vec<u8>,
     pub image: Option<Arc<Image>>,
+}
+
+/// The log keeps this many lines. A badly scratched disc has two for each
+/// damaged sector, and every wake copies the log to the window.
+const LOG_LINES: usize = 400;
+
+impl State {
+    fn add_line(&mut self, line: String) {
+        if self.log.len() >= LOG_LINES {
+            self.log.remove(0);
+        }
+        self.log.push(line);
+    }
+
+    /// The track the drive is reading, from the last line that named one.
+    pub(crate) fn track(&self) -> Option<u32> {
+        let rest = self.current.strip_prefix("Track ")?;
+        rest.split(|ch: char| !ch.is_ascii_digit()).next()?.parse().ok()
+    }
 }
 
 /// The rip's news, shared with the window. `stop` is set when the person
@@ -252,7 +276,7 @@ impl Handle {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         if !state.stopping {
             state.stopping = true;
-            state.log.push(STOPPING.into());
+            state.add_line(STOPPING.into());
         }
     }
 
@@ -262,7 +286,10 @@ impl Handle {
 
     fn push(&self, line: &str) {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        state.log.push(line.to_string());
+        state.add_line(line.to_string());
+        if line.contains(" differs from pass ") {
+            state.trouble = true;
+        }
         if let Some(rest) = line.strip_prefix("Track ") {
             state.current = format!("Track {rest}");
         }
@@ -298,7 +325,7 @@ impl Handle {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         state.progress = None;
         state.speed.clear();
-        state.elapsed.clear();
+        state.rip_started.get_or_insert_with(std::time::Instant::now);
         state.retrying = false;
         state.retry_note.clear();
         state.confirming = confirming;
@@ -313,9 +340,8 @@ impl Handle {
 
     /// The cover to write beside the album, and to show. Replaces an earlier one.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn set_cover(&self, jpeg: Vec<u8>, image: Option<Arc<Image>>) {
-        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        state.cover = Some(Arc::new(SavedCover { jpeg: Arc::new(jpeg), image }));
+    pub(crate) fn set_cover(&self, cover: Arc<SavedCover>) {
+        self.state.lock().unwrap_or_else(|err| err.into_inner()).cover = Some(cover);
     }
 
     /// Whether a track may stop after one read. Set once, when the rip starts.
@@ -337,7 +363,7 @@ impl Handle {
         state.progress = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
         if let Some(started) = state.pass_started {
             let elapsed = started.elapsed();
-            let secs = elapsed.as_secs();
+            let secs = state.rip_started.unwrap_or(started).elapsed().as_secs();
             state.elapsed = format!("{}:{:02}", secs / 60, secs % 60);
             let span = elapsed.as_secs_f32().max(0.05);
             if done > 0 {
@@ -357,6 +383,10 @@ impl Handle {
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn note_retry(&self, status: RetryStatus) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.trouble = true;
+        if let Some(line) = retry_line(state.track(), &status) {
+            state.add_line(line);
+        }
         if status.result.is_some() {
             let showing = state.retrying;
             state.retrying = false;
@@ -411,6 +441,30 @@ impl Handle {
             state.last_paint = Some(now);
         }
         due
+    }
+}
+
+/// The log's two lines for a damaged sector: when its tries begin, and how
+/// it ended. The tries between have none.
+fn retry_line(track: Option<u32>, status: &RetryStatus) -> Option<String> {
+    let place = match track {
+        Some(track) => format!("Track {track}: damaged sector {}", status.damaged),
+        None => format!("Damaged sector {}", status.damaged),
+    };
+    match status.result {
+        None if status.attempt == 1 => {
+            Some(format!("{place} (sector {}), reading it again, up to {} tries", status.sector, status.tries))
+        }
+        None => None,
+        Some(ended) => {
+            let how = if ended >= SectorState::Skipped {
+                "could not be read cleanly; the drive's best guess kept"
+            } else {
+                "recovered"
+            };
+            let tries = if status.attempt == 1 { "try" } else { "tries" };
+            Some(format!("{place} {how} after {} {tries}", status.attempt))
+        }
     }
 }
 
@@ -1028,7 +1082,7 @@ mod tests {
         assert!(!directory.join("Harbor - North Wind.m3u").exists());
         let log = std::fs::read_to_string(directory.join("Harbor - North Wind.log")).unwrap();
         assert!(log.contains("Read offset correction: 48"), "{log}");
-        assert!(!log.contains("667"), "{log}");
+        assert!(!log.contains("offset correction: 667"), "{log}");
         assert!(handle.snapshot().log.iter().any(|line| line.contains("accurate")));
         assert!(handle.snapshot().log.iter().all(|line| !line.contains("ReplayGain")));
         let flac_bytes = std::fs::read(directory.join("Harbor - 01 - Opening.flac")).unwrap();
@@ -1039,6 +1093,30 @@ mod tests {
         let again = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
         assert_eq!(again, Outcome::Held(Held::Already { place: directory.display().to_string() }));
         assert!(directory.join("Harbor - 01 - Opening.flac").is_file());
+    }
+
+    #[test]
+    fn a_damaged_sector_has_a_line_when_it_begins_and_one_when_it_ends() {
+        let handle = Handle::new();
+        handle.push("Track 3: reading.");
+        let status = |attempt, result| RetryStatus { sector: 9_000, attempt, tries: 20, damaged: 1, result };
+        handle.note_retry(status(1, None));
+        handle.note_retry(status(2, None));
+        handle.note_retry(status(2, Some(SectorState::Recovered)));
+        let state = handle.snapshot();
+        assert!(state.trouble);
+        assert_eq!(
+            state.log,
+            [
+                "Track 3: reading.",
+                "Track 3: damaged sector 1 (sector 9000), reading it again, up to 20 tries",
+                "Track 3: damaged sector 1 recovered after 2 tries",
+            ]
+        );
+        for _ in 0..500 {
+            handle.push("more");
+        }
+        assert_eq!(handle.snapshot().log.len(), LOG_LINES);
     }
 
     #[test]

@@ -89,6 +89,9 @@ pub(crate) struct Rip {
     cells: Vec<Cell>,
     pub log: Vec<String>,
     pub show_log: bool,
+    /// The log was opened for trouble. Closed by hand after that, it stays closed.
+    #[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
+    trouble_shown: bool,
     /// The person confirmed a stop. The read already sent is left to finish.
     pub stopping: bool,
     /// The front cover, once the worker has decoded it.
@@ -243,6 +246,7 @@ pub(crate) fn reread() -> Rip {
             "Track 7, Breakwater: reading again, to confirm it".into(),
         ],
         show_log: false,
+        trouble_shown: false,
         stopping: false,
         cover: None,
         leadout: 0,
@@ -618,6 +622,7 @@ impl Rip {
             cells: vec![Cell::Unread; cell_count(toc.leadout_lsn())],
             log: Vec::new(),
             show_log: false,
+            trouble_shown: false,
             stopping: false,
             cover: None,
             leadout: toc.leadout_lsn(),
@@ -637,6 +642,10 @@ impl Rip {
     pub(crate) fn show(&mut self, state: &super::run::State) {
         self.log.clone_from(&state.log);
         self.stopping = state.stopping;
+        if state.trouble && !self.trouble_shown {
+            self.trouble_shown = true;
+            self.show_log = true;
+        }
         if !state.current.is_empty() {
             self.now = state.current.clone();
         }
@@ -662,10 +671,7 @@ impl Rip {
                 "Not confirmed".into()
             };
         }
-        let reading = state
-            .current
-            .strip_prefix("Track ")
-            .and_then(|rest| rest.chars().take_while(|ch| ch.is_ascii_digit()).collect::<String>().parse::<u32>().ok());
+        let reading = state.track();
         let mut active = false;
         if let Some(number) = reading
             && !state.done.iter().any(|done| done.number as u32 == number)
@@ -700,9 +706,7 @@ impl Rip {
         }
         self.speed.clone_from(&state.speed);
         self.elapsed.clone_from(&state.elapsed);
-        let total = (self.tracks.len().max(1)) as f32;
-        let extra = if active { state.progress.unwrap_or(0.0) } else { 0.0 };
-        self.overall = (state.done.len() as f32 + extra) / total;
+        self.overall = self.overall.max(overall(&self.spans, state, reading.filter(|_| active)));
         self.cells = map_from(self, state);
     }
 
@@ -740,7 +744,8 @@ fn map_from(rip: &Rip, state: &super::run::State) -> Vec<Cell> {
                     cells[cell] = Cell::Reading;
                 }
             }
-            if state.pass_done > 0 {
+            // The edge read covers a few sectors at one end, not the track from its start.
+            if state.pass_done > 0 && !state.partial {
                 let kind = if state.confirming { Cell::Again } else { Cell::Reading };
                 paint_reached(&mut cells, state.pass_origin, state.pass_done, kind, range);
             }
@@ -748,6 +753,32 @@ fn map_from(rip: &Rip, state: &super::run::State) -> Vec<Cell> {
     }
     paint_marks(&mut cells, &state.marks);
     cells
+}
+
+/// How much of the disc's audio is read, by length. When every track is read
+/// twice, each read is half of its track. When one read can be enough, the
+/// first read is the whole of it and a second adds nothing.
+#[cfg(any(test, not(feature = "show")))]
+fn overall(spans: &[MapSpan], state: &super::run::State, reading: Option<u32>) -> f32 {
+    let mut all = 0.0;
+    let mut read = 0.0;
+    for span in spans {
+        let length = (span.end - span.start).max(0) as f32;
+        all += length;
+        if state.done.iter().any(|done| done.number as u32 == span.number) {
+            read += length;
+        } else if reading == Some(span.number) {
+            let pass = state.progress.unwrap_or(0.0);
+            read += length
+                * match (state.one_read, state.confirming) {
+                    (true, false) => pass,
+                    (true, true) => 1.0,
+                    (false, false) => pass / 2.0,
+                    (false, true) => 0.5 + pass / 2.0,
+                };
+        }
+    }
+    if all > 0.0 { (read / all).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 #[cfg(any(test, not(feature = "show")))]
@@ -898,6 +929,7 @@ mod tests {
         assert_eq!(rip.speed, "1.6×");
         state.partial = false;
         state.speed = "9.0×".into();
+        rip.show(&state);
         assert!(rip.now.contains("re-reading damaged sector 12 (try 2 of 5)"), "{}", rip.now);
         assert!(rip.cells.contains(&Cell::Reading));
         assert!(rip.cells.contains(&Cell::Unread));
@@ -932,6 +964,61 @@ mod tests {
         state.done[0].confidence = 8;
         rip.show(&state);
         assert_eq!(rip.tracks[0].status, "Accurate");
+    }
+
+    #[test]
+    fn the_whole_disc_bar_goes_by_length_and_never_back() {
+        use vergence_deadwax::toc::{Toc, TocTrack};
+        let toc = Toc::new(
+            vec![
+                TocTrack { number: 1, start_lsn: 0, is_audio: true },
+                TocTrack { number: 2, start_lsn: 9_000, is_audio: true },
+            ],
+            12_000,
+        )
+        .unwrap();
+        let rows = vec![(1, "One".into(), "2:00".into()), (2, "Two".into(), "0:40".into())];
+        let mut state = super::super::run::State { current: "Track 1: reading.".into(), ..Default::default() };
+        let mut rip = Rip::begin("Full".into(), "Act".into(), rows.clone(), &toc);
+        state.one_read = true;
+        state.progress = Some(1.0);
+        rip.show(&state);
+        assert_eq!(rip.overall, 0.75);
+        // The second read of the same track starts at nothing.
+        state.confirming = true;
+        state.progress = None;
+        rip.show(&state);
+        assert_eq!(rip.overall, 0.75);
+
+        let mut twice = Rip::begin("Full".into(), "Act".into(), rows, &toc);
+        state.one_read = false;
+        twice.show(&state);
+        assert_eq!(twice.overall, 0.375);
+        // A third read does not take back what the second one showed.
+        state.progress = Some(1.0);
+        twice.show(&state);
+        state.progress = Some(0.0);
+        twice.show(&state);
+        assert_eq!(twice.overall, 0.75);
+    }
+
+    #[test]
+    fn trouble_opens_the_log_once() {
+        let toc = vergence_deadwax::toc::Toc::new(
+            vec![vergence_deadwax::toc::TocTrack { number: 1, start_lsn: 0, is_audio: true }],
+            6_750,
+        )
+        .unwrap();
+        let mut rip = Rip::begin("A".into(), "B".into(), vec![(1, "One".into(), "1:30".into())], &toc);
+        let mut state = super::super::run::State::default();
+        rip.show(&state);
+        assert!(!rip.show_log);
+        state.trouble = true;
+        rip.show(&state);
+        assert!(rip.show_log);
+        rip.toggle_log();
+        rip.show(&state);
+        assert!(!rip.show_log, "closed by hand, it stays closed");
     }
 
     #[test]

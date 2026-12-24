@@ -8,15 +8,18 @@
 //! down, scrolls on its own, and keeps its buttons in sight.
 //!
 //! Nothing here opens a drive or a socket. The buttons are the page. The
-//! cover is the place a cover goes; its bytes are not fetched yet. Catalog,
-//! the pregap and ISRCs stay "Not read yet" until the reader for them exists.
+//! cover is the picked release's, fetched by a worker. Catalog, the pregap
+//! and ISRCs stay "Not read yet" until the reader for them exists.
 
+use std::sync::Arc;
 #[cfg(any(test, not(feature = "show")))]
 use vergence_deadwax::drive::{OffsetCandidate, OffsetSearch};
+
+use vergence_scene::Image;
 use vergence_widgets::marks::Chip;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Theme, button, chip, choice, column, field, label, panel, radio, row,
-    rule, scroll, space,
+    Align, ButtonLook, Element, Length, Padding, Theme, button, chip, choice, column, field, label, panel, picture,
+    radio, row, rule, scroll, space,
 };
 
 /// The side column, and the cover that fills it inside the padding.
@@ -232,6 +235,10 @@ pub(crate) struct Disc {
     /// Replaces the measure page's ready line once a disc has been measured
     /// and more than one offset is still possible. None on every other page.
     pub measure_note: Option<String>,
+    /// The picked release's front cover, and the words in its place until
+    /// one is here. Both are for a known disc only.
+    pub cover: Option<Arc<Image>>,
+    pub cover_note: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -301,7 +308,15 @@ pub(crate) struct Known {
 
 impl Disc {
     pub(crate) fn empty() -> Disc {
-        Disc { page: Page::Empty, speed: 0, notice: None, partial: None, measure_note: None }
+        Disc {
+            page: Page::Empty,
+            speed: 0,
+            notice: None,
+            partial: None,
+            measure_note: None,
+            cover: None,
+            cover_note: None,
+        }
     }
 }
 
@@ -360,6 +375,14 @@ pub(crate) fn status(page: &Page) -> Option<&'static str> {
         Page::Known(_) => None,
     }
 }
+
+/// Where the cover goes, while there is none to show.
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) const PICK_FOR_COVER: &str = "Pick a release to see its cover.";
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) const FETCHING_COVER: &str = "Fetching the cover...";
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) const NO_COVER_CAME: &str = "No cover could be fetched for this release.";
 
 pub(crate) fn cover_words(page: &Page) -> &'static str {
     match page {
@@ -686,7 +709,17 @@ fn side(disc: &Disc, t: &Theme) -> Element<Msg> {
 }
 
 fn cover(disc: &Disc, t: &Theme) -> Element<Msg> {
-    panel(label(cover_words(&disc.page)).dim().wrap().align(Align::Center).width(Length::FILL))
+    let known = matches!(disc.page, Page::Known(_));
+    if let Some(image) = disc.cover.as_ref().filter(|_| known) {
+        return picture(Arc::clone(image))
+            .width(Length::FILL)
+            .height(Length::Fixed(COVER))
+            .radius(4.0)
+            .name("Front cover")
+            .value("Cover");
+    }
+    let words = disc.cover_note.filter(|_| known).unwrap_or_else(|| cover_words(&disc.page));
+    panel(label(words).dim().wrap().align(Align::Center).width(Length::FILL))
         .color(t.card)
         .radius(4.0)
         .align(Align::Center)
