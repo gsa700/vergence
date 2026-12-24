@@ -567,6 +567,7 @@ impl Rip {
 
     /// How many tracks the worker called accurate.
     #[cfg(not(test))]
+    #[allow(dead_code)]
     pub(crate) fn confirmed(&self) -> usize {
         self.tracks.iter().filter(|track| track.proven).count()
     }
@@ -605,17 +606,90 @@ impl Rip {
             .current
             .strip_prefix("Track ")
             .and_then(|rest| rest.chars().take_while(|ch| ch.is_ascii_digit()).collect::<String>().parse::<u32>().ok());
+        let mut active = false;
         if let Some(number) = reading
             && !state.done.iter().any(|done| done.number as u32 == number)
             && let Some(row) = self.tracks.iter_mut().find(|track| track.number == number)
         {
             row.active = true;
-            row.status = if state.stopping { "Stopping".into() } else { "Reading".into() };
-            row.progress = Some(0.4);
+            active = true;
+            if state.retrying {
+                row.status.clear();
+                row.detail = "reading again".into();
+            } else {
+                row.status = if state.stopping { "Stopping".into() } else { "Reading".into() };
+                row.detail.clear();
+            }
+            // None until the drive has reported a fraction. Nothing is invented.
+            row.progress = state.progress;
+            row.speed.clone_from(&state.speed);
         }
+        if active
+            && state.retrying
+            && let Some(number) = reading
+        {
+            self.now = format!("Track {number} of {} · reading again, to confirm it", self.tracks.len());
+        }
+        self.speed.clone_from(&state.speed);
+        self.elapsed.clone_from(&state.elapsed);
         let total = (self.tracks.len().max(1)) as f32;
-        self.overall = state.done.len() as f32 / total;
+        let extra = if active { state.progress.unwrap_or(0.0) } else { 0.0 };
+        self.overall = (state.done.len() as f32 + extra) / total;
+        self.cells = map_from(self, state);
     }
+}
+
+/// Cells from tracks the drive has finished, and from the fraction of the
+/// track in hand once that fraction is known. The rest stay unread.
+#[cfg(any(test, not(feature = "show")))]
+fn map_from(rip: &Rip, state: &super::run::State) -> Vec<Cell> {
+    let n = rip.cells.len().max(1);
+    let mut cells = vec![Cell::Unread; n];
+    let weights: Vec<u32> = rip.tracks.iter().map(|track| clock_seconds(&track.length).max(1)).collect();
+    let sum = weights.iter().sum::<u32>().max(1);
+    let mut start = 0usize;
+    for (index, track) in rip.tracks.iter().enumerate() {
+        let end = if index + 1 == rip.tracks.len() {
+            n
+        } else {
+            (start + (weights[index] as usize * n / sum as usize)).clamp(start + 1, n)
+        };
+        if let Some(done) = state.done.iter().find(|done| done.number as u32 == track.number) {
+            let kind = if !done.copy_ok {
+                Cell::Failed
+            } else if done.accurate {
+                Cell::Confirmed
+            } else {
+                Cell::Twice
+            };
+            cells[start..end].fill(kind);
+        } else if track.active
+            && let Some(fraction) = state.progress
+        {
+            let span = end - start;
+            let cut = start + ((span as f32) * fraction.clamp(0.0, 1.0)) as usize;
+            let kind = if state.retrying {
+                Cell::Again
+            } else if state.damaged {
+                Cell::Recovered
+            } else {
+                Cell::Reading
+            };
+            if cut > start {
+                cells[start..cut].fill(kind);
+            }
+        }
+        start = end;
+    }
+    cells
+}
+
+#[cfg(any(test, not(feature = "show")))]
+fn clock_seconds(length: &str) -> u32 {
+    let mut parts = length.split(':');
+    let minutes: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+    let seconds: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+    minutes.saturating_mul(60).saturating_add(seconds)
 }
 
 #[cfg(test)]
@@ -662,22 +736,40 @@ mod tests {
 
     #[test]
     fn a_live_rip_calls_a_track_accurate_only_when_the_worker_did() {
-        let mut rip = Rip::begin("Mechanical".into(), "Tesla".into(), vec![(1, "EZ".into(), "1:30".into())]);
+        let mut rip = Rip::begin("North Wind".into(), "Harbor".into(), vec![(1, "Opening".into(), "1:30".into())]);
         assert!(!rip.stopping);
         let mut state = super::super::run::State {
             current: "Track 1: reading.".into(),
-            log: vec![super::STOPPING.into()],
-            stopping: true,
-            done: vec![super::super::run::DoneTrack {
-                number: 1,
-                copy_ok: true,
-                passes: 2,
-                accurate: false,
-                confidence: 0,
-                crc: 0x11,
-            }],
+            log: vec!["Track 1: reading.".into()],
             ..Default::default()
         };
+        rip.show(&state);
+        assert!(rip.tracks[0].progress.is_none());
+        assert_eq!(rip.tracks[0].status, "Reading");
+        assert!(rip.speed.is_empty());
+        assert!(rip.cells.iter().all(|cell| *cell == Cell::Unread));
+        state.progress = Some(0.5);
+        state.speed = "2.0×".into();
+        state.elapsed = "0:04".into();
+        state.retrying = true;
+        rip.show(&state);
+        assert_eq!(rip.tracks[0].progress, Some(0.5));
+        assert_eq!(rip.tracks[0].detail, "reading again");
+        assert_eq!(rip.speed, "2.0×");
+        assert_eq!(rip.elapsed, "0:04");
+        assert!(rip.now.contains("reading again"));
+        assert!(rip.cells.contains(&Cell::Again));
+        assert!(rip.cells.contains(&Cell::Unread));
+        state.done.push(super::super::run::DoneTrack {
+            number: 1,
+            copy_ok: true,
+            passes: 2,
+            accurate: false,
+            confidence: 0,
+            crc: 0x11,
+        });
+        state.stopping = true;
+        state.log.push(super::STOPPING.into());
         rip.show(&state);
         assert!(rip.stopping);
         assert_eq!(rip.tracks[0].status, "Read twice");

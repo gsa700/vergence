@@ -11,6 +11,8 @@
 //! cover is the place a cover goes; its bytes are not fetched yet. Catalog,
 //! the pregap and ISRCs stay "Not read yet" until the reader for them exists.
 
+#[cfg(any(test, not(feature = "show")))]
+use vergence_deadwax::drive::{OffsetCandidate, OffsetSearch};
 use vergence_widgets::marks::Chip;
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Theme, button, chip, choice, column, field, label, panel, radio, row,
@@ -58,6 +60,113 @@ offset; then another disc rules some out. It takes a minute or two, it is done o
 for this drive.";
 
 const MEASURE_READY: &str = "A CD is in. Measure when you're ready.";
+
+/// Said when one disc matched at more than one offset.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) const NEXT_CD: &str = "Take this CD out and put in a different well-known one. Measuring carries \
+on by itself when it is in.";
+
+/// What to do with the offsets this disc allowed, given what the earlier
+/// discs allowed. A single candidate is the only one that may be saved.
+/// Confidence never chooses.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) enum OffsetStep {
+    /// This disc matched nothing. The earlier candidates stay.
+    NoMatch {
+        summary: String,
+        /// Said with the summary. The window shows it; the unit test checks the summary.
+        #[cfg_attr(test, allow(dead_code))]
+        guidance: String,
+    },
+    /// Exactly one offset is left. Confidence and track travel with it and are not how it is chosen.
+    Settled {
+        offset: i32,
+        #[allow(dead_code)]
+        confidence: i32,
+        #[allow(dead_code)]
+        track: i32,
+    },
+    /// Still more than one. `kept` is what the next disc is checked against.
+    /// `started_over` means this disc shared nothing with the one before.
+    Narrow {
+        kept: OffsetSearch,
+        summary: String,
+        guidance: String,
+        #[cfg_attr(not(test), allow(dead_code))]
+        started_over: bool,
+    },
+}
+
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn combine_offsets(previous: Option<&OffsetSearch>, search: &OffsetSearch, cd: i32) -> OffsetStep {
+    if search.candidates.is_empty() {
+        return OffsetStep::NoMatch {
+            summary: format!(
+                "CD {cd}: not in AccurateRip well enough to measure from (no offset matched on track {}).",
+                search.track
+            ),
+            guidance: format!("A big-selling album works best. {NEXT_CD}"),
+        };
+    }
+    let combined = match previous {
+        Some(prev) => prev.intersect(search),
+        None => search.clone(),
+    };
+    if combined.candidates.is_empty() {
+        return OffsetStep::Narrow {
+            summary: format!(
+                "CD {cd}: fits {}, none of which the CD before allowed; starting over from this one.",
+                offsets_text(&search.candidates)
+            ),
+            guidance: NEXT_CD.into(),
+            kept: search.clone(),
+            started_over: true,
+        };
+    }
+    if let Some(best) = combined.best() {
+        return OffsetStep::Settled { offset: best.offset, confidence: best.confidence, track: best.track };
+    }
+    let unchanged = previous.is_some_and(|prev| combined.candidates.len() == prev.candidates.len());
+    let summary = if previous.is_none() {
+        format!("CD {cd}: fits {}, because its pressings differ by a few samples.", offsets_text(&search.candidates))
+    } else if unchanged {
+        format!(
+            "CD {cd}: fits the same {} as before, so it could not narrow them down.",
+            offsets_text(&combined.candidates)
+        )
+    } else {
+        format!(
+            "CD {cd}: fits {}; together with the CDs before, {} are left.",
+            offsets_text(&search.candidates),
+            offsets_text(&combined.candidates)
+        )
+    };
+    let guidance = if unchanged {
+        format!(
+            "Discs from the same box set or label often have the same other pressings. A CD from a different \
+label is more likely to narrow it down. {NEXT_CD}"
+        )
+    } else {
+        format!("{} are still possible; another CD narrows them down. {NEXT_CD}", combined.candidates.len())
+    };
+    OffsetStep::Narrow { kept: combined, summary, guidance, started_over: false }
+}
+
+#[cfg(any(test, not(feature = "show")))]
+fn offsets_text(candidates: &[OffsetCandidate]) -> String {
+    match candidates {
+        [one] => format!("offset {}", signed(one.offset)),
+        many => {
+            let list = many.iter().map(|candidate| signed(candidate.offset)).collect::<Vec<_>>().join(", ");
+            format!("{} offsets ({list})", many.len())
+        }
+    }
+}
+
+#[cfg(any(test, not(feature = "show")))]
+fn signed(offset: i32) -> String {
+    if offset > 0 { format!("+{offset}") } else { offset.to_string() }
+}
 
 #[cfg(any(test, feature = "show"))]
 const NOT_READ: &str = "Not read yet";
@@ -120,6 +229,9 @@ pub(crate) struct Disc {
     pub notice: Option<String>,
     /// The folder a stopped rip had started, offered for removal.
     pub partial: Option<String>,
+    /// Replaces the measure page's ready line once a disc has been measured
+    /// and more than one offset is still possible. None on every other page.
+    pub measure_note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -189,7 +301,7 @@ pub(crate) struct Known {
 
 impl Disc {
     pub(crate) fn empty() -> Disc {
-        Disc { page: Page::Empty, speed: 0, notice: None, partial: None }
+        Disc { page: Page::Empty, speed: 0, notice: None, partial: None, measure_note: None }
     }
 }
 
@@ -476,6 +588,16 @@ pub(crate) fn retarget(
     }
 }
 
+/// Whether this disc is already in the library. The path is filled in by a
+/// worker; this only records the answer.
+#[cfg(any(test, not(feature = "show")))]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn set_already(page: &mut Page, already: Option<String>) {
+    if let Page::Known(known) = page {
+        known.already = already;
+    }
+}
+
 #[cfg(not(any(test, feature = "show")))]
 pub(crate) fn chosen_index(page: &Page) -> Option<usize> {
     match page {
@@ -585,6 +707,7 @@ fn facts(k: &Known) -> Element<Msg> {
     ];
     column(
         rows.into_iter()
+            .filter(|(_, value, _)| !value.is_empty())
             .map(|(name, value, mono)| {
                 let mut v = label(value).size(13.0).wrap().width(Length::FILL);
                 if mono {
@@ -630,7 +753,7 @@ fn main_column(disc: &Disc, t: &Theme, content_w: f32) -> Element<Msg> {
             .width(Length::FILL)
             .height(Length::FILL)
         }
-        other => column(vec![waiting(other, t), buttons])
+        _ => column(vec![waiting(disc, t), buttons])
             .spacing(24.0)
             .padding(Padding { top: SIDE_V, right: SIDE_H, bottom: SIDE_V, left: SIDE_H })
             .width(Length::FILL)
@@ -638,7 +761,8 @@ fn main_column(disc: &Disc, t: &Theme, content_w: f32) -> Element<Msg> {
     }
 }
 
-fn waiting(page: &Page, t: &Theme) -> Element<Msg> {
+fn waiting(disc: &Disc, t: &Theme) -> Element<Msg> {
+    let page = &disc.page;
     let mut kids = vec![space().height(Length::FILL)];
     if let Some(words) = status(page) {
         kids.push(label(words).size(20.0).weight(600).align(Align::Center));
@@ -649,7 +773,8 @@ fn waiting(page: &Page, t: &Theme) -> Element<Msg> {
     if matches!(page, Page::Measure) {
         kids.push(soft(MEASURE_INTRO).size(16.0).align(Align::Center).max_width(600.0));
         kids.push(quiet(MEASURE, Msg::Measure));
-        kids.push(label(MEASURE_READY).dim().size(15.0).wrap().align(Align::Center).max_width(600.0));
+        let ready = disc.measure_note.as_deref().unwrap_or(MEASURE_READY);
+        kids.push(label(ready).dim().size(15.0).wrap().align(Align::Center).max_width(600.0));
     }
     kids.push(space().height(Length::FILL));
     column(kids).spacing(10.0).align(Align::Center).width(Length::FILL).height(Length::FILL)
@@ -1209,5 +1334,57 @@ mod tests {
         );
         let Page::Known(known) = &page else { panic!("known") };
         assert!(!can_rip(known));
+    }
+
+    fn search(offsets: &[i32]) -> vergence_deadwax::drive::OffsetSearch {
+        vergence_deadwax::drive::OffsetSearch {
+            disc_id: "disc".into(),
+            track: 3,
+            pressings: 2,
+            candidates: offsets
+                .iter()
+                .map(|offset| vergence_deadwax::drive::OffsetCandidate { offset: *offset, confidence: 200, track: 3 })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn several_offsets_wait_for_another_disc_and_never_pick_by_confidence() {
+        let first = search(&[667, 655, 575]);
+        let step = combine_offsets(None, &first, 1);
+        let OffsetStep::Narrow { kept, summary, guidance, started_over } = step else { panic!("narrow") };
+        assert!(!started_over);
+        assert_eq!(kept.candidates.len(), 3);
+        assert!(summary.contains("3 offsets (+667, +655, +575)"), "{summary}");
+        assert!(guidance.contains("3 are still possible"), "{guidance}");
+        assert!(guidance.contains(NEXT_CD));
+
+        let second = search(&[667, 655]);
+        let step = combine_offsets(Some(&first), &second, 2);
+        let OffsetStep::Narrow { kept, summary, .. } = step else { panic!("still two") };
+        assert_eq!(kept.candidates.iter().map(|c| c.offset).collect::<Vec<_>>(), vec![667, 655]);
+        assert!(summary.contains("2 offsets (+667, +655)"), "{summary}");
+        assert!(kept.best().is_none());
+
+        let third = search(&[667]);
+        let step = combine_offsets(Some(&kept), &third, 3);
+        let OffsetStep::Settled { offset, .. } = step else { panic!("settled") };
+        assert_eq!(offset, 667);
+
+        let other = search(&[100, 200]);
+        let step = combine_offsets(Some(&first), &other, 2);
+        let OffsetStep::Narrow { kept, summary, started_over, .. } = step else { panic!("over") };
+        assert!(started_over);
+        assert!(summary.contains("none of which the CD before allowed"), "{summary}");
+        assert_eq!(kept.candidates.len(), 2);
+
+        let same = search(&[667, 655, 575]);
+        let step = combine_offsets(Some(&first), &same, 2);
+        let OffsetStep::Narrow { guidance, .. } = step else { panic!("same") };
+        assert!(guidance.contains("same box set or label"), "{guidance}");
+
+        let step = combine_offsets(Some(&first), &search(&[]), 2);
+        let OffsetStep::NoMatch { summary, .. } = step else { panic!("none") };
+        assert!(summary.contains("no offset matched on track 3"), "{summary}");
     }
 }

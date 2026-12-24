@@ -3,10 +3,14 @@
 //! the picture build, and it does not run unless the session may touch the drive.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use vergence_deadwax::drive::OffsetSearch;
+use vergence_deadwax::filing::{Filing, FolderStyle};
 use vergence_deadwax::json::JsonRead;
 use vergence_deadwax::names;
 use vergence_deadwax::release;
@@ -20,8 +24,36 @@ use super::{APP_ID, Deadwax, bar, intake, rip};
 
 enum Mail {
     Look(Seen),
-    Measured(Result<i32, String>),
+    /// A different disc is in, during an offset measurement that needs another.
+    Swapped {
+        generation: u64,
+        seen: Seen,
+    },
+    Measured(Result<OffsetSearch, String>),
     Ejected(Result<(), String>),
+    /// Artist spellings and the folder a rip log already names for this disc.
+    Library {
+        library: PathBuf,
+        disc_id: String,
+        artists: BTreeMap<String, String>,
+        found: Option<PathBuf>,
+    },
+    /// Whether the album folder we would write is already there.
+    Path {
+        path: PathBuf,
+        exists: bool,
+    },
+    Removed(Result<bool, String>),
+    Filed(FiledNews),
+    LogOpened(bool),
+}
+
+struct FiledNews {
+    directory: PathBuf,
+    files: Vec<String>,
+    summary: String,
+    log_file: Option<PathBuf>,
+    counts: intake::Counts,
 }
 
 pub(crate) struct Seat {
@@ -38,6 +70,25 @@ pub(crate) struct Seat {
     asking: bool,
     remove: bool,
     said: Rc<Cell<Option<Said>>>,
+    /// Close the window once the read in flight has ended.
+    close_when_done: bool,
+    filing: Filing,
+    described: bool,
+    artists: Option<(PathBuf, BTreeMap<String, String>)>,
+    /// Disc id, and the album folder whose log records it.
+    disc_hit: Option<(String, Option<PathBuf>)>,
+    scan_key: Option<(PathBuf, String)>,
+    album_path: Option<PathBuf>,
+    path_wanted: Option<PathBuf>,
+    path_pending: Option<PathBuf>,
+    path_hit: Option<(PathBuf, bool)>,
+    offset_so_far: Option<OffsetSearch>,
+    offset_cds: i32,
+    offset_lines: Vec<String>,
+    awaiting_next: bool,
+    watch_gen: u64,
+    watch_stop: Option<Arc<AtomicBool>>,
+    checking: bool,
 }
 
 impl Seat {
@@ -56,6 +107,23 @@ impl Seat {
             asking: false,
             remove: false,
             said: Rc::new(Cell::new(None)),
+            close_when_done: false,
+            filing: Filing::default(),
+            described: false,
+            artists: None,
+            disc_hit: None,
+            scan_key: None,
+            album_path: None,
+            path_wanted: None,
+            path_pending: None,
+            path_hit: None,
+            offset_so_far: None,
+            offset_cds: 0,
+            offset_lines: Vec::new(),
+            awaiting_next: false,
+            watch_gen: 0,
+            watch_stop: None,
+            checking: false,
         }
     }
 }
@@ -115,6 +183,20 @@ pub(crate) fn on_message(app: &mut Deadwax, message: Msg, window: &mut Window) {
     }
 }
 
+/// The window was asked to close. A rip in flight asks the Stop question
+/// and closes only after that read has ended. Keep ripping leaves it open.
+pub(crate) fn close_asked(app: &mut Deadwax, window: &mut Window) -> bool {
+    if app.seat.handle.is_none() {
+        return true;
+    }
+    app.seat.close_when_done = true;
+    let stopping = app.seat.handle.as_ref().is_some_and(|handle| handle.snapshot().stopping);
+    if !app.seat.asking && !stopping {
+        ask_stop(app, window);
+    }
+    false
+}
+
 pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
     let mut changed = false;
     if let Some(said) = app.seat.said.take() {
@@ -126,10 +208,12 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
             && let Some(handle) = &app.seat.handle
         {
             handle.stop();
+        } else if said == Said::Stay {
+            app.seat.close_when_done = false;
         }
         app.seat.remove = false;
-        let _ = window;
     }
+    let mut close_now = false;
     if let Some(handle) = &app.seat.handle {
         let state = handle.snapshot();
         if let Some(page) = &mut app.rip {
@@ -138,19 +222,27 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
         }
         if state.outcome.is_some() {
             let outcome = state.outcome.clone();
+            let done = state.done.clone();
             app.seat.handle = None;
             app.seat.busy = false;
+            close_now = app.seat.close_when_done;
+            app.seat.close_when_done = false;
             if let Some(outcome) = outcome {
-                finish(app, outcome);
+                finish(app, outcome, &done);
             }
             changed = true;
         }
     }
     let mail = app.seat.mail.lock().unwrap_or_else(|err| err.into_inner()).take();
     if let Some(mail) = mail {
-        app.seat.busy = false;
+        if matches!(mail, Mail::Look(_) | Mail::Swapped { .. } | Mail::Measured(_) | Mail::Ejected(_)) {
+            app.seat.busy = false;
+        }
         apply(app, mail);
         changed = true;
+    }
+    if close_now {
+        window.close();
     }
     changed
 }
@@ -170,12 +262,20 @@ fn spawn_look(app: &mut Deadwax) {
     }
 }
 
+fn stop_watch(app: &mut Deadwax) {
+    if let Some(stop) = app.seat.watch_stop.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    app.seat.watch_gen = app.seat.watch_gen.wrapping_add(1);
+}
+
 fn start_measure(app: &mut Deadwax) {
     if app.seat.busy || !run::may_touch_drive() {
         return;
     }
     let Some(shelf) = app.seat.shelf.clone() else { return };
     let Some(waker) = app.waker.clone() else { return };
+    stop_watch(app);
     app.disc.page = disc::Page::Reading;
     let mail = Arc::clone(&app.seat.mail);
     let spawned = std::thread::Builder::new().name("deadwax-measure".into()).spawn(move || {
@@ -191,6 +291,35 @@ fn start_measure(app: &mut Deadwax) {
     }
 }
 
+/// After several offsets, watch for the next disc and measure it.
+fn start_watch(app: &mut Deadwax) {
+    if !app.seat.awaiting_next || !run::may_touch_drive() {
+        return;
+    }
+    let Some(waker) = app.waker.clone() else { return };
+    let (device, previous) = {
+        let Some(shelf) = app.seat.shelf.as_ref() else { return };
+        (shelf.device.clone(), shelf.disc_id.clone())
+    };
+    stop_watch(app);
+    let generation = app.seat.watch_gen;
+    let stop = Arc::new(AtomicBool::new(false));
+    app.seat.watch_stop = Some(Arc::clone(&stop));
+    let mail = Arc::clone(&app.seat.mail);
+    let _ = std::thread::Builder::new().name("deadwax-watch".into()).spawn(move || {
+        device::wait_for_change(&device, &previous, &stop);
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let seen = device::look();
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Swapped { generation, seen });
+        waker.wake();
+    });
+}
+
 fn start_eject(app: &mut Deadwax) {
     if app.seat.busy || !run::may_touch_drive() {
         return;
@@ -204,6 +333,7 @@ fn start_eject(app: &mut Deadwax) {
 }
 
 fn eject_device(app: &mut Deadwax, device: PathBuf) {
+    stop_watch(app);
     let Some(waker) = app.waker.clone() else { return };
     let mail = Arc::clone(&app.seat.mail);
     let spawned = std::thread::Builder::new().name("deadwax-eject".into()).spawn(move || {
@@ -215,7 +345,7 @@ fn eject_device(app: &mut Deadwax, device: PathBuf) {
 }
 
 fn start_rip(app: &mut Deadwax) {
-    if app.seat.busy || !run::may_touch_drive() {
+    if app.seat.busy || app.seat.checking || !run::may_touch_drive() {
         return;
     }
     let Some(prepared) = prepare(app) else { return };
@@ -226,6 +356,9 @@ fn start_rip(app: &mut Deadwax) {
     app.step = bar::RIP;
     app.seat.handle = Some(handle.share());
     app.seat.library = prepared.choices.library.clone();
+    app.seat.filing = prepared.choices.filing;
+    app.seat.described = prepared.described;
+    stop_watch(app);
     let spawned = std::thread::Builder::new().name("deadwax-rip".into()).spawn(move || {
         device::run_rip(
             &prepared.album,
@@ -254,6 +387,7 @@ struct Prepared {
     title: String,
     line: String,
     rows: Vec<(u32, String, String)>,
+    described: bool,
 }
 
 fn prepare(app: &Deadwax) -> Option<Prepared> {
@@ -293,6 +427,8 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
         let medium = release.get("media").and_then(JsonRead::as_array)?.first()?.clone();
         (release, medium, hand.artist.clone(), hand.year.clone(), hand.album.clone(), hand.album.clone(), false)
     };
+    let described = disc::chosen_index(&app.disc.page).is_none();
+    let folder_artist = spelling_for(app, &release, choices);
     let album = Album {
         cue: Album::cue_from_toc(&shelf.toc),
         toc: shelf.toc.clone(),
@@ -303,9 +439,9 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
         absent: shelf.absent,
         offset: Some(offset),
         drive: shelf.drive.clone(),
-        is_cdr: false,
+        is_cdr: None,
         speed_limit: run::speed_of(app.disc.speed),
-        folder_artist: None,
+        folder_artist,
         keep_disambiguation: false,
     };
     let rows = track_rows(&album);
@@ -320,6 +456,7 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
         keep_own,
         search_for,
         rows,
+        described,
     })
 }
 
@@ -337,21 +474,39 @@ fn apply(app: &mut Deadwax, mail: Mail) {
             app.disc.page = disc::Page::Empty;
             app.disc.notice = Some(message);
         }
-        Mail::Look(Seen::Disc(shelf)) => show_shelf(app, *shelf),
-        Mail::Measured(Ok(offset)) => {
-            if let Some(shelf) = &mut app.seat.shelf {
-                shelf.offset = Some(offset);
-                shelf.notice.retain(|line| !line.contains("offset"));
-            }
-            if let Some(shelf) = app.seat.shelf.clone() {
-                show_shelf(app, shelf);
+        Mail::Look(Seen::Disc(shelf)) => {
+            if app.seat.awaiting_next {
+                app.seat.shelf = Some(*shelf);
+                start_measure(app);
+            } else {
+                show_shelf(app, *shelf);
             }
         }
+        Mail::Swapped { generation, seen } => {
+            if generation != app.seat.watch_gen || !app.seat.awaiting_next {
+                return;
+            }
+            match seen {
+                Seen::Disc(shelf) => {
+                    app.seat.shelf = Some(*shelf);
+                    start_measure(app);
+                }
+                Seen::Failed(message) => {
+                    app.disc.notice = Some(message);
+                    start_watch(app);
+                }
+                Seen::Empty { .. } | Seen::NoDrive => start_watch(app),
+            }
+        }
+        Mail::Measured(Ok(search)) => apply_measure(app, search),
         Mail::Measured(Err(message)) => {
             app.disc.page = disc::Page::Measure;
             app.disc.notice = Some(message);
             if let Some(model) = app.seat.shelf.as_ref().map(|shelf| bar::model_words(&shelf.identity.model)) {
                 app.note = bar::drive_unmeasured(&model);
+            }
+            if app.seat.awaiting_next {
+                start_watch(app);
             }
         }
         Mail::Ejected(Ok(())) => {
@@ -361,12 +516,122 @@ fn apply(app: &mut Deadwax, mail: Mail) {
             app.step = bar::DISC;
             app.disc.partial = None;
             app.seat.made = None;
+            if app.seat.awaiting_next {
+                start_watch(app);
+            }
         }
         Mail::Ejected(Err(message)) => app.disc.notice = Some(message),
+        Mail::Library { library, disc_id, artists, found } => {
+            if app.seat.scan_key.as_ref() == Some(&(library.clone(), disc_id.clone())) {
+                app.seat.scan_key = None;
+            }
+            app.seat.artists = Some((library, artists));
+            app.seat.disc_hit = Some((disc_id, found));
+            place(app);
+        }
+        Mail::Path { path, exists } => {
+            if app.seat.path_pending.as_ref() == Some(&path) {
+                app.seat.path_pending = None;
+            }
+            app.seat.path_hit = Some((path.clone(), exists));
+            if let Some(wanted) = app.seat.path_wanted.clone()
+                && app.seat.path_pending.is_none()
+                && wanted != path
+            {
+                spawn_path(app, wanted);
+            }
+            if let Some(album) = app.seat.album_path.clone() {
+                let already = already_now(app, &album);
+                disc::set_already(&mut app.disc.page, already);
+            }
+        }
+        Mail::Removed(Ok(true)) => {
+            app.disc.partial = None;
+            app.seat.made = None;
+        }
+        Mail::Removed(Ok(false)) => {}
+        Mail::Removed(Err(message)) => app.disc.notice = Some(message),
+        Mail::Filed(news) => {
+            app.seat.checking = false;
+            app.seat.log_file = news.log_file;
+            app.seat.folder = Some(news.directory.clone());
+            let folder = format!("{}/", news.directory.display());
+            app.intake = Some(intake::filed(folder, news.files, news.summary, news.counts));
+            app.rip = None;
+            app.step = bar::INTAKE;
+            app.seat.made = None;
+        }
+        Mail::LogOpened(true) => {}
+        Mail::LogOpened(false) => {
+            if let Some(page) = &mut app.intake {
+                intake::note_trouble(page, "The log could not be opened.");
+            }
+        }
     }
 }
 
+fn apply_measure(app: &mut Deadwax, search: OffsetSearch) {
+    app.seat.offset_cds += 1;
+    let step = disc::combine_offsets(app.seat.offset_so_far.as_ref(), &search, app.seat.offset_cds);
+    match step {
+        disc::OffsetStep::NoMatch { summary, guidance } => {
+            note_offset(app, &summary, &guidance);
+            app.seat.awaiting_next = true;
+            start_watch(app);
+        }
+        disc::OffsetStep::Settled { offset, .. } => match app.seat.shelf.clone() {
+            Some(shelf) => match save_offset(&shelf, offset) {
+                Ok(()) => {
+                    app.seat.offset_so_far = None;
+                    app.seat.offset_cds = 0;
+                    app.seat.offset_lines.clear();
+                    app.seat.awaiting_next = false;
+                    app.disc.measure_note = None;
+                    if let Some(held) = &mut app.seat.shelf {
+                        held.offset = Some(offset);
+                        held.notice.retain(|line| !line.contains("offset"));
+                    }
+                    if let Some(held) = app.seat.shelf.clone() {
+                        show_shelf(app, held);
+                    }
+                }
+                Err(message) => {
+                    app.disc.page = disc::Page::Measure;
+                    app.disc.notice = Some(message);
+                }
+            },
+            None => app.disc.notice = Some("The offset could not be saved.".into()),
+        },
+        disc::OffsetStep::Narrow { kept, summary, guidance, .. } => {
+            app.seat.offset_so_far = Some(kept);
+            note_offset(app, &summary, &guidance);
+            app.seat.awaiting_next = true;
+            start_watch(app);
+        }
+    }
+}
+
+fn note_offset(app: &mut Deadwax, summary: &str, guidance: &str) {
+    app.seat.offset_lines.push(summary.to_string());
+    app.disc.page = disc::Page::Measure;
+    app.disc.notice = None;
+    app.step = bar::DISC;
+    app.disc.measure_note = Some(format!("{}\n\n{guidance}", app.seat.offset_lines.join("\n")));
+}
+
+fn save_offset(shelf: &Shelf, offset: i32) -> Result<(), String> {
+    let path = super::settings::offsets_path().ok_or_else(|| "The offset could not be saved.".to_string())?;
+    vergence_deadwax::drive::write_offset(
+        &shelf.identity.vendor,
+        &shelf.identity.model,
+        &shelf.identity.revision,
+        offset,
+        &path,
+    )
+}
+
 fn show_shelf(app: &mut Deadwax, shelf: Shelf) {
+    app.disc.measure_note = None;
     let model = bar::model_words(&shelf.identity.model);
     app.note = match shelf.offset {
         Some(offset) => bar::drive_note(&model, offset),
@@ -411,7 +676,7 @@ fn page_for(app: &Deadwax) -> disc::Page {
     let (original, edition) = shelf.options.first().map(years_of).unwrap_or_default();
     disc::known_disc(disc::ShownDisc {
         summary: summary(&shelf.toc),
-        disc_type: "Pressed CD".into(),
+        disc_type: String::new(),
         disc_id: shelf.disc_id.clone(),
         accuraterip: if shelf.absent {
             "This disc is not in AccurateRip.".into()
@@ -433,11 +698,11 @@ fn page_for(app: &Deadwax) -> disc::Page {
 fn place(app: &mut Deadwax) {
     let choices = run::choices_from(&vergence_widgets::desktop_text());
     app.seat.library = choices.library.clone();
+    app.seat.filing = choices.filing;
     let Some(shelf) = app.seat.shelf.clone() else { return };
     let Some(offset) = shelf.offset else { return };
     let Some(prepared) = build_album(app, &shelf, &choices, offset) else { return };
     let Ok(session) = run::album_dir(&prepared.album, &choices) else { return };
-    let already = (session.is_dir() || run::is_reference(&session)).then(|| session.display().to_string());
     let show = if prepared.keep_own {
         prepared.search_for.as_ref().map(|(_, title)| title.clone()).unwrap_or_else(|| prepared.title.clone())
     } else {
@@ -450,47 +715,100 @@ fn place(app: &mut Deadwax) {
     } else {
         show
     };
+    app.seat.album_path = Some(session.clone());
+    let already = already_now(app, &session);
     disc::retarget(&mut app.disc.page, session.display().to_string(), show.clone(), show.clone(), show, already);
+    ensure_scan(app, choices.library, shelf.disc_id, choices.filing.folder);
+    check_path(app, session);
 }
 
-fn finish(app: &mut Deadwax, outcome: Outcome) {
+fn already_now(app: &Deadwax, session: &Path) -> Option<String> {
+    let disc_id = app.seat.shelf.as_ref().map(|shelf| shelf.disc_id.as_str());
+    if let Some((id, found)) = &app.seat.disc_hit
+        && disc_id == Some(id.as_str())
+        && let Some(found) = found
+    {
+        return Some(found.display().to_string());
+    }
+    app.seat
+        .path_hit
+        .as_ref()
+        .and_then(|(path, exists)| (*exists && path == session).then(|| path.display().to_string()))
+}
+
+fn ensure_scan(app: &mut Deadwax, library: PathBuf, disc_id: String, style: FolderStyle) {
+    if app.seat.artists.as_ref().is_some_and(|(path, _)| path != &library) {
+        app.seat.artists = None;
+        app.seat.disc_hit = None;
+    }
+    let artists_ready =
+        style == FolderStyle::ArtistDashAlbum || app.seat.artists.as_ref().is_some_and(|(path, _)| path == &library);
+    let disc_ready = app.seat.disc_hit.as_ref().is_some_and(|(id, _)| id == &disc_id);
+    if artists_ready && disc_ready {
+        return;
+    }
+    if app.seat.scan_key.as_ref() == Some(&(library.clone(), disc_id.clone())) {
+        return;
+    }
+    let Some(waker) = app.waker.clone() else { return };
+    app.seat.scan_key = Some((library.clone(), disc_id.clone()));
+    let want_artists = style != FolderStyle::ArtistDashAlbum;
+    let mail = Arc::clone(&app.seat.mail);
+    let _ = std::thread::Builder::new().name("deadwax-library".into()).spawn(move || {
+        let artists =
+            if want_artists { vergence_deadwax::library::artist_spellings(&library) } else { BTreeMap::new() };
+        let found = vergence_deadwax::library::find_disc(&library, &disc_id);
+        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Library { library, disc_id, artists, found });
+        waker.wake();
+    });
+}
+
+fn check_path(app: &mut Deadwax, path: PathBuf) {
+    app.seat.path_wanted = Some(path.clone());
+    if app.seat.path_pending.is_some() {
+        return;
+    }
+    spawn_path(app, path);
+}
+
+fn spawn_path(app: &mut Deadwax, path: PathBuf) {
+    let Some(waker) = app.waker.clone() else { return };
+    app.seat.path_pending = Some(path.clone());
+    let mail = Arc::clone(&app.seat.mail);
+    let _ = std::thread::Builder::new().name("deadwax-path".into()).spawn(move || {
+        let exists = path.is_dir();
+        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Path { path, exists });
+        waker.wake();
+    });
+}
+
+fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack]) {
     match outcome {
         Outcome::Filed { directory, all_ok, .. } => {
-            let files = std::fs::read_dir(&directory)
-                .ok()
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry.ok())
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| {
-                    name.ends_with(".flac")
-                        || name.ends_with(".log")
-                        || name.ends_with(".cue")
-                        || name.ends_with(".m3u")
-                })
-                .collect::<Vec<_>>();
-            app.seat.log_file = files.iter().find(|name| name.ends_with(".log")).map(|name| directory.join(name));
+            let conf: Vec<i32> = done.iter().filter(|track| track.accurate).map(|track| track.confidence).collect();
+            let counts = intake::Counts {
+                all_ok,
+                tracks: done.len(),
+                copy_ok: done.iter().filter(|track| track.copy_ok).count(),
+                accurate: done.iter().filter(|track| track.accurate).count(),
+                once: done.iter().filter(|track| track.passes == 1).count(),
+                min_conf: conf.iter().copied().min().unwrap_or(0),
+                max_conf: conf.iter().copied().max().unwrap_or(0),
+                issues: Vec::new(),
+            };
             app.seat.folder = Some(directory.clone());
-            let accurate = app.rip.as_ref().map(|page| page.confirmed()).unwrap_or(0);
-            let tracks = app.rip.as_ref().map(|page| page.tracks.len()).unwrap_or(0);
-            app.intake = Some(intake::filed(directory.display().to_string(), files, accurate, tracks, all_ok));
-            app.rip = None;
-            app.step = bar::INTAKE;
-            app.seat.made = None;
+            app.seat.checking = true;
+            spawn_filed(app, directory, counts);
         }
         Outcome::Stopped { folder } => {
             app.rip = None;
             app.intake = None;
             app.step = bar::DISC;
-            app.disc.notice = Some(disc::STOPPED.into());
-            if let Some(folder) = folder {
-                app.disc.partial = Some(folder.display().to_string());
-                app.seat.made = Some(folder);
-            }
+            offer_partial(app, folder);
             if let Some(shelf) = app.seat.shelf.clone() {
                 show_shelf(app, shelf);
-                app.disc.notice = Some(disc::STOPPED.into());
             }
+            app.disc.notice = Some(disc::STOPPED.into());
         }
         Outcome::Held(run::Held::Already { place }) => {
             app.rip = None;
@@ -503,11 +821,56 @@ fn finish(app: &mut Deadwax, outcome: Outcome) {
             app.disc.page = disc::Page::Measure;
             app.disc.notice = Some("This drive's offset is not known yet, so a track is not called accurate.".into());
         }
-        Outcome::Failed(message) => {
+        Outcome::Failed { message, folder } => {
             app.rip = None;
+            app.intake = None;
             app.step = bar::DISC;
+            offer_partial(app, folder);
+            if let Some(shelf) = app.seat.shelf.clone() {
+                show_shelf(app, shelf);
+            }
             app.disc.notice = Some(message);
         }
+    }
+}
+
+fn offer_partial(app: &mut Deadwax, folder: Option<PathBuf>) {
+    if let Some(folder) = folder {
+        app.disc.partial = Some(folder.display().to_string());
+        app.seat.made = Some(folder);
+    }
+}
+
+fn spawn_filed(app: &mut Deadwax, directory: PathBuf, mut counts: intake::Counts) {
+    let Some(waker) = app.waker.clone() else {
+        app.seat.checking = false;
+        return;
+    };
+    let filing = app.seat.filing;
+    let described = app.seat.described;
+    let mail = Arc::clone(&app.seat.mail);
+    let spawned = std::thread::Builder::new().name("deadwax-filed".into()).spawn(move || {
+        let mut names = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        let flacs = names.iter().filter(|name| name.ends_with(".flac")).count();
+        let files: Vec<String> = names.into_iter().filter(|name| !name.ends_with(".flac")).collect();
+        let log_file = files.iter().find(|name| name.ends_with(".log")).map(|name| directory.join(name));
+        counts.issues = match vergence_deadwax::filed::check(&directory, &filing) {
+            Ok(issues) => issues,
+            Err(err) => vec![err],
+        };
+        let summary = intake::file_summary(flacs, described);
+        *mail.lock().unwrap_or_else(|err| err.into_inner()) =
+            Some(Mail::Filed(FiledNews { directory, files, summary, log_file, counts }));
+        waker.wake();
+    });
+    if spawned.is_err() {
+        app.seat.checking = false;
     }
 }
 
@@ -528,16 +891,11 @@ fn ask_stop(app: &mut Deadwax, window: &mut Window) {
 }
 
 fn ask_remove(app: &mut Deadwax, window: &mut Window) {
-    let Some(made) = app.seat.made.clone() else {
+    if app.seat.made.is_none() {
         disc::update(&mut app.disc, Msg::RemovePartial);
         return;
-    };
-    if app.seat.asking {
-        return;
     }
-    if !made.is_dir() {
-        app.disc.partial = None;
-        app.seat.made = None;
+    if app.seat.asking {
         return;
     }
     app.seat.asking = true;
@@ -547,14 +905,14 @@ fn ask_remove(app: &mut Deadwax, window: &mut Window) {
 
 fn remove_now(app: &mut Deadwax) {
     let Some(made) = app.seat.made.clone() else { return };
-    match run::removal(true, &made, &made, &app.seat.library) {
-        Ok(true) => {
-            app.disc.partial = None;
-            app.seat.made = None;
-        }
-        Ok(false) => {}
-        Err(message) => app.disc.notice = Some(message),
-    }
+    let Some(waker) = app.waker.clone() else { return };
+    let library = app.seat.library.clone();
+    let mail = Arc::clone(&app.seat.mail);
+    let _ = std::thread::Builder::new().name("deadwax-remove".into()).spawn(move || {
+        let result = run::removal(true, &made, &made, &library);
+        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Removed(result));
+        waker.wake();
+    });
 }
 
 fn ask(app: &Deadwax, window: &mut Window, title: &str, body: &str, go: &str, safe: &str) {
@@ -571,20 +929,25 @@ fn ask(app: &Deadwax, window: &mut Window, title: &str, body: &str, go: &str, sa
 
 fn view_log(app: &mut Deadwax) {
     let Some(path) = app.seat.log_file.clone() else { return };
-    if std::fs::read(&path).is_err() {
-        if let Some(page) = &mut app.intake {
-            intake::note_trouble(page, "The log could not be opened.");
+    let Some(waker) = app.waker.clone() else { return };
+    let mail = Arc::clone(&app.seat.mail);
+    let _ = std::thread::Builder::new().name("deadwax-log".into()).spawn(move || {
+        let opened = std::fs::read(&path).is_ok();
+        if opened {
+            spawn_files(&path);
         }
-        return;
-    }
-    spawn_files(&path);
+        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::LogOpened(opened));
+        waker.wake();
+    });
 }
 
 fn open_folder(app: &Deadwax) {
     let Some(path) = app.seat.folder.clone() else { return };
-    if path.is_dir() {
-        spawn_files(&path);
-    }
+    let _ = std::thread::Builder::new().name("deadwax-open".into()).spawn(move || {
+        if path.is_dir() {
+            spawn_files(&path);
+        }
+    });
 }
 
 fn spawn_files(path: &std::path::Path) {
@@ -592,6 +955,29 @@ fn spawn_files(path: &std::path::Path) {
         return;
     }
     let _ = std::process::Command::new("vergence-files").arg(path).stdin(std::process::Stdio::null()).spawn();
+}
+
+fn spelling_for(app: &Deadwax, release: &vergence_deadwax::json::Json, choices: &run::Choices) -> Option<String> {
+    if choices.filing.folder == FolderStyle::ArtistDashAlbum {
+        return None;
+    }
+    let id = album_artist_id(release)?;
+    let (path, spellings) = app.seat.artists.as_ref()?;
+    if path != &choices.library {
+        return None;
+    }
+    spellings.get(&id).cloned()
+}
+
+fn album_artist_id(release: &vergence_deadwax::json::Json) -> Option<String> {
+    release
+        .get("artist-credit")
+        .and_then(JsonRead::as_array)
+        .and_then(|credits| credits.first())
+        .and_then(|credit| credit.get("artist"))
+        .and_then(|artist| artist.get("id"))
+        .and_then(JsonRead::as_str)
+        .map(str::to_string)
 }
 
 fn credit(release: &vergence_deadwax::json::Json) -> String {

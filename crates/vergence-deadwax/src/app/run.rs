@@ -36,8 +36,6 @@ use super::settings::{eject_after, filing_from, library_dir, post_rip, two_passe
 pub(crate) const AGENT: &str =
     concat!("Deadwax-for-Vergence/", env!("CARGO_PKG_VERSION"), " ( https://github.com/gsa700/vergence )");
 
-const REFERENCE_LEAVES: [&str; 2] = ["1986 - Mechanical Resonance", "1989 - The Great Radio Controversy"];
-
 /// A headless session, and a home the display suite made, never opens the drive.
 pub(crate) fn drive_allowed(headless: bool, home: &str) -> bool {
     !headless && !home.contains("vergence-headless")
@@ -126,7 +124,8 @@ pub(crate) struct Album {
     pub absent: bool,
     pub offset: Option<i32>,
     pub drive: String,
-    pub is_cdr: bool,
+    /// None when the drive was not asked.
+    pub is_cdr: Option<bool>,
     pub speed_limit: Option<i32>,
     pub folder_artist: Option<String>,
     pub keep_disambiguation: bool,
@@ -158,9 +157,19 @@ pub(crate) struct DoneTrack {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    Filed { directory: PathBuf, eject: bool, all_ok: bool },
-    Stopped { folder: Option<PathBuf> },
-    Failed(String),
+    Filed {
+        directory: PathBuf,
+        eject: bool,
+        all_ok: bool,
+    },
+    Stopped {
+        folder: Option<PathBuf>,
+    },
+    /// `folder` is the album this rip created, when it got that far.
+    Failed {
+        message: String,
+        folder: Option<PathBuf>,
+    },
     Held(Held),
 }
 
@@ -171,6 +180,18 @@ pub(crate) struct State {
     pub current: String,
     pub done: Vec<DoneTrack>,
     pub outcome: Option<Outcome>,
+    /// How far the pass in hand is, once the drive has said. None until then.
+    pub progress: Option<f32>,
+    /// Empty until the drive has reported sectors and time.
+    pub speed: String,
+    pub elapsed: String,
+    /// The drive is reading a damaged stretch again.
+    pub retrying: bool,
+    /// A sector in this pass was damaged.
+    pub damaged: bool,
+    /// When this pass first reported, and when the window was last woken for it.
+    pub(crate) pass_started: Option<std::time::Instant>,
+    pub(crate) last_paint: Option<std::time::Instant>,
 }
 
 /// The rip's news, shared with the window. `stop` is set when the person
@@ -235,6 +256,75 @@ impl Handle {
     pub(crate) fn set_outcome(&self, outcome: Outcome) {
         self.state.lock().unwrap_or_else(|err| err.into_inner()).outcome = Some(outcome);
     }
+
+    /// A new pass. Nothing is shown for it until the drive reports.
+    pub(crate) fn begin_pass(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.progress = None;
+        state.speed.clear();
+        state.elapsed.clear();
+        state.retrying = false;
+        state.damaged = false;
+        state.pass_started = None;
+        state.last_paint = None;
+    }
+
+    /// Sectors done and sectors in the pass. Wakes the window at most ten
+    /// times a second, and once more when the pass is complete.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn note_progress(&self, done: i32, total: i32) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let now = std::time::Instant::now();
+        if state.pass_started.is_none() {
+            state.pass_started = Some(now);
+        }
+        state.progress = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
+        if let Some(started) = state.pass_started {
+            let elapsed = started.elapsed();
+            let secs = elapsed.as_secs();
+            state.elapsed = format!("{}:{:02}", secs / 60, secs % 60);
+            let span = elapsed.as_secs_f32().max(0.05);
+            if done > 0 {
+                state.speed = format!("{:.1}×", done as f32 / span / 75.0);
+            }
+        }
+        let due = state.last_paint.is_none_or(|then| then.elapsed() >= std::time::Duration::from_millis(100))
+            || (total > 0 && done >= total);
+        if due {
+            state.last_paint = Some(now);
+        }
+        due
+    }
+
+    /// The first news, and then at the same pace as the sector count.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn note_retrying(&self) -> bool {
+        self.note_flag(|state| {
+            let fresh = !state.retrying;
+            state.retrying = true;
+            fresh
+        })
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn note_damaged(&self) -> bool {
+        self.note_flag(|state| {
+            let fresh = !state.damaged;
+            state.damaged = true;
+            fresh
+        })
+    }
+
+    fn note_flag(&self, mark: impl FnOnce(&mut State) -> bool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let fresh = mark(&mut state);
+        let now = std::time::Instant::now();
+        let due = fresh || state.last_paint.is_none_or(|then| then.elapsed() >= std::time::Duration::from_millis(100));
+        if due {
+            state.last_paint = Some(now);
+        }
+        due
+    }
 }
 
 /// Files the album. `search` is a saved release-group search, used only when
@@ -271,11 +361,12 @@ fn execute_inner(
     };
     let place = match album_dir(album, choices) {
         Ok(place) => place,
-        Err(message) => return Outcome::Failed(message),
+        Err(message) => return Outcome::Failed { message, folder: None },
     };
-    if is_reference(&place) {
-        handle.push(&format!("{} is a reference album. Not writing over it.", place.display()));
-        return Outcome::Held(Held::Already { place: place.display().to_string() });
+    let disc = disc_id::musicbrainz(&album.toc);
+    if let Some(found) = library::find_disc(&choices.library, &disc) {
+        handle.push(&format!("{} is already in the library. Not writing it again.", found.display()));
+        return Outcome::Held(Held::Already { place: found.display().to_string() });
     }
     if place.is_dir() {
         handle.push(&format!("{} already exists; not writing over it.", place.display()));
@@ -361,13 +452,13 @@ fn execute_inner(
             Outcome::Filed { directory, eject: choices.eject_after && all_ok, all_ok }
         }
         Err(err) => {
-            let message = err.to_string();
-            if message.to_lowercase().contains("stopped") {
-                Outcome::Stopped { folder: place.is_dir().then_some(place) }
-            } else if message.contains("already exists") {
+            let folder = place.is_dir().then_some(place.clone());
+            if err.is_stopped() {
+                Outcome::Stopped { folder }
+            } else if err.to_string().contains("already exists") {
                 Outcome::Held(Held::Already { place: place.display().to_string() })
             } else {
-                Outcome::Failed(message)
+                Outcome::Failed { message: err.to_string(), folder }
             }
         }
     }
@@ -381,6 +472,7 @@ struct Talking<'a> {
 
 impl TrackSource for Talking<'_> {
     fn read_track(&mut self, number: i32, window: &ReadWindow) -> Result<Pass, SessionError> {
+        self.handle.begin_pass();
         self.handle.push(&format!("Track {number}: reading."));
         if let Some(waker) = self.waker {
             waker.wake();
@@ -412,27 +504,11 @@ pub(crate) fn album_dir(album: &Album, choices: &Choices) -> Result<PathBuf, Str
     Ok(names::album_path(choices.filing.folder, &choices.library, artist, &album.year, &title))
 }
 
-/// The two reference albums in the Music folder. A copy filed somewhere else,
-/// under another library, is not one of them.
-pub(crate) fn is_reference(path: &Path) -> bool {
-    let Some(home) = std::env::var_os("HOME") else {
-        return false;
-    };
-    let music = PathBuf::from(home).join("Music").join("Tesla");
-    REFERENCE_LEAVES.iter().any(|leaf| {
-        let reference = music.join(leaf);
-        path == reference || path.starts_with(&reference)
-    })
-}
-
-/// Deletes `folder` only when it is the folder this rip made, it sits inside
-/// the library, and it is not a reference album. `go` false deletes nothing.
+/// Deletes `folder` only when it is the folder this rip made and it sits
+/// inside the library. `go` false deletes nothing.
 pub(crate) fn removal(go: bool, folder: &Path, made: &Path, library: &Path) -> Result<bool, String> {
     if !go {
         return Ok(false);
-    }
-    if is_reference(folder) || is_reference(made) {
-        return Err("That album is a reference and is not removed.".into());
     }
     if folder != made {
         return Err("That folder is not the one this rip made.".into());
@@ -447,19 +523,14 @@ pub(crate) fn removal(go: bool, folder: &Path, made: &Path, library: &Path) -> R
 }
 
 /// Retags the set disc as the album the search names, and renames its folder.
-/// The front cover is not part of this. A reference album is left as it is.
+/// The front cover is not part of this. A folder that is already there is
+/// left as it is.
 fn finish_album(dir: &Path, filing: &Filing, search: &Json) -> Result<PathBuf, String> {
-    if is_reference(dir) {
-        return Err("that album is a reference and is not renamed".into());
-    }
     let (album, artist) = album_tags(dir)?;
     let parent = dir.parent().ok_or("The album folder has nowhere to be renamed.")?;
     let plan = unbox::plan(&dir.to_string_lossy(), &album, &artist, search, filing.folder, false, |leaf| {
-        parent.join(leaf).exists() || is_reference(&parent.join(leaf))
+        parent.join(leaf).exists()
     })?;
-    if REFERENCE_LEAVES.contains(&plan.target.as_str()) {
-        return Err(format!("{} is a reference album. Not renaming onto it.", plan.target));
-    }
     retag(dir, &plan.title, &plan.year)?;
     let dest = parent.join(&plan.target);
     if dest.exists() {
@@ -615,15 +686,15 @@ mod tests {
 
     const RELEASE: &str = r#"{
       "id": "11111111-1111-4111-8111-111111111111",
-      "title": "Mechanical",
+      "title": "North Wind",
       "date": "1986-01-01",
-      "artist-credit": [{"name": "Tesla", "joinphrase": "", "artist": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}],
+      "artist-credit": [{"name": "Harbor", "joinphrase": "", "artist": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}],
       "media": [{
         "position": 1,
         "track-count": 2,
         "tracks": [
-          {"position": 1, "title": "EZ", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}},
-          {"position": 2, "title": "Cumin", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}}
+          {"position": 1, "title": "Opening", "artist-credit": [{"name": "Harbor", "joinphrase": ""}], "recording": {}},
+          {"position": 2, "title": "Channel", "artist-credit": [{"name": "Harbor", "joinphrase": ""}], "recording": {}}
         ]
       }]
     }"#;
@@ -678,6 +749,42 @@ mod tests {
         }
     }
 
+    struct Boom;
+
+    impl TrackSource for Boom {
+        fn read_track(&mut self, _number: i32, _window: &ReadWindow) -> Result<Pass, SessionError> {
+            Err(SessionError::new("No space left on the device"))
+        }
+
+        fn read_part(
+            &mut self,
+            _number: i32,
+            _window: &ReadWindow,
+            _from: usize,
+            _to: usize,
+        ) -> Result<Pass, SessionError> {
+            Err(SessionError::new("No space left on the device"))
+        }
+    }
+
+    struct SaysStopped;
+
+    impl TrackSource for SaysStopped {
+        fn read_track(&mut self, _number: i32, _window: &ReadWindow) -> Result<Pass, SessionError> {
+            Err(SessionError::new("the reader stopped at a bad sector"))
+        }
+
+        fn read_part(
+            &mut self,
+            _number: i32,
+            _window: &ReadWindow,
+            _from: usize,
+            _to: usize,
+        ) -> Result<Pass, SessionError> {
+            Err(SessionError::new("the reader stopped at a bad sector"))
+        }
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -722,7 +829,7 @@ mod tests {
             absent: false,
             offset,
             drive: "test drive".into(),
-            is_cdr: false,
+            is_cdr: None,
             speed_limit: None,
             folder_artist: None,
             keep_disambiguation: false,
@@ -743,7 +850,7 @@ mod tests {
         assert!(disc.contains("/discid/abc?"));
         assert!(disc.starts_with("https://musicbrainz.org/"));
         assert!(release_url("abc").contains("/release/abc?"));
-        assert!(search_url("Tesla", "North Wind").contains("artist:Tesla"));
+        assert!(search_url("Harbor", "North Wind").contains("artist:Harbor"));
         assert!(search_url("A B", "C/D").contains("artist:A%20B"));
         assert!(!drive_allowed(true, "/home/someone"));
         assert!(!drive_allowed(false, "/tmp/vergence-headless/home"));
@@ -781,23 +888,23 @@ mod tests {
         let Outcome::Filed { directory, eject, all_ok } = outcome else { panic!("{:?}", handle.snapshot()) };
         assert!(all_ok);
         assert!(!eject);
-        assert!(directory.ends_with("Tesla/1986 - Mechanical"));
-        assert!(directory.join("Tesla - Mechanical.log").is_file());
-        assert!(!directory.join("Tesla - Mechanical.cue").exists());
-        assert!(!directory.join("Tesla - Mechanical.m3u").exists());
-        let log = std::fs::read_to_string(directory.join("Tesla - Mechanical.log")).unwrap();
+        assert!(directory.ends_with("Harbor/1986 - North Wind"));
+        assert!(directory.join("Harbor - North Wind.log").is_file());
+        assert!(!directory.join("Harbor - North Wind.cue").exists());
+        assert!(!directory.join("Harbor - North Wind.m3u").exists());
+        let log = std::fs::read_to_string(directory.join("Harbor - North Wind.log")).unwrap();
         assert!(log.contains("Read offset correction: 48"), "{log}");
         assert!(!log.contains("667"), "{log}");
         assert!(handle.snapshot().log.iter().any(|line| line.contains("accurate")));
         assert!(handle.snapshot().log.iter().all(|line| !line.contains("ReplayGain")));
-        let flac_bytes = std::fs::read(directory.join("Tesla - 01 - EZ.flac")).unwrap();
+        let flac_bytes = std::fs::read(directory.join("Harbor - 01 - Opening.flac")).unwrap();
         let tags = flac::read_tags(&flac_bytes).unwrap();
         assert!(tags.iter().all(|tag| !tag.key.starts_with("REPLAYGAIN")));
         assert_eq!(source.reads[&1], 1);
 
         let again = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
         assert_eq!(again, Outcome::Held(Held::Already { place: directory.display().to_string() }));
-        assert!(directory.join("Tesla - 01 - EZ.flac").is_file());
+        assert!(directory.join("Harbor - 01 - Opening.flac").is_file());
     }
 
     #[test]
@@ -815,8 +922,8 @@ mod tests {
         assert!(all_ok && eject);
         assert_eq!(source.reads[&1], 2);
         assert_eq!(source.reads[&2], 2);
-        assert!(directory.join("Tesla - Mechanical.cue").is_file());
-        assert!(directory.join("Tesla - Mechanical.m3u").is_file());
+        assert!(directory.join("Harbor - North Wind.cue").is_file());
+        assert!(directory.join("Harbor - North Wind.m3u").is_file());
         assert!(handle.snapshot().log.iter().any(|line| line.contains("ReplayGain")));
     }
 
@@ -830,7 +937,7 @@ mod tests {
         let outcome = execute(&album, &choices, &mut source, &handle, false, None, None);
         assert_eq!(outcome, Outcome::Held(Held::NoOffset));
         assert!(source.reads.is_empty());
-        assert!(!scratch.0.join("Tesla").exists());
+        assert!(!scratch.0.join("Harbor").exists());
         let log = handle.snapshot().log.join("\n");
         assert!(log.contains("not called accurate"), "{log}");
         assert!(!log.to_lowercase().contains("accurate ("));
@@ -861,21 +968,49 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_album_is_not_written_and_not_removed() {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-        let reference = home.join("Music").join("Tesla").join("1986 - Mechanical Resonance");
-        assert!(is_reference(&reference));
-        assert!(is_reference(&reference.join("track.flac")));
-        let scratch = Scratch::new("ref");
-        let copy = scratch.0.join("1986 - Mechanical Resonance");
-        assert!(!is_reference(&copy));
-        std::fs::create_dir(&copy).unwrap();
-        std::fs::write(copy.join("keep"), b"x").unwrap();
-        let library = scratch.0.clone();
-        assert!(removal(true, &reference, &reference, &home.join("Music")).is_err());
-        assert!(reference.is_dir());
-        assert!(removal(true, &copy, &copy, &library).unwrap());
-        assert!(!copy.exists());
+    fn a_failed_read_keeps_its_folder_and_the_word_stopped_is_not_a_stop() {
+        let scratch = Scratch::new("fail");
+        let album = album(Some(48));
+        let choices = choices_from(&text(&scratch.0, ""));
+        let outcome = execute(&album, &choices, &mut Boom, &Handle::new(), false, None, None);
+        let Outcome::Failed { message, folder: Some(folder) } = outcome else { panic!("failed") };
+        assert!(message.contains("No space"));
+        assert!(folder.is_dir());
+        assert!(removal(true, &folder, &folder, &choices.library).unwrap());
+        assert!(!folder.exists());
+
+        let scratch = Scratch::new("word");
+        let choices = choices_from(&text(&scratch.0, ""));
+        let outcome = execute(&album, &choices, &mut SaysStopped, &Handle::new(), false, None, None);
+        let Outcome::Failed { message, folder: Some(folder) } = outcome else { panic!("word") };
+        assert!(message.to_lowercase().contains("stopped"));
+        assert!(folder.is_dir());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_disc_id_in_a_rip_log_is_already_in_the_library() {
+        let scratch = Scratch::new("seen");
+        let album = album(Some(48));
+        let id = disc_id::musicbrainz(&album.toc);
+        let existing = scratch.0.join("Kept").join("1980 - Other");
+        let decoy = scratch.0.join("Kept").join("1981 - Mention");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(decoy.join("note.log"), format!("see MusicBrainz Disc ID: {id} later\n")).unwrap();
+        std::fs::write(existing.join("kept.log"), format!("MusicBrainz Disc ID: {id}\n")).unwrap();
+        let choices = choices_from(&text(&scratch.0, ""));
+        let outcome = execute(
+            &album,
+            &choices,
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &Handle::new(),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(outcome, Outcome::Held(Held::Already { place: existing.display().to_string() }));
+        assert!(!scratch.0.join("Harbor").exists());
     }
 
     #[test]
@@ -887,12 +1022,12 @@ mod tests {
               "id": "22222222-2222-4222-8222-222222222222",
               "title": "Collection",
               "date": "1986-01-01",
-              "artist-credit": [{"name": "Tesla", "joinphrase": ""}],
+              "artist-credit": [{"name": "Harbor", "joinphrase": ""}],
               "media": [
                 {"position": 1, "title": "Other", "track-count": 1, "tracks": []},
                 {"position": 2, "title": "North Wind", "track-count": 2, "tracks": [
-                  {"position": 1, "title": "EZ", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}},
-                  {"position": 2, "title": "Cumin", "artist-credit": [{"name": "Tesla", "joinphrase": ""}], "recording": {}}
+                  {"position": 1, "title": "Opening", "artist-credit": [{"name": "Harbor", "joinphrase": ""}], "recording": {}},
+                  {"position": 2, "title": "Channel", "artist-credit": [{"name": "Harbor", "joinphrase": ""}], "recording": {}}
                 ]}
               ]
             }"#,

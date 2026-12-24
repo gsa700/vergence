@@ -113,31 +113,57 @@ pub(crate) fn look() -> Seen {
     }))
 }
 
-/// Reads the offset window and keeps the offset only when exactly one
-/// candidate matches. Several matches save nothing.
-pub(crate) fn measure(shelf: &Shelf) -> Result<i32, String> {
+/// Reads the offset window and returns every offset AccurateRip agreed with.
+/// Nothing is saved here: several matches are kept, and only the window
+/// saves an offset once exactly one remains. An empty list is a disc this
+/// measurement cannot use, not a failure of the drive.
+pub(crate) fn measure(shelf: &Shelf) -> Result<drive::OffsetSearch, String> {
     if !run::may_touch_drive() {
         return Err("This session does not open the drive.".into());
     }
     if shelf.blocks.is_empty() {
-        return Err("AccurateRip does not know this disc, so the offset cannot be measured.".into());
+        return Ok(drive::OffsetSearch {
+            disc_id: shelf.disc_id.clone(),
+            track: 0,
+            pressings: 0,
+            candidates: Vec::new(),
+        });
     }
     let drive = Drive::open(&shelf.device).map_err(|err| err.to_string())?;
     let mut stop = || false;
     let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
     let (read, audio, _) = drive.read_offset_window(&shelf.toc, &mut hooks).map_err(|err| err.to_string())?;
-    let found = drive::measure_offset(&read, &audio, &shelf.blocks, &mut drive::MeasureHooks::default())
-        .map_err(|err| err.to_string())?;
-    let Some(best) = found.best() else {
-        return Err(if found.candidates.is_empty() {
-            "No offset matched. Nothing was saved.".into()
-        } else {
-            "More than one offset matched. Nothing was saved.".into()
-        });
-    };
-    let path = settings::offsets_path().ok_or("The offset could not be saved.".to_string())?;
-    drive::write_offset(&shelf.identity.vendor, &shelf.identity.model, &shelf.identity.revision, best.offset, &path)?;
-    Ok(best.offset)
+    drive::measure_offset(&read, &audio, &shelf.blocks, &mut drive::MeasureHooks::default())
+        .map_err(|err| err.to_string())
+}
+
+/// Waits until `device` holds a different disc, or the tray has been empty
+/// and a disc is back. Returns as soon as `stop` is set. The lookup is the
+/// caller's: this only watches the table of contents.
+pub(crate) fn wait_for_change(device: &Path, previous: &str, stop: &AtomicBool) {
+    if !run::may_touch_drive() {
+        return;
+    }
+    let mut away = false;
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_secs(1));
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let id = match Drive::open(device) {
+            Ok(drive) => match drive.read_toc() {
+                Ok((toc, _)) => Some(disc_id::musicbrainz(&toc)),
+                Err(err) if err.to_string().contains("No disc") => None,
+                Err(_) => None,
+            },
+            Err(_) => None,
+        };
+        match id {
+            None => away = true,
+            Some(id) if away || id != previous => return,
+            Some(_) => {}
+        }
+    }
 }
 
 /// Opens the tray. A command already sent is left to finish.
@@ -174,7 +200,7 @@ pub(crate) fn run_rip(
     if album.speed_limit.is_some() {
         let _ = drive.set_speed(album.speed_limit);
     }
-    let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, stop: handle.stop_flag() };
+    let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
     let outcome = run::execute(album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
     if let Outcome::Filed { eject: true, .. } = &outcome {
         let _ = drive.eject();
@@ -183,7 +209,7 @@ pub(crate) fn run_rip(
 }
 
 fn fail(handle: &Handle, waker: &Waker, message: &str) -> Outcome {
-    let outcome = Outcome::Failed(message.to_string());
+    let outcome = Outcome::Failed { message: message.to_string(), folder: None };
     handle.set_outcome(outcome.clone());
     waker.wake();
     outcome
@@ -215,18 +241,61 @@ struct DriveSource<'a> {
     drive: &'a Drive,
     toc: &'a Toc,
     offset: i32,
-    stop: Arc<AtomicBool>,
+    handle: &'a Handle,
+    waker: &'a Waker,
+}
+
+impl DriveSource<'_> {
+    /// Progress, damage and a re-read come from the drive. The window is
+    /// woken from those hooks, not on every sector: the handle says when.
+    fn with_hooks<T>(
+        &self,
+        read: impl FnOnce(&mut ReadHooks<'_>) -> Result<T, drive::DriveError>,
+    ) -> Result<T, SessionError> {
+        let progress_handle = self.handle.share();
+        let retry_handle = self.handle.share();
+        let damage_handle = self.handle.share();
+        let waker = self.waker;
+        let stop = self.handle.stop_flag();
+        let mut stop_fn = move || stop.load(Ordering::Relaxed);
+        let mut progress = move |done: i32, total: i32| {
+            if progress_handle.note_progress(done, total) {
+                waker.wake();
+            }
+        };
+        let mut retrying = move |_status: drive::RetryStatus| {
+            if retry_handle.note_retrying() {
+                waker.wake();
+            }
+        };
+        let mut damaged = move |_sector: i32, _state: drive::SectorState| {
+            if damage_handle.note_damaged() {
+                waker.wake();
+            }
+        };
+        let mut hooks = ReadHooks {
+            progress: Some(&mut progress),
+            damaged: Some(&mut damaged),
+            retrying: Some(&mut retrying),
+            stop: Some(&mut stop_fn),
+        };
+        read(&mut hooks).map_err(|err| {
+            if self.handle.stop_flag().load(Ordering::Relaxed) {
+                SessionError::stopped()
+            } else {
+                SessionError::new(err.to_string())
+            }
+        })
+    }
 }
 
 impl TrackSource for DriveSource<'_> {
     fn read_track(&mut self, number: i32, _window: &drive::ReadWindow) -> Result<Pass, SessionError> {
-        let mut stop = || self.stop.load(Ordering::Relaxed);
-        let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
-        let (audio, report) = self
-            .drive
-            .read_track(self.toc, number, self.offset, &mut hooks)
-            .map_err(|err| SessionError::from(err.to_string()))?;
-        Ok(Pass { audio, report })
+        let drive = self.drive;
+        let toc = self.toc;
+        let offset = self.offset;
+        self.with_hooks(|hooks| drive.read_track(toc, number, offset, hooks))
+            .map(|(audio, report)| Pass { audio, report })
     }
 
     fn read_part(
@@ -238,13 +307,11 @@ impl TrackSource for DriveSource<'_> {
     ) -> Result<Pass, SessionError> {
         let from = i32::try_from(from).map_err(|_| SessionError::from("The edge does not fit.".to_string()))?;
         let to = i32::try_from(to).map_err(|_| SessionError::from("The edge does not fit.".to_string()))?;
-        let mut stop = || self.stop.load(Ordering::Relaxed);
-        let mut hooks = ReadHooks { stop: Some(&mut stop), ..ReadHooks::default() };
-        let (audio, report) = self
-            .drive
-            .read_part(self.toc, number, self.offset, from, to, &mut hooks)
-            .map_err(|err| SessionError::from(err.to_string()))?;
-        Ok(Pass { audio, report })
+        let drive = self.drive;
+        let toc = self.toc;
+        let offset = self.offset;
+        self.with_hooks(|hooks| drive.read_part(toc, number, offset, from, to, hooks))
+            .map(|(audio, report)| Pass { audio, report })
     }
 }
 

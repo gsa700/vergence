@@ -99,7 +99,8 @@ pub struct RipRequest<'a> {
     pub one_read: Option<i32>,
     pub drive: &'a str,
     pub gap_detection: &'a str,
-    pub is_cdr: bool,
+    /// None when the drive was not asked. The log line is written only then.
+    pub is_cdr: Option<bool>,
     pub speed_limit: Option<i32>,
     pub version: &'a str,
     pub created_utc: &'a str,
@@ -131,15 +132,34 @@ impl RipResult {
     }
 }
 
+/// A stop the person confirmed, or a rip that failed. The kind is the
+/// difference: the words are not. A folder created before either is left
+/// as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    Stopped,
+    Failed,
+}
+
 /// Why a rip stopped. A folder created before the failure is left as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionError {
     message: String,
+    kind: ErrorKind,
 }
 
 impl SessionError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self { message: message.into(), kind: ErrorKind::Failed }
+    }
+
+    /// The person confirmed a stop. The sentence stays the one the tests look for.
+    pub fn stopped() -> Self {
+        Self { message: "The rip was stopped.".into(), kind: ErrorKind::Stopped }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.kind == ErrorKind::Stopped
     }
 }
 
@@ -153,7 +173,7 @@ impl std::error::Error for SessionError {}
 
 impl From<String> for SessionError {
     fn from(message: String) -> Self {
-        Self { message }
+        Self::new(message)
     }
 }
 
@@ -508,7 +528,7 @@ fn stopped(hooks: &mut Hooks<'_>) -> bool {
 }
 
 fn ensure_running(hooks: &mut Hooks<'_>) -> Result<(), SessionError> {
-    if stopped(hooks) { Err(SessionError::new("The rip was stopped.")) } else { Ok(()) }
+    if stopped(hooks) { Err(SessionError::stopped()) } else { Ok(()) }
 }
 
 fn pass_finished(hooks: &mut Hooks<'_>, number: i32, pass: &str, report: &ReadReport) {

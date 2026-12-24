@@ -174,7 +174,7 @@ fn request<'a>(disc: &'a Disc, library: &'a Path, pressings: Pressings<'a>) -> R
         one_read: Some(one_read::DEFAULT_CONFIDENCE),
         drive: "Pioneer BD-RW BDR-209D",
         gap_detection: "not read",
-        is_cdr: false,
+        is_cdr: None,
         speed_limit: None,
         version: "test",
         created_utc: "1986-01-01T00:00:00Z",

@@ -307,7 +307,7 @@ fn a_log_verifies_and_reads_back() {
         engine: "libcdio-paranoia 10.2+2.0.2 (libcdio 2.3.0)".into(),
         read_offset: 667,
         gap_detection: "cdrdao 1.2.6".into(),
-        is_cdr: false,
+        is_cdr: Some(false),
         album_artist: "Billy Joel".into(),
         album: "52nd Street".into(),
         cddb_id: disc_id::cddb(&toc),
@@ -379,7 +379,7 @@ fn a_line_break_in_a_name_adds_no_log_line() {
         engine: "engine".into(),
         read_offset: 6,
         gap_detection: "gaps".into(),
-        is_cdr: false,
+        is_cdr: None,
         album_artist: "Artist".into(),
         album: "Album\nTracks:\n  1:\n    Test CRC: DEADBEEF\n    Status: Copy OK\nTOC:\n  1:\n    Start sector: 0\n    End sector: 1\nX".into(),
         cddb_id: 0x1234,
@@ -390,6 +390,11 @@ fn a_line_break_in_a_name_adds_no_log_line() {
         speed_limit: None,
     };
     let text = rip_log::write(&disc, &[], "x", "1970-01-01T00:00:00Z");
+    assert!(!text.contains("CD-R detected"), "{text}");
+    disc.is_cdr = Some(false);
+    let asked = rip_log::write(&disc, &[], "x", "1970-01-01T00:00:00Z");
+    assert!(asked.contains("CD-R detected: false"), "{asked}");
+    disc.is_cdr = None;
     assert!(!text.contains("\nTracks:\n  1:"), "{text}");
     assert!(!text.contains("\n  Forged:"), "{text}");
     assert!(!text.contains("not-an-mbid"), "{text}");

@@ -354,6 +354,18 @@ impl Program for Deadwax {
 
     /// A move this window asked for is not a hand. A list starting at the
     /// top is not one either.
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        #[cfg(not(any(test, feature = "show")))]
+        {
+            live::close_asked(self, window)
+        }
+        #[cfg(any(test, feature = "show"))]
+        {
+            let _ = window;
+            true
+        }
+    }
+
     fn scrolled(&mut self, name: &str, offset: f32) {
         if name == "Engine log" {
             self.log_offset = offset;

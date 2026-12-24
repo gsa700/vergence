@@ -66,34 +66,107 @@ pub(crate) fn done() -> Intake {
     }
 }
 
-/// The album a rip just wrote. The picture's verdict is not used here.
+/// What the rip wrote, counted the way the Intake page says it.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) struct Counts {
+    pub all_ok: bool,
+    pub tracks: usize,
+    pub copy_ok: usize,
+    pub accurate: usize,
+    pub once: usize,
+    pub min_conf: i32,
+    pub max_conf: i32,
+    pub issues: Vec<String>,
+}
+
+/// The album a rip just wrote, in the Avalonia window's words. The picture's
+/// verdict is built on its own. Cover steps stay out until that work exists.
 #[cfg(not(any(test, feature = "show")))]
-pub(crate) fn filed(folder: String, files: Vec<String>, accurate: usize, tracks: usize, all_ok: bool) -> Intake {
-    let verdict = if tracks > 0 && accurate == tracks {
-        "Every track was confirmed."
-    } else if all_ok {
-        "The tracks were written."
+pub(crate) fn filed(folder: String, files: Vec<String>, summary: String, counts: Counts) -> Intake {
+    from_counts(folder, files, summary, counts)
+}
+
+#[cfg(any(test, not(feature = "show")))]
+fn from_counts(folder: String, files: Vec<String>, summary: String, counts: Counts) -> Intake {
+    let read = if !counts.all_ok {
+        Step {
+            name: "Read".into(),
+            detail: format!("{} track(s) never read the same twice", counts.tracks.saturating_sub(counts.copy_ok)),
+            ok: false,
+        }
+    } else if counts.once == counts.copy_ok {
+        Step {
+            name: "Read".into(),
+            detail: format!("{} tracks, each proven by AccurateRip on one read", counts.tracks),
+            ok: true,
+        }
+    } else if counts.once == 0 {
+        Step { name: "Read".into(), detail: format!("{} tracks, every one read twice alike", counts.tracks), ok: true }
     } else {
-        "The rip was not confirmed."
+        Step {
+            name: "Read".into(),
+            detail: format!(
+                "{} proven by AccurateRip on one read, {} read twice alike",
+                counts.once,
+                counts.tracks.saturating_sub(counts.once)
+            ),
+            ok: true,
+        }
     };
-    let steps = vec![
-        Step { name: "Read".into(), detail: format!("{tracks} tracks written"), ok: all_ok },
+    let accurate = if counts.accurate == 0 {
+        Step { name: "AccurateRip".into(), detail: "No match (the disc may not be in the database)".into(), ok: false }
+    } else {
         Step {
             name: "AccurateRip".into(),
-            detail: format!("{accurate} of {tracks} confirmed"),
-            ok: tracks > 0 && accurate == tracks,
+            detail: format!(
+                "{} of {} accurate, {}\u{2013}{} matching rips",
+                counts.accurate, counts.tracks, counts.min_conf, counts.max_conf
+            ),
+            ok: counts.accurate == counts.tracks,
+        }
+    };
+    let filed = match counts.issues.as_slice() {
+        [] => {
+            Step { name: "Filed correctly".into(), detail: "tags, file names and playlists check out".into(), ok: true }
+        }
+        [one] => Step { name: "Filed correctly".into(), detail: one.clone(), ok: false },
+        [first, rest @ ..] => Step {
+            name: "Filed correctly".into(),
+            detail: format!("{first} (and {} more; see the engine log)", rest.len()),
+            ok: false,
         },
-        Step { name: "Filed".into(), detail: "the folder and the log".into(), ok: all_ok },
-    ];
-    Intake {
-        detail: verdict.to_string(),
-        all_good: steps.iter().all(|step| step.ok),
-        steps,
-        verdict: verdict.to_string(),
-        folder,
-        summary: format!("{} files", files.len()),
-        files,
-        trouble: None,
+    };
+    let steps = vec![read, accurate, filed];
+    let verdict = if counts.all_ok {
+        if counts.tracks > 0 && counts.accurate == counts.tracks {
+            format!("All {} tracks accurately ripped", counts.tracks)
+        } else {
+            format!("All {} tracks ripped", counts.tracks)
+        }
+    } else {
+        "Ripped, with problems".into()
+    };
+    let detail = if counts.all_ok {
+        if counts.once == 0 {
+            "Every track read twice with the same result.".into()
+        } else if counts.once == counts.tracks {
+            "Every track's one read matched other people's rips in AccurateRip.".into()
+        } else {
+            "Every track proven: its one read matched AccurateRip, or two reads agreed.".into()
+        }
+    } else {
+        "Some tracks never read the same way twice. Clean the disc and rip it again.".into()
+    };
+    Intake { verdict, detail, all_good: steps.iter().all(|step| step.ok), steps, folder, summary, files, trouble: None }
+}
+
+/// The file line under the folder. `flacs` is the count of audio files.
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn file_summary(flacs: usize, described: bool) -> String {
+    if described {
+        format!("{flacs} \u{00d7} FLAC, tagged from your description")
+    } else {
+        format!("{flacs} \u{00d7} FLAC, tagged, with MusicBrainz IDs")
     }
 }
 
@@ -266,5 +339,38 @@ mod tests {
         assert!(page.folder.ends_with('/'));
         let theme = Theme::from_desktop("", true, "[deadwax]");
         let _ = view(&page, &theme);
+    }
+
+    fn counts(all_ok: bool, tracks: usize, copy_ok: usize, accurate: usize, once: usize) -> Counts {
+        Counts { all_ok, tracks, copy_ok, accurate, once, min_conf: 19, max_conf: 44, issues: Vec::new() }
+    }
+
+    #[test]
+    fn a_disc_read_twice_alike_and_missing_from_accuraterip_is_not_all_good() {
+        let page = from_counts("folder".into(), Vec::new(), String::new(), counts(true, 4, 4, 0, 0));
+        assert_eq!(page.verdict, "All 4 tracks ripped");
+        assert_eq!(page.detail, "Every track read twice with the same result.");
+        assert_ne!(page.verdict, page.detail);
+        assert!(!page.all_good);
+        assert_eq!(page.steps[1].detail, "No match (the disc may not be in the database)");
+        assert!(!page.steps[1].ok);
+        assert!(page.steps[0].ok && page.steps[2].ok);
+    }
+
+    #[test]
+    fn problems_and_several_filing_issues_are_named() {
+        let mut bad = counts(false, 3, 1, 1, 1);
+        bad.issues = vec!["no TITLE".into(), "no DATE".into(), "no ARTIST".into()];
+        let page = from_counts("folder".into(), Vec::new(), String::new(), bad);
+        assert_eq!(page.verdict, "Ripped, with problems");
+        assert!(page.detail.contains("Clean the disc"));
+        assert!(page.steps[2].detail.contains("and 2 more"));
+        assert!(!page.all_good);
+
+        let page = from_counts("folder".into(), Vec::new(), String::new(), counts(true, 8, 8, 8, 8));
+        assert_eq!(page.verdict, "All 8 tracks accurately ripped");
+        assert!(page.detail.contains("one read matched"));
+        assert!(page.all_good);
+        assert!(page.steps[1].detail.contains("19\u{2013}44"));
     }
 }
