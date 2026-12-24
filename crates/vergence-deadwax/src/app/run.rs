@@ -581,12 +581,23 @@ pub(crate) fn execute(
     search: Option<&Json>,
     waker: Option<&Waker>,
 ) -> Outcome {
-    let outcome = file_album(album, choices, source, handle, keep_as_own, search, waker);
+    let outcome =
+        file_album(album, choices, source, handle, keep_as_own, &Original { search, front: &|_| None }, waker);
     handle.set_outcome(outcome.clone());
     if let Some(waker) = waker {
         waker.wake();
     }
     outcome
+}
+
+/// The front of the album with this release-group id, when one can be had.
+pub(crate) type GroupFront<'a> = dyn Fn(&str) -> Option<Arc<SavedCover>> + 'a;
+
+/// What finishing a set disc as the album it was takes from the network.
+pub(crate) struct Original<'a> {
+    /// A release-group search for the disc's own title, made before the rip.
+    pub search: Option<&'a Json>,
+    pub front: &'a GroupFront<'a>,
 }
 
 /// [`execute`] without saying it has ended, for a caller with more to do to
@@ -597,7 +608,7 @@ pub(crate) fn file_album(
     source: &mut dyn TrackSource,
     handle: &Handle,
     keep_as_own: bool,
-    search: Option<&Json>,
+    original: &Original<'_>,
     waker: Option<&Waker>,
 ) -> Outcome {
     handle.set_one_read(choices.one_read.is_some());
@@ -690,12 +701,20 @@ pub(crate) fn file_album(
             let all_ok = result.all_ok();
             let mut directory = result.album_directory;
             if choices.post_rip && all_ok && keep_as_own && unbox::is_set_disc(&directory.to_string_lossy()) {
-                match search {
+                match original.search {
                     Some(search) => match finish_album(&directory, &choices.filing, search) {
-                        Ok(renamed) => {
+                        Ok((renamed, group)) => {
                             handle.push(&format!("Finish the new album: {}", renamed.display()));
-                            handle.push("The front cover is not fetched yet.");
                             directory = renamed;
+                            let front = (original.front)(&group);
+                            let line = match front.map(|front| own_front(&directory, &choices.filing, front, handle)) {
+                                Some(Ok(())) => "The album's own front cover is saved.".to_string(),
+                                Some(Err(message)) => format!("The album's own front cover was not saved: {message}"),
+                                None => "The album's own front cover could not be fetched, so cover.jpg is still \
+                                         the set's."
+                                    .to_string(),
+                            };
+                            handle.push(&line);
                         }
                         Err(message) => handle.push(&format!("Finish the new album: {message}")),
                     },
@@ -818,21 +837,38 @@ pub(crate) fn removal(go: bool, folder: &Path, made: &Path, library: &Path) -> R
 }
 
 /// Retags the set disc as the album the search names, and renames its folder.
-/// The front cover is not part of this. A folder that is already there is
-/// left as it is.
-fn finish_album(dir: &Path, filing: &Filing, search: &Json) -> Result<PathBuf, String> {
+/// The front cover comes after, by the release-group id this returns. A folder
+/// that is already there is left as it is.
+fn finish_album(dir: &Path, filing: &Filing, search: &Json) -> Result<(PathBuf, String), String> {
     let (album, artist) = album_tags(dir)?;
     let parent = dir.parent().ok_or("The album folder has nowhere to be renamed.")?;
     let plan = unbox::plan(&dir.to_string_lossy(), &album, &artist, search, filing.folder, false, |leaf| {
         parent.join(leaf).exists()
     })?;
-    retag(dir, &plan.title, &plan.year)?;
+    retag(dir, &plan)?;
     let dest = parent.join(&plan.target);
     if dest.exists() {
         return Err(format!("{} already exists", dest.display()));
     }
     std::fs::rename(dir, &dest).map_err(|err| format!("Could not rename the album ({err})."))?;
-    Ok(dest)
+    Ok((dest, plan.release_group_id))
+}
+
+/// Puts the album's front where the set's was, inside the files too when
+/// they carry one.
+fn own_front(dir: &Path, filing: &Filing, front: Arc<SavedCover>, handle: &Handle) -> Result<(), String> {
+    let place = dir.join("cover.jpg");
+    let part = dir.join("cover.jpg.part");
+    std::fs::write(&part, &front.jpeg)
+        .and_then(|()| std::fs::rename(&part, &place))
+        .map_err(|err| format!("{}: {err}", place.display()))?;
+    if filing.embed_cover {
+        for file in flacs(dir)? {
+            rewrite(&file, |bytes| vergence_deadwax::flac::embed_front(bytes, &front.jpeg))?;
+        }
+    }
+    handle.set_cover(front);
+    Ok(())
 }
 
 fn album_tags(dir: &Path) -> Result<(String, String), String> {
@@ -849,24 +885,40 @@ fn album_tags(dir: &Path) -> Result<(String, String), String> {
     Ok((album, artist))
 }
 
-fn retag(dir: &Path, title: &str, year: &str) -> Result<(), String> {
-    let files: Vec<PathBuf> = std::fs::read_dir(dir)
+/// One disc, under the album's own title, year and release group. The set's
+/// release id goes: no one release of the album is known, and the back cover
+/// it leads to is the box's. The disc id stays, as it is the disc's.
+fn retag(dir: &Path, plan: &unbox::Plan) -> Result<(), String> {
+    for file in flacs(dir)? {
+        rewrite(&file, |bytes| {
+            let mut tags = vergence_deadwax::flac::read_tags(bytes)?;
+            set_tag(&mut tags, "ALBUM", &plan.title);
+            set_tag(&mut tags, "DATE", &plan.year);
+            set_tag(&mut tags, "DISCNUMBER", "1");
+            set_tag(&mut tags, "DISCTOTAL", "1");
+            set_tag(&mut tags, "MUSICBRAINZ_RELEASEGROUPID", &plan.release_group_id);
+            tags.retain(|tag| tag.key != "MUSICBRAINZ_ALBUMID");
+            vergence_deadwax::flac::write_tags(bytes, &tags)
+        })?;
+    }
+    Ok(())
+}
+
+fn flacs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(std::fs::read_dir(dir)
         .map_err(|err| format!("Could not read {} ({err}).", dir.display()))?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "flac"))
-        .collect();
-    for file in files {
-        let bytes = std::fs::read(&file).map_err(|err| format!("{}: {err}", file.display()))?;
-        let mut tags = vergence_deadwax::flac::read_tags(&bytes)?;
-        set_tag(&mut tags, "ALBUM", title);
-        set_tag(&mut tags, "DATE", year);
-        let updated = vergence_deadwax::flac::write_tags(&bytes, &tags)?;
-        let tmp = file.with_extension("flac.retag");
-        std::fs::write(&tmp, updated).map_err(|err| format!("{}: {err}", tmp.display()))?;
-        std::fs::rename(&tmp, &file).map_err(|err| format!("Could not replace {} ({err}).", file.display()))?;
-    }
-    Ok(())
+        .collect())
+}
+
+/// Replaces a file with what `change` makes of it: whole, or not at all.
+fn rewrite(file: &Path, change: impl Fn(&[u8]) -> Result<Vec<u8>, String>) -> Result<(), String> {
+    let bytes = std::fs::read(file).map_err(|err| format!("{}: {err}", file.display()))?;
+    let tmp = file.with_extension("flac.retag");
+    std::fs::write(&tmp, change(&bytes)?).map_err(|err| format!("{}: {err}", tmp.display()))?;
+    std::fs::rename(&tmp, file).map_err(|err| format!("Could not replace {} ({err}).", file.display()))
 }
 
 fn set_tag(tags: &mut Vec<Tag>, key: &str, value: &str) {
@@ -1563,7 +1615,38 @@ mod tests {
         let tags = flac::read_tags(&std::fs::read(&flac_bytes).unwrap()).unwrap();
         assert_eq!(tag(&tags, "ALBUM"), Some("North Wind"));
         assert_eq!(tag(&tags, "DATE"), Some("1976"));
-        assert!(handle.snapshot().log.iter().any(|line| line.contains("front cover is not fetched")));
+        assert_eq!(tag(&tags, "DISCNUMBER"), Some("1"));
+        assert_eq!(tag(&tags, "DISCTOTAL"), Some("1"));
+        assert_eq!(tag(&tags, "MUSICBRAINZ_RELEASEGROUPID"), Some("dddddddd-dddd-4ddd-8ddd-dddddddddddd"));
+        assert_eq!(tag(&tags, "MUSICBRAINZ_ALBUMID"), None);
+        assert!(tag(&tags, "MUSICBRAINZ_DISCID").is_some());
+        assert!(handle.snapshot().log.iter().any(|line| line.contains("still the set's")));
+
+        let scratch_own = Scratch::new("own-front");
+        let handle = Handle::new();
+        handle.set_cover(Arc::new(SavedCover { jpeg: b"\xFF\xD8\xFFbox".to_vec(), image: None }));
+        let outcome = file_album(
+            &album,
+            &choices_from(&text(&scratch_own.0, "")),
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &handle,
+            true,
+            &Original {
+                search: Some(&search),
+                front: &|group| {
+                    assert_eq!(group, "dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+                    Some(Arc::new(SavedCover { jpeg: b"\xFF\xD8\xFFown".to_vec(), image: None }))
+                },
+            },
+            None,
+        );
+        let Outcome::Filed { directory, .. } = outcome else { panic!("own front") };
+        assert_eq!(std::fs::read(directory.join("cover.jpg")).unwrap(), b"\xFF\xD8\xFFown");
+        for file in flacs(&directory).unwrap() {
+            let bytes = std::fs::read(file).unwrap();
+            let holds = |image: &[u8]| bytes.windows(image.len()).any(|part| part == image);
+            assert!(holds(b"\xFF\xD8\xFFown") && !holds(b"\xFF\xD8\xFFbox"));
+        }
 
         let scratch_left = Scratch::new("left");
         let left = choices_from(&text(&scratch_left.0, "post-rip = false\n"));

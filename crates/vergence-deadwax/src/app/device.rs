@@ -352,7 +352,15 @@ pub(crate) fn run_rip(
     }
     waker.wake();
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
-    let outcome = run::file_album(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
+    let group_front = |group: &str| {
+        handle.say("Fetching the album's own front cover.");
+        waker.wake();
+        let jpeg = group_front_bytes(group, tls.as_ref()?)?;
+        let image = decode_cover(&jpeg);
+        Some(Arc::new(run::SavedCover { jpeg, image }))
+    };
+    let original = run::Original { search: search.as_ref(), front: &group_front };
+    let outcome = run::file_album(&album, choices, &mut source, handle, keep_as_own, &original, Some(waker));
     if let Outcome::Filed { directory, all_ok: true, .. } = &outcome
         && choices.wants_back()
     {
@@ -838,7 +846,11 @@ fn cover_bytes(id: &str, group: Option<&str>, tls: &Arc<dyn vergence_http::Conne
         }
         _ => {}
     }
-    let group = group?;
+    group_front_bytes(group?, tls)
+}
+
+/// The front the archive shows for an album, whichever release it is from.
+fn group_front_bytes(group: &str, tls: &Arc<dyn vergence_http::Connector>) -> Option<Vec<u8>> {
     let url = format!("https://coverartarchive.org/release-group/{group}/front-500");
     match cover_get(&url, tls, COVER_CAP) {
         Ok((status, body)) if (200..300).contains(&status) && !body.is_empty() => Some(body),
