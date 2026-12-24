@@ -10,6 +10,7 @@ description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, Re
 # (src/app) is the window: the desktop draws its bar.
 [dependencies]
 vergence-config.workspace = true
+vergence-decode.workspace = true
 vergence-http.workspace = true
 vergence-tls.workspace = true
 vergence-scene.workspace = true

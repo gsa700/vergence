@@ -2264,6 +2264,7 @@ name = "vergence-deadwax"
 version = "0.1.0"
 dependencies = [
  "vergence-config",
+ "vergence-decode",
  "vergence-fuzz",
  "vergence-http",
  "vergence-protocol",

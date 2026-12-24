@@ -938,22 +938,30 @@ fn track_row(index: usize, track: &Track) -> Element<Msg> {
 }
 
 fn year_card(k: &Known, years: &Years, t: &Theme) -> Element<Msg> {
-    let note = if k.use_original {
+    let mut lines = vec![section("YEAR")];
+    if let Some((first, second)) = year_choices(years) {
+        lines.push(radio(k.use_original, first).on_press(Msg::Year(true)));
+        lines.push(radio(!k.use_original, second).on_press(Msg::Year(false)));
+    }
+    lines.push(soft(year_note(k.use_original, years)));
+    card(t, column(lines).spacing(8.0).width(Length::FILL))
+}
+
+/// The two radios, original year first, when the edition is a different year.
+/// The same year has no choice: the note says they agree.
+fn year_choices(years: &Years) -> Option<(String, String)> {
+    (years.original != years.edition)
+        .then(|| (format!("{}, the album's first release", years.original), format!("{}, this edition", years.edition)))
+}
+
+fn year_note(use_original: bool, years: &Years) -> String {
+    if years.original == years.edition && !years.original.is_empty() {
+        format!("{}: this edition and the album's first release agree.", years.original)
+    } else if use_original {
         format!("The folder's year is {}, when the album first came out.", years.original)
     } else {
         format!("The folder's year is {}, the year of this edition.", years.edition)
-    };
-    card(
-        t,
-        column(vec![
-            section("YEAR"),
-            radio(k.use_original, format!("{}, the album's first release", years.original)).on_press(Msg::Year(true)),
-            radio(!k.use_original, format!("{}, this edition", years.edition)).on_press(Msg::Year(false)),
-            soft(note),
-        ])
-        .spacing(8.0)
-        .width(Length::FILL),
-    )
+    }
 }
 
 fn set_card(k: &Known, t: &Theme) -> Element<Msg> {
@@ -1323,6 +1331,10 @@ mod tests {
         let Page::Known(known) = &page else { panic!("known") };
         assert!(can_rip(known));
         assert_eq!(known.folder(), "/tmp/library/Act/1986 - Mechanical");
+        let years = known.years.as_ref().expect("years");
+        assert!(known.use_original);
+        assert!(year_choices(years).is_none());
+        assert_eq!(year_note(true, years), "1986: this edition and the album's first release agree.");
         let mut page = page;
         retarget(
             &mut page,
@@ -1334,6 +1346,40 @@ mod tests {
         );
         let Page::Known(known) = &page else { panic!("known") };
         assert!(!can_rip(known));
+        let _ = view(&Disc { page, ..Disc::empty() }, &theme(), 1200.0);
+    }
+
+    #[test]
+    fn a_reissue_offers_the_first_release_then_this_edition() {
+        let page = known_disc(ShownDisc {
+            summary: "12 · 62:28".into(),
+            disc_type: "Pressed CD".into(),
+            disc_id: "disc".into(),
+            accuraterip: "one pressing".into(),
+            releases: vec![ShownRelease {
+                title: "Hysteria".into(),
+                note: "US · 2017-08-04".into(),
+                detail: String::new(),
+                barcode: false,
+                is_set: false,
+            }],
+            tracks: vec![("01".into(), "5:42".into(), "Women".into())],
+            years: Some(("1987".into(), "2017".into())),
+            together: "/tmp/library/Act/1987 - Hysteria".into(),
+            original_folder: "/tmp/library/Act/1987 - Hysteria".into(),
+            edition_folder: "/tmp/library/Act/2017 - Hysteria".into(),
+            already: None,
+        });
+        let Page::Known(known) = &page else { panic!("known") };
+        assert!(known.use_original);
+        let years = known.years.as_ref().expect("years");
+        assert_eq!(
+            year_choices(years).as_ref().map(|(first, second)| (first.as_str(), second.as_str())),
+            Some(("1987, the album's first release", "2017, this edition"))
+        );
+        assert_eq!(year_note(true, years), "The folder's year is 1987, when the album first came out.");
+        assert_eq!(year_note(false, years), "The folder's year is 2017, the year of this edition.");
+        let _ = view(&Disc { page, ..Disc::empty() }, &theme(), 1200.0);
     }
 
     fn search(offsets: &[i32]) -> vergence_deadwax::drive::OffsetSearch {

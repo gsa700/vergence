@@ -9,10 +9,12 @@
 //! The picture build fills it from `DEADWAX_SHOW`. A rip that finished
 //! fills it from the folder it wrote. Nothing here opens a drive.
 
-use vergence_scene::Color;
+use std::sync::Arc;
+
+use vergence_scene::{Color, Image};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Span, Theme, button, column, drawing, label, panel, rich, row, space,
-    stack,
+    Align, ButtonLook, Element, Length, Padding, Span, Theme, button, column, drawing, label, panel, picture, rich,
+    row, space, stack,
 };
 
 use crate::disc::{self, Msg};
@@ -38,6 +40,8 @@ pub(crate) struct Intake {
     files: Vec<String>,
     /// Set when the log could not be opened. Absent on the picture page.
     trouble: Option<String>,
+    /// The front cover the worker decoded. The picture page has none.
+    cover: Option<Arc<Image>>,
 }
 
 /// The invented Harbor set, filed with the set kept together. Eight tracks,
@@ -63,6 +67,7 @@ pub(crate) fn done() -> Intake {
             "Harbor - The Early Years (Disc 2 of 2).toc".into(),
         ],
         trouble: None,
+        cover: None,
     }
 }
 
@@ -82,12 +87,24 @@ pub(crate) struct Counts {
 /// The album a rip just wrote, in the Avalonia window's words. The picture's
 /// verdict is built on its own. Cover steps stay out until that work exists.
 #[cfg(not(any(test, feature = "show")))]
-pub(crate) fn filed(folder: String, files: Vec<String>, summary: String, counts: Counts) -> Intake {
-    from_counts(folder, files, summary, counts)
+pub(crate) fn filed(
+    folder: String,
+    files: Vec<String>,
+    summary: String,
+    counts: Counts,
+    cover: Option<Arc<Image>>,
+) -> Intake {
+    from_counts(folder, files, summary, counts, cover)
 }
 
 #[cfg(any(test, not(feature = "show")))]
-fn from_counts(folder: String, files: Vec<String>, summary: String, counts: Counts) -> Intake {
+fn from_counts(
+    folder: String,
+    files: Vec<String>,
+    summary: String,
+    counts: Counts,
+    cover: Option<Arc<Image>>,
+) -> Intake {
     let read = if !counts.all_ok {
         Step {
             name: "Read".into(),
@@ -119,8 +136,10 @@ fn from_counts(folder: String, files: Vec<String>, summary: String, counts: Coun
         Step {
             name: "AccurateRip".into(),
             detail: format!(
-                "{} of {} accurate, {}\u{2013}{} matching rips",
-                counts.accurate, counts.tracks, counts.min_conf, counts.max_conf
+                "{} of {} accurate, {}",
+                counts.accurate,
+                counts.tracks,
+                matching_rips(counts.min_conf, counts.max_conf)
             ),
             ok: counts.accurate == counts.tracks,
         }
@@ -157,7 +176,27 @@ fn from_counts(folder: String, files: Vec<String>, summary: String, counts: Coun
     } else {
         "Some tracks never read the same way twice. Clean the disc and rip it again.".into()
     };
-    Intake { verdict, detail, all_good: steps.iter().all(|step| step.ok), steps, folder, summary, files, trouble: None }
+    Intake {
+        verdict,
+        detail,
+        all_good: steps.iter().all(|step| step.ok),
+        steps,
+        folder,
+        summary,
+        files,
+        trouble: None,
+        cover,
+    }
+}
+
+/// One number when every accurate track was confirmed by the same count.
+#[cfg(any(test, not(feature = "show")))]
+fn matching_rips(min_conf: i32, max_conf: i32) -> String {
+    if min_conf == max_conf {
+        format!("{min_conf} matching rips")
+    } else {
+        format!("{min_conf}\u{2013}{max_conf} matching rips")
+    }
 }
 
 /// The file line under the folder. `flacs` is the count of audio files.
@@ -176,26 +215,35 @@ pub(crate) fn note_trouble(page: &mut Intake, words: impl Into<String>) {
 }
 
 pub(crate) fn view(page: &Intake, t: &Theme) -> Element<Msg> {
-    row(vec![side(t), main(page, t)]).width(Length::FILL).height(Length::FILL)
+    row(vec![side(page, t), main(page, t)]).width(Length::FILL).height(Length::FILL)
 }
 
-fn side(t: &Theme) -> Element<Msg> {
+fn side(page: &Intake, t: &Theme) -> Element<Msg> {
     let card = t.card;
-    let cover = stack(vec![
-        drawing(move |scene, _, rect, _| {
-            scene.fill_rounded(rect, 4.0, card);
-        })
-        .width(Length::FILL)
-        .height(Length::FILL)
-        .name("Front cover")
-        .value("No cover"),
-        panel(label("No cover").dim().align(Align::Center).width(Length::FILL))
-            .align(Align::Center)
+    let cover = if let Some(image) = &page.cover {
+        picture(Arc::clone(image))
+            .width(Length::Fixed(disc::COVER))
+            .height(Length::Fixed(disc::COVER))
+            .radius(4.0)
+            .name("Front cover")
+            .value("Cover")
+    } else {
+        stack(vec![
+            drawing(move |scene, _, rect, _| {
+                scene.fill_rounded(rect, 4.0, card);
+            })
             .width(Length::FILL)
-            .height(Length::FILL),
-    ])
-    .width(Length::Fixed(disc::COVER))
-    .height(Length::Fixed(disc::COVER));
+            .height(Length::FILL)
+            .name("Front cover")
+            .value("No cover"),
+            panel(label("No cover").dim().align(Align::Center).width(Length::FILL))
+                .align(Align::Center)
+                .width(Length::FILL)
+                .height(Length::FILL),
+        ])
+        .width(Length::Fixed(disc::COVER))
+        .height(Length::Fixed(disc::COVER))
+    };
     panel(cover)
         .color(t.sidebar)
         .padding(Padding::hv(disc::COLUMN_PAD_V, disc::COLUMN_PAD_H))
@@ -347,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_disc_read_twice_alike_and_missing_from_accuraterip_is_not_all_good() {
-        let page = from_counts("folder".into(), Vec::new(), String::new(), counts(true, 4, 4, 0, 0));
+        let page = from_counts("folder".into(), Vec::new(), String::new(), counts(true, 4, 4, 0, 0), None);
         assert_eq!(page.verdict, "All 4 tracks ripped");
         assert_eq!(page.detail, "Every track read twice with the same result.");
         assert_ne!(page.verdict, page.detail);
@@ -361,16 +409,23 @@ mod tests {
     fn problems_and_several_filing_issues_are_named() {
         let mut bad = counts(false, 3, 1, 1, 1);
         bad.issues = vec!["no TITLE".into(), "no DATE".into(), "no ARTIST".into()];
-        let page = from_counts("folder".into(), Vec::new(), String::new(), bad);
+        let page = from_counts("folder".into(), Vec::new(), String::new(), bad, None);
         assert_eq!(page.verdict, "Ripped, with problems");
         assert!(page.detail.contains("Clean the disc"));
         assert!(page.steps[2].detail.contains("and 2 more"));
         assert!(!page.all_good);
 
-        let page = from_counts("folder".into(), Vec::new(), String::new(), counts(true, 8, 8, 8, 8));
+        let page = from_counts("folder".into(), Vec::new(), String::new(), counts(true, 8, 8, 8, 8), None);
         assert_eq!(page.verdict, "All 8 tracks accurately ripped");
         assert!(page.detail.contains("one read matched"));
         assert!(page.all_good);
         assert!(page.steps[1].detail.contains("19\u{2013}44"));
+
+        let mut same = counts(true, 12, 12, 12, 12);
+        same.min_conf = 200;
+        same.max_conf = 200;
+        let page = from_counts("folder".into(), Vec::new(), String::new(), same, None);
+        assert_eq!(page.steps[1].detail, "12 of 12 accurate, 200 matching rips");
+        assert!(!page.steps[1].detail.contains('\u{2013}'));
     }
 }

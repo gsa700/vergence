@@ -11,9 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use vergence_scene::Image;
+
 use vergence_deadwax::accuraterip::Block;
 use vergence_deadwax::disc_id;
-use vergence_deadwax::drive::{ReadWindow, RetryStatus};
+use vergence_deadwax::drive::{ReadWindow, RetryStatus, SectorState};
 use vergence_deadwax::filing::{Filing, FolderStyle};
 use vergence_deadwax::json::{Json, JsonRead};
 use vergence_deadwax::library::{self, Tag};
@@ -52,13 +54,15 @@ pub(crate) fn disc_url(disc_id: &str) -> String {
     )
 }
 
-/// A release looked up by its own id. The disc lookup already carries the
-/// release, so the window does not call this. The test checks the address.
-#[cfg_attr(not(test), allow(dead_code))]
+/// What the chosen release is fetched with. The same list the Avalonia
+/// window asks for, so performers, works and the recording's relations
+/// are in the answer. The disc lookup stays the shorter one.
+pub(crate) const RELEASE_INCLUDES: &str = "recordings+artist-credits+labels+isrcs+release-groups+discids+\
+recording-level-rels+work-rels+work-level-rels+artist-rels";
+
+/// A release looked up by its own id, on the worker, after the person picks it.
 pub(crate) fn release_url(id: &str) -> String {
-    format!(
-        "https://musicbrainz.org/ws/2/release/{id}?inc=artists+labels+recordings+artist-credits+release-groups&fmt=json"
-    )
+    format!("https://musicbrainz.org/ws/2/release/{id}?inc={RELEASE_INCLUDES}&fmt=json")
 }
 
 pub(crate) fn search_url(artist: &str, title: &str) -> String {
@@ -193,9 +197,28 @@ pub(crate) struct State {
     pub one_read: bool,
     /// A sector in this pass was damaged.
     pub damaged: bool,
+    /// This pass is the short edge read, not a full track. Its speed does
+    /// not replace the full read's in the track's row.
+    pub partial: bool,
+    /// First sector of the pass, and how many sectors of it are done.
+    pub pass_origin: i32,
+    pub pass_done: i32,
+    pub pass_total: i32,
+    /// Damaged sectors of this rip, and how they ended. Kept across passes,
+    /// so a recovered cell stays recovered after the track is confirmed.
+    pub marks: Vec<(i32, SectorState)>,
+    /// The front cover, once a fetch has returned its bytes.
+    pub cover: Option<Arc<SavedCover>>,
     /// When this pass first reported, and when the window was last woken for it.
     pub(crate) pass_started: Option<std::time::Instant>,
     pub(crate) last_paint: Option<std::time::Instant>,
+}
+
+/// A cover the archive returned, and the picture decoded from it when that worked.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedCover {
+    pub jpeg: Arc<Vec<u8>>,
+    pub image: Option<Arc<Image>>,
 }
 
 /// The rip's news, shared with the window. `stop` is set when the person
@@ -261,9 +284,17 @@ impl Handle {
         self.state.lock().unwrap_or_else(|err| err.into_inner()).outcome = Some(outcome);
     }
 
+    /// A line from the worker, before the rip itself is talking. The window
+    /// is woken by the caller.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn say(&self, line: &str) {
+        self.push(line);
+    }
+
     /// A new pass. Nothing is shown for it until the drive reports.
-    /// `confirming` is the second read. The one-read choice stays as it was.
-    pub(crate) fn begin_pass(&self, confirming: bool) {
+    /// `confirming` is the second read. `partial` is the short edge read.
+    /// `origin` is the pass's first readable sector, `sectors` how many it has.
+    pub(crate) fn begin_pass(&self, confirming: bool, partial: bool, origin: i32, sectors: i32) {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         state.progress = None;
         state.speed.clear();
@@ -271,9 +302,20 @@ impl Handle {
         state.retrying = false;
         state.retry_note.clear();
         state.confirming = confirming;
+        state.partial = partial;
         state.damaged = false;
+        state.pass_origin = origin;
+        state.pass_done = 0;
+        state.pass_total = sectors.max(0);
         state.pass_started = None;
         state.last_paint = None;
+    }
+
+    /// The cover to write beside the album, and to show. Replaces an earlier one.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn set_cover(&self, jpeg: Vec<u8>, image: Option<Arc<Image>>) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.cover = Some(Arc::new(SavedCover { jpeg: Arc::new(jpeg), image }));
     }
 
     /// Whether a track may stop after one read. Set once, when the rip starts.
@@ -290,6 +332,8 @@ impl Handle {
         if state.pass_started.is_none() {
             state.pass_started = Some(now);
         }
+        state.pass_done = done.max(0);
+        state.pass_total = total.max(0);
         state.progress = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
         if let Some(started) = state.pass_started {
             let elapsed = started.elapsed();
@@ -334,12 +378,27 @@ impl Handle {
         due
     }
 
+    /// A sector came back damaged. The worse ending replaces a milder one.
+    /// The first of a pass wakes the window; a later sector of the same
+    /// pass does too when it is newly marked.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn note_damaged(&self) -> bool {
+    pub(crate) fn note_damaged(&self, sector: i32, ended: SectorState) -> bool {
+        if sector < 0 || ended < SectorState::Recovered {
+            return false;
+        }
         self.note_flag(|state| {
-            let fresh = !state.damaged;
             state.damaged = true;
-            fresh
+            match state.marks.iter_mut().find(|(had, _)| *had == sector) {
+                Some((_, had)) if *had >= ended => false,
+                Some((_, had)) => {
+                    *had = ended;
+                    true
+                }
+                None => {
+                    state.marks.push((sector, ended));
+                    true
+                }
+            }
         })
     }
 
@@ -356,7 +415,8 @@ impl Handle {
 }
 
 /// Files the album. `search` is a saved release-group search, used only when
-/// Finish the new album applies. The front cover is not fetched.
+/// Finish the new album applies. The cover, when the worker fetched one, is
+/// already on `handle`.
 pub(crate) fn execute(
     album: &Album,
     choices: &Choices,
@@ -403,6 +463,7 @@ fn execute_inner(
         return Outcome::Held(Held::Already { place: place.display().to_string() });
     }
 
+    let saved = handle.snapshot().cover;
     let pressings = if !album.blocks.is_empty() {
         Pressings::OnFile(&album.blocks)
     } else if album.absent {
@@ -421,7 +482,7 @@ fn execute_inner(
         filing: choices.filing,
         cue: &album.cue,
         pressings,
-        cover: None,
+        cover: saved.as_ref().map(|cover| cover.jpeg.as_slice()),
         folder_artist: spelling.as_deref(),
         keep_disambiguation: album.keep_disambiguation,
         max_passes: 5,
@@ -506,7 +567,8 @@ impl TrackSource for Talking<'_> {
     fn read_track(&mut self, number: i32, window: &ReadWindow) -> Result<Pass, SessionError> {
         let confirming = self.full.contains(&number);
         self.full.push(number);
-        self.handle.begin_pass(confirming);
+        let sectors = (window.readable_end - window.readable_start).max(0);
+        self.handle.begin_pass(confirming, false, window.readable_start, sectors);
         self.handle.push(&format!("Track {number}: reading."));
         if let Some(waker) = self.waker {
             waker.wake();
@@ -515,7 +577,8 @@ impl TrackSource for Talking<'_> {
     }
 
     fn read_part(&mut self, number: i32, window: &ReadWindow, from: usize, to: usize) -> Result<Pass, SessionError> {
-        self.handle.begin_pass(true);
+        let sectors = (window.readable_end - window.readable_start).max(0);
+        self.handle.begin_pass(true, true, window.readable_start, sectors);
         self.inner.read_part(number, window, from, to)
     }
 }
@@ -917,7 +980,10 @@ mod tests {
         let disc = disc_url("abc");
         assert!(disc.contains("/discid/abc?"));
         assert!(disc.starts_with("https://musicbrainz.org/"));
-        assert!(release_url("abc").contains("/release/abc?"));
+        let release = release_url("abc");
+        assert!(release.contains("/release/abc?"));
+        assert!(release.contains("recording-level-rels+work-rels+work-level-rels+artist-rels"));
+        assert!(release.contains("isrcs"));
         assert!(search_url("Harbor", "North Wind").contains("artist:Harbor"));
         assert!(search_url("A B", "C/D").contains("artist:A%20B"));
         assert!(!drive_allowed(true, "/home/someone"));

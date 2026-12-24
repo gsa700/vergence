@@ -18,6 +18,7 @@ use vergence_deadwax::release::{self, ReleaseCandidate};
 use vergence_deadwax::session::{Pass, SessionError, TrackSource};
 use vergence_deadwax::toc::Toc;
 use vergence_http::Options;
+use vergence_scene::Image;
 use vergence_widgets::Waker;
 
 use super::run::{self, Album, Choices, Handle, Outcome};
@@ -189,8 +190,15 @@ pub(crate) fn run_rip(
     if !run::may_touch_drive() {
         return fail(handle, waker, "This session does not open the drive.");
     }
+    let mut album = album.clone();
+    let tls = vergence_tls::Tls::system().map(|tls| Arc::new(tls) as Arc<dyn vergence_http::Connector>);
+    // The disc lookup is the short one. The release the person picked is
+    // fetched again, with performers and works, and kept only when this disc
+    // is on it. The cover is asked for once, then the rip starts.
+    adopt_release(&mut album, tls.as_ref(), handle, waker);
+    fetch_front(&album, tls.as_ref(), handle, waker);
     let Some(offset) = album.offset else {
-        return run::execute(album, choices, &mut Idle, handle, keep_as_own, None, Some(waker));
+        return run::execute(&album, choices, &mut Idle, handle, keep_as_own, None, Some(waker));
     };
     let search = search_for.and_then(|(artist, title)| fetch_search(artist, title));
     let drive = match Drive::open(device) {
@@ -201,7 +209,7 @@ pub(crate) fn run_rip(
         let _ = drive.set_speed(album.speed_limit);
     }
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
-    let outcome = run::execute(album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
+    let outcome = run::execute(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
     if let Outcome::Filed { eject: true, .. } = &outcome {
         let _ = drive.eject();
     }
@@ -268,8 +276,8 @@ impl DriveSource<'_> {
                 waker.wake();
             }
         };
-        let mut damaged = move |_sector: i32, _state: drive::SectorState| {
-            if damage_handle.note_damaged() {
+        let mut damaged = move |sector: i32, state: drive::SectorState| {
+            if damage_handle.note_damaged(sector, state) {
                 waker.wake();
             }
         };
@@ -387,6 +395,150 @@ impl Mb {
         }
         self.last = Some(Instant::now());
         http_get(url, Some(Arc::clone(&self.tls)), json::MAX_BYTES as u64).map_err(|_| ())
+    }
+}
+
+/// The chosen release, asked for by its id with the long include list.
+/// A failure, or a document this disc is not on, keeps the disc-lookup
+/// release and the rip continues. A recording's ISRCs are not copied onto
+/// the disc: the ISRC tag stays the disc's own code, which is read later.
+fn adopt_release(album: &mut Album, tls: Option<&Arc<dyn vergence_http::Connector>>, handle: &Handle, waker: &Waker) {
+    let Some(id) = mbid_of(&album.release) else { return };
+    let Some(tls) = tls else {
+        tell(handle, waker, "The release's performers and works could not be fetched. The disc's listing is used.");
+        return;
+    };
+    let mut mb = Mb { tls: Arc::clone(tls), last: None };
+    let (status, body) = match mb.get(&run::release_url(id)) {
+        Ok(answer) => answer,
+        Err(()) => {
+            tell(handle, waker, "The release's performers and works could not be fetched. The disc's listing is used.");
+            return;
+        }
+    };
+    if !(200..300).contains(&status) {
+        tell(handle, waker, "The release's performers and works could not be fetched. The disc's listing is used.");
+        return;
+    }
+    let Ok(text) = String::from_utf8(body) else {
+        tell(handle, waker, "The release's performers and works could not be read. The disc's listing is used.");
+        return;
+    };
+    let Ok(doc) = json::parse(&text) else {
+        tell(handle, waker, "The release's performers and works could not be read. The disc's listing is used.");
+        return;
+    };
+    let disc = disc_id::musicbrainz(&album.toc);
+    let medium = match release::find_medium(&doc, Some(&disc)) {
+        Ok(Some(medium)) => Some(medium.clone()),
+        _ => release::medium_by_tracks(&doc, &album.toc).ok().cloned(),
+    };
+    let Some(medium) = medium else {
+        tell(handle, waker, "The release's performers and works could not be read. The disc's listing is used.");
+        return;
+    };
+    album.release = doc;
+    album.medium = medium;
+}
+
+/// The 500-pixel front, then the full front only when that one is missing,
+/// then the release group's 500-pixel front. One try at each address.
+/// The bytes are kept even when they cannot be decoded: the file is still
+/// written, and the page keeps its placeholder.
+fn fetch_front(album: &Album, tls: Option<&Arc<dyn vergence_http::Connector>>, handle: &Handle, waker: &Waker) {
+    let Some(id) = mbid_of(&album.release) else {
+        tell(handle, waker, "No front cover: the disc is self-described.");
+        return;
+    };
+    let Some(tls) = tls else {
+        tell(handle, waker, "No front cover reachable; ripping without it.");
+        return;
+    };
+    let group = album
+        .release
+        .get("release-group")
+        .and_then(|group| group.get("id"))
+        .and_then(JsonRead::as_str)
+        .filter(|id| disc_id::is_mbid(id));
+    match cover_bytes(id, group, tls) {
+        Some(jpeg) => {
+            let image = decode_cover(&jpeg);
+            handle.set_cover(jpeg, image);
+            waker.wake();
+        }
+        None => tell(handle, waker, "No front cover reachable; ripping without it."),
+    }
+}
+
+fn mbid_of(release: &Json) -> Option<&str> {
+    release.get("id").and_then(JsonRead::as_str).filter(|id| disc_id::is_mbid(id))
+}
+
+fn tell(handle: &Handle, waker: &Waker, line: &str) {
+    handle.say(line);
+    waker.wake();
+}
+
+/// Four mebibytes. A 500-pixel front is far smaller. The full front is
+/// capped here so a scan does not arrive whole.
+const COVER_CAP: u64 = 4 * 1024 * 1024;
+
+fn cover_bytes(id: &str, group: Option<&str>, tls: &Arc<dyn vergence_http::Connector>) -> Option<Vec<u8>> {
+    let small = format!("https://coverartarchive.org/release/{id}/front-500");
+    match cover_get(&small, tls, COVER_CAP) {
+        Ok((status, body)) if (200..300).contains(&status) && !body.is_empty() => return Some(body),
+        Ok((404, _)) => {
+            let full = format!("https://coverartarchive.org/release/{id}/front");
+            if let Ok((status, body)) = cover_get(&full, tls, COVER_CAP)
+                && (200..300).contains(&status)
+                && !body.is_empty()
+            {
+                return Some(body);
+            }
+        }
+        _ => {}
+    }
+    let group = group?;
+    let url = format!("https://coverartarchive.org/release-group/{group}/front-500");
+    match cover_get(&url, tls, COVER_CAP) {
+        Ok((status, body)) if (200..300).contains(&status) && !body.is_empty() => Some(body),
+        _ => None,
+    }
+}
+
+fn decode_cover(jpeg: &[u8]) -> Option<Arc<Image>> {
+    let picture = vergence_decode::decode_data(jpeg, Some((500, 500))).ok()?;
+    let frame = picture.frames.into_iter().next()?;
+    if picture.width == 0 || picture.height == 0 || frame.rgba.is_empty() {
+        return None;
+    }
+    Some(Arc::new(Image { width: picture.width, height: picture.height, rgba: frame.rgba }))
+}
+
+/// One attempt. The archive answers 307 and sends the picture on to
+/// archive.org, so those hosts are followed. A 503 is not tried again.
+fn cover_get(url: &str, tls: &Arc<dyn vergence_http::Connector>, max: u64) -> Result<(u16, Vec<u8>), String> {
+    if !run::may_touch_drive() {
+        return Err("This session does not use the network.".into());
+    }
+    let url = vergence_http::Url::parse(url).map_err(|_| "The cover address could not be read.".to_string())?;
+    let opts = Options {
+        agent: run::AGENT.into(),
+        tls: Some(Arc::clone(tls)),
+        connect: Duration::from_secs(10),
+        answer: Duration::from_secs(30),
+        max_body: max,
+        public_only: true,
+        redirect_hosts: vec!["archive.org".into(), "*.archive.org".into()],
+        ..Options::default()
+    };
+    match vergence_http::get(&url, &opts) {
+        Ok(response) => {
+            let status = response.status();
+            let body = response.bytes().map_err(|_| "The cover could not be read.".to_string())?;
+            Ok((status, body))
+        }
+        Err(err) => Err(err.to_string()),
     }
 }
 

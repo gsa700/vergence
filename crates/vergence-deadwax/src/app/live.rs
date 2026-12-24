@@ -249,7 +249,14 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
         }
     }
     for mail in app.seat.mail.drain() {
-        if matches!(mail, Mail::Look(_) | Mail::Swapped { .. } | Mail::Measured(_) | Mail::Ejected(_)) {
+        // A swapped letter from a watch that was already stopped must not
+        // clear busy: Measure could start a second time beside the one in hand.
+        let in_hand = match &mail {
+            Mail::Look(_) | Mail::Measured(_) | Mail::Ejected(_) => true,
+            Mail::Swapped { generation, .. } => *generation == app.seat.watch_gen && app.seat.awaiting_next,
+            _ => false,
+        };
+        if in_hand {
             app.seat.busy = false;
         }
         apply(app, mail);
@@ -365,7 +372,12 @@ fn start_rip(app: &mut Deadwax) {
     let Some(prepared) = prepare(app) else { return };
     let Some(waker) = app.waker.clone() else { return };
     let handle = run::Handle::new();
-    app.rip = Some(rip::Rip::begin(prepared.title.clone(), prepared.line.clone(), prepared.rows.clone()));
+    app.rip = Some(rip::Rip::begin(
+        prepared.title.clone(),
+        prepared.line.clone(),
+        prepared.rows.clone(),
+        &prepared.album.toc,
+    ));
     app.intake = None;
     app.step = bar::RIP;
     app.seat.handle = Some(handle.share());
@@ -588,7 +600,8 @@ fn apply(app: &mut Deadwax, mail: Mail) {
                 }
             }
             let folder = format!("{}/", news.directory.display());
-            app.intake = Some(intake::filed(folder, news.files, news.summary, news.counts));
+            let cover = app.rip.as_ref().and_then(rip::Rip::cover_image);
+            app.intake = Some(intake::filed(folder, news.files, news.summary, news.counts, cover));
             app.rip = None;
             app.step = bar::INTAKE;
             app.seat.made = None;
@@ -705,7 +718,9 @@ fn page_for(app: &Deadwax) -> disc::Page {
             (format!("{:02}", track.number), length, title.unwrap_or_default())
         })
         .collect();
-    let (original, edition) = shelf.options.first().map(years_of).unwrap_or_default();
+    // No release means no years. Two empty strings would read as the years agreeing.
+    let years =
+        shelf.options.first().map(years_of).filter(|(original, edition)| !original.is_empty() || !edition.is_empty());
     disc::known_disc(disc::ShownDisc {
         summary: summary(&shelf.toc),
         disc_type: String::new(),
@@ -719,7 +734,7 @@ fn page_for(app: &Deadwax) -> disc::Page {
         },
         releases,
         tracks,
-        years: Some((original, edition)),
+        years,
         together: String::new(),
         original_folder: String::new(),
         edition_folder: String::new(),

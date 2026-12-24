@@ -8,10 +8,12 @@
 //! The picture build fills the page from `DEADWAX_SHOW`. A rip the window
 //! is running fills it from the worker. Nothing here opens a drive.
 
-use vergence_scene::{Color, Rect};
+use std::sync::Arc;
+
+use vergence_scene::{Color, Image, Rect};
 use vergence_widgets::{
-    Align, Element, Length, Padding, Span, Theme, button, column, drawing, label, panel, rich, row, rule, scroll,
-    space, stack,
+    Align, Element, Length, Padding, Span, Theme, button, column, drawing, label, panel, picture, rich, row, rule,
+    scroll, space, stack,
 };
 
 use crate::disc::Msg;
@@ -29,8 +31,12 @@ const COL_SPEED: f32 = 84.0;
 const COL_AR: f32 = 300.0;
 const ROW_PAD: Padding = Padding { top: 0.0, right: 32.0, bottom: 0.0, left: 16.0 };
 
-/// Cells across the disc map. Each is about two seconds.
+/// Cells across one row of the disc map. A cell is 150 sectors, about two
+/// seconds, and the row wraps. How many cells there are comes from the lead-out.
 const MAP_COLS: usize = 120;
+/// Used by the live map. The picture's cells are drawn by hand.
+#[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
+const SECTORS_PER_CELL: i32 = 150;
 const MAP_CELL: f32 = 10.0;
 const MAP_PITCH: f32 = 12.0;
 
@@ -85,6 +91,24 @@ pub(crate) struct Rip {
     pub show_log: bool,
     /// The person confirmed a stop. The read already sent is left to finish.
     pub stopping: bool,
+    /// The front cover, once the worker has decoded it.
+    cover: Option<Arc<Image>>,
+    /// Where the lead-out starts. The picture's map is drawn by hand and
+    /// leaves this, and `spans`, empty.
+    #[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
+    leadout: i32,
+    #[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
+    spans: Vec<MapSpan>,
+}
+
+/// One audio track on the map: its number and the sectors it occupies,
+/// the end exclusive. The picture's map does not use it.
+#[derive(Debug)]
+#[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
+struct MapSpan {
+    number: u32,
+    start: i32,
+    end: i32,
 }
 
 impl Rip {
@@ -220,6 +244,37 @@ pub(crate) fn reread() -> Rip {
         ],
         show_log: false,
         stopping: false,
+        cover: None,
+        leadout: 0,
+        spans: Vec::new(),
+    }
+}
+
+fn cover_face(image: Option<&Arc<Image>>, side: f32, t: &Theme) -> Element<Msg> {
+    let card = t.card;
+    if let Some(image) = image {
+        picture(image.clone())
+            .width(Length::Fixed(side))
+            .height(Length::Fixed(side))
+            .radius(4.0)
+            .name("Front cover")
+            .value("Cover")
+    } else {
+        stack(vec![
+            drawing(move |scene, _, rect, _| {
+                scene.fill_rounded(rect, 4.0, card);
+            })
+            .width(Length::FILL)
+            .height(Length::FILL)
+            .name("Front cover")
+            .value("No cover"),
+            panel(label("No cover").dim().align(Align::Center).width(Length::FILL))
+                .align(Align::Center)
+                .width(Length::FILL)
+                .height(Length::FILL),
+        ])
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
     }
 }
 
@@ -231,22 +286,7 @@ pub(crate) fn view(rip: &Rip, t: &Theme, content_w: f32) -> Element<Msg> {
 }
 
 fn header(rip: &Rip, t: &Theme) -> Element<Msg> {
-    let card = t.card;
-    let cover = stack(vec![
-        drawing(move |scene, _, rect, _| {
-            scene.fill_rounded(rect, 4.0, card);
-        })
-        .width(Length::FILL)
-        .height(Length::FILL)
-        .name("Front cover")
-        .value("No cover"),
-        panel(label("No cover").dim().align(Align::Center).width(Length::FILL))
-            .align(Align::Center)
-            .width(Length::FILL)
-            .height(Length::FILL),
-    ])
-    .width(Length::Fixed(COVER))
-    .height(Length::Fixed(COVER));
+    let cover = cover_face(rip.cover.as_ref(), COVER, t);
     let title = {
         let mut span = Span::new(rip.title.clone());
         span.weight = 700;
@@ -534,7 +574,24 @@ fn cell_color(cell: Cell, t: &Theme) -> Color {
 /// A rip the window is running. The picture's page is built separately.
 #[cfg(any(test, not(feature = "show")))]
 impl Rip {
-    pub(crate) fn begin(title: String, line: String, tracks: Vec<(u32, String, String)>) -> Rip {
+    /// `toc` sizes the map: one cell per 150 sectors of the lead-out, and
+    /// each track occupies the cells its own sectors fall in.
+    pub(crate) fn begin(
+        title: String,
+        line: String,
+        tracks: Vec<(u32, String, String)>,
+        toc: &vergence_deadwax::toc::Toc,
+    ) -> Rip {
+        let spans = toc
+            .tracks()
+            .iter()
+            .filter(|track| track.is_audio)
+            .map(|track| MapSpan {
+                number: track.number as u32,
+                start: track.start_lsn,
+                end: toc.end_lsn(track.number).unwrap_or(track.start_lsn),
+            })
+            .collect();
         Rip {
             title,
             line,
@@ -558,10 +615,13 @@ impl Rip {
                     active: false,
                 })
                 .collect(),
-            cells: vec![Cell::Unread; MAP_COLS],
+            cells: vec![Cell::Unread; cell_count(toc.leadout_lsn())],
             log: Vec::new(),
-            show_log: true,
+            show_log: false,
             stopping: false,
+            cover: None,
+            leadout: toc.leadout_lsn(),
+            spans,
         }
     }
 
@@ -617,7 +677,14 @@ impl Rip {
             row.detail = if state.confirming { "reading again".into() } else { "reading".into() };
             // None until the drive has reported a fraction. Nothing is invented.
             row.progress = state.progress;
-            row.speed.clone_from(&state.speed);
+            // The short edge read would replace the full read's speed with
+            // the speed of a few sectors. The column keeps the full read.
+            if !state.partial {
+                row.speed.clone_from(&state.speed);
+            }
+        }
+        if let Some(image) = state.cover.as_ref().and_then(|cover| cover.image.clone()) {
+            self.cover = Some(image);
         }
         if active && let Some(number) = reading {
             let total = self.tracks.len();
@@ -638,24 +705,25 @@ impl Rip {
         self.overall = (state.done.len() as f32 + extra) / total;
         self.cells = map_from(self, state);
     }
+
+    /// The decoded front cover, for the Intake page once the rip is filed.
+    #[cfg_attr(any(test, feature = "show"), allow(dead_code))]
+    pub(crate) fn cover_image(&self) -> Option<Arc<Image>> {
+        self.cover.clone()
+    }
 }
 
-/// Cells from tracks the drive has finished, and from the fraction of the
-/// track in hand once that fraction is known. The rest stay unread.
+/// Cells from the table of contents. A finished track takes its own cells.
+/// The pass in hand paints the cells of the sectors it has reached, and a
+/// damaged sector keeps the colour of its own cell.
 #[cfg(any(test, not(feature = "show")))]
 fn map_from(rip: &Rip, state: &super::run::State) -> Vec<Cell> {
-    let n = rip.cells.len().max(1);
+    let n = cell_count(rip.leadout);
     let mut cells = vec![Cell::Unread; n];
-    let weights: Vec<u32> = rip.tracks.iter().map(|track| clock_seconds(&track.length).max(1)).collect();
-    let sum = weights.iter().sum::<u32>().max(1);
-    let mut start = 0usize;
-    for (index, track) in rip.tracks.iter().enumerate() {
-        let end = if index + 1 == rip.tracks.len() {
-            n
-        } else {
-            (start + (weights[index] as usize * n / sum as usize)).clamp(start + 1, n)
-        };
-        if let Some(done) = state.done.iter().find(|done| done.number as u32 == track.number) {
+    let active = rip.tracks.iter().find(|track| track.active).map(|track| track.number);
+    for span in &rip.spans {
+        let range = track_cells(span.start, span.end, n);
+        if let Some(done) = state.done.iter().find(|done| done.number as u32 == span.number) {
             let kind = if !done.copy_ok {
                 Cell::Failed
             } else if done.accurate {
@@ -663,34 +731,87 @@ fn map_from(rip: &Rip, state: &super::run::State) -> Vec<Cell> {
             } else {
                 Cell::Twice
             };
-            cells[start..end].fill(kind);
-        } else if track.active
-            && let Some(fraction) = state.progress
-        {
-            let span = end - start;
-            let cut = start + ((span as f32) * fraction.clamp(0.0, 1.0)) as usize;
-            let kind = if state.confirming && !state.damaged {
-                Cell::Again
-            } else if state.damaged {
-                Cell::Recovered
-            } else {
-                Cell::Reading
-            };
-            if cut > start {
-                cells[start..cut].fill(kind);
+            for cell in range {
+                cells[cell] = kind;
+            }
+        } else if Some(span.number) == active {
+            if state.confirming {
+                for cell in range.clone() {
+                    cells[cell] = Cell::Reading;
+                }
+            }
+            if state.pass_done > 0 {
+                let kind = if state.confirming { Cell::Again } else { Cell::Reading };
+                paint_reached(&mut cells, state.pass_origin, state.pass_done, kind, range);
             }
         }
-        start = end;
     }
+    paint_marks(&mut cells, &state.marks);
     cells
 }
 
 #[cfg(any(test, not(feature = "show")))]
-fn clock_seconds(length: &str) -> u32 {
-    let mut parts = length.split(':');
-    let minutes: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let seconds: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    minutes.saturating_mul(60).saturating_add(seconds)
+fn cell_count(leadout: i32) -> usize {
+    let sectors = usize::try_from(leadout).unwrap_or(0);
+    sectors.div_ceil(SECTORS_PER_CELL as usize).max(1)
+}
+
+#[cfg(any(test, not(feature = "show")))]
+fn cell_of(sector: i32) -> Option<usize> {
+    let sector = u32::try_from(sector).ok()?;
+    usize::try_from(sector / SECTORS_PER_CELL as u32).ok()
+}
+
+/// Cells from `start` through the last sector before `end`.
+#[cfg(any(test, not(feature = "show")))]
+fn track_cells(start: i32, end: i32, n: usize) -> std::ops::Range<usize> {
+    let Some(first) = cell_of(start) else { return 0..0 };
+    let Some(last) = cell_of(end.saturating_sub(1)) else { return 0..0 };
+    let end_i = (last + 1).min(n);
+    first.min(end_i)..end_i
+}
+
+/// The cells of the sectors this pass has reached, inside one track.
+#[cfg(any(test, not(feature = "show")))]
+fn paint_reached(cells: &mut [Cell], origin: i32, done: i32, kind: Cell, limit: std::ops::Range<usize>) {
+    let last_sector = origin.saturating_add(done).saturating_sub(1);
+    let Some(from) = cell_of(origin.max(0)) else { return };
+    let Some(to) = cell_of(last_sector.max(0)) else { return };
+    for cell in from..=to {
+        if limit.contains(&cell)
+            && let Some(slot) = cells.get_mut(cell)
+        {
+            *slot = kind;
+        }
+    }
+}
+
+/// A damaged sector colours its own cell. A sector the drive skipped wins
+/// over one it recovered, and either wins over the pass's colour.
+#[cfg(any(test, not(feature = "show")))]
+fn paint_marks(cells: &mut [Cell], marks: &[(i32, vergence_deadwax::drive::SectorState)]) {
+    use vergence_deadwax::drive::SectorState;
+    let mut worst = std::collections::BTreeMap::<usize, Cell>::new();
+    for (sector, state) in marks {
+        if *state < SectorState::Recovered {
+            continue;
+        }
+        let Some(cell) = cell_of(*sector) else { continue };
+        let kind = if *state >= SectorState::Skipped { Cell::Failed } else { Cell::Recovered };
+        worst
+            .entry(cell)
+            .and_modify(|had| {
+                if kind == Cell::Failed {
+                    *had = Cell::Failed;
+                }
+            })
+            .or_insert(kind);
+    }
+    for (cell, kind) in worst {
+        if let Some(slot) = cells.get_mut(cell) {
+            *slot = kind;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -737,7 +858,13 @@ mod tests {
 
     #[test]
     fn a_live_rip_calls_a_track_accurate_only_when_the_worker_did() {
-        let mut rip = Rip::begin("North Wind".into(), "Harbor".into(), vec![(1, "Opening".into(), "1:30".into())]);
+        let toc = vergence_deadwax::toc::Toc::new(
+            vec![vergence_deadwax::toc::TocTrack { number: 1, start_lsn: 0, is_audio: true }],
+            6_750,
+        )
+        .unwrap();
+        let mut rip =
+            Rip::begin("North Wind".into(), "Harbor".into(), vec![(1, "Opening".into(), "1:30".into())], &toc);
         assert!(!rip.stopping);
         let mut state = super::super::run::State {
             current: "Track 1: reading.".into(),
@@ -750,7 +877,10 @@ mod tests {
         assert!(rip.speed.is_empty());
         assert!(rip.cells.iter().all(|cell| *cell == Cell::Unread));
         state.progress = Some(0.5);
-        state.speed = "2.0×".into();
+        state.pass_origin = 0;
+        state.pass_done = 3_375;
+        state.pass_total = 6_750;
+        state.speed = "9.0×".into();
         state.elapsed = "0:04".into();
         state.retrying = true;
         state.retry_note = "re-reading damaged sector 12 (try 2 of 5)".into();
@@ -758,8 +888,16 @@ mod tests {
         assert_eq!(rip.tracks[0].progress, Some(0.5));
         assert_eq!(rip.tracks[0].status, "Reading");
         assert_eq!(rip.tracks[0].detail, "reading");
-        assert_eq!(rip.speed, "2.0×");
+        assert_eq!(rip.tracks[0].speed, "9.0×");
+        assert_eq!(rip.speed, "9.0×");
         assert_eq!(rip.elapsed, "0:04");
+        state.partial = true;
+        state.speed = "1.6×".into();
+        rip.show(&state);
+        assert_eq!(rip.tracks[0].speed, "9.0×");
+        assert_eq!(rip.speed, "1.6×");
+        state.partial = false;
+        state.speed = "9.0×".into();
         assert!(rip.now.contains("re-reading damaged sector 12 (try 2 of 5)"), "{}", rip.now);
         assert!(rip.cells.contains(&Cell::Reading));
         assert!(rip.cells.contains(&Cell::Unread));
@@ -794,5 +932,60 @@ mod tests {
         state.done[0].confidence = 8;
         rip.show(&state);
         assert_eq!(rip.tracks[0].status, "Accurate");
+    }
+
+    #[test]
+    fn a_full_length_disc_maps_one_cell_to_each_two_seconds() {
+        use vergence_deadwax::drive::SectorState;
+        use vergence_deadwax::toc::{Toc, TocTrack};
+        // Eighty minutes. Hysteria's lead-out, 281781, is the 16-row disc.
+        let full = 80 * 60 * 75;
+        assert_eq!(cell_count(full), 2_400);
+        assert_eq!(cell_count(281_781).div_ceil(MAP_COLS), 16);
+        let toc = Toc::new(
+            vec![
+                TocTrack { number: 1, start_lsn: 0, is_audio: true },
+                TocTrack { number: 2, start_lsn: 150 * 100, is_audio: true },
+            ],
+            full,
+        )
+        .unwrap();
+        let mut rip = Rip::begin(
+            "Full".into(),
+            "Act".into(),
+            vec![(1, "One".into(), "3:20".into()), (2, "Two".into(), "76:40".into())],
+            &toc,
+        );
+        assert_eq!(rip.cells.len(), 2_400);
+        let mut state = super::super::run::State::default();
+        state.done.push(super::super::run::DoneTrack {
+            number: 1,
+            copy_ok: true,
+            passes: 1,
+            accurate: true,
+            confidence: 200,
+            crc: 1,
+        });
+        // One damaged sector inside track 2, which has not been read.
+        state.marks.push((150 * 100 + 10, SectorState::Recovered));
+        rip.show(&state);
+        assert_eq!(rip.cells[0], Cell::Confirmed);
+        assert_eq!(rip.cells[99], Cell::Confirmed);
+        assert_eq!(rip.cells[100], Cell::Recovered);
+        assert_eq!(rip.cells[101], Cell::Unread);
+        assert_eq!(rip.cells.iter().filter(|cell| **cell == Cell::Recovered).count(), 1);
+
+        let rows = cell_count(281_781).div_ceil(MAP_COLS);
+        let map_h = rows as f32 * MAP_PITCH;
+        let header = COVER + HEADER_PAD.top + HEADER_PAD.bottom;
+        // The label, the legend, and the gaps around the map, then the log
+        // button. The log starts closed, so it does not take a place yet.
+        let around = map_h + 78.0 + 34.0 + 20.0 + 24.0 + 22.0 + 20.0;
+        let fixed = header + around;
+        for (name, content) in [("scale 1", 800.0 - 36.0), ("scale 1.25", 780.0 - 36.0)] {
+            let tracks = content - fixed;
+            assert!(tracks > ROW_H, "{name}: {tracks} left for the track list");
+        }
+        let _ = view(&rip, &Theme::from_desktop("", true, "[deadwax]"), 1200.0);
     }
 }

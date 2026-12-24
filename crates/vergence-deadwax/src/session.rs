@@ -581,7 +581,7 @@ fn library_relative(library: &Path, file: &Path) -> String {
 fn write_cover(
     request: &RipRequest<'_>,
     album_dir: &Path,
-    album_text: &str,
+    _album_text: &str,
     hooks: &mut Hooks<'_>,
 ) -> Result<(), SessionError> {
     if request.filing.embed_cover {
@@ -589,14 +589,13 @@ fn write_cover(
     }
     if let Some(cover) = request.cover {
         let path = album_dir.join("cover.jpg");
-        return std::fs::write(&path, cover).map_err(|err| io_err(&path, err));
+        std::fs::write(&path, cover).map_err(|err| io_err(&path, err))?;
+        say(hooks, "Front cover saved.");
+        return Ok(());
     }
-    let release_id = request.release.get("id").and_then(JsonRead::as_str).filter(|id| !id.is_empty());
-    if release_id.is_none() {
-        say(hooks, "No front cover: the disc is self-described.");
-    } else {
-        say(hooks, &format!("No front cover reachable; ripping without it. Later: deadwax art \"{album_text}\""));
-    }
+    // No bytes means none was fetched. The worker says whether it tried,
+    // and a self-described disc has no release to ask. Saying it here would
+    // report a miss for a cover nobody asked for.
     Ok(())
 }
 
