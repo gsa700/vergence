@@ -16,7 +16,7 @@ use vergence_scene::Image;
 
 use vergence_deadwax::accuraterip::Block;
 use vergence_deadwax::disc_id;
-use vergence_deadwax::drive::{PRE_EMPHASIS, ReadWindow, RetryStatus, SectorState};
+use vergence_deadwax::drive::{DiscCodes, PRE_EMPHASIS, ReadWindow, RetryStatus, SectorState};
 use vergence_deadwax::filing::{Filing, FolderStyle};
 use vergence_deadwax::json::{Json, JsonRead};
 use vergence_deadwax::library::{self, Tag};
@@ -181,6 +181,37 @@ fn emphasis_line(cue: &CueDisc) -> Option<String> {
     Some(format!(
         "Pre-emphasis on {which}: mastered with raised treble, for the player to lower. Filed as on the disc, and marked in the cue sheet and the log."
     ))
+}
+
+/// Puts the disc's own codes where the tags and the cue take them from.
+#[cfg_attr(feature = "show", allow(dead_code))]
+pub(crate) fn add_codes(cue: &mut CueDisc, codes: &DiscCodes) {
+    cue.catalog.clone_from(&codes.catalog);
+    for track in &mut cue.tracks {
+        track.isrc = codes.isrcs.get(&track.number).cloned();
+    }
+}
+
+/// What the disc had, for the engine log. A code that could not be read is
+/// said, so its absence from the files is not taken for the disc's.
+#[cfg_attr(feature = "show", allow(dead_code))]
+pub(crate) fn codes_line(codes: &DiscCodes, tracks: usize) -> String {
+    let catalog = match &codes.catalog {
+        Some(number) => format!("Catalog number {number}"),
+        None if codes.catalog_unread => "The catalog number could not be read".to_string(),
+        None => "No catalog number".to_string(),
+    };
+    let isrcs = match codes.isrcs.len() {
+        0 if codes.unread.is_empty() => "no ISRCs on this disc".to_string(),
+        n => format!("ISRCs on {n} of {tracks} tracks"),
+    };
+    let unread: Vec<String> = codes.unread.iter().map(i32::to_string).collect();
+    let rest = match unread.len() {
+        0 => String::new(),
+        1 => format!(" Track {}'s could not be read for certain, so it is left out.", unread[0]),
+        _ => format!(" Those of tracks {} could not be read for certain, so they are left out.", unread.join(", ")),
+    };
+    format!("{catalog}; {isrcs}.{rest}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1330,6 +1361,42 @@ mod tests {
         album.cue = Album::cue_from_toc(&toc(), &BTreeMap::from([(1, 0x01), (2, 0x01)]));
         assert_eq!(disc_words(&album.cue), "Audio CD, pre-emphasis");
         assert!(emphasis_line(&album.cue).unwrap().starts_with("Pre-emphasis on every track:"));
+    }
+
+    #[test]
+    fn the_discs_codes_are_in_the_cue_and_the_tags_and_a_missing_one_is_said() {
+        let scratch = Scratch::new("codes");
+        let mut album = album(Some(48));
+        let mut codes = DiscCodes {
+            catalog: Some("0123456789012".into()),
+            isrcs: BTreeMap::from([(2, "ZZABC9900002".to_string())]),
+            unread: vec![1],
+            catalog_unread: false,
+        };
+        add_codes(&mut album.cue, &codes);
+        let choices = choices_from(&text(&scratch.0, ""));
+        let mut source = Script { audio: tone(1), reads: HashMap::new() };
+        let outcome = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
+        let Outcome::Filed { directory, .. } = outcome else { panic!("{outcome:?}") };
+        let cue = std::fs::read_to_string(directory.join("Harbor - North Wind.cue")).unwrap();
+        assert!(cue.contains("CATALOG 0123456789012\n"), "{cue}");
+        assert_eq!(cue.matches("ISRC").count(), 1, "{cue}");
+        assert!(cue.find("TRACK 02").unwrap() < cue.find("ISRC ZZABC9900002").unwrap(), "{cue}");
+        let tagged = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(|entry| std::fs::read(entry.unwrap().path()).ok())
+            .filter(|bytes| bytes.starts_with(b"fLaC") && bytes.windows(17).any(|w| w == b"ISRC=ZZABC9900002"))
+            .count();
+        assert_eq!(tagged, 1);
+
+        assert_eq!(
+            codes_line(&codes, 2),
+            "Catalog number 0123456789012; ISRCs on 1 of 2 tracks. Track 1's could not be read for certain, so it is left out."
+        );
+        codes.unread = vec![1, 2];
+        codes.isrcs.clear();
+        assert!(codes_line(&codes, 2).ends_with("tracks 1, 2 could not be read for certain, so they are left out."));
+        assert_eq!(codes_line(&DiscCodes::default(), 2), "No catalog number; no ISRCs on this disc.");
     }
 
     #[test]

@@ -113,6 +113,18 @@ impl Drive {
         parse(&answer)
     }
 
+    /// The disc's catalog number and each audio track's ISRC. A drive that
+    /// answers nothing leaves every one of them unread, which is no error:
+    /// a rip does without them.
+    pub fn read_codes(&self, toc: &Toc, stop: &mut dyn FnMut() -> bool) -> Result<super::DiscCodes, DriveError> {
+        let tracks: Vec<i32> = toc.tracks().iter().filter(|track| track.is_audio).map(|track| track.number).collect();
+        let ask = |ask| {
+            let mut answer = [0u8; super::codes::ANSWER_BYTES];
+            run(self.fd(), &super::codes::cdb(ask), &mut answer).map(|()| answer)
+        };
+        super::codes::read(&tracks, ask, stop)
+    }
+
     /// READ CD of `count` audio sectors from `lsn`. With `c2`, each sector is
     /// followed by its 294 C2 flag bytes. One attempt: a miss is the caller's
     /// to read again.

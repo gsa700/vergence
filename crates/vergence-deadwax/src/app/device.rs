@@ -215,6 +215,15 @@ pub(crate) fn run_rip(
     if album.speed_limit.is_some() {
         let _ = drive.set_speed(album.speed_limit);
     }
+    handle.say("Reading the disc's catalog number and track codes.");
+    waker.wake();
+    let asked_to_stop = handle.stop_flag();
+    // Without them the rip is still whole, so a failure here only leaves them out.
+    if let Ok(codes) = drive.read_codes(&album.toc, &mut || asked_to_stop.load(Ordering::Relaxed)) {
+        run::add_codes(&mut album.cue, &codes);
+        handle.say(&run::codes_line(&codes, album.cue.tracks.len()));
+        waker.wake();
+    }
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
     let outcome = run::execute(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
     if let Outcome::Filed { eject: true, .. } = &outcome
