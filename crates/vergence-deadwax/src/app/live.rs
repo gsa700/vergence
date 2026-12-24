@@ -49,6 +49,11 @@ enum Mail {
         disc_id: String,
         found: Option<PathBuf>,
     },
+    /// The release a pasted link named, for the disc with this id.
+    Linked {
+        disc_id: String,
+        result: Result<Box<device::OptionDisc>, String>,
+    },
     /// Whether the album folder we would write is already there.
     Path {
         path: PathBuf,
@@ -113,6 +118,8 @@ pub(crate) struct Seat {
     cover: Option<(String, Option<Arc<run::SavedCover>>)>,
     /// The release a cover is being fetched for. An answer for another is dropped.
     cover_pending: Option<String>,
+    /// A pasted link is being looked up. A second press waits for it.
+    linking: bool,
 }
 
 impl Seat {
@@ -156,6 +163,7 @@ impl Seat {
             checking: false,
             cover: None,
             cover_pending: None,
+            linking: false,
         }
     }
 }
@@ -199,13 +207,12 @@ pub(crate) fn on_message(app: &mut Deadwax, message: Msg, window: &mut Window) {
         }
         Msg::ViewLog => view_log(app),
         Msg::OpenFolder => open_folder(app),
-        Msg::Choose(_)
-        | Msg::Year(_)
-        | Msg::Set(_)
-        | Msg::Artist(_)
-        | Msg::YearText(_)
-        | Msg::Album(_)
-        | Msg::Track(_, _) => {
+        Msg::Choose(index) => {
+            choose(app, index);
+            place(app);
+        }
+        Msg::UseLink => use_link(app),
+        Msg::Year(_) | Msg::Set(_) | Msg::Artist(_) | Msg::YearText(_) | Msg::Album(_) | Msg::Track(_, _) => {
             disc::update(&mut app.disc, message);
             place(app);
         }
@@ -672,6 +679,12 @@ fn apply(app: &mut Deadwax, mail: Mail) {
                 disc::set_already(&mut app.disc.page, already);
             }
         }
+        Mail::Linked { disc_id, result } => {
+            app.seat.linking = false;
+            if app.seat.shelf.as_ref().is_some_and(|shelf| shelf.disc_id == disc_id) {
+                add_linked(app, result);
+            }
+        }
         Mail::Codes(disc_id) => {
             if let Some(shelf) = app.seat.shelf.as_ref().filter(|shelf| shelf.disc_id == disc_id) {
                 let (said, matches) = codes_words(shelf);
@@ -849,21 +862,85 @@ fn codes_words(shelf: &Shelf) -> (disc::ShownCodes, Vec<bool>) {
     (said, matches)
 }
 
+fn choose(app: &mut Deadwax, index: usize) {
+    let years = app.seat.shelf.as_ref().and_then(|shelf| shelf.options.get(index)).and_then(shown_years);
+    disc::choose(&mut app.disc.page, index, years);
+}
+
+/// Looks up the release a pasted link names. One already in the list is picked.
+fn use_link(app: &mut Deadwax) {
+    if app.seat.linking || app.seat.busy {
+        return;
+    }
+    let text = disc::link_text(&app.disc.page);
+    if text.trim().is_empty() {
+        return;
+    }
+    let Some(id) = release::release_id_from(text) else {
+        disc::note_link(
+            &mut app.disc.page,
+            "That isn't a MusicBrainz release link. Open the edition itself (musicbrainz.org/release/…), not the \
+             release group.",
+        );
+        return;
+    };
+    let Some(shelf) = &app.seat.shelf else { return };
+    if let Some(index) = shelf.options.iter().position(|option| option.candidate.id == id) {
+        choose(app, index);
+        disc::note_link(&mut app.disc.page, "That release is in the list above, and is now picked.");
+        place(app);
+        return;
+    }
+    let (Some(waker), toc, disc_id) = (app.waker.clone(), shelf.toc.clone(), shelf.disc_id.clone()) else { return };
+    disc::note_link(&mut app.disc.page, "Looking up that release…");
+    let mail = app.seat.mail.clone();
+    let spawned = std::thread::Builder::new().name("deadwax-link".into()).spawn(move || {
+        let result = device::linked_release(&id, &toc).map(Box::new);
+        mail.post(Mail::Linked { disc_id, result });
+        waker.wake();
+    });
+    app.seat.linking = spawned.is_ok();
+}
+
+fn add_linked(app: &mut Deadwax, result: Result<Box<device::OptionDisc>, String>) {
+    // A rip already begun keeps the release it began with.
+    if app.seat.handle.is_some() {
+        return;
+    }
+    let option = match result {
+        Ok(option) => *option,
+        Err(why) => return disc::note_link(&mut app.disc.page, why),
+    };
+    let Some(shelf) = &mut app.seat.shelf else { return };
+    shelf.options.push(option);
+    let barcode = codes_words(shelf).1.last().copied().unwrap_or(false);
+    let shown = shelf.options.last().map(|option| shown_release(option, barcode));
+    if let Some(index) = shown.and_then(|shown| disc::add_release(&mut app.disc.page, shown)) {
+        choose(app, index);
+        place(app);
+    }
+}
+
+fn shown_release(option: &device::OptionDisc, barcode: bool) -> disc::ShownRelease {
+    disc::ShownRelease {
+        title: option.candidate.title.clone(),
+        note: note_of(&option.candidate.country, &option.candidate.date),
+        detail: detail_of(&option.candidate.label, &option.candidate.catalog_number),
+        barcode,
+        is_set: option.candidate.media_count > 1,
+    }
+}
+
+/// None when the release names no year. Two empty strings would read as the
+/// years agreeing.
+fn shown_years(option: &device::OptionDisc) -> Option<(String, String)> {
+    Some(years_of(option)).filter(|(original, edition)| !original.is_empty() || !edition.is_empty())
+}
+
 fn page_for(app: &Deadwax) -> disc::Page {
     let Some(shelf) = &app.seat.shelf else { return disc::Page::Empty };
     let (codes, matches) = codes_words(shelf);
-    let releases = shelf
-        .options
-        .iter()
-        .zip(matches)
-        .map(|(option, barcode)| disc::ShownRelease {
-            title: option.candidate.title.clone(),
-            note: note_of(&option.candidate.country, &option.candidate.date),
-            detail: detail_of(&option.candidate.label, &option.candidate.catalog_number),
-            barcode,
-            is_set: option.candidate.media_count > 1,
-        })
-        .collect();
+    let releases = shelf.options.iter().zip(matches).map(|(option, barcode)| shown_release(option, barcode)).collect();
     let tracks = shelf
         .toc
         .tracks()
@@ -875,9 +952,7 @@ fn page_for(app: &Deadwax) -> disc::Page {
             (format!("{:02}", track.number), length, title.unwrap_or_default())
         })
         .collect();
-    // No release means no years. Two empty strings would read as the years agreeing.
-    let years =
-        shelf.options.first().map(years_of).filter(|(original, edition)| !original.is_empty() || !edition.is_empty());
+    let years = shelf.options.first().and_then(shown_years);
     disc::known_disc(disc::ShownDisc {
         summary: summary(&shelf.toc),
         codes,

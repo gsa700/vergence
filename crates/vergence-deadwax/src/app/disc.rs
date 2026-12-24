@@ -474,15 +474,11 @@ pub(crate) fn update(disc: &mut Disc, message: Msg) {
         Msg::Link(text) => {
             if let Page::Known(k) = &mut disc.page {
                 k.link = text;
+                k.link_note.clear();
             }
         }
-        Msg::UseLink => {
-            if let Page::Known(k) = &mut disc.page
-                && !k.link.trim().is_empty()
-            {
-                k.link_note = "Looking up a pasted link is not in this part yet. Nothing was fetched.".into();
-            }
-        }
+        // The live part looks it up. A picture has nowhere to ask.
+        Msg::UseLink => {}
         Msg::ToggleDescribe => {
             if let Page::Known(k) = &mut disc.page {
                 k.describe_open = !k.describe_open;
@@ -612,6 +608,54 @@ pub(crate) fn known_disc(shown: ShownDisc) -> Page {
         edition_folder: shown.edition_folder,
         live_folder: None,
     }))
+}
+
+/// Picks a release, with the years it offers. The year and the set question
+/// belong to the release, so both start over when another one is picked.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn choose(page: &mut Page, index: usize, years: Option<(String, String)>) {
+    let Page::Known(known) = page else { return };
+    let Some(release) = known.releases.get(index) else { return };
+    if known.chosen == Some(index) {
+        return;
+    }
+    known.keep_set = if release.is_set { None } else { Some(true) };
+    known.chosen = Some(index);
+    known.years = years.map(|(original, edition)| Years { original, edition });
+    known.use_original = true;
+}
+
+/// Adds the release a pasted link named, last in the list, and clears the
+/// link. The number is its place, for [`choose`].
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn add_release(page: &mut Page, release: ShownRelease) -> Option<usize> {
+    let Page::Known(known) = page else { return None };
+    known.releases.push(Release {
+        title: release.title,
+        note: release.note,
+        detail: release.detail,
+        barcode: release.barcode,
+        is_set: release.is_set,
+    });
+    known.link.clear();
+    known.link_note.clear();
+    Some(known.releases.len() - 1)
+}
+
+/// What is said under the link: that it is being looked up, or why it was refused.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn note_link(page: &mut Page, words: impl Into<String>) {
+    if let Page::Known(known) = page {
+        known.link_note = words.into();
+    }
+}
+
+#[cfg(not(any(test, feature = "show")))]
+pub(crate) fn link_text(page: &Page) -> &str {
+    match page {
+        Page::Known(known) => &known.link,
+        _ => "",
+    }
 }
 
 /// The folder lines, after the year or the set choice changes.
@@ -915,6 +959,7 @@ fn link_row(k: &Known) -> Element<Msg> {
         soft("Not listed? Paste its MusicBrainz release link. The disc's tracks are checked against it."),
         row(vec![
             field(k.link.clone(), Msg::Link)
+                .on_submit(Msg::UseLink)
                 .placeholder("https://musicbrainz.org/release/…")
                 .name("MusicBrainz release link")
                 .width(Length::FILL)
@@ -1331,6 +1376,40 @@ mod tests {
         if let Page::Known(k) = &disc.page {
             assert!(k.link_note.is_empty(), "an empty link is not looked up");
         }
+    }
+
+    #[test]
+    fn another_release_brings_its_own_years_and_set_question() {
+        let shown = |title: &str, is_set: bool| ShownRelease {
+            title: title.into(),
+            note: String::new(),
+            detail: String::new(),
+            barcode: false,
+            is_set,
+        };
+        let mut page = Page::Known(Box::new(fixture_nomatch()));
+        note_link(&mut page, "Looking");
+        let alone = add_release(&mut page, shown("North Wind", false)).unwrap();
+        choose(&mut page, alone, Some(("1998".into(), "2004".into())));
+        let Page::Known(k) = &mut page else { panic!() };
+        assert!(k.link_note.is_empty());
+        assert_eq!(k.keep_set, Some(true));
+        assert!(can_rip(k));
+        k.use_original = false;
+
+        let boxed = add_release(&mut page, shown("The Early Years", true)).unwrap();
+        choose(&mut page, boxed, Some(("2019".into(), "2019".into())));
+        let Page::Known(k) = &mut page else { panic!() };
+        assert_eq!(k.years.as_ref().map(|years| years.original.as_str()), Some("2019"));
+        assert!(k.use_original && k.keep_set.is_none() && !can_rip(k), "a set asks before it is ripped");
+        k.keep_set = Some(false);
+        // The one already picked keeps its answers.
+        choose(&mut page, boxed, None);
+        let Page::Known(k) = &page else { panic!() };
+        assert!(k.keep_set == Some(false) && k.years.is_some());
+        choose(&mut page, 9, None);
+        let Page::Known(k) = &page else { panic!() };
+        assert_eq!(k.chosen, Some(boxed));
     }
 
     #[test]

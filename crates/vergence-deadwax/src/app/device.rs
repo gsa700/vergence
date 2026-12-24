@@ -524,6 +524,29 @@ fn fetch_releases(toc: &Toc) -> Result<Vec<OptionDisc>, ()> {
     Ok(options)
 }
 
+/// The release a pasted link names, when this disc is on it: by the disc's id,
+/// or by its track count and lengths. The error is said under the link.
+pub(crate) fn linked_release(id: &str, toc: &Toc) -> Result<OptionDisc, String> {
+    const UNREACHED: &str = "MusicBrainz could not be reached. Try again in a moment.";
+    const UNREAD: &str = "MusicBrainz's answer could not be read.";
+    let tls = vergence_tls::Tls::system().ok_or(UNREACHED)?;
+    let mut mb = Mb { tls: Arc::new(tls), last: None };
+    let (status, body) = mb.get(&run::release_url(id)).map_err(|()| UNREACHED)?;
+    if status == 404 {
+        return Err("MusicBrainz has no release with that id.".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(UNREACHED.into());
+    }
+    let release = read_json(&body).ok_or(UNREAD)?;
+    let medium = match release::find_medium(&release, Some(&disc_id::musicbrainz(toc)))? {
+        Some(medium) => medium.clone(),
+        None => release::medium_by_tracks(&release, toc)?.clone(),
+    };
+    let candidate = release::from_release(&release, &medium)?;
+    Ok(OptionDisc { candidate, release, medium })
+}
+
 fn fetch_search(artist: &str, title: &str) -> Option<Json> {
     let tls = vergence_tls::Tls::system()?;
     let mut mb = Mb { tls: Arc::new(tls), last: None };
