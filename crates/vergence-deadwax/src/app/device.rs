@@ -213,10 +213,10 @@ pub(crate) fn run_rip(
     }
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
     let outcome = run::execute(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
-    if let Outcome::Filed { eject: true, .. } = &outcome {
-        if let Err(err) = drive.eject() {
-            eprintln!("vergence-deadwax: {err}");
-        }
+    if let Outcome::Filed { eject: true, .. } = &outcome
+        && let Err(err) = drive.eject()
+    {
+        eprintln!("vergence-deadwax: {err}");
     }
     outcome
 }
