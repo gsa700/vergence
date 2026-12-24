@@ -43,10 +43,16 @@ pub fn encode(audio: &[u8], vendor: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Cores the encoder takes at most. A track is encoded while the next one is
+/// read, which leaves it seconds, and it starts just as the window shows the
+/// change of track: on every core, it made that motion miss frames.
+const MAX_WORKERS: usize = 4;
+
 /// Every frame, in order. A frame depends on nothing before it, so the cores
 /// share them, and the bytes are the same however many there are.
 fn encode_frames(left: &[i32], right: &[i32], total: usize, blocks: usize) -> Result<Vec<Vec<u8>>, String> {
-    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(blocks);
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let workers = (cores / 2).clamp(1, MAX_WORKERS).min(blocks);
     let share = blocks.div_ceil(workers);
     let encode_share = |first: usize| -> Result<Vec<Vec<u8>>, String> {
         (first..blocks.min(first + share))
