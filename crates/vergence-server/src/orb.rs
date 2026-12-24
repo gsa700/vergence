@@ -77,10 +77,11 @@ fn pixel(x: f64, y: f64, r: f64, dark_dock: bool) -> (Rgb, f64) {
     let half = r * 0.075;
     let arm = to_segment(x, y, (-0.30 * r, -0.30 * r), point).min(to_segment(x, y, (0.30 * r, -0.30 * r), point));
     c = mix(c, unit(222, 214, 255), (half - arm + 0.5).clamp(0.0, 1.0));
-    // Where they meet, a glowing point: a white core in a soft glow.
+    // Where they meet, a glowing point: a core in a soft glow, dim enough
+    // that the V's two lines still show where they come together.
     let g = (x * x + (y - point.1).powi(2)).sqrt();
-    c = mix(c, unit(245, 240, 255), 0.9 * (-(g / (r * 0.20)).powi(2)).exp());
-    c = mix(c, (1.0, 1.0, 1.0), (r * 0.07 - g + 0.5).clamp(0.0, 1.0));
+    c = mix(c, unit(236, 230, 255), 0.58 * (-(g / (r * 0.155)).powi(2)).exp());
+    c = mix(c, (1.0, 1.0, 1.0), 0.9 * (r * 0.062 - g + 0.5).clamp(0.0, 1.0));
     // Over its shadow at the edge.
     let alpha = cover + shadow * (1.0 - cover);
     (mix((0.0, 0.0, 0.0), c, cover / alpha.max(1e-6)), alpha)

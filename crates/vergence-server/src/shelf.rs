@@ -170,6 +170,9 @@ pub struct ShelfConfig {
     /// Pinned applications, by desktop entry id, in their order on the dock.
     #[serde(default)]
     pub pinned: Vec<String>,
+    /// The launcher's favorites, the same way. Unset: the first ones
+    /// (vergence-shell launcher.rs `FAVORITES`).
+    pub favorites: Option<Vec<String>>,
     /// The dock's size: its thickness and each place's length, in points
     /// (48; vergence-shell MIN_SIZE to MAX_SIZE). The icons are two thirds of it.
     pub size: Option<i32>,
@@ -230,6 +233,9 @@ impl HideSetting {
 pub enum Act {
     Pin(String),
     Unpin(String),
+    /// Add to or take off the launcher's favorites (launcher.rs).
+    Favorite(String),
+    Unfavorite(String),
     /// Start the application (again): the entry's id.
     Start(String),
     Close(Vec<Win>),
@@ -1366,6 +1372,7 @@ impl Server {
         self.shelf.moving = false;
         self.shelf.held = None;
         self.shelf.lift = None;
+        self.launcher_pick_clear();
         self.tile_lift_cancel();
         self.shelf.dragged = None;
         self.shelf.picture = None;
@@ -1612,6 +1619,18 @@ impl Server {
                 self.shelf.config.pinned.retain(|p| *p != key);
                 self.shelf_save_pinned();
             }
+            Act::Favorite(key) => {
+                let mut ids = vergence_shell::launcher::favorite_ids(self.shelf.config.favorites.as_deref());
+                if !ids.contains(&key) {
+                    ids.push(key);
+                }
+                self.shelf_save_favorites(ids);
+            }
+            Act::Unfavorite(key) => {
+                let mut ids = vergence_shell::launcher::favorite_ids(self.shelf.config.favorites.as_deref());
+                ids.retain(|f| *f != key);
+                self.shelf_save_favorites(ids);
+            }
             Act::Start(key) => {
                 let Some(entry) = self.shelf.apps.iter().find(|e| e.id == key).cloned() else { return };
                 if let Err(e) = self.start_entry(&entry, &[]) {
@@ -1655,6 +1674,15 @@ impl Server {
         if let Err(e) = save_pinned(&self.shelf.config.pinned) {
             tracing::warn!("shelf: the pinned applications could not be written: {e}");
         }
+    }
+
+    fn shelf_save_favorites(&mut self, ids: Vec<String>) {
+        if let Err(e) = save(|shelf| {
+            shelf.insert("favorites".into(), toml::Value::Array(ids.iter().map(|f| f.as_str().into()).collect()));
+        }) {
+            tracing::warn!("apps: the favorites could not be written: {e}");
+        }
+        self.shelf.config.favorites = Some(ids);
     }
 
     /// The side of the dock its names and lists are on (its marks are on the

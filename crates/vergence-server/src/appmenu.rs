@@ -30,13 +30,14 @@ use smithay::{
 use vergence_protocol::window::Node;
 use vergence_scene::{Color, Point as ScenePoint, Rect as SceneRect, Scene};
 use vergence_shell::appmenu::{self, Action, Did, Line, Model, State, WindowAct};
+use vergence_shell::field::Field;
 
 use vergence_protocol::window::{self, MenuLine};
 
 use crate::{Server, decor::SceneElement, win::Win};
 
 /// The search field's caret: on and off this long each, as the toolkit's.
-const CARET_BLINK_MS: u64 = 530;
+pub(crate) const CARET_BLINK_MS: u64 = 530;
 
 #[derive(Default)]
 pub struct AppMenu {
@@ -58,7 +59,7 @@ pub struct AppMenu {
     told: Option<(Win, u64, Vec<Node>)>,
     /// What the search field last showed (its text, caret and anchor) and
     /// since when: the caret blinks from there, shown at once after a change.
-    blink: Option<((String, usize, usize), Instant)>,
+    blink: Option<(Field, Instant)>,
 }
 
 /// The meaning nodes of the server's menu over a window (bookmark menus
@@ -75,8 +76,8 @@ const SUB_NODES: u64 = 1 << 24;
 const EDGE_GAP: i32 = vergence_look::SHELF_POPUP_GAP as i32;
 
 struct Open {
-    /// The window it is of (None: the launcher, which is the desktop's).
-    win: Option<Win>,
+    /// The window it is of.
+    win: Win,
     /// The app, as its pins are kept (its windows' class).
     app_key: String,
     model: Model,
@@ -94,33 +95,15 @@ struct Open {
     /// The desktop's own lines in its right-click menu, by id, and what each
     /// does (menu.rs): carried out here, not sent to the desktop's program.
     own: Vec<(u32, crate::menu::Entry)>,
-    /// The launcher (launcher.rs): the desktop's own menu of applications.
-    launcher: bool,
-    /// Where its bottom stays (the launcher over a dock at the bottom: it
-    /// grows upward as what it shows changes).
-    bottom: Option<i32>,
     /// Where the top panel's bottom may reach, at most (the screen's foot,
     /// or the pointer for a menu opened above it): past it, it scrolls.
     limit: i32,
 }
 
 impl Open {
-    /// The top panel's top left: `at`, or, held by its bottom (the launcher
-    /// over a dock at the bottom), as high as its lines are now.
-    fn origin(&self) -> Point<i32, Logical> {
-        match self.bottom {
-            Some(b) => (self.at.x, b - self.top_height()).into(),
-            None => self.at,
-        }
-    }
-
     /// The top panel's height: its lines, or the room it has.
     fn top_height(&self) -> i32 {
-        let room = match self.bottom {
-            Some(b) => b - (self.screen.loc.y + EDGE_GAP),
-            None => self.limit - self.at.y,
-        };
-        appmenu::panel_height(&self.top_lines(), room)
+        appmenu::panel_height(&self.top_lines(), self.limit - self.at.y)
     }
 
     /// Each line's place in panel `rect` scrolled by `scroll`.
@@ -142,7 +125,7 @@ impl Open {
     }
 
     fn top_rect(&self) -> Rectangle<i32, Logical> {
-        Rectangle::new(self.origin(), (appmenu::WIDTH, self.top_height()).into())
+        Rectangle::new(self.at, (appmenu::WIDTH, self.top_height()).into())
     }
 
     /// The open submenu's panel, beside the line it hangs from, kept on the screen.
@@ -155,10 +138,9 @@ impl Open {
             return None;
         }
         let h = appmenu::panel_height(&sub, self.screen.size.h - 2 * EDGE_GAP);
-        let mut x =
-            if self.leftward { self.origin().x - appmenu::WIDTH + 4 } else { self.origin().x + appmenu::WIDTH - 4 };
+        let mut x = if self.leftward { self.at.x - appmenu::WIDTH + 4 } else { self.at.x + appmenu::WIDTH - 4 };
         if x < self.screen.loc.x || x + appmenu::WIDTH > self.screen.loc.x + self.screen.size.w {
-            x = if self.leftward { self.origin().x + appmenu::WIDTH - 4 } else { self.origin().x - appmenu::WIDTH + 4 };
+            x = if self.leftward { self.at.x + appmenu::WIDTH - 4 } else { self.at.x - appmenu::WIDTH + 4 };
         }
         let y = (row.y - appmenu::PAD)
             .min(self.screen.loc.y + self.screen.size.h - EDGE_GAP - h)
@@ -231,7 +213,7 @@ impl Open {
             for (i, (line, r)) in lines.iter().zip(Self::rows_in(rect, &lines, self.state.scroll[k])).enumerate() {
                 let (role, name, value, mut states): (&str, String, Option<String>, Vec<&str>) = match line {
                     Line::Separator => continue,
-                    Line::Search => ("text field", "Search".into(), Some(self.state.typed.clone()), Vec::new()),
+                    Line::Search => ("text field", "Search".into(), Some(self.state.field.text.clone()), Vec::new()),
                     Line::Header(n) => ("label", n.clone(), None, Vec::new()),
                     Line::Note(n) => ("label", n.clone(), None, Vec::new()),
                     Line::Zoom { now, .. } => ("menuitem", "Text size".into(), Some(now.clone()), Vec::new()),
@@ -298,6 +280,96 @@ impl Open {
     }
 }
 
+/// The key a menu's search field, or the launcher's, takes a pressed one for.
+pub(crate) fn field_key(sym: u32, typed: Option<char>, mods: vergence_seat::keyboard::Mods) -> Option<appmenu::Key> {
+    use appmenu::Key as K;
+    Some(match sym {
+        // The keypad's arrows too, as its Home, End and Page keys below.
+        key::KEY_Up | key::KEY_KP_Up => K::Up,
+        key::KEY_Down | key::KEY_KP_Down => K::Down,
+        key::KEY_Left | key::KEY_KP_Left if mods.shift => K::SelectLeft,
+        key::KEY_Right | key::KEY_KP_Right if mods.shift => K::SelectRight,
+        key::KEY_Left | key::KEY_KP_Left => K::Left,
+        key::KEY_Right | key::KEY_KP_Right => K::Right,
+        key::KEY_Home | key::KEY_KP_Home if mods.shift => K::SelectHome,
+        key::KEY_End | key::KEY_KP_End if mods.shift => K::SelectEnd,
+        key::KEY_Home | key::KEY_KP_Home => K::Home,
+        key::KEY_Page_Up | key::KEY_KP_Page_Up => K::PageUp,
+        key::KEY_Page_Down | key::KEY_KP_Page_Down => K::PageDown,
+        key::KEY_End | key::KEY_KP_End => K::End,
+        key::KEY_Delete | key::KEY_KP_Delete => K::Delete,
+        key::KEY_Return | key::KEY_KP_Enter => K::Enter,
+        key::KEY_Escape => K::Escape,
+        key::KEY_BackSpace if mods.ctrl => K::BackWord,
+        key::KEY_BackSpace => K::Back,
+        key::KEY_a | key::KEY_A if mods.ctrl && !mods.alt => K::SelectAll,
+        _ if mods.ctrl || mods.alt || mods.logo => return None,
+        _ => match typed {
+            Some(c) if !c.is_control() => K::Char(c),
+            _ => return None,
+        },
+    })
+}
+
+/// The byte of a field's text nearest `x` points from where it starts.
+pub(crate) fn caret_at(
+    fonts: &mut vergence_text::Fonts,
+    face: vergence_text::FaceId,
+    size: f32,
+    text: &str,
+    x: f32,
+) -> usize {
+    let mut best = (0usize, f32::MAX);
+    for b in text.char_indices().map(|(b, _)| b).chain([text.len()]) {
+        let d = (fonts.layout(face, size, &text[..b]).1 - x).abs();
+        if d < best.1 {
+            best = (b, d);
+        }
+    }
+    best.0
+}
+
+/// A search field's text in `r`: what is typed with its selection lit and
+/// its caret, or the hint beside the caret. `inks`: the text's, the hint's,
+/// the accent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn field_text(
+    scene: &mut Scene,
+    fonts: &mut vergence_text::Fonts,
+    face: vergence_text::FaceId,
+    size: f32,
+    field: &Field,
+    r: SceneRect,
+    (ink, ink_off, accent): (Color, Color, Color),
+    caret_on: bool,
+    hint: &str,
+) {
+    let m = fonts.metrics(face, size);
+    let base = (r.y + (r.h - (m.ascent + m.descent)) / 2.0 + m.ascent).round();
+    scene.push_clip(SceneRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), 0.0);
+    let caret = |scene: &mut Scene, x: f32| {
+        if caret_on {
+            scene.fill(SceneRect::new(x, r.y, 1.5, r.h), ink);
+        }
+    };
+    if field.text.is_empty() {
+        caret(scene, r.x);
+        vergence_render::text(scene, fonts, face, size, ink_off, ScenePoint::new(r.x + 4.0, base), hint);
+    } else {
+        let mut x_of = |b: usize| r.x + fonts.layout(face, size, &field.text[..b]).1;
+        let (a, b) = field.selection();
+        let (xa, xb) = (x_of(a), x_of(b));
+        if a != b {
+            scene.fill(SceneRect::new(xa, r.y, xb - xa, r.h), Color::rgba(accent.r, accent.g, accent.b, 110));
+        }
+        vergence_render::text(scene, fonts, face, size, ink, ScenePoint::new(r.x, base), &field.text);
+        if a == b {
+            caret(scene, xa.round() - 0.5);
+        }
+    }
+    scene.pop_clip();
+}
+
 impl Server {
     pub fn app_menu_is_open(&self) -> bool {
         self.app_menu.open.is_some()
@@ -305,7 +377,7 @@ impl Server {
 
     /// The window whose app menu is open (its button stays lit).
     pub fn app_menu_window(&self) -> Option<&Win> {
-        self.app_menu.open.as_ref().filter(|o| !o.context).and_then(|o| o.win.as_ref())
+        self.app_menu.open.as_ref().filter(|o| !o.context).map(|o| &o.win)
     }
 
     pub fn app_menu_contains(&self, pos: Point<f64, Logical>) -> bool {
@@ -323,7 +395,7 @@ impl Server {
     /// The app button was pressed, or Alt+Space: open the window's app menu
     /// under its button (closed if it was already open).
     pub fn app_menu_toggle(&mut self, w: &Win, by_key: bool) {
-        if self.app_menu.open.as_ref().is_some_and(|o| o.win.as_ref() == Some(w)) {
+        if self.app_menu.open.as_ref().is_some_and(|o| o.win == *w) {
             return self.app_menu_close();
         }
         self.close_menu();
@@ -359,7 +431,7 @@ impl Server {
         }
         tracing::info!("app menu: opened for {:?} ({} commands)", model.app, model.commands.len());
         let mut open = Open {
-            win: Some(w.clone()),
+            win: w.clone(),
             app_key,
             model,
             state,
@@ -368,8 +440,6 @@ impl Server {
             screen,
             context: false,
             own: Vec::new(),
-            launcher: false,
-            bottom: None,
             limit,
         };
         open.settle(true);
@@ -432,7 +502,6 @@ impl Server {
             window: Vec::new(),
             pins: Vec::new(),
             given: Some(lines),
-            searchable: false,
         };
         let state = State::default();
         let at = pos.to_i32_round::<i32>();
@@ -455,7 +524,7 @@ impl Server {
         let leftward = x + appmenu::WIDTH * 2 > screen.loc.x + screen.size.w;
         tracing::info!("right-click menu: {} lines", model.given.as_ref().map_or(0, Vec::len));
         let mut open = Open {
-            win: Some(w.clone()),
+            win: w.clone(),
             app_key: String::new(),
             model,
             state,
@@ -464,83 +533,12 @@ impl Server {
             screen,
             context: true,
             own,
-            launcher: false,
-            bottom: None,
             limit,
         };
         open.settle(true);
         self.app_menu.open = Some(open);
         self.app_menu.pictures = [None, None];
         self.redraw_all();
-    }
-
-    /// The launcher (menus milestone 1: a text menu pinned to the dock's
-    /// button, as a start menu): these lines with a search
-    /// field, at `at` (its top left, kept on `screen`), every line carried
-    /// out here (`own`).
-    pub(crate) fn app_menu_launcher(
-        &mut self,
-        at: Point<i32, Logical>,
-        bottom: Option<i32>,
-        screen: Rectangle<i32, Logical>,
-        lines: Vec<MenuLine>,
-        own: Vec<(u32, crate::menu::Entry)>,
-    ) {
-        if lines.is_empty() || crate::greeter() {
-            return;
-        }
-        self.close_menu();
-        let model = Model {
-            app: String::new(),
-            commands: Vec::new(),
-            terminal: false,
-            native: true,
-            window: Vec::new(),
-            pins: Vec::new(),
-            given: Some(lines),
-            searchable: true,
-        };
-        let state = State::default();
-        let x = at.x.min(screen.loc.x + screen.size.w - appmenu::WIDTH).max(screen.loc.x);
-        let leftward = x + appmenu::WIDTH * 2 > screen.loc.x + screen.size.w;
-        let mut open = Open {
-            win: None,
-            app_key: String::new(),
-            model,
-            state,
-            at: (x, at.y).into(),
-            leftward,
-            screen,
-            context: true,
-            own,
-            launcher: true,
-            bottom,
-            limit: screen.loc.y + screen.size.h - EDGE_GAP,
-        };
-        open.settle(true);
-        self.app_menu.open = Some(open);
-        self.app_menu.pictures = [None, None];
-        self.redraw_all();
-    }
-
-    /// Whether the open menu is the launcher.
-    pub fn app_menu_is_launcher(&self) -> bool {
-        self.app_menu.open.as_ref().is_some_and(|o| o.launcher)
-    }
-
-    /// The launcher's height for these lines (its search field included), to place it.
-    pub fn launcher_height(lines: &[MenuLine]) -> i32 {
-        let model = Model {
-            app: String::new(),
-            commands: Vec::new(),
-            terminal: false,
-            native: true,
-            window: Vec::new(),
-            pins: Vec::new(),
-            given: Some(lines.to_vec()),
-            searchable: true,
-        };
-        appmenu::height(&model.top())
     }
 
     /// The app a window belongs to, as pins and the settings app name it.
@@ -563,22 +561,13 @@ impl Server {
         // title bar (right click, long press) and its maximize button, and
         // Super with the arrows; the app menu is the app's.
         let window: Vec<(WindowAct, String)> = Vec::new();
-        Model {
-            app,
-            commands,
-            terminal,
-            native: w.native().is_some(),
-            window,
-            pins: Vec::new(),
-            given: None,
-            searchable: false,
-        }
+        Model { app, commands, terminal, native: w.native().is_some(), window, pins: Vec::new(), given: None }
     }
 
     /// A window sent new commands: an open menu of it shows them (the Text
     /// size row's percentage after a press).
     pub fn app_menu_refresh(&mut self, w: &Win) {
-        let Some(o) = self.app_menu.open.as_mut().filter(|o| o.win.as_ref() == Some(w)) else { return };
+        let Some(o) = self.app_menu.open.as_mut().filter(|o| o.win == *w) else { return };
         if let Some(n) = w.native() {
             (o.model.commands, o.model.terminal) = n.commands();
             self.redraw_all();
@@ -610,7 +599,7 @@ impl Server {
     /// of meaning (agents, vctl tree, the magnifier) sees it so.
     pub fn app_menu_tell(&mut self) {
         let want = self.app_menu.open.as_ref().and_then(|o| {
-            let w = o.win.clone()?;
+            let w = o.win.clone();
             w.native()?;
             let (focus, nodes) = o.nodes(self.meaning_origin(&w));
             Some((w, focus, nodes))
@@ -655,7 +644,7 @@ impl Server {
         action: &vergence_protocol::window::Action,
     ) -> Result<(), String> {
         use vergence_protocol::window::Action as A;
-        let Some(o) = self.app_menu.open.as_mut().filter(|o| o.win.as_ref() == Some(w)) else {
+        let Some(o) = self.app_menu.open.as_mut().filter(|o| o.win == *w) else {
             return Err("that menu is not open".into());
         };
         let sub = node >= MENU_NODES + SUB_NODES;
@@ -700,8 +689,7 @@ impl Server {
                 _ => return Err("not a line that can be chosen".into()),
             },
             A::Set(text) if matches!(line, Line::Search) => {
-                o.state.typed = text.chars().take(256).collect();
-                (o.state.caret, o.state.anchor) = (o.state.typed.len(), o.state.typed.len());
+                o.state.field.set(text.chars().take(256).collect());
                 (o.state.top, o.state.open, o.state.sub) = (None, None, None);
                 o.settle(false);
                 None
@@ -742,22 +730,12 @@ impl Server {
         if !self.app_menu.field_drag && !(inside_y && (r.x as f64..(r.x + r.w) as f64).contains(&pos.x)) {
             return None;
         }
-        let typed = o.state.typed.clone();
+        let typed = o.state.field.text.clone();
         // The text starts 28 points in (app_menu_draw), at 13 points.
         let x = (pos.x - r.x as f64 - 28.0) as f32;
         let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
         let face = fonts.face("sans-serif", 400, false)?;
-        let mut best = (0usize, f32::MAX);
-        let mut ends: Vec<usize> = typed.char_indices().map(|(b, _)| b).collect();
-        ends.push(typed.len());
-        for b in ends {
-            let w = fonts.layout(face, 13.0, &typed[..b]).1;
-            let d = (w - x).abs();
-            if d < best.1 {
-                best = (b, d);
-            }
-        }
-        Some(best.0)
+        Some(caret_at(fonts, face, 13.0, &typed, x))
     }
 
     /// The pointer moved: the line under it is chosen, a submenu there opens.
@@ -766,7 +744,7 @@ impl Server {
             if let Some(at) = self.app_menu_field_index(pos)
                 && let Some(o) = self.app_menu.open.as_mut()
             {
-                o.state.place(at, true);
+                o.state.field.place(at, true);
                 self.redraw_all();
             }
             return;
@@ -842,7 +820,7 @@ impl Server {
         {
             let shift = self.input.keys.as_ref().is_some_and(|k| k.mods().shift);
             if let Some(o) = self.app_menu.open.as_mut() {
-                o.state.place(at, shift);
+                o.state.field.place(at, shift);
             }
             self.app_menu.field_drag = true;
             self.redraw_all();
@@ -948,7 +926,7 @@ impl Server {
                 key::KEY_c | key::KEY_C | key::KEY_x | key::KEY_X => {
                     let cut = matches!(sym, key::KEY_x | key::KEY_X);
                     let Some(o) = self.app_menu.open.as_mut() else { return };
-                    let text = if cut { o.state.cut(&o.model) } else { o.state.selected() };
+                    let text = if cut { o.state.cut(&o.model) } else { o.state.field.selected() };
                     if let Some(t) = text {
                         self.server_copy(t);
                         self.redraw_all();
@@ -960,33 +938,7 @@ impl Server {
             }
         }
         let Some(o) = self.app_menu.open.as_mut() else { return };
-        use appmenu::Key as K;
-        let k = match sym {
-            // The keypad's arrows too, as its Home, End and Page keys below.
-            key::KEY_Up | key::KEY_KP_Up => K::Up,
-            key::KEY_Down | key::KEY_KP_Down => K::Down,
-            key::KEY_Left | key::KEY_KP_Left if mods.shift => K::SelectLeft,
-            key::KEY_Right | key::KEY_KP_Right if mods.shift => K::SelectRight,
-            key::KEY_Left | key::KEY_KP_Left => K::Left,
-            key::KEY_Right | key::KEY_KP_Right => K::Right,
-            key::KEY_Home | key::KEY_KP_Home if mods.shift => K::SelectHome,
-            key::KEY_End | key::KEY_KP_End if mods.shift => K::SelectEnd,
-            key::KEY_Home | key::KEY_KP_Home => K::Home,
-            key::KEY_Page_Up | key::KEY_KP_Page_Up => K::PageUp,
-            key::KEY_Page_Down | key::KEY_KP_Page_Down => K::PageDown,
-            key::KEY_End | key::KEY_KP_End => K::End,
-            key::KEY_Delete | key::KEY_KP_Delete => K::Delete,
-            key::KEY_Return | key::KEY_KP_Enter => K::Enter,
-            key::KEY_Escape => K::Escape,
-            key::KEY_BackSpace if mods.ctrl => K::BackWord,
-            key::KEY_BackSpace => K::Back,
-            key::KEY_a | key::KEY_A if mods.ctrl && !mods.alt => K::SelectAll,
-            _ if mods.ctrl || mods.alt || mods.logo => return,
-            _ => match typed {
-                Some(c) if !c.is_control() => K::Char(c),
-                _ => return,
-            },
-        };
+        let Some(k) = field_key(sym, typed, mods) else { return };
         let did = o.state.key(&o.model, k);
         o.settle(true);
         match did {
@@ -1023,7 +975,7 @@ impl Server {
                     )
             })
         {
-            if let Some(n) = o.win.as_ref().and_then(|w| w.native()) {
+            if let Some(n) = o.win.native() {
                 self.bus_send(
                     n.client,
                     vergence_protocol::bus::ServerMsg::Window(vergence_protocol::window::WinEvent::Command {
@@ -1046,7 +998,7 @@ impl Server {
             self.menu_run(&e);
             return;
         }
-        let Some(w) = o.win else { return };
+        let w = o.win;
         if !smithay::utils::IsAlive::alive(&w) {
             return;
         }
@@ -1123,26 +1075,25 @@ impl Server {
         self.app_menu_tell();
         let Some(o) = self.app_menu.open.as_ref() else { return Vec::new() };
         let light = self.light_style();
-        type Panel = (usize, Rectangle<i32, Logical>, Vec<Line>, Option<usize>, String, bool);
+        type Panel = (usize, Rectangle<i32, Logical>, Vec<Line>, Option<usize>, Field, bool);
         let mut panels: Vec<Panel> = Vec::new();
-        let field = (o.state.caret, o.state.anchor);
         let scroll = o.state.scroll;
         let (held, near) = (self.app_menu.bar_drag.map(|(k, _)| k), self.app_menu.bar_near);
         if let Some(r) = o.sub_rect() {
-            panels.push((1, r, o.state.sub_lines(&o.model), o.state.sub, String::new(), true));
+            panels.push((1, r, o.state.sub_lines(&o.model), o.state.sub, Field::default(), true));
         }
         let top = o.top_lines();
-        let found_menus: Vec<String> = if o.state.typed.trim().is_empty() {
+        let found_menus: Vec<String> = if o.state.field.is_blank() {
             Vec::new()
         } else {
-            o.model.search(&o.state.typed).into_iter().map(|(_, m)| m).collect()
+            o.model.search(&o.state.field.text).into_iter().map(|(_, m)| m).collect()
         };
-        panels.push((0, o.top_rect(), top, o.state.top, o.state.typed.clone(), o.state.sub.is_none()));
+        panels.push((0, o.top_rect(), top, o.state.top, o.state.field.clone(), o.state.sub.is_none()));
         let open_sub = o.state.open;
         // The search field's caret blinks while the keyboard is its panel's,
         // as a field's does in any app (steady where motion is not wanted);
         // each change shows it at once and starts the blink over.
-        let shows = (o.state.typed.clone(), field.0, field.1);
+        let shows = o.state.field.clone();
         if self.app_menu.blink.as_ref().map(|(was, _)| was) != Some(&shows) {
             self.app_menu.blink = Some((shows, Instant::now()));
         }
@@ -1153,7 +1104,7 @@ impl Server {
             self.redraw_in_ms(crate::wake::until_next_step(since, CARET_BLINK_MS));
         }
         let mut elements = Vec::new();
-        for (slot, rect, lines, chosen, typed, keyboard_here) in panels {
+        for (slot, rect, lines, chosen, field, keyboard_here) in panels {
             if !rect.overlaps(out) {
                 continue;
             }
@@ -1164,8 +1115,7 @@ impl Server {
                 wide,
                 format!("{lines:?}"),
                 chosen,
-                &typed,
-                field,
+                &field,
                 (caret_on || !keyboard_here, keyboard_here),
                 open_sub,
                 scale.to_bits(),
@@ -1181,8 +1131,8 @@ impl Server {
                     rect,
                     &lines,
                     chosen,
-                    (&typed, field, keyboard_here.then_some(caret_on)),
-                    slot == 0 && !typed.trim().is_empty(),
+                    (&field, keyboard_here.then_some(caret_on)),
+                    slot == 0 && !field.is_blank(),
                     &menus,
                     open_sub.filter(|_| slot == 0),
                     (scroll[slot], wide),
@@ -1219,7 +1169,7 @@ impl Server {
         rect: Rectangle<i32, Logical>,
         lines: &[Line],
         chosen: Option<usize>,
-        (typed, (caret, anchor), caret_on): (&str, (usize, usize), Option<bool>),
+        (field, caret_on): (&Field, Option<bool>),
         results: bool,
         menus: &[String],
         open_sub: Option<usize>,
@@ -1227,8 +1177,6 @@ impl Server {
         light: bool,
         scale: f64,
     ) -> Option<MemoryRenderBuffer> {
-        // The launcher finds applications; an app's menu, its commands.
-        let placeholder = if self.app_menu_is_launcher() { "Search applications…" } else { "Search commands…" };
         let accent = self.accent();
         let s = vergence_look::shelf_look(light);
         let color = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
@@ -1278,54 +1226,10 @@ impl Server {
                         color(s.menu_ink_off),
                     );
                     if let Some(face) = face {
-                        let size = 13.0;
-                        let m = fonts.metrics(face, size);
-                        let base = (f.y + (f.h - (m.ascent + m.descent)) / 2.0 + m.ascent).round();
-                        scene.push_clip(SceneRect::new(f.x + 26.0, f.y, f.w - 34.0, f.h), 0.0);
-                        if typed.is_empty() {
-                            if caret_shown {
-                                scene.fill(SceneRect::new(f.x + 28.0, f.y + 5.0, 1.5, f.h - 10.0), color(s.menu_ink));
-                            }
-                            vergence_render::text(
-                                &mut scene,
-                                fonts,
-                                face,
-                                size,
-                                color(s.menu_ink_off),
-                                ScenePoint::new(f.x + 32.0, base),
-                                placeholder,
-                            );
-                        } else {
-                            // The selection lit, the text, the caret where it is.
-                            let x_of = |fonts: &mut vergence_text::Fonts, b: usize| {
-                                fonts.layout(face, size, &typed[..b.min(typed.len())]).1
-                            };
-                            let (a, b) = (caret.min(anchor).min(typed.len()), caret.max(anchor).min(typed.len()));
-                            if a != b {
-                                let (xa, xb) = (x_of(fonts, a), x_of(fonts, b));
-                                scene.fill(
-                                    SceneRect::new(f.x + 28.0 + xa, f.y + 5.0, xb - xa, f.h - 10.0),
-                                    Color::rgba(accent.r, accent.g, accent.b, 110),
-                                );
-                            }
-                            vergence_render::text(
-                                &mut scene,
-                                fonts,
-                                face,
-                                size,
-                                color(s.menu_ink),
-                                ScenePoint::new(f.x + 28.0, base),
-                                typed,
-                            );
-                            if caret_shown && a == b {
-                                let xc = x_of(fonts, caret);
-                                scene.fill(
-                                    SceneRect::new((f.x + 28.0 + xc).round() - 0.5, f.y + 5.0, 1.5, f.h - 10.0),
-                                    color(s.menu_ink),
-                                );
-                            }
-                        }
-                        scene.pop_clip();
+                        let text = SceneRect::new(f.x + 28.0, f.y + 5.0, f.w - 36.0, f.h - 10.0);
+                        let inks = (color(s.menu_ink), color(s.menu_ink_off), accent);
+                        let hint = "Search commands…";
+                        field_text(&mut scene, fonts, face, 13.0, field, text, inks, caret_shown, hint);
                     }
                 }
                 Line::Note(text) => {
