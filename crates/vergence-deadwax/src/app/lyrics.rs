@@ -282,13 +282,7 @@ fn save(list: &Path, waiting: &[Waiting]) {
             text.push_str(&format!("{}\t{}\t{path}\n", one.tries, one.after));
         }
     }
-    let part = list.with_extension("part");
-    let saved = list
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&part, text))
-        .and_then(|()| std::fs::rename(&part, list));
-    if let Err(err) = saved {
+    if let Err(err) = vergence_config::write_private(list, text.as_bytes()) {
         eprintln!("vergence-deadwax: the lyrics list could not be saved ({err})");
     }
 }

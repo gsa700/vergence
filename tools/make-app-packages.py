@@ -49,6 +49,8 @@ CORE_NEEDS = {
     # Marginal 0.1.0: Find art's cover.jpg made in the core's picture helper
     # (--art, vergence-decode's art module), first in the core after d79a4202.
     "vergence-marginal": "0.6.1pre24",
+    # Deadwax 0.1.0: tested beside this core, and no earlier one.
+    "vergence-deadwax": "0.7.2pre9",
 }
 
 # Package (= crate = program), what it is, extra run-time dependencies.
@@ -68,6 +70,7 @@ APPS = [
     # GStreamer: files are decoded with it by the core's playing helper; no codecs of ours.
     ("vergence-player", "Media Player for Vergence, for video and sound files", "gst-plugins-base1 gst-plugins-good1"),
     ("vergence-marginal", "Marginal, Vergence's tag and art editor for a music library", ""),
+    ("vergence-deadwax", "Deadwax, Vergence's CD ripper, each track checked against AccurateRip", ""),
 ]
 
 # Programs a package installs beside its own (built from their own crates).
@@ -98,6 +101,7 @@ REVISIONS = {
     "vergence-remote-viewer": 25,
     "vergence-player": 17,
     "vergence-marginal": 1,
+    "vergence-deadwax": 1,
 }
 
 

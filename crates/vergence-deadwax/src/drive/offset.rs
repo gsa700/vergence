@@ -67,11 +67,6 @@ pub fn write_offset(vendor: &str, model: &str, revision: &str, samples: i32, pat
     } else {
         entries.push((key, samples));
     }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| format!("Could not create {} ({err}).", parent.display()))?;
-    }
     let mut out = String::from("{\n");
     for (i, (name, n)) in entries.iter().enumerate() {
         if i > 0 {
@@ -80,7 +75,8 @@ pub fn write_offset(vendor: &str, model: &str, revision: &str, samples: i32, pat
         out.push_str(&format!("  \"{}\": {n}", escape_json(name)));
     }
     out.push_str("\n}\n");
-    std::fs::write(path, out).map_err(|err| format!("drives.json could not be written ({err})."))
+    vergence_config::write_private(path, out.as_bytes())
+        .map_err(|err| format!("drives.json could not be written ({err})."))
 }
 
 fn escape_json(text: &str) -> String {

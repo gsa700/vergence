@@ -178,7 +178,7 @@ fn from_counts(
     if counts.lyrics_asked {
         steps.push(Step {
             name: "Lyrics".into(),
-            detail: format!("Looking up {} tracks on LRCLIB in the background (see the engine log)", counts.tracks),
+            detail: format!("Looking up {} tracks on LRCLIB in the background", counts.tracks),
             ok: true,
         });
     }

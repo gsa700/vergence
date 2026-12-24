@@ -21,6 +21,8 @@ APP-27 crates/vergence-term/src/pty.rs "TERM_PROGRAM_VERSION"  # the variable pr
 APP-27 crates/vergence-albumwall/src/mpris.rs "AlbumWall for Vergence"  # MPRIS Identity, what the dock and other players show
 APP-27 crates/vergence-albumwall/src/subsonic.rs "const API"  # the Subsonic API version the server is asked in, not ours
 APP-27 crates/vergence-marginal/src/online.rs "Marginal-for-Vergence/"  # the User-Agent MusicBrainz, the Cover Art Archive and LRCLIB ask for: the app's name and its own version
+APP-27 crates/vergence-deadwax/src/app/run.rs "Deadwax-for-Vergence/"  # the User-Agent the same services ask for
+APP-27 crates/vergence-deadwax/src/app/run.rs "version: env!("  # the rip log and cue sheet name the program that made the rip, as every ripper's do
 
 # APP-28, a surface the app draws itself: its pointer and touches are its own.
 APP-28 crates/vergence-term/src/pointer.rs "Cursor::Default"  # the terminal's grid: the arrow over its scroll bar and links
@@ -107,6 +109,10 @@ APP-30 crates/vergence-marginal/src/write.rs "let _ = fs::remove_file(&temp);"  
 APP-30 crates/vergence-marginal/src/write.rs "let _ = d.sync_all();"  # the folder synced after a rename already done: failing, the write stands, only less sure to outlast a power cut
 APP-30 crates/vergence-marginal/src/app/main.rs "eprintln!(\"{APP_ID}: the session could not be kept: {e}\");"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
 APP-30 crates/vergence-marginal/src/app/main.rs "eprintln!(\"vergence-marginal: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-deadwax/src/app/main.rs "eprintln!(\"vergence-deadwax: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-deadwax/src/app/lyrics.rs "eprintln!(\"vergence-deadwax: {line}\")"  # lyrics looked up in the background, after the rip: a track without them is as it was, and is asked about again
+APP-30 crates/vergence-deadwax/src/app/lyrics.rs "the lyrics list could not be saved"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-deadwax/src/app/lyrics.rs "let _ = std::fs::remove_file("  # a list with nothing left on it, and a temporary file cleared after it was moved or refused
 APP-30 crates/vergence-disks/src/main.rs "eprintln!(\"vergence-disks: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
 APP-30 crates/vergence-hw/src/main.rs "None => eprintln!(\"vergence-hw: no page {name:?}\"),"  # a command-line use answered on the terminal it came from (no window is opened for it)
 APP-30 crates/vergence-hw/src/main.rs "None => eprintln!(\"vergence-hw: no process {n:?}\"),"  # a command-line use answered on the terminal it came from (no window is opened for it)
