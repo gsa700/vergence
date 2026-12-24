@@ -32,12 +32,7 @@ pub fn encode(audio: &[u8], vendor: &str) -> Result<Vec<u8>, String> {
     }
     let md5 = hash::md5(audio);
     let blocks = total.div_ceil(BLOCK_SIZE);
-    let mut frames = Vec::with_capacity(blocks);
-    for b in 0..blocks {
-        let start = b * BLOCK_SIZE;
-        let n = BLOCK_SIZE.min(total - start);
-        frames.push(encode_frame(&left, &right, start, n, b)?);
-    }
+    let frames = encode_frames(&left, &right, total, blocks)?;
     let mut out = Vec::new();
     out.extend_from_slice(b"fLaC");
     out.extend_from_slice(&stream_info(total, &frames, &md5));
@@ -46,6 +41,30 @@ pub fn encode(audio: &[u8], vendor: &str) -> Result<Vec<u8>, String> {
         out.extend_from_slice(frame);
     }
     Ok(out)
+}
+
+/// Every frame, in order. A frame depends on nothing before it, so the cores
+/// share them, and the bytes are the same however many there are.
+fn encode_frames(left: &[i32], right: &[i32], total: usize, blocks: usize) -> Result<Vec<Vec<u8>>, String> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(blocks);
+    let share = blocks.div_ceil(workers);
+    let encode_share = |first: usize| -> Result<Vec<Vec<u8>>, String> {
+        (first..blocks.min(first + share))
+            .map(|b| {
+                let start = b * BLOCK_SIZE;
+                encode_frame(left, right, start, BLOCK_SIZE.min(total - start), b)
+            })
+            .collect()
+    };
+    let mut frames = Vec::with_capacity(blocks);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> =
+            (0..blocks).step_by(share).map(|first| scope.spawn(move || encode_share(first))).collect();
+        for handle in handles {
+            frames.extend(handle.join().map_err(|_| "The FLAC encoder stopped.".to_string())??);
+        }
+        Ok(frames)
+    })
 }
 
 fn stream_info(total: usize, frames: &[Vec<u8>], md5: &[u8; 16]) -> Vec<u8> {
