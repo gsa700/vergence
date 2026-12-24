@@ -23,6 +23,7 @@ use vergence_protocol::commands::{Command, MENUS, ROLES, Role};
 use vergence_protocol::window::MenuLine;
 
 use crate::Rect;
+use crate::field::Field;
 use crate::snap::Zone;
 
 /// What a line does when chosen.
@@ -134,9 +135,6 @@ pub struct Model {
     /// A window's own right-click menu (bus v20 `WinRequest::Menu`): these
     /// lines are the whole menu, with no skeleton, search or pins.
     pub given: Option<Vec<MenuLine>>,
-    /// Given lines with a search field over them (the launcher, menus
-    /// milestone 1): typing finds items in every submenu.
-    pub searchable: bool,
 }
 
 /// A given line as the menu draws it.
@@ -253,8 +251,7 @@ impl Model {
     /// The top level.
     pub fn top(&self) -> Vec<Line> {
         if let Some(given) = &self.given {
-            let search = self.searchable.then_some(Line::Search);
-            return tidy(search.into_iter().chain(given.iter().map(given_line)).collect());
+            return tidy(given.iter().map(given_line).collect());
         }
         let mut lines = Vec::new();
         if self.native && self.menu_commands().count() > SMALL {
@@ -343,30 +340,6 @@ impl Model {
             return Vec::new();
         }
         let mut all: Vec<(Line, String)> = Vec::new();
-        // Given lines: every item, those in submenus labeled with the submenu.
-        if let Some(given) = &self.given {
-            for l in given {
-                match l {
-                    MenuLine::Sub { label, lines } => all.extend(lines.iter().map(|l| (given_line(l), label.clone()))),
-                    l => all.push((given_line(l), String::new())),
-                }
-            }
-            all.retain(|(l, _)| match l {
-                Line::Item { label, enabled: true, .. } => {
-                    let label = label.to_lowercase();
-                    words.iter().all(|w| label.contains(w.as_str()))
-                }
-                _ => false,
-            });
-            // The same item in two submenus (an app in two categories) once.
-            let mut seen = std::collections::HashSet::new();
-            all.retain(|(l, _)| match l {
-                Line::Item { label, .. } => seen.insert(label.clone()),
-                _ => true,
-            });
-            all.truncate(MAX_FOUND);
-            return all;
-        }
         if self.native {
             for m in self.menus() {
                 all.extend(self.menu(&m).into_iter().map(|l| (l, m.clone())));
@@ -436,12 +409,8 @@ pub fn height(lines: &[Line]) -> i32 {
 /// open and whether the keyboard is in it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
-    pub typed: String,
-    /// The search field's caret and the other end of its selection, as
-    /// byte offsets in `typed`, so it edits as a real text field does (the
-    /// apps roadmap): the same where nothing is selected.
-    pub caret: usize,
-    pub anchor: usize,
+    /// What is typed in the search field, its caret and selection.
+    pub field: Field,
     /// The chosen line of the top level (or of the results while searching).
     pub top: Option<usize>,
     /// The open submenu: the top-level line it hangs from.
@@ -499,10 +468,10 @@ impl State {
     /// The lines the top panel shows now: the top level, or the search field
     /// and what it found.
     pub fn shown(&self, m: &Model) -> Vec<Line> {
-        if self.typed.trim().is_empty() || (m.given.is_some() && !m.searchable) {
+        if self.field.is_blank() || m.given.is_some() {
             m.top()
         } else {
-            std::iter::once(Line::Search).chain(m.search(&self.typed).into_iter().map(|(l, _)| l)).collect()
+            std::iter::once(Line::Search).chain(m.search(&self.field.text).into_iter().map(|(l, _)| l)).collect()
         }
     }
 
@@ -557,35 +526,13 @@ impl State {
         }
         // While there is text, the field has the keys a field has: Left and
         // Right move in the text, not along the menu.
-        if self.searching(m) {
-            let edited = match key {
-                // Plain: a selection collapses to that end, else a letter on.
-                Key::Left => {
-                    let (a, b) = self.selection();
-                    self.move_caret(if a != b { a } else { self.prev(self.caret) }, false)
-                }
-                Key::Right => {
-                    let (a, b) = self.selection();
-                    self.move_caret(if a != b { b } else { self.next(self.caret) }, false)
-                }
-                Key::SelectLeft => self.move_caret(self.prev(self.caret), true),
-                Key::SelectRight => self.move_caret(self.next(self.caret), true),
-                Key::Home | Key::SelectHome => self.move_caret(0, key == Key::SelectHome),
-                Key::End | Key::SelectEnd => self.move_caret(self.typed.len(), key == Key::SelectEnd),
-                Key::SelectAll => {
-                    (self.anchor, self.caret) = (0, self.typed.len());
-                    Some(false)
-                }
-                Key::Delete => Some(self.delete(false, false)),
-                Key::BackWord => Some(self.delete(true, true)),
-                _ => None,
-            };
-            if let Some(text_changed) = edited {
-                if text_changed {
-                    self.after_typing(m);
-                }
-                return Did::Moved;
+        if self.searching(m)
+            && let Some(changed) = self.field.key(key)
+        {
+            if changed {
+                self.after_typing(m);
             }
+            return Did::Moved;
         }
         match key {
             // The search field empty (or none): the menu's own ends.
@@ -632,135 +579,42 @@ impl State {
                 _ => Did::Nothing,
             },
             Key::Left => Did::Nothing,
-            Key::Escape if !self.typed.is_empty() => {
-                self.typed.clear();
-                (self.caret, self.anchor) = (0, 0);
+            Key::Escape if !self.field.text.is_empty() => {
+                self.field.clear();
                 (self.top, self.open) = (None, None);
                 Did::Moved
             }
             Key::Escape => Did::Close,
             // A right-click menu has no search.
-            Key::Char(_) | Key::Back if m.given.is_some() && !m.searchable => Did::Nothing,
-            Key::Back => {
-                self.delete(true, false);
-                self.after_typing(m);
-                Did::Moved
-            }
-            Key::Char(c) if !c.is_control() => {
-                if self.insert(&c.to_string()) {
+            Key::Char(_) | Key::Back if m.given.is_some() => Did::Nothing,
+            Key::Char(_) | Key::Back => {
+                if self.field.key(key) == Some(true) {
                     self.after_typing(m);
                 }
                 Did::Moved
             }
-            Key::Char(_) => Did::Nothing,
         }
     }
 
     /// The field has text: its keys are the field's.
     fn searching(&self, m: &Model) -> bool {
-        !self.typed.is_empty() && self.sub.is_none() && (m.given.is_none() || m.searchable)
-    }
-
-    /// The selection, in order.
-    pub fn selection(&self) -> (usize, usize) {
-        let (a, b) = (self.caret.min(self.typed.len()), self.anchor.min(self.typed.len()));
-        (a.min(b), a.max(b))
-    }
-
-    /// The selected text, for Copy (none selected: none).
-    pub fn selected(&self) -> Option<String> {
-        let (a, b) = self.selection();
-        (a != b).then(|| self.typed[a..b].to_string())
+        !self.field.text.is_empty() && self.sub.is_none() && m.given.is_none()
     }
 
     /// Cut: the selected text taken out and given back.
     pub fn cut(&mut self, m: &Model) -> Option<String> {
-        let t = self.selected()?;
-        self.delete(true, false);
+        let t = self.field.cut()?;
         self.after_typing(m);
         Some(t)
     }
 
     /// Paste: the text's first line, over the selection.
     pub fn paste(&mut self, m: &Model, text: &str) -> Did {
-        let line: String = text.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
-        if line.is_empty() || (m.given.is_some() && !m.searchable) {
+        if m.given.is_some() || !self.field.paste(text) {
             return Did::Nothing;
         }
-        if self.insert(&line) {
-            self.after_typing(m);
-        }
+        self.after_typing(m);
         Did::Moved
-    }
-
-    /// The caret put at byte `at` of the text (a click; `extend`: Shift or a drag).
-    pub fn place(&mut self, at: usize, extend: bool) {
-        let mut at = at.min(self.typed.len());
-        while !self.typed.is_char_boundary(at) {
-            at -= 1;
-        }
-        self.caret = at;
-        if !extend {
-            self.anchor = at;
-        }
-    }
-
-    /// `text` over the selection, as much as the field holds (60 letters).
-    fn insert(&mut self, text: &str) -> bool {
-        let (a, b) = self.selection();
-        let room = 60usize.saturating_sub(self.typed.chars().count() - self.typed[a..b].chars().count());
-        let text: String = text.chars().take(room).collect();
-        if text.is_empty() && a == b {
-            return false;
-        }
-        self.typed.replace_range(a..b, &text);
-        self.caret = a + text.len();
-        self.anchor = self.caret;
-        true
-    }
-
-    /// Backspace (`back`) or Delete: the selection, else the letter (or,
-    /// `word`, the word) beside the caret. True if anything went.
-    fn delete(&mut self, back: bool, word: bool) -> bool {
-        let (mut a, mut b) = self.selection();
-        if a == b {
-            if back {
-                a = if word { self.word_start(a) } else { self.prev(a) };
-            } else {
-                b = self.next(b);
-            }
-        }
-        if a == b {
-            return false;
-        }
-        self.typed.replace_range(a..b, "");
-        (self.caret, self.anchor) = (a, a);
-        true
-    }
-
-    /// Moves the caret (Shift: the selection's end); Some(false): moved.
-    fn move_caret(&mut self, to: usize, extend: bool) -> Option<bool> {
-        self.caret = to;
-        if !extend {
-            self.anchor = to;
-        }
-        Some(false)
-    }
-
-    fn prev(&self, at: usize) -> usize {
-        self.typed[..at.min(self.typed.len())].char_indices().next_back().map_or(0, |(i, _)| i)
-    }
-
-    fn next(&self, at: usize) -> usize {
-        let at = at.min(self.typed.len());
-        self.typed[at..].chars().next().map_or(at, |c| at + c.len_utf8())
-    }
-
-    /// Where the word before `at` starts (spaces before it included).
-    fn word_start(&self, at: usize) -> usize {
-        let before = &self.typed[..at];
-        let trimmed = before.trim_end();
-        trimmed.rfind(char::is_whitespace).map_or(0, |i| i + 1)
     }
 
     /// Searching chooses the first result (Enter takes it).
@@ -768,7 +622,7 @@ impl State {
         let lines = self.shown(m);
         self.open = None;
         self.sub = None;
-        self.top = if self.typed.trim().is_empty() { None } else { step(&lines, None, true) };
+        self.top = if self.field.is_blank() { None } else { step(&lines, None, true) };
     }
 
     /// The pointer is over line `i` of the top panel: it is chosen, and a
@@ -964,7 +818,6 @@ mod tests {
             window: Vec::new(),
             pins: Vec::new(),
             given: None,
-            searchable: false,
         }
     }
 
@@ -989,7 +842,7 @@ mod tests {
     /// A right-click menu of `n` lines, as Navigate's bookmark folders send.
     fn long(n: u32) -> Model {
         let lines = (0..n).map(|i| MenuLine::item(1000 + i, &format!("Bookmark {i}"), "")).collect();
-        Model { given: Some(lines), searchable: false, ..terminal() }
+        Model { given: Some(lines), ..terminal() }
     }
 
     #[test]
@@ -1068,35 +921,6 @@ mod tests {
             m.commands.push(Command::own(100 + i, "Shell", &format!("Thing {i}"), ""));
         }
         m
-    }
-
-    #[test]
-    fn the_launcher_searches_its_submenus() {
-        use vergence_protocol::window::MenuLine;
-        let mut m = big();
-        m.given = Some(vec![
-            MenuLine::item(1, "FileView", ""),
-            MenuLine::Separator,
-            MenuLine::Sub {
-                label: "Internet".into(),
-                lines: vec![MenuLine::item(2, "Firefox", ""), MenuLine::item(3, "Mail", "")],
-            },
-            MenuLine::Sub { label: "Office".into(), lines: vec![MenuLine::item(3, "Mail", "")] },
-        ]);
-        m.searchable = true;
-        assert_eq!(m.top()[0], Line::Search, "a search field first");
-        let mut s = State::default();
-        assert_eq!(s.key(&m, Key::Char('f')), Did::Moved);
-        let names: Vec<String> = s
-            .shown(&m)
-            .iter()
-            .filter_map(|l| if let Line::Item { label, .. } = l { Some(label.clone()) } else { None })
-            .collect();
-        assert_eq!(names, vec!["FileView", "Firefox"], "from the top and from a submenu");
-        s.key(&m, Key::Back);
-        s.key(&m, Key::Char('m'));
-        assert_eq!(m.search("mail").len(), 1, "an app in two categories found once");
-        assert_eq!(s.key(&m, Key::Enter), Did::Chosen(Action::Command(3)));
     }
 
     #[test]
@@ -1216,7 +1040,6 @@ mod tests {
             window: Vec::new(),
             pins: Vec::new(),
             given: None,
-            searchable: false,
         };
         assert_eq!(labels(&m.top()), ["[note]", "---", "Settings…", "About Firefox", "Quit Firefox"]);
     }
@@ -1267,7 +1090,7 @@ mod tests {
         assert_eq!(labels(&s.shown(&m)), ["[search]", "New tab (Ctrl+Shift+T)"]);
         assert_eq!(s.key(&m, Key::Enter), Did::Chosen(Action::Command(3)));
         assert_eq!(s.key(&m, Key::Escape), Did::Moved);
-        assert_eq!(s.typed, "");
+        assert_eq!(s.field.text, "");
         assert_eq!(s.key(&m, Key::Escape), Did::Close);
     }
 
@@ -1308,39 +1131,39 @@ mod tests {
         s.key(&m, Key::Left);
         s.key(&m, Key::Left);
         s.key(&m, Key::Char('a'));
-        assert_eq!((s.typed.as_str(), s.caret), ("paste", 2));
+        assert_eq!((s.field.text.as_str(), s.field.caret), ("paste", 2));
         // Shift+End selects to the end, typing replaces it.
         s.key(&m, Key::SelectEnd);
-        assert_eq!(s.selected().as_deref(), Some("ste"));
+        assert_eq!(s.field.selected().as_deref(), Some("ste"));
         s.key(&m, Key::Char('y'));
-        assert_eq!(s.typed, "pay");
+        assert_eq!(s.field.text, "pay");
         // Home, Delete; Ctrl+A and Backspace clears.
         s.key(&m, Key::Home);
         s.key(&m, Key::Delete);
-        assert_eq!(s.typed, "ay");
+        assert_eq!(s.field.text, "ay");
         s.key(&m, Key::SelectAll);
         s.key(&m, Key::Back);
-        assert_eq!((s.typed.as_str(), s.caret), ("", 0));
+        assert_eq!((s.field.text.as_str(), s.field.caret), ("", 0));
         // Paste: the first line, at the caret; Ctrl+Backspace takes a word.
         s.paste(&m, "new tab\nignored");
-        assert_eq!(s.typed, "new tab");
+        assert_eq!(s.field.text, "new tab");
         assert!(matches!(s.shown(&m).get(1), Some(Line::Item { .. })), "and it searches: {:?}", s.shown(&m));
         s.key(&m, Key::BackWord);
-        assert_eq!(s.typed, "new ");
+        assert_eq!(s.field.text, "new ");
         // A click places the caret; Shift+click selects; cut takes it out.
-        s.place(1, false);
-        s.place(3, true);
+        s.field.place(1, false);
+        s.field.place(3, true);
         assert_eq!(s.cut(&m).as_deref(), Some("ew"));
-        assert_eq!(s.typed, "n ");
+        assert_eq!(s.field.text, "n ");
         // Escape clears first, then closes.
         assert_eq!(s.key(&m, Key::Escape), Did::Moved);
-        assert_eq!((s.typed.as_str(), s.caret), ("", 0));
+        assert_eq!((s.field.text.as_str(), s.field.caret), ("", 0));
         assert_eq!(s.key(&m, Key::Escape), Did::Close);
         // Letters beyond ASCII move a whole letter at a time.
         s.paste(&m, "café");
         s.key(&m, Key::Left);
-        assert_eq!(s.caret, "caf".len());
+        assert_eq!(s.field.caret, "caf".len());
         s.key(&m, Key::Delete);
-        assert_eq!(s.typed, "caf");
+        assert_eq!(s.field.text, "caf");
     }
 }

@@ -270,6 +270,9 @@ impl Server {
         if self.menu_contains(pos) {
             return Some(Target::Server(Part::Menu));
         }
+        if self.launcher_contains(pos) {
+            return Some(Target::Server(Part::Popup));
+        }
         if self.switcher_contains(pos) {
             return Some(Target::Server(Part::Switcher));
         }
@@ -410,6 +413,7 @@ impl Server {
     pub(crate) fn pointer_hover(&mut self, pos: Point<f64, Logical>) {
         self.menu_hover(pos);
         self.app_menu_hover(pos);
+        self.launcher_hover(pos);
         self.notify_hover(pos);
         self.session_dialog_hover(pos);
         self.agent_dialog_hover(pos);
@@ -598,6 +602,7 @@ impl Server {
                         Target::Server(Part::Dock | Part::Card) => self.tile_scroll(pos, *dy, *v120y),
                         // A long menu scrolls (bookmark menus milestone 1).
                         Target::Server(Part::AppList) => self.app_menu_scroll(pos, *dy),
+                        Target::Server(Part::Popup) => self.launcher_scroll(pos, *dx, *dy),
                         // The wheel over a bar whose tabs overflow scrolls its row.
                         Target::Server(
                             Part::Tab(id, _) | Part::CloseTab(id, _) | Part::TabScroll(id, _) | Part::Title(id),
@@ -664,6 +669,11 @@ impl Server {
                     if let Some(w) = self.input.wins.get(&id).cloned() {
                         self.app_menu_toggle(&w, false);
                     }
+                }
+                // Beside an application's menu but on the launcher under it: the menu alone.
+                Out::CloseMenu if self.menu_is_open() && self.launcher_contains(pos) => {
+                    self.close_menu();
+                    self.redraw_all();
                 }
                 Out::CloseMenu => {
                     self.app_menu_close();
@@ -765,6 +775,8 @@ impl Server {
             }
             Target::Server(Part::Menu) if pressed => self.menu_press(pos),
             Target::Server(Part::AppList) if pressed => self.app_menu_press(pos, button),
+            Target::Server(Part::Popup) if pressed => self.launcher_press(pos, button),
+            Target::Server(Part::Popup) if button == vergence_seat::BTN_LEFT => self.launcher_release(),
             Target::Server(Part::Note) if pressed => self.notify_press(pos),
             Target::Server(Part::Picker) if pressed && button == vergence_seat::BTN_LEFT => self.picker_press(pos),
             Target::Server(Part::Overview) if pressed && button == vergence_seat::BTN_LEFT => self.overview_press(pos),

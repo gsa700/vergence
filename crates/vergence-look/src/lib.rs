@@ -485,6 +485,63 @@ pub const SHELF_LIGHT: ShelfLook = ShelfLook {
     field: Rgb(238, 239, 243),
 };
 
+/// The launcher's look (the panel the dock's orb opens): the menus' ground
+/// frosted, with the orb's indigo for what is chosen, so the two read as one
+/// thing. Each pair is a color and how much it covers (of 255), laid on the frost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LauncherLook {
+    pub ground: Rgb,
+    /// How much of the ground the frost has at the Standard step.
+    pub strength: f32,
+    pub ink: Rgb,
+    pub ink_off: Rgb,
+    pub edge: (Rgb, u8),
+    pub line: (Rgb, u8),
+    pub field: (Rgb, u8),
+    pub chip: (Rgb, u8),
+    pub hover: (Rgb, u8),
+    pub bar: (Rgb, u8),
+}
+
+pub const LAUNCHER_DARK: LauncherLook = LauncherLook {
+    ground: SHELF_DARK.menu,
+    strength: 0.85,
+    ink: SHELF_DARK.menu_ink,
+    ink_off: Rgb(166, 166, 174),
+    edge: (Rgb(255, 255, 255), 46),
+    line: (Rgb(255, 255, 255), 31),
+    field: (Rgb(18, 19, 26), 115),
+    chip: (Rgb(255, 255, 255), 20),
+    hover: (Rgb(106, 100, 216), 85),
+    bar: (Rgb(166, 166, 174), 140),
+};
+
+pub const LAUNCHER_LIGHT: LauncherLook = LauncherLook {
+    ground: SHELF_LIGHT.menu,
+    strength: 0.83,
+    ink: SHELF_LIGHT.menu_ink,
+    ink_off: Rgb(101, 101, 108),
+    edge: (SHELF_LIGHT.edge, 255),
+    line: (Rgb(29, 29, 31), 31),
+    field: (Rgb(255, 255, 255), 153),
+    chip: (Rgb(255, 255, 255), 128),
+    hover: (Rgb(70, 66, 164), 36),
+    bar: (Rgb(101, 101, 108), 140),
+};
+
+/// The chosen chip, from its top to its foot, and what is written on it: the
+/// orb's ground.
+pub const ORB_TOP: Rgb = Rgb(91, 86, 196);
+pub const ORB_FOOT: Rgb = Rgb(58, 54, 144);
+pub const ORB_INK: Rgb = Rgb(255, 255, 255);
+
+/// The launcher's corners.
+pub const LAUNCHER_RADIUS: f32 = 18.0;
+
+pub const fn launcher_look(light: bool) -> &'static LauncherLook {
+    if light { &LAUNCHER_LIGHT } else { &LAUNCHER_DARK }
+}
+
 /// The dock and menu look for light or dark.
 pub const fn shelf_look(light: bool) -> &'static ShelfLook {
     if light { &SHELF_LIGHT } else { &SHELF_DARK }

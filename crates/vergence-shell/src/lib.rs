@@ -29,6 +29,7 @@ pub mod appmenu;
 pub mod apps;
 pub mod autostart;
 pub mod desktop;
+pub mod field;
 pub mod icons;
 pub mod launcher;
 pub mod open;
