@@ -83,6 +83,8 @@ pub(crate) struct Counts {
     pub issues: Vec<String>,
     /// The rip looked for a back cover.
     pub back_asked: bool,
+    /// Why there is none, when the rip said.
+    pub back_note: Option<String>,
     /// The tracks were put on the list to look up.
     pub lyrics_asked: bool,
 }
@@ -171,7 +173,11 @@ fn from_counts(
         let saved = files.iter().any(|name| name == "back.jpg");
         steps.push(Step {
             name: "Back cover".into(),
-            detail: if saved { "back.jpg".into() } else { "None came for this album; the engine log says why".into() },
+            detail: match counts.back_note {
+                _ if saved => "back.jpg".into(),
+                Some(why) => why,
+                None => "None came for this album".into(),
+            },
             ok: saved,
         });
     }
@@ -416,6 +422,7 @@ mod tests {
             max_conf: 44,
             issues: Vec::new(),
             back_asked: false,
+            back_note: None,
             lyrics_asked: false,
         }
     }
@@ -461,8 +468,10 @@ mod tests {
         assert!(page.steps[4].ok && page.all_good);
         let mut asked = counts(true, 8, 8, 8, 8);
         asked.back_asked = true;
+        asked.back_note = Some("MusicBrainz was busy.".into());
         let page = from_counts("f".into(), Vec::new(), String::new(), asked, None);
         assert!(!page.steps[4].ok && page.all_good);
+        assert_eq!(page.steps[4].detail, "MusicBrainz was busy.");
 
         let mut asked = counts(true, 8, 8, 8, 8);
         asked.lyrics_asked = true;

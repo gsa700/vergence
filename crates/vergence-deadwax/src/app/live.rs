@@ -266,7 +266,7 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
             close_now = app.seat.close_when_done;
             app.seat.close_when_done = false;
             if let Some(outcome) = outcome {
-                finish(app, outcome, &done);
+                finish(app, outcome, &done, run::back_note(&state.log));
             }
             changed = true;
         }
@@ -1154,7 +1154,7 @@ fn spawn_path(app: &mut Deadwax, path: PathBuf) {
     }
 }
 
-fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack]) {
+fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack], back_note: Option<String>) {
     match outcome {
         Outcome::Filed { directory, all_ok, .. } => {
             let conf: Vec<i32> = done.iter().filter(|track| track.accurate).map(|track| track.confidence).collect();
@@ -1168,6 +1168,7 @@ fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack]) {
                 max_conf: conf.iter().copied().max().unwrap_or(0),
                 issues: Vec::new(),
                 back_asked: all_ok && app.seat.wants_back,
+                back_note,
                 lyrics_asked: all_ok && app.seat.filing.lyrics,
             };
             app.seat.folder = Some(directory.clone());

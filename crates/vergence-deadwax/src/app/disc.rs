@@ -264,6 +264,8 @@ struct Release {
     detail: String,
     barcode: bool,
     is_set: bool,
+    /// Given by its link, so the disc's id is not on it.
+    linked: bool,
 }
 
 #[derive(Debug)]
@@ -448,10 +450,15 @@ impl Known {
     }
 
     fn releases_heading(&self) -> String {
-        match self.releases.len() {
-            0 => "This disc is not on any MusicBrainz release.".into(),
-            1 => "The MusicBrainz release that matches this disc ID.".into(),
-            n => format!("{n} MusicBrainz releases match this disc ID. Pick the one in your hands."),
+        let linked = self.releases.iter().filter(|release| release.linked).count();
+        let last = if linked == 1 { "The last one is from your link." } else { "The last ones are from your links." };
+        match (self.releases.len() - linked, linked) {
+            (0, 0) => "This disc is not on any MusicBrainz release.".into(),
+            (0, _) => "No MusicBrainz release has this disc ID yet. The disc's tracks match the one you linked.".into(),
+            (1, 0) => "The MusicBrainz release that matches this disc ID.".into(),
+            (1, _) => format!("One MusicBrainz release matches this disc ID. {last} Pick the one in your hands."),
+            (n, 0) => format!("{n} MusicBrainz releases match this disc ID. Pick the one in your hands."),
+            (n, _) => format!("{n} MusicBrainz releases match this disc ID. {last} Pick the one in your hands."),
         }
     }
 }
@@ -589,6 +596,7 @@ pub(crate) fn known_disc(shown: ShownDisc) -> Page {
                 detail: release.detail,
                 barcode: release.barcode,
                 is_set: release.is_set,
+                linked: false,
             })
             .collect(),
         chosen: one.then_some(0),
@@ -636,6 +644,7 @@ pub(crate) fn add_release(page: &mut Page, release: ShownRelease) -> Option<usiz
         detail: release.detail,
         barcode: release.barcode,
         is_set: release.is_set,
+        linked: true,
     });
     known.link.clear();
     known.link_note.clear();
@@ -1225,6 +1234,7 @@ fn fixture_match() -> Known {
             detail: "Northshore · NW-019".into(),
             barcode: true,
             is_set: true,
+            linked: false,
         },
         Release {
             title: "North Wind".into(),
@@ -1232,6 +1242,7 @@ fn fixture_match() -> Known {
             detail: "Harbortone · HT-442".into(),
             barcode: false,
             is_set: false,
+            linked: false,
         },
     ];
     known.chosen = Some(0);
@@ -1393,6 +1404,7 @@ mod tests {
         choose(&mut page, alone, Some(("1998".into(), "2004".into())));
         let Page::Known(k) = &mut page else { panic!() };
         assert!(k.link_note.is_empty());
+        assert!(k.releases_heading().starts_with("No MusicBrainz release has this disc ID"));
         assert_eq!(k.keep_set, Some(true));
         assert!(can_rip(k));
         k.use_original = false;

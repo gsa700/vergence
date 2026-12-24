@@ -213,6 +213,19 @@ pub(crate) fn add_codes(cue: &mut CueDisc, codes: &DiscCodes) {
     }
 }
 
+/// Why the album has no back cover, from what the rip said about it. The log
+/// itself is behind the Rip page by the time the Intake page is read.
+#[cfg_attr(feature = "show", allow(dead_code))]
+pub(crate) fn back_note(log: &[String]) -> Option<String> {
+    log.iter().rev().find_map(|line| {
+        let why = line
+            .strip_prefix("No back cover: ")
+            .or_else(|| line.starts_with("The back cover could").then_some(line))?;
+        let mut letters = why.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect())
+    })
+}
+
 /// What the disc had, for the engine log. A code that could not be read is
 /// said, so its absence from the files is not taken for the disc's.
 #[cfg_attr(feature = "show", allow(dead_code))]
@@ -1285,6 +1298,17 @@ mod tests {
         let again = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
         assert_eq!(again, Outcome::Held(Held::Already { place: directory.display().to_string() }));
         assert!(directory.join("Harbor - 01 - Opening.flac").is_file());
+    }
+
+    #[test]
+    fn the_reason_for_no_back_cover_is_kept_for_intake() {
+        let log = |line: &str| vec!["No front cover reachable; ripping without it.".to_string(), line.to_string()];
+        assert_eq!(back_note(&log("No back cover: the archive has none.")).as_deref(), Some("The archive has none."));
+        assert_eq!(
+            back_note(&log("The back cover could not be saved (full).")).as_deref(),
+            Some("The back cover could not be saved (full).")
+        );
+        assert_eq!(back_note(&log("Ripped.")), None);
     }
 
     #[test]

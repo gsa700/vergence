@@ -894,6 +894,9 @@ fn cover_get(url: &str, tls: &Arc<dyn vergence_http::Connector>, max: u64) -> Re
     }
 }
 
+/// How often a busy server is asked again, after 2, 4, 7 and 9 seconds.
+const BUSY_TRIES: u32 = 4;
+
 fn http_get(url: &str, tls: Option<Arc<dyn vergence_http::Connector>>, max: u64) -> Result<(u16, Vec<u8>), String> {
     if !run::may_touch_drive() {
         return Err("This session does not use the network.".into());
@@ -909,12 +912,17 @@ fn http_get(url: &str, tls: Option<Arc<dyn vergence_http::Connector>>, max: u64)
         ..Options::default()
     };
     let mut why = String::from("could not be reached");
-    for attempt in 0..2 {
+    // MusicBrainz turns away a good part of what it is asked when it is busy,
+    // whoever asks. It wants a longer pause each time, not a second try at once.
+    let mut busy = 0;
+    let mut attempt = 0;
+    while attempt < 2 {
         match vergence_http::get(&url, &opts) {
             Ok(response) => {
                 let status = response.status();
-                if status == 503 && attempt == 0 {
-                    std::thread::sleep(PACE);
+                if status == 503 && busy < BUSY_TRIES {
+                    busy += 1;
+                    std::thread::sleep(PACE * (2 * busy));
                     continue;
                 }
                 let body = response.bytes().map_err(|_| "The answer could not be read.".to_string())?;
@@ -925,6 +933,7 @@ fn http_get(url: &str, tls: Option<Arc<dyn vergence_http::Connector>>, max: u64)
                 if attempt == 0 {
                     std::thread::sleep(Duration::from_secs(2));
                 }
+                attempt += 1;
             }
         }
     }
