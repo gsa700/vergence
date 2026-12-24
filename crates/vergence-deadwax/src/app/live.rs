@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use vergence_deadwax::drive::OffsetSearch;
 use vergence_deadwax::filing::{Filing, FolderStyle};
 use vergence_deadwax::json::JsonRead;
-use vergence_deadwax::names;
 use vergence_deadwax::release;
 use vergence_widgets::Window;
 use vergence_widgets::ask::{Ask, Said};
@@ -991,17 +990,13 @@ fn place(app: &mut Deadwax) {
     let Some(offset) = shelf.offset else { return };
     let Some(prepared) = build_album(app, &shelf, &choices, offset) else { return };
     let Ok(session) = run::album_dir(&prepared.album, &choices) else { return };
-    let show = if prepared.keep_own {
-        prepared.search_for.as_ref().map(|(_, title)| title.clone()).unwrap_or_else(|| prepared.title.clone())
-    } else {
-        session.display().to_string()
-    };
-    let show = if prepared.keep_own {
-        names::album_path(choices.filing.folder, &choices.library, &prepared.line, &prepared.album.year, &show)
-            .display()
-            .to_string()
-    } else {
-        show
+    // The rip is filed with the set first. Its own album's year is looked up
+    // after that, so no folder can be promised here.
+    let show = match &prepared.search_for {
+        Some((_, title)) => {
+            format!("{}, then filed as its own album: {title}, under the year it first came out", session.display())
+        }
+        None => session.display().to_string(),
     };
     app.seat.album_path = Some(session.clone());
     let already = already_now(app, &session);
