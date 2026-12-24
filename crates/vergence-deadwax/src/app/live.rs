@@ -36,6 +36,8 @@ enum Mail {
     },
     Measured(Result<OffsetSearch, String>),
     Ejected(Result<(), String>),
+    /// The codes and gaps of the disc with this id have been read.
+    Codes(String),
     /// Spellings for one library. Applied only while that scan is the one in flight.
     Artists {
         library: PathBuf,
@@ -281,6 +283,9 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
 
 fn look_again(app: &mut Deadwax) {
     stop_watch(app);
+    if let Some(shelf) = &app.seat.shelf {
+        shelf.codes.stop();
+    }
     app.disc.page = disc::Page::Reading;
     app.rip = None;
     app.intake = None;
@@ -402,8 +407,9 @@ fn eject_device(app: &mut Deadwax, device: PathBuf) {
     stop_watch(app);
     let Some(waker) = app.waker.clone() else { return };
     let mail = app.seat.mail.clone();
+    let codes = app.seat.shelf.as_ref().map(|shelf| Arc::clone(&shelf.codes));
     let spawned = std::thread::Builder::new().name("deadwax-eject".into()).spawn(move || {
-        let result = device::eject(&device);
+        let result = device::eject(&device, codes.as_deref());
         mail.post(Mail::Ejected(result));
         waker.wake();
     });
@@ -446,7 +452,7 @@ fn start_rip(app: &mut Deadwax) {
         device::run_rip(
             &prepared.album,
             &prepared.choices,
-            &prepared.device,
+            (&prepared.device, &prepared.codes),
             prepared.keep_own,
             prepared.search_for.as_ref().map(|(artist, title)| (artist.as_str(), title.as_str())),
             &handle,
@@ -465,6 +471,7 @@ struct Prepared {
     album: Album,
     choices: run::Choices,
     device: PathBuf,
+    codes: Arc<device::Codes>,
     keep_own: bool,
     search_for: Option<(String, String)>,
     title: String,
@@ -524,6 +531,7 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
         drive: shelf.drive.clone(),
         is_cdr: None,
         speed_limit: run::speed_of(app.disc.speed),
+        gaps_read: false,
         folder_artist,
         keep_disambiguation: false,
     };
@@ -535,6 +543,7 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
         line: artist,
         choices: choices.clone(),
         device: shelf.device.clone(),
+        codes: Arc::clone(&shelf.codes),
         album,
         keep_own,
         search_for,
@@ -660,6 +669,12 @@ fn apply(app: &mut Deadwax, mail: Mail) {
                 disc::set_already(&mut app.disc.page, already);
             }
         }
+        Mail::Codes(disc_id) => {
+            if let Some(shelf) = app.seat.shelf.as_ref().filter(|shelf| shelf.disc_id == disc_id) {
+                let (said, matches) = codes_words(shelf);
+                disc::tell_codes(&mut app.disc.page, said, &matches);
+            }
+        }
         Mail::Cover { release, cover } => {
             if app.seat.cover_pending.as_ref() == Some(&release) {
                 app.seat.cover_pending = None;
@@ -777,18 +792,72 @@ fn show_shelf(app: &mut Deadwax, shelf: Shelf) {
     app.disc.page = page_for(app);
     place(app);
     app.step = bar::DISC;
+    start_codes(app);
+}
+
+/// Reads the codes and gaps while the page is up. It also gets the drive to
+/// speed: some read slowly for their first seconds whatever they are asked.
+fn start_codes(app: &mut Deadwax) {
+    if !run::may_touch_drive() {
+        return;
+    }
+    let Some(waker) = app.waker.clone() else { return };
+    let Some(shelf) = &app.seat.shelf else { return };
+    if !shelf.codes.begin() {
+        return;
+    }
+    let (codes, device, toc, disc_id) =
+        (Arc::clone(&shelf.codes), shelf.device.clone(), shelf.toc.clone(), shelf.disc_id.clone());
+    let mail = app.seat.mail.clone();
+    let read = move || {
+        codes.read(&device, &toc);
+        mail.post(Mail::Codes(disc_id));
+        waker.wake();
+        codes.keep_ready(&device, &toc);
+    };
+    // A thread that cannot start leaves them unread, and the rip goes on.
+    if std::thread::Builder::new().name("deadwax-codes".into()).spawn(read).is_err()
+        && let Some(shelf) = &mut app.seat.shelf
+    {
+        shelf.codes = Arc::default();
+    }
+}
+
+/// The Disc page's words for the codes as they stand, and whether each
+/// release's barcode is the disc's catalog number.
+fn codes_words(shelf: &Shelf) -> (disc::ShownCodes, Vec<bool>) {
+    let mut cue = Album::cue_from_toc(&shelf.toc, &shelf.control);
+    let found = shelf.codes.found();
+    if let Some(Some(codes)) = &found {
+        run::add_codes(&mut cue, codes);
+    }
+    let catalog = cue.catalog.as_deref();
+    let matches = shelf.options.iter().map(|option| option.candidate.barcode_matches(catalog)).collect();
+    let start = shelf.toc.tracks()[0].start_lsn;
+    let said = disc::ShownCodes {
+        disc_type: run::disc_words(&cue),
+        before: if start > 0 { format!("{start} sectors of gap") } else { "None".into() },
+        catalog: match &found {
+            None => "Reading…".into(),
+            Some(Some(codes)) if !codes.catalog_unread => catalog.unwrap_or("None").into(),
+            Some(_) => "Not read".into(),
+        },
+    };
+    (said, matches)
 }
 
 fn page_for(app: &Deadwax) -> disc::Page {
     let Some(shelf) = &app.seat.shelf else { return disc::Page::Empty };
+    let (codes, matches) = codes_words(shelf);
     let releases = shelf
         .options
         .iter()
-        .map(|option| disc::ShownRelease {
+        .zip(matches)
+        .map(|(option, barcode)| disc::ShownRelease {
             title: option.candidate.title.clone(),
             note: note_of(&option.candidate.country, &option.candidate.date),
             detail: detail_of(&option.candidate.label, &option.candidate.catalog_number),
-            barcode: option.candidate.barcode.is_some(),
+            barcode,
             is_set: option.candidate.media_count > 1,
         })
         .collect();
@@ -808,7 +877,7 @@ fn page_for(app: &Deadwax) -> disc::Page {
         shelf.options.first().map(years_of).filter(|(original, edition)| !original.is_empty() || !edition.is_empty());
     disc::known_disc(disc::ShownDisc {
         summary: summary(&shelf.toc),
-        disc_type: run::disc_words(&Album::cue_from_toc(&shelf.toc, &shelf.control)),
+        codes,
         disc_id: shelf.disc_id.clone(),
         accuraterip: if shelf.absent {
             "This disc is not in AccurateRip.".into()

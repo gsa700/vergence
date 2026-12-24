@@ -113,16 +113,12 @@ impl Drive {
         parse(&answer)
     }
 
-    /// The disc's catalog number and each audio track's ISRC. A drive that
-    /// answers nothing leaves every one of them unread, which is no error:
-    /// a rip does without them.
+    /// The catalog number, the ISRCs, the gaps and pre-emphasis, read from the
+    /// disc's subchannel. A drive that gives nothing leaves them unread, which
+    /// is no error: a rip does without them. `stop` is looked at between
+    /// commands.
     pub fn read_codes(&self, toc: &Toc, stop: &mut dyn FnMut() -> bool) -> Result<super::DiscCodes, DriveError> {
-        let tracks: Vec<i32> = toc.tracks().iter().filter(|track| track.is_audio).map(|track| track.number).collect();
-        let ask = |ask| {
-            let mut answer = [0u8; super::codes::ANSWER_BYTES];
-            run(self.fd(), &super::codes::cdb(ask), &mut answer).map(|()| answer)
-        };
-        super::codes::read(&tracks, ask, stop)
+        super::codes::read(toc, &mut DriveCodes { drive: self, stop })
     }
 
     /// READ CD of `count` audio sectors from `lsn`. With `c2`, each sector is
@@ -132,12 +128,18 @@ impl Drive {
         read_audio_fd(self.fd(), lsn, count, c2).map_err(|failure| explain_audio(&self.device, &failure))
     }
 
-    /// SET CD SPEED. `None` lifts the limit. A later read returns to whatever
-    /// this was last asked for, after a damaged stretch. A clean read does
-    /// not call this. A failed command leaves the remembered speed as it was.
+    /// Asks for a speed. `None` lifts the limit. A later read returns to
+    /// whatever this was last asked for, after a damaged stretch. A clean read
+    /// does not call this. A failed command leaves the remembered speed as it
+    /// was. The kernel sends the drive's command: it refuses SET CD SPEED from
+    /// a program that opened the device only to read. A drive can accept the
+    /// speed and read at its own.
     pub fn set_speed(&self, multiple: Option<i32>) -> Result<(), DriveError> {
-        let cdb = set_speed_cdb(multiple)?;
-        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_speed(&self.device, &failure))?;
+        let argument = speed_argument(multiple)?;
+        // SAFETY: fd is the drive opened above. The request reads and writes
+        // no memory of ours: the argument is a number.
+        answer(unsafe { ioctl(self.fd(), CDROM_SELECT_SPEED, std::ptr::without_provenance_mut(argument)) })
+            .map_err(|failure| explain_speed(&self.device, &failure))?;
         self.normal_speed.set(multiple);
         Ok(())
     }
@@ -272,6 +274,28 @@ impl super::read::AudioSource for DriveAudio<'_> {
     }
 }
 
+/// The open drive as the subchannel's reader needs it.
+struct DriveCodes<'a> {
+    drive: &'a Drive,
+    stop: &'a mut dyn FnMut() -> bool,
+}
+
+impl super::codes::Subchannel for DriveCodes<'_> {
+    fn q(&mut self, lsn: i32, count: i32) -> Option<Vec<u8>> {
+        let mut bytes = vec![0u8; usize::try_from(count).ok()? * super::codes::Q_BYTES];
+        run(self.drive.fd(), &super::codes::q_cdb(lsn, count), &mut bytes).ok().map(|()| bytes)
+    }
+
+    fn ask(&mut self, ask: super::codes::Ask) -> Option<[u8; super::codes::ANSWER_BYTES]> {
+        let mut answer = [0u8; super::codes::ANSWER_BYTES];
+        run(self.drive.fd(), &super::codes::ask_cdb(ask), &mut answer).ok().map(|()| answer)
+    }
+
+    fn stopped(&mut self) -> bool {
+        (self.stop)()
+    }
+}
+
 fn read_full_toc(fd: i32) -> Result<Vec<u8>, Failure> {
     let mut cdb = [0u8; 10];
     cdb[0] = 0x43;
@@ -336,27 +360,13 @@ fn read_cd_cdb(lsn: i32, count: i32, c2: bool) -> [u8; 12] {
     cdb
 }
 
-/// SET CD SPEED. 176 KB/s is 1x, and 0xFFFF lifts the limit. The write speed
-/// stays the drive's own. A negative multiple is refused.
-fn set_speed_cdb(multiple: Option<i32>) -> Result<[u8; 12], DriveError> {
-    let kbps = match multiple {
-        Some(speed) if speed < 0 => {
-            return Err(DriveError::new("A speed is a multiple of 1x, or none to lift the limit."));
-        }
-        Some(speed) => {
-            let raw = (i64::from(speed) * 176).min(65_535);
-            u16::try_from(raw)
-                .map_err(|_| DriveError::new("A speed is a multiple of 1x, or none to lift the limit."))?
-        }
-        None => 0xFFFF,
-    };
-    let mut cdb = [0u8; 12];
-    cdb[0] = 0xBB;
-    cdb[2] = (kbps >> 8) as u8;
-    cdb[3] = kbps as u8;
-    cdb[4] = 0xFF;
-    cdb[5] = 0xFF;
-    Ok(cdb)
+/// The kernel's argument for a speed: a multiple of 1x, and 0 for no limit.
+fn speed_argument(multiple: Option<i32>) -> Result<usize, DriveError> {
+    match multiple.map(usize::try_from) {
+        None => Ok(0),
+        Some(Ok(speed)) if speed > 0 => Ok(speed),
+        _ => Err(DriveError::new("A speed is a multiple of 1x, or none to lift the limit.")),
+    }
 }
 
 /// What a cdrom ioctl returned. Above 0 is the drive's own refusal, as a SCSI
@@ -537,6 +547,8 @@ const SG_IO: u64 = 0x2285;
 const SG_DXFER_NONE: i32 = -1;
 const SG_DXFER_FROM_DEV: i32 = -3;
 
+/// Sets the read speed, as a multiple of 1x.
+const CDROM_SELECT_SPEED: u64 = 0x5322;
 /// Locks the door, or with 0 unlocks it.
 const CDROM_LOCKDOOR: u64 = 0x5329;
 /// Opens the tray.
@@ -744,15 +756,29 @@ mod tests {
     }
 
     #[test]
-    fn set_cd_speed_is_176_kilobytes_per_multiple_and_a_negative_is_refused() {
-        let four = super::set_speed_cdb(Some(4)).unwrap();
-        assert_eq!(four[0], 0xBB);
-        assert_eq!(&four[2..6], &[0x02, 0xC0, 0xFF, 0xFF]);
-        let lifted = super::set_speed_cdb(None).unwrap();
-        assert_eq!(&lifted[2..6], &[0xFF, 0xFF, 0xFF, 0xFF]);
-        let capped = super::set_speed_cdb(Some(1000)).unwrap();
-        assert_eq!(&capped[2..6], &[0xFF, 0xFF, 0xFF, 0xFF]);
-        assert!(super::set_speed_cdb(Some(-1)).is_err());
+    fn a_speed_is_the_kernels_multiple_and_nothing_lifts_it() {
+        assert_eq!(super::speed_argument(Some(4)).unwrap(), 4);
+        assert_eq!(super::speed_argument(None).unwrap(), 0);
+        assert!(super::speed_argument(Some(0)).is_err());
+        assert!(super::speed_argument(Some(-1)).is_err());
+    }
+
+    /// Reads the codes and gaps of the disc in DEADWAX_CODES's drive, twice,
+    /// and prints them with the time each took. Both must agree.
+    #[test]
+    fn live_codes_when_asked() {
+        let Ok(device) = std::env::var("DEADWAX_CODES") else {
+            return;
+        };
+        let drive = super::Drive::open(&device).unwrap();
+        let (toc, _) = drive.read_toc().unwrap();
+        let read = || {
+            let began = std::time::Instant::now();
+            let codes = drive.read_codes(&toc, &mut || false).unwrap();
+            println!("{:.1} s: {codes:?}", began.elapsed().as_secs_f64());
+            codes
+        };
+        assert_eq!(read(), read());
     }
 
     /// Opens the drive only when both DEADWAX_DRIVE and DEADWAX_FLAC are set,

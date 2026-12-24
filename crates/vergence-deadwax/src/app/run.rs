@@ -130,14 +130,15 @@ pub(crate) struct Album {
     /// None when the drive was not asked.
     pub is_cdr: Option<bool>,
     pub speed_limit: Option<i32>,
+    /// Every gap between tracks was read from the disc.
+    pub gaps_read: bool,
     pub folder_artist: Option<String>,
     pub keep_disambiguation: bool,
 }
 
 impl Album {
     /// `control` is each track's CONTROL nibble from the table of contents.
-    /// A disc can also mark pre-emphasis in the subchannel alone, which is
-    /// not read here.
+    /// What the subchannel adds comes with [`add_codes`].
     pub(crate) fn cue_from_toc(toc: &Toc, control: &BTreeMap<i32, u8>) -> CueDisc {
         CueDisc {
             catalog: None,
@@ -189,6 +190,9 @@ pub(crate) fn add_codes(cue: &mut CueDisc, codes: &DiscCodes) {
     cue.catalog.clone_from(&codes.catalog);
     for track in &mut cue.tracks {
         track.isrc = codes.isrcs.get(&track.number).cloned();
+        track.pregap_sectors = codes.gaps.get(&track.number).copied().unwrap_or(0);
+        // A disc can mark it in the table of contents, here, or in both.
+        track.pre_emphasis |= codes.pre_emphasis.contains(&track.number);
     }
 }
 
@@ -202,16 +206,26 @@ pub(crate) fn codes_line(codes: &DiscCodes, tracks: usize) -> String {
         None => "No catalog number".to_string(),
     };
     let isrcs = match codes.isrcs.len() {
-        0 if codes.unread.is_empty() => "no ISRCs on this disc".to_string(),
+        0 if codes.isrcs_unread.is_empty() => "no ISRCs on this disc".to_string(),
         n => format!("ISRCs on {n} of {tracks} tracks"),
     };
-    let unread: Vec<String> = codes.unread.iter().map(i32::to_string).collect();
-    let rest = match unread.len() {
-        0 => String::new(),
-        1 => format!(" Track {}'s could not be read for certain, so it is left out.", unread[0]),
-        _ => format!(" Those of tracks {} could not be read for certain, so they are left out.", unread.join(", ")),
+    let gaps = match codes.gaps.len() {
+        0 if codes.gaps_unread.is_empty() => "no gaps".to_string(),
+        1 => "a gap before 1 track".to_string(),
+        n => format!("gaps before {n} tracks"),
     };
-    format!("{catalog}; {isrcs}.{rest}")
+    let missing = |what: &str, unread: &[i32]| {
+        let list: Vec<String> = unread.iter().map(i32::to_string).collect();
+        match unread.len() {
+            0 => String::new(),
+            1 => format!(" Track {}'s {what} could not be read for certain, so it is left out.", list[0]),
+            _ => format!(
+                " The {what}s of tracks {} could not be read for certain, so they are left out.",
+                list.join(", ")
+            ),
+        }
+    };
+    format!("{catalog}; {isrcs}; {gaps}.{}{}", missing("ISRC", &codes.isrcs_unread), missing("gap", &codes.gaps_unread))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -615,7 +629,7 @@ fn execute_inner(
         max_passes: 5,
         one_read: choices.one_read,
         drive: &album.drive,
-        gap_detection: "not read",
+        gap_detection: if album.gaps_read { "Deadwax (SG_IO)" } else { "not read" },
         is_cdr: album.is_cdr,
         speed_limit: album.speed_limit,
         version: env!("CARGO_PKG_VERSION"),
@@ -1115,6 +1129,7 @@ mod tests {
             drive: "test drive".into(),
             is_cdr: None,
             speed_limit: None,
+            gaps_read: false,
             folder_artist: None,
             keep_disambiguation: false,
         }
@@ -1370,8 +1385,9 @@ mod tests {
         let mut codes = DiscCodes {
             catalog: Some("0123456789012".into()),
             isrcs: BTreeMap::from([(2, "ZZABC9900002".to_string())]),
-            unread: vec![1],
-            catalog_unread: false,
+            isrcs_unread: vec![1],
+            gaps: BTreeMap::from([(2, 1)]),
+            ..DiscCodes::default()
         };
         add_codes(&mut album.cue, &codes);
         let choices = choices_from(&text(&scratch.0, ""));
@@ -1382,6 +1398,7 @@ mod tests {
         assert!(cue.contains("CATALOG 0123456789012\n"), "{cue}");
         assert_eq!(cue.matches("ISRC").count(), 1, "{cue}");
         assert!(cue.find("TRACK 02").unwrap() < cue.find("ISRC ZZABC9900002").unwrap(), "{cue}");
+        assert_eq!(cue.matches("INDEX 00").count(), 1, "{cue}");
         let tagged = std::fs::read_dir(&directory)
             .unwrap()
             .filter_map(|entry| std::fs::read(entry.unwrap().path()).ok())
@@ -1391,12 +1408,19 @@ mod tests {
 
         assert_eq!(
             codes_line(&codes, 2),
-            "Catalog number 0123456789012; ISRCs on 1 of 2 tracks. Track 1's could not be read for certain, so it is left out."
+            "Catalog number 0123456789012; ISRCs on 1 of 2 tracks; a gap before 1 track. Track 1's ISRC could not be read for certain, so it is left out."
         );
-        codes.unread = vec![1, 2];
-        codes.isrcs.clear();
-        assert!(codes_line(&codes, 2).ends_with("tracks 1, 2 could not be read for certain, so they are left out."));
-        assert_eq!(codes_line(&DiscCodes::default(), 2), "No catalog number; no ISRCs on this disc.");
+        codes.gaps_unread = vec![1, 2];
+        codes.isrcs_unread.clear();
+        assert!(
+            codes_line(&codes, 2)
+                .ends_with("The gaps of tracks 1, 2 could not be read for certain, so they are left out.")
+        );
+        assert_eq!(codes_line(&DiscCodes::default(), 2), "No catalog number; no ISRCs on this disc; no gaps.");
+
+        codes.pre_emphasis = [2].into();
+        add_codes(&mut album.cue, &codes);
+        assert_eq!(disc_words(&album.cue), "Audio CD, pre-emphasis on 1 track");
     }
 
     #[test]

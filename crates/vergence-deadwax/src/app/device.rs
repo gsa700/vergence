@@ -7,13 +7,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use vergence_deadwax::accuraterip::{self, Block};
 use vergence_deadwax::disc_id;
-use vergence_deadwax::drive::{self, Drive, DriveIdentity, ReadHooks};
+use vergence_deadwax::drive::{self, DiscCodes, Drive, DriveIdentity, ReadHooks};
 use vergence_deadwax::json::{self, Json, JsonRead};
 use vergence_deadwax::release::{self, ReleaseCandidate};
 use vergence_deadwax::session::{Pass, SessionError, TrackSource};
@@ -26,6 +26,9 @@ use super::run::{self, Album, Choices, Handle, Outcome};
 use super::settings;
 
 const PACE: Duration = Duration::from_millis(1100);
+/// One drive was still at speed after 15 idle seconds, and not after 30.
+const READY_EVERY: Duration = Duration::from_secs(10);
+const READY_FOR: Duration = Duration::from_secs(180);
 
 /// One release from a disc-id lookup, with the medium this disc is.
 #[derive(Clone)]
@@ -50,6 +53,103 @@ pub(crate) struct Shelf {
     pub device: std::path::PathBuf,
     pub identity: DriveIdentity,
     pub options: Vec<OptionDisc>,
+    pub codes: Arc<Codes>,
+}
+
+/// The disc's codes and gaps, read while the person looks at the releases.
+/// The rip waits for them, and reads them itself if nobody began.
+#[derive(Default)]
+pub(crate) struct Codes {
+    begun: AtomicBool,
+    stop: AtomicBool,
+    /// A rip has the drive now.
+    taken: AtomicBool,
+    /// None until the read has ended. Some(None) is a read that gave nothing.
+    read: Mutex<Option<Option<DiscCodes>>>,
+    ended: Condvar,
+}
+
+/// Reads of codes in flight, so the program does not end inside a command.
+static READING: AtomicUsize = AtomicUsize::new(0);
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+impl Codes {
+    /// True once, for whoever is to read them.
+    pub(crate) fn begin(&self) -> bool {
+        !self.begun.swap(true, Ordering::Relaxed)
+    }
+
+    /// What was read, once the read has ended.
+    pub(crate) fn found(&self) -> Option<Option<DiscCodes>> {
+        self.read.lock().unwrap_or_else(|err| err.into_inner()).clone()
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Reads them from `shelf`'s disc. The device is closed again before
+    /// anyone waiting is told.
+    pub(crate) fn read(&self, device: &Path, toc: &Toc) {
+        READING.fetch_add(1, Ordering::SeqCst);
+        let mut stop = || self.stop.load(Ordering::Relaxed) || LEAVING.load(Ordering::Relaxed);
+        let found = Drive::open(device).and_then(|drive| drive.read_codes(toc, &mut stop)).ok();
+        *self.read.lock().unwrap_or_else(|err| err.into_inner()) = Some(found);
+        self.ended.notify_all();
+        READING.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Reads a little now and then, so a drive that slows down when left alone
+    /// is still at speed when the rip starts. For a few minutes at most, and
+    /// not once a rip, a tray or another look wants the drive. The device is
+    /// open only for each read.
+    pub(crate) fn keep_ready(&self, device: &Path, toc: &Toc) {
+        let done = || {
+            self.stop.load(Ordering::Relaxed) || self.taken.load(Ordering::Relaxed) || LEAVING.load(Ordering::Relaxed)
+        };
+        let starts: Vec<i32> =
+            toc.tracks().iter().filter(|track| track.is_audio).map(|track| track.start_lsn).collect();
+        let until = Instant::now() + READY_FOR;
+        // Another track each time: the last one may still be in the drive's memory.
+        for lsn in starts.into_iter().cycle() {
+            let next = Instant::now() + READY_EVERY;
+            while Instant::now() < next {
+                if done() || Instant::now() >= until {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            READING.fetch_add(1, Ordering::SeqCst);
+            let read = Drive::open(device).and_then(|drive| drive.read_audio(lsn, 1, false));
+            READING.fetch_sub(1, Ordering::SeqCst);
+            if read.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Waits for a read that has begun to end. `give_up` is looked at a few
+    /// times a second, and stops the read.
+    fn wait(&self, give_up: &dyn Fn() -> bool) -> Option<DiscCodes> {
+        let mut read = self.read.lock().unwrap_or_else(|err| err.into_inner());
+        while read.is_none() {
+            if give_up() {
+                self.stop();
+            }
+            read = self.ended.wait_timeout(read, Duration::from_millis(200)).unwrap_or_else(|err| err.into_inner()).0;
+        }
+        read.clone().flatten()
+    }
+}
+
+/// Called as the program ends: ending inside a command resets the drive's
+/// USB link. A command is a few seconds at most.
+pub(crate) fn leave() {
+    LEAVING.store(true, Ordering::Relaxed);
+    let until = Instant::now() + Duration::from_secs(10);
+    while READING.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 pub(crate) enum Seen {
@@ -115,6 +215,7 @@ pub(crate) fn look() -> Seen {
         device,
         identity,
         options,
+        codes: Arc::default(),
     }))
 }
 
@@ -171,10 +272,16 @@ pub(crate) fn wait_for_change(device: &Path, previous: Option<&str>, stop: &Atom
     }
 }
 
-/// Opens the tray. A command already sent is left to finish.
-pub(crate) fn eject(device: &Path) -> Result<(), String> {
+/// Opens the tray. A command already sent is left to finish, and a read of
+/// the disc's codes ends first: the door stays locked while it is open.
+pub(crate) fn eject(device: &Path, codes: Option<&Codes>) -> Result<(), String> {
     if !run::may_touch_drive() {
         return Err("This session does not open the drive.".into());
+    }
+    if let Some(codes) = codes
+        && codes.begun.load(Ordering::Relaxed)
+    {
+        codes.wait(&|| true);
     }
     Drive::open(device).map_err(|err| err.to_string())?.eject().map_err(|err| err.to_string())
 }
@@ -185,7 +292,7 @@ pub(crate) fn eject(device: &Path) -> Result<(), String> {
 pub(crate) fn run_rip(
     album: &Album,
     choices: &Choices,
-    device: &Path,
+    (device, codes): (&Path, &Codes),
     keep_as_own: bool,
     search_for: Option<(&str, &str)>,
     handle: &Handle,
@@ -215,15 +322,33 @@ pub(crate) fn run_rip(
     if album.speed_limit.is_some() {
         let _ = drive.set_speed(album.speed_limit);
     }
-    handle.say("Reading the disc's catalog number and track codes.");
-    waker.wake();
+    codes.taken.store(true, Ordering::Relaxed);
     let asked_to_stop = handle.stop_flag();
-    // Without them the rip is still whole, so a failure here only leaves them out.
-    if let Ok(codes) = drive.read_codes(&album.toc, &mut || asked_to_stop.load(Ordering::Relaxed)) {
-        run::add_codes(&mut album.cue, &codes);
-        handle.say(&run::codes_line(&codes, album.cue.tracks.len()));
+    if codes.found().is_none() {
+        handle.say("Reading the disc's codes and gaps.");
         waker.wake();
     }
+    if codes.begin() {
+        codes.read(device, &album.toc);
+    }
+    // Without them the rip is still whole, so a failure only leaves them out.
+    let stopping = || asked_to_stop.load(Ordering::Relaxed);
+    let found = codes.wait(&stopping).or_else(|| {
+        // A tray that would not open stopped the read, and the disc is still in.
+        let again = Codes::default();
+        (!stopping()).then(|| again.read(device, &album.toc));
+        again.found().flatten()
+    });
+    match found {
+        Some(found) => {
+            album.gaps_read = found.gaps_unread.is_empty();
+            run::add_codes(&mut album.cue, &found);
+            handle.say(&run::codes_line(&found, album.cue.tracks.len()));
+        }
+        None if stopping() => {}
+        None => handle.say("The disc's codes and gaps could not be read, so they are left out."),
+    }
+    waker.wake();
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
     let outcome = run::execute(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
     if let Outcome::Filed { eject: true, .. } = &outcome

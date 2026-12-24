@@ -8,8 +8,9 @@
 //! down, scrolls on its own, and keeps its buttons in sight.
 //!
 //! Nothing here opens a drive or a socket. The buttons are the page. The
-//! cover is the picked release's, fetched by a worker. Catalog, the pregap
-//! and ISRCs stay "Not read yet" until the reader for them exists.
+//! cover is the picked release's, fetched by a worker. The catalog number
+//! says it is being read until a worker has read it, and only then can a
+//! release's barcode be said to match the disc.
 
 use std::sync::Arc;
 #[cfg(any(test, not(feature = "show")))]
@@ -534,11 +535,32 @@ pub(crate) struct ShownRelease {
     pub is_set: bool,
 }
 
+/// The facts that change once the disc's codes have been read.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) struct ShownCodes {
+    pub disc_type: String,
+    pub before: String,
+    pub catalog: String,
+}
+
+/// Puts them on a page already up. `matches` is each release's barcode mark,
+/// in the order the page has them. What the person chose or typed stays.
+#[cfg(any(test, not(feature = "show")))]
+pub(crate) fn tell_codes(page: &mut Page, codes: ShownCodes, matches: &[bool]) {
+    let Page::Known(known) = page else { return };
+    known.disc_type = codes.disc_type;
+    known.before = codes.before;
+    known.catalog = codes.catalog;
+    for (release, barcode) in known.releases.iter_mut().zip(matches) {
+        release.barcode = *barcode;
+    }
+}
+
 /// What a real disc puts on the page. None of these words are a fixture.
 #[cfg(any(test, not(feature = "show")))]
 pub(crate) struct ShownDisc {
     pub summary: String,
-    pub disc_type: String,
+    pub codes: ShownCodes,
     pub disc_id: String,
     pub accuraterip: String,
     pub releases: Vec<ShownRelease>,
@@ -557,9 +579,9 @@ pub(crate) fn known_disc(shown: ShownDisc) -> Page {
     let none = shown.releases.is_empty();
     Page::Known(Box::new(Known {
         tracks: shown.summary,
-        disc_type: shown.disc_type,
-        before: String::new(),
-        catalog: String::new(),
+        disc_type: shown.codes.disc_type,
+        before: shown.codes.before,
+        catalog: shown.codes.catalog,
         disc_id: shown.disc_id,
         accuraterip: shown.accuraterip,
         releases: shown
@@ -1340,11 +1362,47 @@ mod tests {
         assert_eq!(disc.notice.as_deref(), Some(STOPPED));
     }
 
+    fn codes(catalog: &str) -> ShownCodes {
+        ShownCodes { disc_type: "Audio CD".into(), before: "None".into(), catalog: catalog.into() }
+    }
+
+    #[test]
+    fn the_codes_arrive_on_the_page_and_change_nothing_the_person_did() {
+        let release = |title: &str| ShownRelease {
+            title: title.into(),
+            note: String::new(),
+            detail: String::new(),
+            barcode: false,
+            is_set: false,
+        };
+        let mut page = known_disc(ShownDisc {
+            summary: "2 · 3:00".into(),
+            codes: codes("Reading…"),
+            disc_id: "disc".into(),
+            accuraterip: String::new(),
+            releases: vec![release("First"), release("Second")],
+            tracks: Vec::new(),
+            years: None,
+            together: String::new(),
+            original_folder: String::new(),
+            edition_folder: String::new(),
+            already: None,
+        });
+        let Page::Known(known) = &mut page else { panic!("known") };
+        known.chosen = Some(0);
+        known.artist = "Typed".into();
+        tell_codes(&mut page, codes("0123456789012"), &[false, true]);
+        let Page::Known(known) = &page else { panic!("known") };
+        assert_eq!(known.catalog, "0123456789012");
+        assert_eq!(known.releases.iter().map(|r| r.barcode).collect::<Vec<_>>(), [false, true]);
+        assert_eq!((known.chosen, known.artist.as_str()), (Some(0), "Typed"));
+    }
+
     #[test]
     fn a_real_disc_can_be_ripped_until_the_folder_is_already_there() {
         let page = known_disc(ShownDisc {
             summary: "2 · 3:00".into(),
-            disc_type: "Pressed CD".into(),
+            codes: codes("Reading…"),
             disc_id: "disc".into(),
             accuraterip: "one pressing".into(),
             releases: vec![ShownRelease {
@@ -1386,7 +1444,7 @@ mod tests {
     fn a_reissue_offers_the_first_release_then_this_edition() {
         let page = known_disc(ShownDisc {
             summary: "12 · 62:28".into(),
-            disc_type: "Pressed CD".into(),
+            codes: codes("Reading…"),
             disc_id: "disc".into(),
             accuraterip: "one pressing".into(),
             releases: vec![ShownRelease {

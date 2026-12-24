@@ -462,7 +462,10 @@ fn main() {
         app.disc.page = disc::page_from_env();
         app.note = startup_note(&app.disc.page);
     }
-    if let Err(e) = vergence_widgets::run(app, OPENING) {
+    let ran = vergence_widgets::run(app, OPENING);
+    #[cfg(all(not(test), not(feature = "show")))]
+    device::leave();
+    if let Err(e) = ran {
         eprintln!("vergence-deadwax: {e}");
         std::process::exit(1);
     }
