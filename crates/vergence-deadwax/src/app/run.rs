@@ -385,8 +385,9 @@ impl Handle {
         self.state.lock().unwrap_or_else(|err| err.into_inner()).one_read = one_read;
     }
 
-    /// Sectors done and sectors in the pass. Wakes the window at most ten
-    /// times a second, and once more when the pass is complete.
+    /// Sectors done and sectors in the pass. Wakes the window at most thirty
+    /// times a second, and once more when the pass is complete. At ten, the
+    /// bar's last step before the next track was seen to vary.
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn note_progress(&self, done: i32, total: i32) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
@@ -408,7 +409,7 @@ impl Handle {
                 state.speed = format!("{:.1}×", done as f32 / span / 75.0);
             }
         }
-        let due = state.last_paint.is_none_or(|then| then.elapsed() >= std::time::Duration::from_millis(100))
+        let due = state.last_paint.is_none_or(|then| then.elapsed() >= std::time::Duration::from_millis(33))
             || (total > 0 && done >= total);
         if due {
             state.last_paint = Some(now);
