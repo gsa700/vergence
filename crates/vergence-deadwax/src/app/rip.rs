@@ -834,6 +834,9 @@ impl Rip {
                 format!("Track {number} of {total} · reading")
             };
         }
+        if !active && !self.tracks.is_empty() && state.done.len() == self.tracks.len() {
+            self.now = "Every track read · finishing the files".into();
+        }
         // Between two reads the last speed stays, instead of a gap.
         if !state.speed.is_empty() {
             self.speed.clone_from(&state.speed);
@@ -1103,6 +1106,7 @@ mod tests {
         state.done[0].confidence = 8;
         rip.show(&state);
         assert_eq!((rip.tracks[0].status.as_str(), rip.tracks[0].detail.as_str()), ("✓ Accurate", "8 matching rips"));
+        assert_eq!(rip.now, "Every track read · finishing the files");
         state.done[0].passes = 1;
         rip.show(&state);
         assert_eq!((rip.tracks[0].crc2.as_str(), rip.tracks[0].detail.as_str()), ("—", "8 matching rips · one read"));
