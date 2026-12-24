@@ -365,8 +365,10 @@ impl Handle {
             let elapsed = started.elapsed();
             let secs = state.rip_started.unwrap_or(started).elapsed().as_secs();
             state.elapsed = format!("{}:{:02}", secs / 60, secs % 60);
-            let span = elapsed.as_secs_f32().max(0.05);
-            if done > 0 {
+            // The first sectors come from the drive's read-ahead, far faster
+            // than it reads.
+            let span = elapsed.as_secs_f32();
+            if done > 0 && span > 0.5 {
                 state.speed = format!("{:.1}×", done as f32 / span / 75.0);
             }
         }

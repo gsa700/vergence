@@ -130,26 +130,30 @@ impl Drive {
         Ok(())
     }
 
-    /// Opens the tray. The kernel's eject, not a bare START STOP UNIT: a disc
-    /// in use is locked in, the drive refuses the command while it is, and
-    /// only the kernel's own eject unlocks it first. The kernel also refuses
-    /// while anything else has the device open. That is mostly another
-    /// program's passing look for a disc, so a busy drive is asked again.
+    /// Unlocks the door, then opens the tray. udev keeps the door locked while
+    /// a disc is in, and CDROMEJECT alone does not unlock it on every kernel:
+    /// some send only the tray command, which the locked drive refuses. The
+    /// unlock is refused while anything else has the device open. That is
+    /// mostly another program's passing look for a disc, so it is asked again.
     pub fn eject(&self) -> Result<(), DriveError> {
         let mut left = EJECT_TRIES;
-        loop {
-            // SAFETY: fd is the drive opened above. CDROMEJECT takes no
-            // argument, so the kernel reads and writes nothing of ours.
-            if unsafe { ioctl(self.fd(), CDROMEJECT, std::ptr::null_mut()) } == 0 {
-                return Ok(());
-            }
-            let err = std::io::Error::last_os_error();
+        let opened = loop {
             left -= 1;
-            if left == 0 || err.kind() != std::io::ErrorKind::ResourceBusy {
-                return Err(explain_eject(&self.device, &Failure::Os(err)));
+            match self.simple(CDROM_LOCKDOOR).and_then(|()| self.simple(CDROMEJECT)) {
+                Err(Failure::Os(err)) if left > 0 && err.kind() == std::io::ErrorKind::ResourceBusy => {
+                    std::thread::sleep(EJECT_WAIT);
+                }
+                other => break other,
             }
-            std::thread::sleep(EJECT_WAIT);
-        }
+        };
+        opened.map_err(|failure| explain_eject(&self.device, &failure))
+    }
+
+    /// A cdrom ioctl whose argument is 0 or unused.
+    fn simple(&self, request: u64) -> Result<(), Failure> {
+        // SAFETY: fd is the drive opened above. Neither request reads or
+        // writes memory of ours: the argument is a number, here 0.
+        answer(unsafe { ioctl(self.fd(), request, std::ptr::null_mut()) })
     }
 
     /// One secure pass over track `number`. `offset_samples` is this drive's
@@ -343,6 +347,16 @@ fn set_speed_cdb(multiple: Option<i32>) -> Result<[u8; 12], DriveError> {
     Ok(cdb)
 }
 
+/// What a cdrom ioctl returned. Above 0 is the drive's own refusal, as a SCSI
+/// status, and errno then says nothing.
+fn answer(rc: i32) -> Result<(), Failure> {
+    match rc {
+        0 => Ok(()),
+        rc if rc > 0 => Err(Failure::Refused(rc)),
+        _ => Err(Failure::Os(std::io::Error::last_os_error())),
+    }
+}
+
 /// One command. `data` is what the drive returns; an empty buffer sends no
 /// data. Ok when the drive accepted the command, reported no error, and
 /// delivered every byte asked for.
@@ -423,6 +437,7 @@ fn failure_detail(failure: &Failure) -> String {
             let sense = sense_hex(sense, u8::try_from(sense.len()).unwrap_or(u8::MAX));
             format!("status {status:#x}, host {host:#x}, driver {driver:#x}, resid {resid}, sense {sense}")
         }
+        Failure::Refused(status) => format!("the drive refused, status {status:#x}"),
         Failure::Length(length) => format!("length {length}"),
     }
 }
@@ -490,7 +505,15 @@ fn sr_index(name: &str) -> Option<i32> {
 #[derive(Debug)]
 enum Failure {
     Os(std::io::Error),
-    Incomplete { status: u8, host: u16, driver: u16, resid: i32, sense: Vec<u8> },
+    /// The drive refused, and the kernel passed on only its status.
+    Refused(i32),
+    Incomplete {
+        status: u8,
+        host: u16,
+        driver: u16,
+        resid: i32,
+        sense: Vec<u8>,
+    },
     Length(usize),
 }
 
@@ -502,7 +525,9 @@ const SG_IO: u64 = 0x2285;
 const SG_DXFER_NONE: i32 = -1;
 const SG_DXFER_FROM_DEV: i32 = -3;
 
-/// Unlocks the door and opens the tray.
+/// Locks the door, or with 0 unlocks it.
+const CDROM_LOCKDOOR: u64 = 0x5329;
+/// Opens the tray.
 const CDROMEJECT: u64 = 0x5309;
 const EJECT_TRIES: u32 = 10;
 const EJECT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
@@ -595,6 +620,12 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::{identity_at, sr_index};
+
+    #[test]
+    fn a_status_from_the_drive_is_a_refusal_not_an_errno() {
+        assert!(super::answer(0).is_ok());
+        assert!(matches!(super::answer(2), Err(super::Failure::Refused(2))));
+    }
 
     /// A file is not a drive: the kernel says so, and it is not asked again.
     #[test]
