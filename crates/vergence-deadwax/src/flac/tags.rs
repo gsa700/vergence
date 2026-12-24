@@ -41,6 +41,67 @@ pub fn read_tags(flac: &[u8]) -> Result<Vec<Tag>, String> {
     Ok(tags)
 }
 
+/// The same comments, read from the start of a file. Stops at the last
+/// metadata block, so the audio frames are never read. A metadata run longer
+/// than 64 MB is refused.
+pub fn read_tags_from(reader: &mut impl std::io::Read) -> Result<Vec<Tag>, String> {
+    const CAP: usize = 64 * 1024 * 1024;
+    let mut buf = Vec::new();
+    read_n(reader, &mut buf, 10, CAP)?;
+    let flac_start = id3_end(&buf);
+    if flac_start > CAP {
+        return Err("The metadata is larger than 64 MB.".into());
+    }
+    if flac_start > buf.len() {
+        let need = flac_start - buf.len();
+        read_n(reader, &mut buf, need, CAP)?;
+    }
+    if buf.len() < flac_start + 4 {
+        let need = flac_start + 4 - buf.len();
+        read_n(reader, &mut buf, need, CAP)?;
+    }
+    if buf.get(flac_start..flac_start + 4) != Some(b"fLaC") {
+        return Err("Not a FLAC stream.".into());
+    }
+    let mut at = flac_start + 4;
+    let mut last = false;
+    while !last {
+        if buf.len() < at + 4 {
+            let need = at + 4 - buf.len();
+            read_n(reader, &mut buf, need, CAP)?;
+        }
+        let kind = buf[at] & 0x7f;
+        last = buf[at] & 0x80 != 0;
+        if kind == 127 {
+            return Err("A metadata block runs past the end.".into());
+        }
+        let size = (usize::from(buf[at + 1]) << 16) | (usize::from(buf[at + 2]) << 8) | usize::from(buf[at + 3]);
+        let body_end =
+            at.checked_add(4).and_then(|header| header.checked_add(size)).ok_or("The metadata ends early.")?;
+        if body_end > CAP {
+            return Err("The metadata is larger than 64 MB.".into());
+        }
+        if buf.len() < body_end {
+            let need = body_end - buf.len();
+            read_n(reader, &mut buf, need, CAP)?;
+        }
+        at = body_end;
+    }
+    read_tags(&buf)
+}
+
+fn read_n(reader: &mut impl std::io::Read, buf: &mut Vec<u8>, n: usize, cap: usize) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    if buf.len().saturating_add(n) > cap {
+        return Err("The metadata is larger than 64 MB.".into());
+    }
+    let start = buf.len();
+    buf.resize(start + n, 0);
+    reader.read_exact(&mut buf[start..]).map_err(|_| "The metadata ends early.".to_string())
+}
+
 /// Replaces every Vorbis comment with `tags`. Repeated keys become several
 /// values of one field. Blank values are dropped. The frames after the
 /// metadata are the same bytes.
@@ -345,6 +406,33 @@ mod tests {
         let original = parse(&flac).unwrap();
         let rewritten = parse(&tagged).unwrap();
         assert_eq!(&flac[original.metadata_end..], &tagged[rewritten.metadata_end..]);
+    }
+
+    #[test]
+    fn tags_are_read_from_the_metadata_and_the_frames_stay_unread() {
+        let encoded = encode(&[0u8; 64], "test").unwrap();
+        let tagged = write_tags(&encoded, &[Tag::new("ALBUMARTIST", "AC/DC")]).unwrap();
+        let mut bytes = tagged.clone();
+        bytes.extend(std::iter::repeat_n(0xA5, 2_000_000));
+        let mut watch = HighWater { inner: std::io::Cursor::new(bytes), pos: 0, high: 0 };
+        let tags = read_tags_from(&mut watch).unwrap();
+        assert!(watch.high <= tagged.len(), "read {} of {}", watch.high, tagged.len());
+        assert_eq!(tags.iter().find(|tag| tag.key == "ALBUMARTIST").map(|tag| tag.value.as_str()), Some("AC/DC"));
+    }
+
+    struct HighWater<R> {
+        inner: R,
+        pos: usize,
+        high: usize,
+    }
+
+    impl<R: std::io::Read> std::io::Read for HighWater<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.pos += n;
+            self.high = self.high.max(self.pos);
+            Ok(n)
+        }
     }
 
     #[test]

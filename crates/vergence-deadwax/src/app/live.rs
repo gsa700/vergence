@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use vergence_deadwax::drive::OffsetSearch;
 use vergence_deadwax::filing::{Filing, FolderStyle};
@@ -19,6 +19,7 @@ use vergence_widgets::ask::{Ask, Said};
 
 use super::device::{self, Seen, Shelf};
 use super::disc::{self, Msg};
+use super::inbox::Inbox;
 use super::run::{self, Album, Outcome};
 use super::{APP_ID, Deadwax, bar, intake, rip};
 
@@ -31,11 +32,15 @@ enum Mail {
     },
     Measured(Result<OffsetSearch, String>),
     Ejected(Result<(), String>),
-    /// Artist spellings and the folder a rip log already names for this disc.
-    Library {
+    /// Spellings for one library. Applied only while that scan is the one in flight.
+    Artists {
+        library: PathBuf,
+        artists: BTreeMap<String, String>,
+    },
+    /// The folder a rip log names for this disc. Applied only while that scan is in flight.
+    DiscFound {
         library: PathBuf,
         disc_id: String,
-        artists: BTreeMap<String, String>,
         found: Option<PathBuf>,
     },
     /// Whether the album folder we would write is already there.
@@ -60,7 +65,7 @@ pub(crate) struct Seat {
     seen: bool,
     started: bool,
     busy: bool,
-    mail: Arc<Mutex<Option<Mail>>>,
+    mail: Inbox<Mail>,
     shelf: Option<Shelf>,
     handle: Option<run::Handle>,
     made: Option<PathBuf>,
@@ -77,7 +82,10 @@ pub(crate) struct Seat {
     artists: Option<(PathBuf, BTreeMap<String, String>)>,
     /// Disc id, and the album folder whose log records it.
     disc_hit: Option<(String, Option<PathBuf>)>,
-    scan_key: Option<(PathBuf, String)>,
+    /// The library an artist scan is reading. A second scan waits.
+    artists_pending: Option<PathBuf>,
+    /// The library and disc id a log scan is reading.
+    disc_pending: Option<(PathBuf, String)>,
     album_path: Option<PathBuf>,
     path_wanted: Option<PathBuf>,
     path_pending: Option<PathBuf>,
@@ -97,7 +105,7 @@ impl Seat {
             seen: false,
             started: false,
             busy: false,
-            mail: Arc::new(Mutex::new(None)),
+            mail: Inbox::new(),
             shelf: None,
             handle: None,
             made: None,
@@ -112,7 +120,8 @@ impl Seat {
             described: false,
             artists: None,
             disc_hit: None,
-            scan_key: None,
+            artists_pending: None,
+            disc_pending: None,
             album_path: None,
             path_wanted: None,
             path_pending: None,
@@ -233,8 +242,7 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
             changed = true;
         }
     }
-    let mail = app.seat.mail.lock().unwrap_or_else(|err| err.into_inner()).take();
-    if let Some(mail) = mail {
+    for mail in app.seat.mail.drain() {
         if matches!(mail, Mail::Look(_) | Mail::Swapped { .. } | Mail::Measured(_) | Mail::Ejected(_)) {
             app.seat.busy = false;
         }
@@ -249,10 +257,10 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
 
 fn spawn_look(app: &mut Deadwax) {
     let Some(waker) = app.waker.clone() else { return };
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let spawned = std::thread::Builder::new().name("deadwax-look".into()).spawn(move || {
         let seen = device::look();
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Look(seen));
+        mail.post(Mail::Look(seen));
         waker.wake();
     });
     app.seat.busy = spawned.is_ok();
@@ -277,10 +285,10 @@ fn start_measure(app: &mut Deadwax) {
     let Some(waker) = app.waker.clone() else { return };
     stop_watch(app);
     app.disc.page = disc::Page::Reading;
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let spawned = std::thread::Builder::new().name("deadwax-measure".into()).spawn(move || {
         let result = device::measure(&shelf);
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Measured(result));
+        mail.post(Mail::Measured(result));
         waker.wake();
     });
     app.seat.busy = spawned.is_ok();
@@ -305,7 +313,7 @@ fn start_watch(app: &mut Deadwax) {
     let generation = app.seat.watch_gen;
     let stop = Arc::new(AtomicBool::new(false));
     app.seat.watch_stop = Some(Arc::clone(&stop));
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let _ = std::thread::Builder::new().name("deadwax-watch".into()).spawn(move || {
         device::wait_for_change(&device, &previous, &stop);
         if stop.load(Ordering::Relaxed) {
@@ -315,7 +323,7 @@ fn start_watch(app: &mut Deadwax) {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Swapped { generation, seen });
+        mail.post(Mail::Swapped { generation, seen });
         waker.wake();
     });
 }
@@ -335,10 +343,10 @@ fn start_eject(app: &mut Deadwax) {
 fn eject_device(app: &mut Deadwax, device: PathBuf) {
     stop_watch(app);
     let Some(waker) = app.waker.clone() else { return };
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let spawned = std::thread::Builder::new().name("deadwax-eject".into()).spawn(move || {
         let result = device::eject(&device);
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Ejected(result));
+        mail.post(Mail::Ejected(result));
         waker.wake();
     });
     app.seat.busy = spawned.is_ok();
@@ -510,24 +518,36 @@ fn apply(app: &mut Deadwax, mail: Mail) {
             }
         }
         Mail::Ejected(Ok(())) => {
-            app.disc.page = disc::Page::Empty;
             app.rip = None;
             app.intake = None;
             app.step = bar::DISC;
             app.disc.partial = None;
             app.seat.made = None;
             if app.seat.awaiting_next {
+                app.disc.page = disc::Page::Measure;
                 start_watch(app);
+            } else {
+                app.disc.page = disc::Page::Empty;
             }
         }
         Mail::Ejected(Err(message)) => app.disc.notice = Some(message),
-        Mail::Library { library, disc_id, artists, found } => {
-            if app.seat.scan_key.as_ref() == Some(&(library.clone(), disc_id.clone())) {
-                app.seat.scan_key = None;
+        Mail::Artists { library, artists } => {
+            if app.seat.artists_pending.as_ref() == Some(&library) {
+                app.seat.artists_pending = None;
+                app.seat.artists = Some((library, artists));
+                place(app);
             }
-            app.seat.artists = Some((library, artists));
-            app.seat.disc_hit = Some((disc_id, found));
-            place(app);
+        }
+        Mail::DiscFound { library, disc_id, found } => {
+            if app.seat.disc_pending.as_ref() == Some(&(library, disc_id.clone())) {
+                app.seat.disc_pending = None;
+                let kept = found.is_none()
+                    && app.seat.disc_hit.as_ref().is_some_and(|(id, place)| id == &disc_id && place.is_some());
+                if !kept {
+                    app.seat.disc_hit = Some((disc_id, found));
+                }
+                place(app);
+            }
         }
         Mail::Path { path, exists } => {
             if app.seat.path_pending.as_ref() == Some(&path) {
@@ -555,6 +575,12 @@ fn apply(app: &mut Deadwax, mail: Mail) {
             app.seat.checking = false;
             app.seat.log_file = news.log_file;
             app.seat.folder = Some(news.directory.clone());
+            if let Some(id) = app.seat.shelf.as_ref().map(|shelf| shelf.disc_id.clone()) {
+                app.seat.disc_hit = Some((id.clone(), Some(news.directory.clone())));
+                if app.seat.disc_pending.as_ref().is_some_and(|(_, pending)| pending == &id) {
+                    app.seat.disc_pending = None;
+                }
+            }
             let folder = format!("{}/", news.directory.display());
             app.intake = Some(intake::filed(folder, news.files, news.summary, news.counts));
             app.rip = None;
@@ -697,6 +723,12 @@ fn page_for(app: &Deadwax) -> disc::Page {
 
 fn place(app: &mut Deadwax) {
     let choices = run::choices_from(&vergence_widgets::desktop_text());
+    if app.seat.library != choices.library {
+        app.seat.artists = None;
+        app.seat.disc_hit = None;
+        app.seat.artists_pending = None;
+        app.seat.disc_pending = None;
+    }
     app.seat.library = choices.library.clone();
     app.seat.filing = choices.filing;
     let Some(shelf) = app.seat.shelf.clone() else { return };
@@ -737,30 +769,57 @@ fn already_now(app: &Deadwax, session: &Path) -> Option<String> {
 }
 
 fn ensure_scan(app: &mut Deadwax, library: PathBuf, disc_id: String, style: FolderStyle) {
-    if app.seat.artists.as_ref().is_some_and(|(path, _)| path != &library) {
+    let stale = app.seat.artists.as_ref().is_some_and(|(path, _)| path != &library)
+        || app.seat.artists_pending.as_ref().is_some_and(|path| path != &library)
+        || app.seat.disc_pending.as_ref().is_some_and(|(path, _)| path != &library);
+    if stale {
         app.seat.artists = None;
         app.seat.disc_hit = None;
+        app.seat.artists_pending = None;
+        app.seat.disc_pending = None;
     }
-    let artists_ready =
-        style == FolderStyle::ArtistDashAlbum || app.seat.artists.as_ref().is_some_and(|(path, _)| path == &library);
+    if style == FolderStyle::ArtistDashAlbum {
+        if app.seat.artists.is_none() {
+            app.seat.artists = Some((library.clone(), BTreeMap::new()));
+        }
+    } else if app.seat.artists.as_ref().is_none_or(|(path, _)| path != &library)
+        && app.seat.artists_pending.as_ref() != Some(&library)
+    {
+        spawn_artists(app, library.clone());
+    }
     let disc_ready = app.seat.disc_hit.as_ref().is_some_and(|(id, _)| id == &disc_id);
-    if artists_ready && disc_ready {
-        return;
+    let disc_waiting = app.seat.disc_pending.as_ref().is_some_and(|(path, id)| path == &library && id == &disc_id);
+    if !disc_ready && !disc_waiting {
+        spawn_disc(app, library, disc_id);
     }
-    if app.seat.scan_key.as_ref() == Some(&(library.clone(), disc_id.clone())) {
-        return;
-    }
+}
+
+fn spawn_artists(app: &mut Deadwax, library: PathBuf) {
     let Some(waker) = app.waker.clone() else { return };
-    app.seat.scan_key = Some((library.clone(), disc_id.clone()));
-    let want_artists = style != FolderStyle::ArtistDashAlbum;
-    let mail = Arc::clone(&app.seat.mail);
-    let _ = std::thread::Builder::new().name("deadwax-library".into()).spawn(move || {
-        let artists =
-            if want_artists { vergence_deadwax::library::artist_spellings(&library) } else { BTreeMap::new() };
-        let found = vergence_deadwax::library::find_disc(&library, &disc_id);
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Library { library, disc_id, artists, found });
+    app.seat.artists_pending = Some(library.clone());
+    let mail = app.seat.mail.clone();
+    let spawned = std::thread::Builder::new().name("deadwax-artists".into()).spawn(move || {
+        let artists = vergence_deadwax::library::artist_spellings(&library);
+        mail.post(Mail::Artists { library, artists });
         waker.wake();
     });
+    if spawned.is_err() {
+        app.seat.artists_pending = None;
+    }
+}
+
+fn spawn_disc(app: &mut Deadwax, library: PathBuf, disc_id: String) {
+    let Some(waker) = app.waker.clone() else { return };
+    app.seat.disc_pending = Some((library.clone(), disc_id.clone()));
+    let mail = app.seat.mail.clone();
+    let spawned = std::thread::Builder::new().name("deadwax-library".into()).spawn(move || {
+        let found = vergence_deadwax::library::find_disc(&library, &disc_id);
+        mail.post(Mail::DiscFound { library, disc_id, found });
+        waker.wake();
+    });
+    if spawned.is_err() {
+        app.seat.disc_pending = None;
+    }
 }
 
 fn check_path(app: &mut Deadwax, path: PathBuf) {
@@ -774,12 +833,15 @@ fn check_path(app: &mut Deadwax, path: PathBuf) {
 fn spawn_path(app: &mut Deadwax, path: PathBuf) {
     let Some(waker) = app.waker.clone() else { return };
     app.seat.path_pending = Some(path.clone());
-    let mail = Arc::clone(&app.seat.mail);
-    let _ = std::thread::Builder::new().name("deadwax-path".into()).spawn(move || {
+    let mail = app.seat.mail.clone();
+    let spawned = std::thread::Builder::new().name("deadwax-path".into()).spawn(move || {
         let exists = path.is_dir();
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Path { path, exists });
+        mail.post(Mail::Path { path, exists });
         waker.wake();
     });
+    if spawned.is_err() {
+        app.seat.path_pending = None;
+    }
 }
 
 fn finish(app: &mut Deadwax, outcome: Outcome, done: &[run::DoneTrack]) {
@@ -848,7 +910,7 @@ fn spawn_filed(app: &mut Deadwax, directory: PathBuf, mut counts: intake::Counts
     };
     let filing = app.seat.filing;
     let described = app.seat.described;
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let spawned = std::thread::Builder::new().name("deadwax-filed".into()).spawn(move || {
         let mut names = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&directory) {
@@ -865,8 +927,7 @@ fn spawn_filed(app: &mut Deadwax, directory: PathBuf, mut counts: intake::Counts
             Err(err) => vec![err],
         };
         let summary = intake::file_summary(flacs, described);
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) =
-            Some(Mail::Filed(FiledNews { directory, files, summary, log_file, counts }));
+        mail.post(Mail::Filed(FiledNews { directory, files, summary, log_file, counts }));
         waker.wake();
     });
     if spawned.is_err() {
@@ -907,10 +968,10 @@ fn remove_now(app: &mut Deadwax) {
     let Some(made) = app.seat.made.clone() else { return };
     let Some(waker) = app.waker.clone() else { return };
     let library = app.seat.library.clone();
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let _ = std::thread::Builder::new().name("deadwax-remove".into()).spawn(move || {
         let result = run::removal(true, &made, &made, &library);
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::Removed(result));
+        mail.post(Mail::Removed(result));
         waker.wake();
     });
 }
@@ -930,13 +991,13 @@ fn ask(app: &Deadwax, window: &mut Window, title: &str, body: &str, go: &str, sa
 fn view_log(app: &mut Deadwax) {
     let Some(path) = app.seat.log_file.clone() else { return };
     let Some(waker) = app.waker.clone() else { return };
-    let mail = Arc::clone(&app.seat.mail);
+    let mail = app.seat.mail.clone();
     let _ = std::thread::Builder::new().name("deadwax-log".into()).spawn(move || {
         let opened = std::fs::read(&path).is_ok();
         if opened {
             spawn_files(&path);
         }
-        *mail.lock().unwrap_or_else(|err| err.into_inner()) = Some(Mail::LogOpened(opened));
+        mail.post(Mail::LogOpened(opened));
         waker.wake();
     });
 }
@@ -961,23 +1022,12 @@ fn spelling_for(app: &Deadwax, release: &vergence_deadwax::json::Json, choices: 
     if choices.filing.folder == FolderStyle::ArtistDashAlbum {
         return None;
     }
-    let id = album_artist_id(release)?;
+    let id = run::album_artist_id(release)?;
     let (path, spellings) = app.seat.artists.as_ref()?;
     if path != &choices.library {
         return None;
     }
     spellings.get(&id).cloned()
-}
-
-fn album_artist_id(release: &vergence_deadwax::json::Json) -> Option<String> {
-    release
-        .get("artist-credit")
-        .and_then(JsonRead::as_array)
-        .and_then(|credits| credits.first())
-        .and_then(|credit| credit.get("artist"))
-        .and_then(|artist| artist.get("id"))
-        .and_then(JsonRead::as_str)
-        .map(str::to_string)
 }
 
 fn credit(release: &vergence_deadwax::json::Json) -> String {

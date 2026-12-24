@@ -13,11 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use vergence_deadwax::accuraterip::Block;
 use vergence_deadwax::disc_id;
-use vergence_deadwax::drive::ReadWindow;
-use vergence_deadwax::filing::Filing;
-use vergence_deadwax::json::Json;
-#[cfg(test)]
-use vergence_deadwax::json::JsonRead;
+use vergence_deadwax::drive::{ReadWindow, RetryStatus};
+use vergence_deadwax::filing::{Filing, FolderStyle};
+use vergence_deadwax::json::{Json, JsonRead};
 use vergence_deadwax::library::{self, Tag};
 use vergence_deadwax::names;
 use vergence_deadwax::one_read;
@@ -187,6 +185,12 @@ pub(crate) struct State {
     pub elapsed: String,
     /// The drive is reading a damaged stretch again.
     pub retrying: bool,
+    /// The damaged-sector line, while that sector is still being decided.
+    pub retry_note: String,
+    /// This pass is the second read of the track.
+    pub confirming: bool,
+    /// One read can finish the track, so the second pass confirms it.
+    pub one_read: bool,
     /// A sector in this pass was damaged.
     pub damaged: bool,
     /// When this pass first reported, and when the window was last woken for it.
@@ -258,15 +262,23 @@ impl Handle {
     }
 
     /// A new pass. Nothing is shown for it until the drive reports.
-    pub(crate) fn begin_pass(&self) {
+    /// `confirming` is the second read. The one-read choice stays as it was.
+    pub(crate) fn begin_pass(&self, confirming: bool) {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         state.progress = None;
         state.speed.clear();
         state.elapsed.clear();
         state.retrying = false;
+        state.retry_note.clear();
+        state.confirming = confirming;
         state.damaged = false;
         state.pass_started = None;
         state.last_paint = None;
+    }
+
+    /// Whether a track may stop after one read. Set once, when the rip starts.
+    pub(crate) fn set_one_read(&self, one_read: bool) {
+        self.state.lock().unwrap_or_else(|err| err.into_inner()).one_read = one_read;
     }
 
     /// Sectors done and sectors in the pass. Wakes the window at most ten
@@ -296,14 +308,30 @@ impl Handle {
         due
     }
 
-    /// The first news, and then at the same pace as the sector count.
+    /// A damaged sector is being read again, or has just been decided.
+    /// A decision clears the line and wakes only when that line was showing.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn note_retrying(&self) -> bool {
-        self.note_flag(|state| {
-            let fresh = !state.retrying;
-            state.retrying = true;
-            fresh
-        })
+    pub(crate) fn note_retry(&self, status: RetryStatus) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if status.result.is_some() {
+            let showing = state.retrying;
+            state.retrying = false;
+            state.retry_note.clear();
+            if showing {
+                state.last_paint = Some(std::time::Instant::now());
+            }
+            return showing;
+        }
+        let note = format!("re-reading damaged sector {} (try {} of {})", status.damaged, status.attempt, status.tries);
+        let fresh = !state.retrying || state.retry_note != note;
+        state.retrying = true;
+        state.retry_note = note;
+        let now = std::time::Instant::now();
+        let due = fresh || state.last_paint.is_none_or(|then| then.elapsed() >= std::time::Duration::from_millis(100));
+        if due {
+            state.last_paint = Some(now);
+        }
+        due
     }
 
     #[cfg_attr(test, allow(dead_code))]
@@ -338,6 +366,7 @@ pub(crate) fn execute(
     search: Option<&Json>,
     waker: Option<&Waker>,
 ) -> Outcome {
+    handle.set_one_read(choices.one_read.is_some());
     let outcome = execute_inner(album, choices, source, handle, keep_as_own, search, waker);
     handle.set_outcome(outcome.clone());
     if let Some(waker) = waker {
@@ -359,7 +388,8 @@ fn execute_inner(
         handle.push("This drive's offset is not known yet, so a track is not called accurate.");
         return Outcome::Held(Held::NoOffset);
     };
-    let place = match album_dir(album, choices) {
+    let spelling = settled_artist(album, choices);
+    let place = match place_album(album, choices, spelling.as_deref()) {
         Ok(place) => place,
         Err(message) => return Outcome::Failed { message, folder: None },
     };
@@ -392,7 +422,7 @@ fn execute_inner(
         cue: &album.cue,
         pressings,
         cover: None,
-        folder_artist: album.folder_artist.as_deref(),
+        folder_artist: spelling.as_deref(),
         keep_disambiguation: album.keep_disambiguation,
         max_passes: 5,
         one_read: choices.one_read,
@@ -405,7 +435,7 @@ fn execute_inner(
         toc_text: None,
     };
 
-    let mut talking = Talking { inner: source, handle, waker };
+    let mut talking = Talking { inner: source, handle, waker, full: Vec::new() };
     let mut say = |line: &str| {
         handle.push(line);
         if let Some(waker) = waker {
@@ -468,11 +498,15 @@ struct Talking<'a> {
     inner: &'a mut dyn TrackSource,
     handle: &'a Handle,
     waker: Option<&'a Waker>,
+    /// Tracks that have already had a full read. The next full read confirms.
+    full: Vec<i32>,
 }
 
 impl TrackSource for Talking<'_> {
     fn read_track(&mut self, number: i32, window: &ReadWindow) -> Result<Pass, SessionError> {
-        self.handle.begin_pass();
+        let confirming = self.full.contains(&number);
+        self.full.push(number);
+        self.handle.begin_pass(confirming);
         self.handle.push(&format!("Track {number}: reading."));
         if let Some(waker) = self.waker {
             waker.wake();
@@ -481,13 +515,20 @@ impl TrackSource for Talking<'_> {
     }
 
     fn read_part(&mut self, number: i32, window: &ReadWindow, from: usize, to: usize) -> Result<Pass, SessionError> {
+        self.handle.begin_pass(true);
         self.inner.read_part(number, window, from, to)
     }
 }
 
 /// The folder session would write. The same names, so an existing folder is
-/// the one the rip would refuse.
+/// the one the rip would refuse. The window calls this; the rip itself uses
+/// the spelling it just settled.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn album_dir(album: &Album, choices: &Choices) -> Result<PathBuf, String> {
+    place_album(album, choices, album.folder_artist.as_deref())
+}
+
+fn place_album(album: &Album, choices: &Choices, folder_artist: Option<&str>) -> Result<PathBuf, String> {
     let disc = disc_id::musicbrainz(&album.toc);
     let number = album
         .toc
@@ -499,9 +540,36 @@ pub(crate) fn album_dir(album: &Album, choices: &Choices) -> Result<PathBuf, Str
     let sample = release::for_track(&album.release, &album.medium, number, Some(&disc), None)?;
     let _ = tag(&sample, "ALBUM").ok_or("The release has no album title.")?;
     let credited = tag(&sample, "ALBUMARTIST").ok_or("The release has no album artist.")?;
-    let artist = album.folder_artist.as_deref().unwrap_or(credited);
+    let artist = folder_artist.unwrap_or(credited);
     let title = release::disc_title(&album.release, &album.medium, album.keep_disambiguation)?;
     Ok(names::album_path(choices.filing.folder, &choices.library, artist, &album.year, &title))
+}
+
+/// The first album-artist credit's MusicBrainz id. An empty id is skipped.
+/// A hand-described release has none.
+pub(crate) fn album_artist_id(release: &Json) -> Option<String> {
+    let id = release
+        .get("artist-credit")
+        .and_then(JsonRead::as_array)
+        .and_then(|credits| credits.first())
+        .and_then(|credit| credit.get("artist"))
+        .and_then(|artist| artist.get("id"))
+        .and_then(JsonRead::as_str)?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The spelling the folder should use. One the window already chose is kept.
+/// Otherwise the library is read, except for `Artist - Album` and a release
+/// with no artist id.
+fn settled_artist(album: &Album, choices: &Choices) -> Option<String> {
+    if let Some(spelling) = &album.folder_artist {
+        return Some(spelling.clone());
+    }
+    if choices.filing.folder == FolderStyle::ArtistDashAlbum {
+        return None;
+    }
+    let id = album_artist_id(&album.release)?;
+    library::artist_spellings(&choices.library).get(&id).cloned()
 }
 
 /// Deletes `folder` only when it is the folder this rip made and it sits
@@ -905,6 +973,65 @@ mod tests {
         let again = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
         assert_eq!(again, Outcome::Held(Held::Already { place: directory.display().to_string() }));
         assert!(directory.join("Harbor - 01 - Opening.flac").is_file());
+    }
+
+    #[test]
+    fn a_spelling_already_in_the_library_is_used_before_the_folder_is_made() {
+        let scratch = Scratch::new("spell");
+        let kept = scratch.0.join("Harbour").join("1980 - Kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        let encoded = flac::encode(&[0u8; 16], "test").unwrap();
+        let tagged = flac::write_tags(
+            &encoded,
+            &[
+                vergence_deadwax::library::Tag::new(
+                    "MUSICBRAINZ_ALBUMARTISTID",
+                    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                ),
+                vergence_deadwax::library::Tag::new("ALBUMARTIST", "Harbour"),
+            ],
+        )
+        .unwrap();
+        std::fs::write(kept.join("a.flac"), &tagged).unwrap();
+        let album = album(Some(48));
+        assert!(album.folder_artist.is_none());
+        let choices = choices_from(&text(&scratch.0, "cue = false\nm3u = false\nreplay-gain = false\neject = false\n"));
+        let outcome = execute(
+            &album,
+            &choices,
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &Handle::new(),
+            false,
+            None,
+            None,
+        );
+        let Outcome::Filed { directory, .. } = outcome else { panic!("spelling") };
+        assert!(directory.ends_with("Harbour/1986 - North Wind"), "{}", directory.display());
+        assert!(!scratch.0.join("Harbor").exists());
+        let filed = flac::read_tags(&std::fs::read(directory.join("Harbour - 01 - Opening.flac")).unwrap()).unwrap();
+        assert_eq!(tag(&filed, "ALBUMARTIST"), Some("Harbour"));
+
+        let dash_root = Scratch::new("dash");
+        let earlier = dash_root.0.join("Harbour").join("1980 - Kept");
+        std::fs::create_dir_all(&earlier).unwrap();
+        std::fs::write(earlier.join("a.flac"), &tagged).unwrap();
+        let dash = choices_from(&text(
+            &dash_root.0,
+            "folder-style = \"artist-dash-album\"\ncue = false\nm3u = false\nreplay-gain = false\neject = false\n",
+        ));
+        assert_eq!(dash.filing.folder, vergence_deadwax::filing::FolderStyle::ArtistDashAlbum);
+        let outcome = execute(
+            &album,
+            &dash,
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &Handle::new(),
+            false,
+            None,
+            None,
+        );
+        let Outcome::Filed { directory, .. } = outcome else { panic!("dash") };
+        assert!(directory.ends_with("Harbor - North Wind"), "{}", directory.display());
+        assert!(!directory.to_string_lossy().contains("Harbour"));
     }
 
     #[test]

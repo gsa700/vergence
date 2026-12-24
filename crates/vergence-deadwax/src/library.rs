@@ -84,17 +84,17 @@ pub fn apply(tags: &[Tag], chosen_year: &str, folder_artist: Option<&str>) -> Ve
 
 /// How the library already spells each album artist, keyed by MusicBrainz id.
 ///
-/// One FLAC in each album folder is enough. The spelling is that file's
-/// ALBUMARTIST tag, not the folder name. The first id wins. A folder that
-/// cannot be read is skipped. The one-level `Artist - Album` style has no
-/// artist directory, so the caller does not ask.
+/// One FLAC in each album folder is enough, and only its metadata is read.
+/// The spelling is that file's ALBUMARTIST tag, not the folder name. The
+/// first id wins. A folder that cannot be read is skipped. The one-level
+/// `Artist - Album` style has no artist directory, so the caller does not ask.
 pub fn artist_spellings(library: &Path) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     for artist in child_dirs(library) {
         for album in child_dirs(&artist) {
             let Some(flac) = first_flac(&album) else { continue };
-            let Ok(bytes) = std::fs::read(&flac) else { continue };
-            let Ok(tags) = crate::flac::read_tags(&bytes) else { continue };
+            let Ok(mut file) = std::fs::File::open(&flac) else { continue };
+            let Ok(tags) = crate::flac::read_tags_from(&mut file) else { continue };
             let Some(id) = tag_value(&tags, "MUSICBRAINZ_ALBUMARTISTID") else { continue };
             let Some(name) = tag_value(&tags, "ALBUMARTIST") else { continue };
             if id.is_empty() || name.is_empty() {

@@ -112,11 +112,12 @@ scenario() {
     }
 
     # The invented disc is not in a normal build. A real rip asks "Stop
-    # this rip?", so those words are allowed. The picture program is built
-    # into its own folder, so this binary stays the suite's.
+    # this rip?", and its second read says it is reading again to confirm
+    # it, so those words are allowed. The picture program is built into its
+    # own folder, so this binary stays the suite's.
     if strings "$TARGET/vergence-deadwax" | grep -F -q \
         -e 'The Early Years' -e 'North Wind' -e 'Breakwater' -e 'DEADWAX_SHOW' \
-        -e 'reading again, to confirm it' -e 'example-disc-not-on-musicbrainz'
+        -e 'example-disc-not-on-musicbrainz'
     then
         check 0 "a normal build has none of the invented disc"
     else

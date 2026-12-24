@@ -263,8 +263,8 @@ impl DriveSource<'_> {
                 waker.wake();
             }
         };
-        let mut retrying = move |_status: drive::RetryStatus| {
-            if retry_handle.note_retrying() {
+        let mut retrying = move |status: drive::RetryStatus| {
+            if retry_handle.note_retry(status) {
                 waker.wake();
             }
         };

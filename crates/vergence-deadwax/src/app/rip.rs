@@ -613,22 +613,23 @@ impl Rip {
         {
             row.active = true;
             active = true;
-            if state.retrying {
-                row.status.clear();
-                row.detail = "reading again".into();
-            } else {
-                row.status = if state.stopping { "Stopping".into() } else { "Reading".into() };
-                row.detail.clear();
-            }
+            row.status = if state.stopping { "Stopping".into() } else { "Reading".into() };
+            row.detail = if state.confirming { "reading again".into() } else { "reading".into() };
             // None until the drive has reported a fraction. Nothing is invented.
             row.progress = state.progress;
             row.speed.clone_from(&state.speed);
         }
-        if active
-            && state.retrying
-            && let Some(number) = reading
-        {
-            self.now = format!("Track {number} of {} · reading again, to confirm it", self.tracks.len());
+        if active && let Some(number) = reading {
+            let total = self.tracks.len();
+            self.now = if state.retrying && !state.retry_note.is_empty() {
+                format!("Track {number} · {}", state.retry_note)
+            } else if state.confirming && state.one_read {
+                format!("Track {number} of {total} · reading again, to confirm it")
+            } else if state.confirming {
+                format!("Track {number} of {total} · reading again")
+            } else {
+                format!("Track {number} of {total} · reading")
+            };
         }
         self.speed.clone_from(&state.speed);
         self.elapsed.clone_from(&state.elapsed);
@@ -668,7 +669,7 @@ fn map_from(rip: &Rip, state: &super::run::State) -> Vec<Cell> {
         {
             let span = end - start;
             let cut = start + ((span as f32) * fraction.clamp(0.0, 1.0)) as usize;
-            let kind = if state.retrying {
+            let kind = if state.confirming && !state.damaged {
                 Cell::Again
             } else if state.damaged {
                 Cell::Recovered
@@ -752,14 +753,29 @@ mod tests {
         state.speed = "2.0×".into();
         state.elapsed = "0:04".into();
         state.retrying = true;
+        state.retry_note = "re-reading damaged sector 12 (try 2 of 5)".into();
         rip.show(&state);
         assert_eq!(rip.tracks[0].progress, Some(0.5));
-        assert_eq!(rip.tracks[0].detail, "reading again");
+        assert_eq!(rip.tracks[0].status, "Reading");
+        assert_eq!(rip.tracks[0].detail, "reading");
         assert_eq!(rip.speed, "2.0×");
         assert_eq!(rip.elapsed, "0:04");
-        assert!(rip.now.contains("reading again"));
-        assert!(rip.cells.contains(&Cell::Again));
+        assert!(rip.now.contains("re-reading damaged sector 12 (try 2 of 5)"), "{}", rip.now);
+        assert!(rip.cells.contains(&Cell::Reading));
         assert!(rip.cells.contains(&Cell::Unread));
+        assert!(!rip.cells.contains(&Cell::Again));
+        state.retrying = false;
+        state.retry_note.clear();
+        state.confirming = true;
+        state.one_read = true;
+        rip.show(&state);
+        assert_eq!(rip.tracks[0].detail, "reading again");
+        assert!(rip.now.contains("reading again, to confirm it"), "{}", rip.now);
+        assert!(rip.cells.contains(&Cell::Again));
+        state.one_read = false;
+        rip.show(&state);
+        assert!(rip.now.contains("reading again"), "{}", rip.now);
+        assert!(!rip.now.contains("to confirm it"), "{}", rip.now);
         state.done.push(super::super::run::DoneTrack {
             number: 1,
             copy_ok: true,

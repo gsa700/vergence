@@ -11,6 +11,9 @@ mod bar;
 #[cfg(not(any(test, feature = "show")))]
 mod device;
 mod disc;
+/// Letters from workers. The picture build has no workers.
+#[cfg(any(test, not(feature = "show")))]
+mod inbox;
 mod intake;
 /// The window's worker. Tests and the picture build leave it out, so a
 /// scenario never opens the drive.
