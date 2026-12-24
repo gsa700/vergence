@@ -490,11 +490,18 @@ fn log_card(rip: &Rip, t: &Theme) -> Element<Msg> {
         column(rip.log.iter().map(|line| label(line).dim().mono().size(12.0).wrap().width(Length::FILL)).collect())
             .spacing(2.0)
             .width(Length::FILL);
-    panel(scroll(lines).width(Length::FILL).height(Length::Fixed(160.0)).name("Engine log"))
+    let height = log_height(rip.cells.len().div_ceil(MAP_COLS));
+    panel(scroll(lines).width(Length::FILL).height(Length::Fixed(height)).name("Engine log"))
         .color(t.card)
         .radius(8.0)
         .padding(Padding::hv(12.0, 16.0))
         .width(Length::FILL)
+}
+
+/// Ten lines of log, and fewer under a tall map, down to five: the map and
+/// the log together must leave the track list two rows at the opening size.
+fn log_height(map_rows: usize) -> f32 {
+    (160.0 - map_rows.saturating_sub(9) as f32 * MAP_PITCH).max(80.0)
 }
 
 fn quiet(words: &str, message: Msg) -> Element<Msg> {
@@ -1073,6 +1080,9 @@ mod tests {
             let tracks = content - fixed;
             assert!(tracks > ROW_H, "{name}: {tracks} left for the track list");
         }
+        // Opened, the log gives way to a tall map. An 80-minute disc has 20 rows.
+        assert_eq!(log_height(9), 160.0);
+        assert_eq!(log_height(20), 80.0);
         let _ = view(&rip, &Theme::from_desktop("", true, "[deadwax]"), 1200.0);
     }
 }

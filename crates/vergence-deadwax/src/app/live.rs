@@ -30,6 +30,10 @@ enum Mail {
         generation: u64,
         seen: Seen,
     },
+    /// The last disc has left the drive and another is in.
+    Arrived {
+        generation: u64,
+    },
     Measured(Result<OffsetSearch, String>),
     Ejected(Result<(), String>),
     /// Spellings for one library. Applied only while that scan is the one in flight.
@@ -186,11 +190,7 @@ pub(crate) fn on_message(app: &mut Deadwax, message: Msg, window: &mut Window) {
         Msg::Eject | Msg::NextDisc => start_eject(app),
         Msg::Again => {
             if !app.seat.busy && run::may_touch_drive() {
-                app.disc.page = disc::Page::Reading;
-                app.rip = None;
-                app.intake = None;
-                app.step = bar::DISC;
-                spawn_look(app);
+                look_again(app);
             }
         }
         Msg::ViewLog => view_log(app),
@@ -279,6 +279,15 @@ pub(crate) fn on_woken(app: &mut Deadwax, window: &mut Window) -> bool {
     changed
 }
 
+fn look_again(app: &mut Deadwax) {
+    stop_watch(app);
+    app.disc.page = disc::Page::Reading;
+    app.rip = None;
+    app.intake = None;
+    app.step = bar::DISC;
+    spawn_look(app);
+}
+
 fn spawn_look(app: &mut Deadwax) {
     let Some(waker) = app.waker.clone() else { return };
     let mail = app.seat.mail.clone();
@@ -339,7 +348,7 @@ fn start_watch(app: &mut Deadwax) {
     app.seat.watch_stop = Some(Arc::clone(&stop));
     let mail = app.seat.mail.clone();
     let _ = std::thread::Builder::new().name("deadwax-watch".into()).spawn(move || {
-        device::wait_for_change(&device, &previous, &stop);
+        device::wait_for_change(&device, Some(&previous), &stop);
         if stop.load(Ordering::Relaxed) {
             return;
         }
@@ -348,6 +357,31 @@ fn start_watch(app: &mut Deadwax) {
             return;
         }
         mail.post(Mail::Swapped { generation, seen });
+        waker.wake();
+    });
+}
+
+/// Watches for the next disc to read. A disc still in the drive does not
+/// count until it has been out, so a filed album's page stays up, and a disc
+/// that could not be read is not read over and over.
+fn watch_for_disc(app: &mut Deadwax) {
+    if !run::may_touch_drive() {
+        return;
+    }
+    let Some(waker) = app.waker.clone() else { return };
+    let device = app.seat.shelf.as_ref().map(|shelf| shelf.device.clone());
+    let Some(device) = device.or_else(vergence_deadwax::drive::found_device) else { return };
+    stop_watch(app);
+    let generation = app.seat.watch_gen;
+    let stop = Arc::new(AtomicBool::new(false));
+    app.seat.watch_stop = Some(Arc::clone(&stop));
+    let mail = app.seat.mail.clone();
+    let _ = std::thread::Builder::new().name("deadwax-watch".into()).spawn(move || {
+        device::wait_for_change(&device, None, &stop);
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        mail.post(Mail::Arrived { generation });
         waker.wake();
     });
 }
@@ -392,6 +426,10 @@ fn start_rip(app: &mut Deadwax) {
         prepared.rows.clone(),
         &prepared.album.toc,
     ));
+    // The list starts over, whatever a hand did to the last disc's.
+    app.tracks_index = None;
+    app.placed = None;
+    app.hand_at = None;
     app.intake = None;
     app.step = bar::RIP;
     app.seat.handle = Some(handle.share());
@@ -505,14 +543,17 @@ fn apply(app: &mut Deadwax, mail: Mail) {
         Mail::Look(Seen::NoDrive) => {
             app.disc.page = disc::Page::Empty;
             app.note.clear();
+            watch_for_disc(app);
         }
         Mail::Look(Seen::Empty { model }) => {
             app.disc.page = disc::Page::Empty;
             app.note = model;
+            watch_for_disc(app);
         }
         Mail::Look(Seen::Failed(message)) => {
             app.disc.page = disc::Page::Empty;
             app.disc.notice = Some(message);
+            watch_for_disc(app);
         }
         Mail::Look(Seen::Disc(shelf)) => {
             if app.seat.awaiting_next {
@@ -538,6 +579,12 @@ fn apply(app: &mut Deadwax, mail: Mail) {
                 Seen::Empty { .. } | Seen::NoDrive => start_watch(app),
             }
         }
+        Mail::Arrived { generation } => {
+            if generation == app.seat.watch_gen && !app.seat.busy && !app.seat.checking && app.seat.handle.is_none() {
+                app.disc.notice = None;
+                look_again(app);
+            }
+        }
         Mail::Measured(Ok(search)) => apply_measure(app, search),
         Mail::Measured(Err(message)) => {
             app.disc.page = disc::Page::Measure;
@@ -560,9 +607,20 @@ fn apply(app: &mut Deadwax, mail: Mail) {
                 start_watch(app);
             } else {
                 app.disc.page = disc::Page::Empty;
+                watch_for_disc(app);
             }
         }
-        Mail::Ejected(Err(message)) => app.disc.notice = Some(message),
+        Mail::Ejected(Err(message)) => {
+            if app.seat.awaiting_next {
+                start_watch(app);
+            } else if app.intake.is_some() || matches!(app.disc.page, disc::Page::Empty) {
+                watch_for_disc(app);
+            }
+            match &mut app.intake {
+                Some(page) => intake::note_trouble(page, message),
+                None => app.disc.notice = Some(message),
+            }
+        }
         Mail::Artists { library, artists } => {
             if app.seat.artists_pending.as_ref() == Some(&library) {
                 app.seat.artists_pending = None;
@@ -626,6 +684,7 @@ fn apply(app: &mut Deadwax, mail: Mail) {
             app.rip = None;
             app.step = bar::INTAKE;
             app.seat.made = None;
+            watch_for_disc(app);
         }
         Mail::LogOpened(true) => {}
         Mail::LogOpened(false) => {

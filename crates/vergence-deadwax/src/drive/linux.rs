@@ -130,12 +130,26 @@ impl Drive {
         Ok(())
     }
 
-    /// Opens the tray. START STOP UNIT with the immediate bit, so the command
-    /// returns while the tray is still moving. A command already sent is left
-    /// to finish; this does not close the device out from under it.
+    /// Opens the tray. The kernel's eject, not a bare START STOP UNIT: a disc
+    /// in use is locked in, the drive refuses the command while it is, and
+    /// only the kernel's own eject unlocks it first. The kernel also refuses
+    /// while anything else has the device open. That is mostly another
+    /// program's passing look for a disc, so a busy drive is asked again.
     pub fn eject(&self) -> Result<(), DriveError> {
-        let cdb = eject_cdb();
-        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_eject(&self.device, &failure))
+        let mut left = EJECT_TRIES;
+        loop {
+            // SAFETY: fd is the drive opened above. CDROMEJECT takes no
+            // argument, so the kernel reads and writes nothing of ours.
+            if unsafe { ioctl(self.fd(), CDROMEJECT, std::ptr::null_mut()) } == 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            left -= 1;
+            if left == 0 || err.kind() != std::io::ErrorKind::ResourceBusy {
+                return Err(explain_eject(&self.device, &Failure::Os(err)));
+            }
+            std::thread::sleep(EJECT_WAIT);
+        }
     }
 
     /// One secure pass over track `number`. `offset_samples` is this drive's
@@ -329,16 +343,6 @@ fn set_speed_cdb(multiple: Option<i32>) -> Result<[u8; 12], DriveError> {
     Ok(cdb)
 }
 
-/// START STOP UNIT: open the tray and return without waiting for it.
-/// Byte 4 is LoEj with Start clear. Nothing here opens a device.
-pub(crate) fn eject_cdb() -> [u8; 6] {
-    let mut cdb = [0u8; 6];
-    cdb[0] = 0x1B;
-    cdb[1] = 0x01;
-    cdb[4] = 0x02;
-    cdb
-}
-
 /// One command. `data` is what the drive returns; an empty buffer sends no
 /// data. Ok when the drive accepted the command, reported no error, and
 /// delivered every byte asked for.
@@ -498,6 +502,11 @@ const SG_IO: u64 = 0x2285;
 const SG_DXFER_NONE: i32 = -1;
 const SG_DXFER_FROM_DEV: i32 = -3;
 
+/// Unlocks the door and opens the tray.
+const CDROMEJECT: u64 = 0x5309;
+const EJECT_TRIES: u32 = 10;
+const EJECT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Inside the ioctl, in milliseconds. A full TOC is far shorter than this.
 const TIMEOUT_MS: u32 = 30_000;
 
@@ -585,11 +594,16 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
-    use super::{eject_cdb, identity_at, sr_index};
+    use super::{identity_at, sr_index};
 
+    /// A file is not a drive: the kernel says so, and it is not asked again.
     #[test]
-    fn eject_asks_the_tray_to_open_and_does_not_open_a_device() {
-        assert_eq!(eject_cdb(), [0x1B, 0x01, 0x00, 0x00, 0x02, 0x00]);
+    fn an_eject_that_is_refused_says_so() {
+        let drive = super::Drive::open("/dev/null").unwrap();
+        let started = std::time::Instant::now();
+        let said = drive.eject().unwrap_err().to_string();
+        assert!(said.starts_with("The drive did not open the tray on /dev/null."), "{said}");
+        assert!(started.elapsed() < super::EJECT_WAIT);
     }
 
     #[test]

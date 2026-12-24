@@ -134,6 +134,25 @@ impl Deadwax {
         }
     }
 
+    /// Moves the track list to the track in hand when it is another track
+    /// than last time, or the list changed size.
+    fn follow_track(&mut self, resized: bool) {
+        let Some(view) = self.tracks_view else { return };
+        let Some(rip) = &self.rip else { return };
+        let Some(index) = rip.active_index() else { return };
+        if !resized && self.tracks_index == Some(index) {
+            return;
+        }
+        self.tracks_index = Some(index);
+        if self.hand_at.is_some_and(|at| at.elapsed() < HANDS_OFF) {
+            return;
+        }
+        self.track_at = rip.follow_offset(view, self.track_offset);
+        if self.track_at.is_some() {
+            self.placed = self.track_at;
+        }
+    }
+
     /// The engine log follows its newest line. A short log stays where it
     /// is, and a hand's move is left alone for [`HANDS_OFF`].
     fn follow_log(&mut self, span: vergence_widgets::ScrollSpan) {
@@ -306,6 +325,8 @@ impl Program for Deadwax {
             let _ = window;
             false
         };
+        // The next track is news of the rip, not of the list's size.
+        self.follow_track(false);
         // A list's place was worked out after this frame was laid out.
         from_live || self.track_at.is_some() || self.log_at.is_some()
     }
@@ -331,27 +352,13 @@ impl Program for Deadwax {
         if name != "Tracks" || span.view < 1.0 {
             return;
         }
-        let Some(rip) = &self.rip else { return };
-        let Some(index) = rip.active_index() else { return };
-        let view_changed = match self.tracks_view {
-            Some(view) => (view - span.view).abs() > 0.5,
-            None => true,
-        };
-        let track_changed = self.tracks_index != Some(index);
-        if !view_changed && !track_changed {
-            return;
-        }
+        let resized = self.tracks_view.is_none_or(|view| (view - span.view).abs() > 0.5);
         self.tracks_view = Some(span.view);
-        self.tracks_index = Some(index);
-        if self.hand_at.is_some_and(|at| at.elapsed() < HANDS_OFF) {
-            return;
-        }
-        self.track_at = rip.follow_offset(span.view, self.track_offset);
-        if let Some(offset) = self.track_at {
-            self.placed = Some(offset);
-            if let Some(waker) = &self.waker {
-                waker.wake();
-            }
+        self.follow_track(resized);
+        if self.track_at.is_some()
+            && let Some(waker) = &self.waker
+        {
+            waker.wake();
         }
     }
 
@@ -614,6 +621,32 @@ mod tests {
         assert!(app.scroll_to().is_empty());
         app.scroll_span("Tracks", span);
         assert!(app.scroll_to().is_empty());
+    }
+
+    /// The list keeps its size for a whole rip, so its size is told once.
+    #[test]
+    fn the_list_follows_the_next_track_when_its_size_stays() {
+        use vergence_deadwax::toc::{Toc, TocTrack};
+        let tracks = (0..16).map(|i| TocTrack { number: i + 1, start_lsn: i * 9_000, is_audio: true }).collect();
+        let toc = Toc::new(tracks, 16 * 9_000).unwrap();
+        let rows = (1..=16).map(|n| (n, format!("Track {n}"), "2:00".into())).collect();
+        let mut app = Deadwax::new();
+        app.rip = Some(rip::Rip::begin("Long".into(), "Act".into(), rows, &toc));
+        let span = vergence_widgets::ScrollSpan { content: 768.0, view: 200.0, across: 1120.0 };
+        app.scroll_span("Tracks", span);
+        let mut at = 0.0;
+        for number in 1..=16 {
+            let state = run::State { current: format!("Track {number}: reading."), ..Default::default() };
+            app.rip.as_mut().unwrap().show(&state);
+            app.follow_track(false);
+            for (_, offset) in app.scroll_to() {
+                at = offset;
+                app.scrolled("Tracks", offset);
+            }
+            let top = (number - 1) as f32 * 48.0;
+            assert!(top >= at && top + 48.0 <= at + 200.0, "track {number} at {top}, list at {at}");
+        }
+        assert_eq!(at, 568.0);
     }
 
     #[test]

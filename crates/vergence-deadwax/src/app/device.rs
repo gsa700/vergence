@@ -138,10 +138,10 @@ pub(crate) fn measure(shelf: &Shelf) -> Result<drive::OffsetSearch, String> {
         .map_err(|err| err.to_string())
 }
 
-/// Waits until `device` holds a different disc, or the tray has been empty
-/// and a disc is back. Returns as soon as `stop` is set. The lookup is the
+/// Waits until `device` holds a disc other than `previous`, or the tray has
+/// been empty and a disc is back. With no `previous`, only the second. Returns as soon as `stop` is set. The lookup is the
 /// caller's: this only watches the table of contents.
-pub(crate) fn wait_for_change(device: &Path, previous: &str, stop: &AtomicBool) {
+pub(crate) fn wait_for_change(device: &Path, previous: Option<&str>, stop: &AtomicBool) {
     if !run::may_touch_drive() {
         return;
     }
@@ -161,7 +161,7 @@ pub(crate) fn wait_for_change(device: &Path, previous: &str, stop: &AtomicBool) 
         };
         match id {
             None => away = true,
-            Some(id) if away || id != previous => return,
+            Some(id) if away || previous.is_some_and(|previous| id != previous) => return,
             Some(_) => {}
         }
     }
@@ -214,7 +214,9 @@ pub(crate) fn run_rip(
     let mut source = DriveSource { drive: &drive, toc: &album.toc, offset, handle, waker };
     let outcome = run::execute(&album, choices, &mut source, handle, keep_as_own, search.as_ref(), Some(waker));
     if let Outcome::Filed { eject: true, .. } = &outcome {
-        let _ = drive.eject();
+        if let Err(err) = drive.eject() {
+            eprintln!("vergence-deadwax: {err}");
+        }
     }
     outcome
 }
