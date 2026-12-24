@@ -66,7 +66,7 @@ what AlbumWall's milestone 2 left (compact mode, the equalizer); Mail on the web
 | Archives | FileView extracts archives (zip, tar.*, 7z, rar and more) and compresses to .zip, through libarchive in a confined helper; nothing written outside, links only inside | archive-milestone-1 |
 | Settings | Grouped pages, displays, input, Wi-Fi, energy, notifications, apps | settings-milestone-1, -2; app-settings-milestone-1 |
 | Sound | OSS, ALSA and the PulseAudio protocol: outputs, volume, playback streams | sound-milestone-1 |
-| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Navigate (the web browser), AlbumWall, Marginal, Media Player, Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Disks, Remote Viewer, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
+| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Navigate (the web browser), AlbumWall, Marginal, Deadwax (the CD ripper), Media Player, Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Disks, Remote Viewer, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
 | Drives | One drive list kept by the server, eject that lets a stick go | drives-milestone-1 |
 | Preview | Space's window shaped for what it shows; Hymie (WAV, FLAC, MP3, ALAC, AAC) in Rust | preview-milestone-1 |
 | Recording | Screen recording through GStreamer in a confined helper, the graphics chip's encoder where it takes the size; screen sharing for other programs through the portal | recording-milestone-1, -2 |

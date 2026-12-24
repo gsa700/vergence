@@ -50,7 +50,8 @@ pub struct LogDisc {
     pub engine: String,
     pub read_offset: i32,
     pub gap_detection: String,
-    pub is_cdr: bool,
+    /// None when the drive was not asked, and then the line is left out.
+    pub is_cdr: Option<bool>,
     pub album_artist: String,
     pub album: String,
     pub cddb_id: u32,
@@ -77,7 +78,9 @@ pub fn write(disc: &LogDisc, tracks: &[LogTrack], version: &str, created_utc: &s
         line(&mut out, &format!("  Drive speed limit: {speed}x"));
     }
     line(&mut out, &format!("  Gap detection: {}", disc.gap_detection));
-    line(&mut out, &format!("  CD-R detected: {}", if disc.is_cdr { "true" } else { "false" }));
+    if let Some(is_cdr) = disc.is_cdr {
+        line(&mut out, &format!("  CD-R detected: {}", if is_cdr { "true" } else { "false" }));
+    }
     line(&mut out, "");
     line(&mut out, "CD metadata:");
     line(&mut out, "  Release:");

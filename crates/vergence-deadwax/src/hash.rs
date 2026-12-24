@@ -160,14 +160,34 @@ pub fn base64(data: &[u8]) -> String {
 
 /// zlib CRC-32, the "Test CRC" and "Copy CRC" a whipper log records.
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut c = !0u32;
-    for &x in data {
-        c ^= x as u32;
-        for _ in 0..8 {
-            c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-        }
+    let mut crc = Crc32::new();
+    crc.add(data);
+    crc.value()
+}
+
+/// The same CRC, taken as the bytes arrive.
+#[derive(Debug, Clone, Copy)]
+pub struct Crc32(u32);
+
+impl Crc32 {
+    pub fn new() -> Self {
+        Self(!0)
     }
-    !c
+
+    pub fn add(&mut self, data: &[u8]) {
+        let mut c = self.0;
+        for &x in data {
+            c ^= x as u32;
+            for _ in 0..8 {
+                c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        self.0 = c;
+    }
+
+    pub fn value(self) -> u32 {
+        !self.0
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +209,11 @@ mod tests {
     #[test]
     fn crc32_of_the_check_string() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let mut parts = Crc32::new();
+        parts.add(b"1234");
+        parts.add(b"");
+        parts.add(b"56789");
+        assert_eq!(parts.value(), 0xCBF4_3926);
     }
 
     fn hex(bytes: &[u8]) -> String {

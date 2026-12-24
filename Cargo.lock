@@ -2261,12 +2261,20 @@ version = "0.7.1"
 
 [[package]]
 name = "vergence-deadwax"
-version = "0.7.1"
+version = "0.1.0"
 dependencies = [
+ "vergence-config",
+ "vergence-decode",
  "vergence-fuzz",
  "vergence-http",
+ "vergence-marginal",
+ "vergence-protocol",
+ "vergence-scene",
  "vergence-text",
+ "vergence-tls",
  "vergence-types",
+ "vergence-ui",
+ "vergence-widgets",
 ]
 
 [[package]]

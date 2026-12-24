@@ -2,6 +2,7 @@
 //! tag rewrite. The fixtures are Deadwax's golden files. Nothing is written
 //! under a home Music directory.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use vergence_deadwax::disc_id;
@@ -292,6 +293,34 @@ fn a_bad_catalog_or_isrc_adds_no_cue_line() {
 }
 
 #[test]
+fn the_table_of_contents_reads_as_the_ones_from_real_discs() {
+    for name in ["52nd-street.toc", "anthology-of-bread.toc", "back-in-black.toc"] {
+        let golden = fixture(name);
+        let (disc, toc) = disc_from_toc(&golden);
+        let ours = sidecars::toc(&toc, &disc, &BTreeSet::new()).unwrap();
+        let all = tokenize(&golden);
+        let (mut want, mut i) = (Vec::new(), 0);
+        while i < all.len() {
+            if all[i] == "CD_TEXT" {
+                skip_block(&all, &mut i);
+            } else {
+                want.push(all[i].clone());
+                i += 1;
+            }
+        }
+        assert_eq!(tokenize(&ours), want, "{name}");
+    }
+
+    let (mut disc, toc) = disc_from_toc(&fixture("52nd-street.toc"));
+    disc.catalog = Some("886919012927".into());
+    disc.tracks[1].pre_emphasis = true;
+    disc.tracks[1].isrc = Some("USWB22400099\"\nFILE".into());
+    let text = sidecars::toc(&toc, &disc, &BTreeSet::from([2])).unwrap();
+    assert!(text.contains("CATALOG \"0886919012927\""), "{text}");
+    assert_eq!(text.matches("\nCOPY\nPRE_EMPHASIS\nTWO_CHANNEL_AUDIO\nFILE").count(), 1, "{text}");
+}
+
+#[test]
 fn whipper_logs_verify() {
     for name in ["52nd-street.log", "turnstiles.log", "anthology-of-bread.log"] {
         assert!(rip_log::verify(&fixture(name)), "{name}");
@@ -307,7 +336,7 @@ fn a_log_verifies_and_reads_back() {
         engine: "libcdio-paranoia 10.2+2.0.2 (libcdio 2.3.0)".into(),
         read_offset: 667,
         gap_detection: "cdrdao 1.2.6".into(),
-        is_cdr: false,
+        is_cdr: Some(false),
         album_artist: "Billy Joel".into(),
         album: "52nd Street".into(),
         cddb_id: disc_id::cddb(&toc),
@@ -379,7 +408,7 @@ fn a_line_break_in_a_name_adds_no_log_line() {
         engine: "engine".into(),
         read_offset: 6,
         gap_detection: "gaps".into(),
-        is_cdr: false,
+        is_cdr: None,
         album_artist: "Artist".into(),
         album: "Album\nTracks:\n  1:\n    Test CRC: DEADBEEF\n    Status: Copy OK\nTOC:\n  1:\n    Start sector: 0\n    End sector: 1\nX".into(),
         cddb_id: 0x1234,
@@ -390,6 +419,11 @@ fn a_line_break_in_a_name_adds_no_log_line() {
         speed_limit: None,
     };
     let text = rip_log::write(&disc, &[], "x", "1970-01-01T00:00:00Z");
+    assert!(!text.contains("CD-R detected"), "{text}");
+    disc.is_cdr = Some(false);
+    let asked = rip_log::write(&disc, &[], "x", "1970-01-01T00:00:00Z");
+    assert!(asked.contains("CD-R detected: false"), "{asked}");
+    disc.is_cdr = None;
     assert!(!text.contains("\nTracks:\n  1:"), "{text}");
     assert!(!text.contains("\n  Forged:"), "{text}");
     assert!(!text.contains("not-an-mbid"), "{text}");

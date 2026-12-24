@@ -113,6 +113,14 @@ impl Drive {
         parse(&answer)
     }
 
+    /// The catalog number, the ISRCs, the gaps and pre-emphasis, read from the
+    /// disc's subchannel. A drive that gives nothing leaves them unread, which
+    /// is no error: a rip does without them. `stop` is looked at between
+    /// commands.
+    pub fn read_codes(&self, toc: &Toc, stop: &mut dyn FnMut() -> bool) -> Result<super::DiscCodes, DriveError> {
+        super::codes::read(toc, &mut DriveCodes { drive: self, stop })
+    }
+
     /// READ CD of `count` audio sectors from `lsn`. With `c2`, each sector is
     /// followed by its 294 C2 flag bytes. One attempt: a miss is the caller's
     /// to read again.
@@ -120,14 +128,46 @@ impl Drive {
         read_audio_fd(self.fd(), lsn, count, c2).map_err(|failure| explain_audio(&self.device, &failure))
     }
 
-    /// SET CD SPEED. `None` lifts the limit. A later read returns to whatever
-    /// this was last asked for, after a damaged stretch. A clean read does
-    /// not call this. A failed command leaves the remembered speed as it was.
+    /// Asks for a speed. `None` lifts the limit. A later read returns to
+    /// whatever this was last asked for, after a damaged stretch. A clean read
+    /// does not call this. A failed command leaves the remembered speed as it
+    /// was. The kernel sends the drive's command: it refuses SET CD SPEED from
+    /// a program that opened the device only to read. A drive can accept the
+    /// speed and read at its own.
     pub fn set_speed(&self, multiple: Option<i32>) -> Result<(), DriveError> {
-        let cdb = set_speed_cdb(multiple)?;
-        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_speed(&self.device, &failure))?;
+        let argument = speed_argument(multiple)?;
+        // SAFETY: fd is the drive opened above. The request reads and writes
+        // no memory of ours: the argument is a number.
+        answer(unsafe { ioctl(self.fd(), CDROM_SELECT_SPEED, std::ptr::without_provenance_mut(argument)) })
+            .map_err(|failure| explain_speed(&self.device, &failure))?;
         self.normal_speed.set(multiple);
         Ok(())
+    }
+
+    /// Unlocks the door, then opens the tray. udev keeps the door locked while
+    /// a disc is in, and CDROMEJECT alone does not unlock it on every kernel:
+    /// some send only the tray command, which the locked drive refuses. The
+    /// unlock is refused while anything else has the device open. That is
+    /// mostly another program's passing look for a disc, so it is asked again.
+    pub fn eject(&self) -> Result<(), DriveError> {
+        let mut left = EJECT_TRIES;
+        let opened = loop {
+            left -= 1;
+            match self.simple(CDROM_LOCKDOOR).and_then(|()| self.simple(CDROMEJECT)) {
+                Err(Failure::Os(err)) if left > 0 && err.kind() == std::io::ErrorKind::ResourceBusy => {
+                    std::thread::sleep(EJECT_WAIT);
+                }
+                other => break other,
+            }
+        };
+        opened.map_err(|failure| explain_eject(&self.device, &failure))
+    }
+
+    /// A cdrom ioctl whose argument is 0 or unused.
+    fn simple(&self, request: u64) -> Result<(), Failure> {
+        // SAFETY: fd is the drive opened above. Neither request reads or
+        // writes memory of ours: the argument is a number, here 0.
+        answer(unsafe { ioctl(self.fd(), request, std::ptr::null_mut()) })
     }
 
     /// One secure pass over track `number`. `offset_samples` is this drive's
@@ -234,6 +274,28 @@ impl super::read::AudioSource for DriveAudio<'_> {
     }
 }
 
+/// The open drive as the subchannel's reader needs it.
+struct DriveCodes<'a> {
+    drive: &'a Drive,
+    stop: &'a mut dyn FnMut() -> bool,
+}
+
+impl super::codes::Subchannel for DriveCodes<'_> {
+    fn q(&mut self, lsn: i32, count: i32) -> Option<Vec<u8>> {
+        let mut bytes = vec![0u8; usize::try_from(count).ok()? * super::codes::Q_BYTES];
+        run(self.drive.fd(), &super::codes::q_cdb(lsn, count), &mut bytes).ok().map(|()| bytes)
+    }
+
+    fn ask(&mut self, ask: super::codes::Ask) -> Option<[u8; super::codes::ANSWER_BYTES]> {
+        let mut answer = [0u8; super::codes::ANSWER_BYTES];
+        run(self.drive.fd(), &super::codes::ask_cdb(ask), &mut answer).ok().map(|()| answer)
+    }
+
+    fn stopped(&mut self) -> bool {
+        (self.stop)()
+    }
+}
+
 fn read_full_toc(fd: i32) -> Result<Vec<u8>, Failure> {
     let mut cdb = [0u8; 10];
     cdb[0] = 0x43;
@@ -298,27 +360,23 @@ fn read_cd_cdb(lsn: i32, count: i32, c2: bool) -> [u8; 12] {
     cdb
 }
 
-/// SET CD SPEED. 176 KB/s is 1x, and 0xFFFF lifts the limit. The write speed
-/// stays the drive's own. A negative multiple is refused.
-fn set_speed_cdb(multiple: Option<i32>) -> Result<[u8; 12], DriveError> {
-    let kbps = match multiple {
-        Some(speed) if speed < 0 => {
-            return Err(DriveError::new("A speed is a multiple of 1x, or none to lift the limit."));
-        }
-        Some(speed) => {
-            let raw = (i64::from(speed) * 176).min(65_535);
-            u16::try_from(raw)
-                .map_err(|_| DriveError::new("A speed is a multiple of 1x, or none to lift the limit."))?
-        }
-        None => 0xFFFF,
-    };
-    let mut cdb = [0u8; 12];
-    cdb[0] = 0xBB;
-    cdb[2] = (kbps >> 8) as u8;
-    cdb[3] = kbps as u8;
-    cdb[4] = 0xFF;
-    cdb[5] = 0xFF;
-    Ok(cdb)
+/// The kernel's argument for a speed: a multiple of 1x, and 0 for no limit.
+fn speed_argument(multiple: Option<i32>) -> Result<usize, DriveError> {
+    match multiple.map(usize::try_from) {
+        None => Ok(0),
+        Some(Ok(speed)) if speed > 0 => Ok(speed),
+        _ => Err(DriveError::new("A speed is a multiple of 1x, or none to lift the limit.")),
+    }
+}
+
+/// What a cdrom ioctl returned. Above 0 is the drive's own refusal, as a SCSI
+/// status, and errno then says nothing.
+fn answer(rc: i32) -> Result<(), Failure> {
+    match rc {
+        0 => Ok(()),
+        rc if rc > 0 => Err(Failure::Refused(rc)),
+        _ => Err(Failure::Os(std::io::Error::last_os_error())),
+    }
 }
 
 /// One command. `data` is what the drive returns; an empty buffer sends no
@@ -401,6 +459,7 @@ fn failure_detail(failure: &Failure) -> String {
             let sense = sense_hex(sense, u8::try_from(sense.len()).unwrap_or(u8::MAX));
             format!("status {status:#x}, host {host:#x}, driver {driver:#x}, resid {resid}, sense {sense}")
         }
+        Failure::Refused(status) => format!("the drive refused, status {status:#x}"),
         Failure::Length(length) => format!("length {length}"),
     }
 }
@@ -421,6 +480,12 @@ fn explain_speed(device: &Path, failure: &Failure) -> DriveError {
     let device = device.display();
     let detail = failure_detail(failure);
     DriveError::new(format!("The drive did not accept a speed on {device}. ({detail})"))
+}
+
+fn explain_eject(device: &Path, failure: &Failure) -> DriveError {
+    let device = device.display();
+    let detail = failure_detail(failure);
+    DriveError::new(format!("The drive did not open the tray on {device}. ({detail})"))
 }
 
 fn sense_hex(sense: &[u8], written: u8) -> String {
@@ -462,7 +527,15 @@ fn sr_index(name: &str) -> Option<i32> {
 #[derive(Debug)]
 enum Failure {
     Os(std::io::Error),
-    Incomplete { status: u8, host: u16, driver: u16, resid: i32, sense: Vec<u8> },
+    /// The drive refused, and the kernel passed on only its status.
+    Refused(i32),
+    Incomplete {
+        status: u8,
+        host: u16,
+        driver: u16,
+        resid: i32,
+        sense: Vec<u8>,
+    },
     Length(usize),
 }
 
@@ -473,6 +546,15 @@ const O_NONBLOCK: i32 = 0o4000;
 const SG_IO: u64 = 0x2285;
 const SG_DXFER_NONE: i32 = -1;
 const SG_DXFER_FROM_DEV: i32 = -3;
+
+/// Sets the read speed, as a multiple of 1x.
+const CDROM_SELECT_SPEED: u64 = 0x5322;
+/// Locks the door, or with 0 unlocks it.
+const CDROM_LOCKDOOR: u64 = 0x5329;
+/// Opens the tray.
+const CDROMEJECT: u64 = 0x5309;
+const EJECT_TRIES: u32 = 10;
+const EJECT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Inside the ioctl, in milliseconds. A full TOC is far shorter than this.
 const TIMEOUT_MS: u32 = 30_000;
@@ -562,6 +644,22 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::{identity_at, sr_index};
+
+    #[test]
+    fn a_status_from_the_drive_is_a_refusal_not_an_errno() {
+        assert!(super::answer(0).is_ok());
+        assert!(matches!(super::answer(2), Err(super::Failure::Refused(2))));
+    }
+
+    /// A file is not a drive: the kernel says so, and it is not asked again.
+    #[test]
+    fn an_eject_that_is_refused_says_so() {
+        let drive = super::Drive::open("/dev/null").unwrap();
+        let started = std::time::Instant::now();
+        let said = drive.eject().unwrap_err().to_string();
+        assert!(said.starts_with("The drive did not open the tray on /dev/null."), "{said}");
+        assert!(started.elapsed() < super::EJECT_WAIT);
+    }
 
     #[test]
     fn an_sr_name_is_its_number() {
@@ -658,15 +756,29 @@ mod tests {
     }
 
     #[test]
-    fn set_cd_speed_is_176_kilobytes_per_multiple_and_a_negative_is_refused() {
-        let four = super::set_speed_cdb(Some(4)).unwrap();
-        assert_eq!(four[0], 0xBB);
-        assert_eq!(&four[2..6], &[0x02, 0xC0, 0xFF, 0xFF]);
-        let lifted = super::set_speed_cdb(None).unwrap();
-        assert_eq!(&lifted[2..6], &[0xFF, 0xFF, 0xFF, 0xFF]);
-        let capped = super::set_speed_cdb(Some(1000)).unwrap();
-        assert_eq!(&capped[2..6], &[0xFF, 0xFF, 0xFF, 0xFF]);
-        assert!(super::set_speed_cdb(Some(-1)).is_err());
+    fn a_speed_is_the_kernels_multiple_and_nothing_lifts_it() {
+        assert_eq!(super::speed_argument(Some(4)).unwrap(), 4);
+        assert_eq!(super::speed_argument(None).unwrap(), 0);
+        assert!(super::speed_argument(Some(0)).is_err());
+        assert!(super::speed_argument(Some(-1)).is_err());
+    }
+
+    /// Reads the codes and gaps of the disc in DEADWAX_CODES's drive, twice,
+    /// and prints them with the time each took. Both must agree.
+    #[test]
+    fn live_codes_when_asked() {
+        let Ok(device) = std::env::var("DEADWAX_CODES") else {
+            return;
+        };
+        let drive = super::Drive::open(&device).unwrap();
+        let (toc, _) = drive.read_toc().unwrap();
+        let read = || {
+            let began = std::time::Instant::now();
+            let codes = drive.read_codes(&toc, &mut || false).unwrap();
+            println!("{:.1} s: {codes:?}", began.elapsed().as_secs_f64());
+            codes
+        };
+        assert_eq!(read(), read());
     }
 
     /// Opens the drive only when both DEADWAX_DRIVE and DEADWAX_FLAC are set,

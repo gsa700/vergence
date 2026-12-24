@@ -3,7 +3,14 @@
 //! DATE is the album's original release year, even on a reissue, unless that
 //! edition was given its own year. ALBUMARTIST, and ARTIST where the track is
 //! credited to the same act, use the spelling already in the library. The same
-//! act is credited differently from one pressing to the next.
+//! act is credited differently from one pressing to the next. That spelling
+//! is read from one FLAC in each album folder. A disc already ripped is
+//! recognized by the MusicBrainz disc id in its rip log.
+//!
+//! Nothing here opens a socket or a drive.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::json::{Json, JsonRead};
 
@@ -73,4 +80,160 @@ pub fn apply(tags: &[Tag], chosen_year: &str, folder_artist: Option<&str>) -> Ve
         result.push(Tag::new("DATE", chosen_year));
     }
     result
+}
+
+/// How the library already spells each album artist, keyed by MusicBrainz id.
+///
+/// One FLAC in each album folder is enough, and only its metadata is read.
+/// The spelling is that file's ALBUMARTIST tag, not the folder name. The
+/// first id wins. A folder that cannot be read is skipped. The one-level
+/// `Artist - Album` style has no artist directory, so the caller does not ask.
+pub fn artist_spellings(library: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    for artist in child_dirs(library) {
+        for album in child_dirs(&artist) {
+            let Some(flac) = first_flac(&album) else { continue };
+            let Ok(mut file) = std::fs::File::open(&flac) else { continue };
+            let Ok(tags) = crate::flac::read_tags_from(&mut file) else { continue };
+            let Some(id) = tag_value(&tags, "MUSICBRAINZ_ALBUMARTISTID") else { continue };
+            let Some(name) = tag_value(&tags, "ALBUMARTIST") else { continue };
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            found.entry(id.to_string()).or_insert_with(|| name.to_string());
+        }
+    }
+    found
+}
+
+/// The album folder whose rip log records this MusicBrainz disc id.
+///
+/// A line matches only when it is exactly `MusicBrainz Disc ID: ` plus the
+/// id, aside from surrounding spaces. A mention of the id in another line
+/// is not a match.
+pub fn find_disc(library: &Path, disc_id: &str) -> Option<PathBuf> {
+    if disc_id.is_empty() || !library.is_dir() {
+        return None;
+    }
+    let needle = format!("MusicBrainz Disc ID: {disc_id}");
+    let mut logs = Vec::new();
+    collect_logs(library, &mut logs);
+    logs.sort();
+    for log in logs {
+        let Ok(file) = std::fs::File::open(&log) else { continue };
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)).map_while(Result::ok) {
+            if line.trim() == needle {
+                return log.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    None
+}
+
+fn tag_value<'a>(tags: &'a [Tag], key: &str) -> Option<&'a str> {
+    tags.iter().find(|tag| tag.key == key).map(|tag| tag.value.as_str())
+}
+
+fn child_dirs(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(path) else { return out };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() || !kind.is_dir() {
+            continue;
+        }
+        out.push(entry.path());
+    }
+    out.sort();
+    out
+}
+
+fn first_flac(album: &Path) -> Option<PathBuf> {
+    let mut names = Vec::new();
+    let Ok(entries) = std::fs::read_dir(album) else { return None };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() || !kind.is_file() {
+            continue;
+        }
+        if entry.file_name().to_string_lossy().ends_with(".flac") {
+            names.push(entry.path());
+        }
+    }
+    names.sort();
+    names.into_iter().next()
+}
+
+fn collect_logs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut kids = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            kids.push(entry.path());
+        } else if kind.is_file() && entry.file_name().to_string_lossy().ends_with(".log") {
+            out.push(entry.path());
+        }
+    }
+    kids.sort();
+    for kid in kids {
+        collect_logs(&kid, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("deadwax-library-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn flac(id: &str, name: &str) -> Vec<u8> {
+        let encoded = crate::flac::encode(&[0u8; 16], "test").unwrap();
+        crate::flac::write_tags(
+            &encoded,
+            &[Tag::new("MUSICBRAINZ_ALBUMARTISTID", id), Tag::new("ALBUMARTIST", name), Tag::new("TITLE", "One")],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_first_album_artist_id_keeps_its_spelling() {
+        let root = scratch("spell");
+        let first = root.join("A").join("1980 - One");
+        let second = root.join("B").join("1981 - Two");
+        let third = root.join("C").join("1982 - Three");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::create_dir_all(&third).unwrap();
+        std::fs::write(first.join("a.flac"), flac("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "AC/DC")).unwrap();
+        std::fs::write(second.join("b.flac"), flac("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "AcDc")).unwrap();
+        std::fs::write(third.join("c.flac"), flac("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "Other")).unwrap();
+        let found = artist_spellings(&root);
+        assert_eq!(found.get("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").map(String::as_str), Some("AC/DC"));
+        assert_eq!(found.get("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb").map(String::as_str), Some("Other"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_disc_is_known_by_the_log_line_and_not_by_a_mention() {
+        let root = scratch("disc");
+        let album = root.join("Act").join("1980 - Kept");
+        std::fs::create_dir_all(&album).unwrap();
+        let decoy = root.join("Act").join("1981 - Mention");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(decoy.join("note.log"), "see MusicBrainz Disc ID: abc.extra later\n").unwrap();
+        std::fs::write(album.join("kept.log"), "  MusicBrainz Disc ID: abc.extra\n").unwrap();
+        assert_eq!(find_disc(&root, "abc.extra"), Some(album));
+        assert_eq!(find_disc(&root, "abc"), None);
+        assert_eq!(find_disc(&root, ""), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

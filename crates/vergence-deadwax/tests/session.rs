@@ -174,7 +174,7 @@ fn request<'a>(disc: &'a Disc, library: &'a Path, pressings: Pressings<'a>) -> R
         one_read: Some(one_read::DEFAULT_CONFIDENCE),
         drive: "Pioneer BD-RW BDR-209D",
         gap_detection: "not read",
-        is_cdr: false,
+        is_cdr: None,
         speed_limit: None,
         version: "test",
         created_utc: "1986-01-01T00:00:00Z",
@@ -219,11 +219,13 @@ fn one_read_files_the_album_when_accuraterip_agrees() {
     assert!(log.contains("Copy OK"));
     assert!(log.contains("read twice alike"));
     assert!(said.iter().any(|line| line.contains("AccurateRip: 1 pressing(s) on file.")));
-    assert!(said.iter().any(|line| line.contains("embed the front cover") && line.contains("not done yet")));
+    assert!(said.iter().any(|line| line == "Front cover embedded in 2 files."), "{said:?}");
     assert!(said.iter().any(|line| line.contains("ReplayGain: the album is silent")));
     let flac = std::fs::read(dir.join("Tesla - 01 - EZ.flac")).unwrap();
     let tags = flac::read_tags(&flac).unwrap();
     assert!(tags.iter().any(|tag| tag.key == "TITLE" && tag.value == "EZ"));
+    assert!(flac::has_front_cover(&flac));
+    assert!(flac.windows(10).any(|bytes| bytes == b"not-a-jpeg"));
     assert_eq!(decode_pcm(&flac).unwrap().0, audio);
 
     let again = session::rip(&request, &mut source, &mut Hooks::default());

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Deadwax
+GenericName=CD ripper
+Comment=Rip a CD, check it, and file it
+Exec=vergence-deadwax
+Icon=vergence-deadwax
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=cd;rip;flac;accuraterip;music;
+StartupWMClass=vergence-deadwax

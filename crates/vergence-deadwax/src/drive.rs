@@ -6,14 +6,15 @@
 //! from one read of a middle track and the AccurateRip blocks the caller has.
 //! The cores check the offsets together, and the measurement can be stopped.
 //!
-//! The Mac and Windows transports stay in the Avalonia program. CD-Text and
-//! the Q subchannel came from cdrdao and stay out of this crate; they get
-//! their own GPL-2.0-or-later crate when a read needs them.
+//! The Mac and Windows transports stay in the Avalonia program, and so do its
+//! CD-Text and subchannel readers, which came from cdrdao. What this crate
+//! reads of the subchannel is written from the MMC standard.
 //!
 //! What a command sends is separate from how Linux carries it. The table of
 //! contents and the audio share one SG_IO call.
 
 mod best;
+mod codes;
 mod full_toc;
 mod offset;
 mod read;
@@ -22,9 +23,11 @@ mod read;
 mod linux;
 
 pub use best::{Vote, vote};
-pub use full_toc::parse;
+pub use codes::DiscCodes;
+pub use full_toc::{PRE_EMPHASIS, parse};
 pub use offset::{
-    MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_read, read_offset,
+    MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_key, offset_read,
+    read_offset, write_offset,
 };
 pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SECTOR_BYTES, SectorState};
 

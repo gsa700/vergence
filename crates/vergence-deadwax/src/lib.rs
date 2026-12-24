@@ -14,6 +14,8 @@
 //! playlist and a log, and that log is read back by the same yardstick that
 //! reads whipper's. CD audio encodes to FLAC, and each frame is checked by
 //! decoding it. Tags in a FLAC can be replaced without changing the frames.
+//! A front cover can be put in each file, and the back cover is chosen from the
+//! Cover Art Archive's answers, this pressing's before another edition's.
 //! A disc of a set is recognized from its folder, and a saved search names the
 //! album it was. The album is checked against the filing choices.
 //! On Linux the drive is asked for that table of contents through SG_IO, and
@@ -37,10 +39,12 @@
 //! it skips come back the same, otherwise until two reads agree or the
 //! reads are voted. The album folder is refused when it already exists.
 //!
-//! Not here yet: subchannel, CD-Text, and the window.
+//! Not here yet: subchannel and CD-Text. The window is the program (`src/app`).
+//! This library draws nothing.
 
 pub mod accuraterip;
 pub mod audio;
+pub mod back_cover;
 pub mod disc_id;
 pub mod drive;
 pub mod filed;
