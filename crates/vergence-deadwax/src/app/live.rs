@@ -102,7 +102,11 @@ pub(crate) struct Seat {
 impl Seat {
     pub(crate) fn new() -> Seat {
         Seat {
-            seen: false,
+            // The server treats a new window as already seen and sends Seen
+            // only when that changes (minimized, or the session locks).
+            // Starting false waits for an event that never arrives, so the
+            // drive is never read.
+            seen: true,
             started: false,
             busy: false,
             mail: Inbox::new(),
@@ -137,9 +141,11 @@ impl Seat {
     }
 }
 
-pub(crate) fn on_seen(app: &mut Deadwax) {
-    app.seat.seen = true;
-    kick(app);
+pub(crate) fn on_seen(app: &mut Deadwax, seen: bool) {
+    app.seat.seen = seen;
+    if seen {
+        kick(app);
+    }
 }
 
 pub(crate) fn on_waker(app: &mut Deadwax) {

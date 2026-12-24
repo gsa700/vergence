@@ -284,9 +284,9 @@ impl Program for Deadwax {
             self.ask_stop(window);
         }
         #[cfg(not(any(test, feature = "show")))]
-        if seen {
+        {
             let _ = window;
-            live::on_seen(self);
+            live::on_seen(self, seen);
         }
     }
 
