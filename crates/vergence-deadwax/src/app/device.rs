@@ -5,6 +5,7 @@
 //! session may not touch the drive. A lookup sends the program's name, its
 //! version, and the public project address, and nothing else.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,8 @@ pub(crate) struct OptionDisc {
 #[derive(Clone)]
 pub(crate) struct Shelf {
     pub toc: Toc,
+    /// Each track's CONTROL nibble, from the same table.
+    pub control: BTreeMap<i32, u8>,
     pub disc_id: String,
     pub offset: Option<i32>,
     pub blocks: Vec<Block>,
@@ -69,9 +72,9 @@ pub(crate) fn look() -> Seen {
         return Seen::NoDrive;
     };
     let model = super::bar::model_words(&identity.model);
-    let toc = match Drive::open(&device) {
+    let (toc, control) = match Drive::open(&device) {
         Ok(opened) => match opened.read_toc() {
-            Ok((toc, _)) => toc,
+            Ok(read) => read,
             Err(err) => {
                 let message = err.to_string();
                 if message.contains("No disc") {
@@ -103,6 +106,7 @@ pub(crate) fn look() -> Seen {
     Seen::Disc(Box::new(Shelf {
         disc_id: disc_id::musicbrainz(&toc),
         toc,
+        control,
         offset,
         blocks,
         absent,

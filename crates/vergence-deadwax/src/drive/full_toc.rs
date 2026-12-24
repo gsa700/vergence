@@ -15,6 +15,10 @@ use crate::toc::{Toc, TocTrack};
 
 use super::DriveError;
 
+/// The CONTROL bit of an audio track mastered with pre-emphasis. On a data
+/// track the same bit means something else.
+pub const PRE_EMPHASIS: u8 = 0x01;
+
 /// The TOC, and each track's CONTROL nibble: 0x01 pre-emphasis, 0x02 copy
 /// permitted, 0x04 data, 0x08 four channels. A data track is recorded on the
 /// TOC as well, as `is_audio` clear.

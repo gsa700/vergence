@@ -22,7 +22,7 @@ mod read;
 mod linux;
 
 pub use best::{Vote, vote};
-pub use full_toc::parse;
+pub use full_toc::{PRE_EMPHASIS, parse};
 pub use offset::{
     MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_key, offset_read,
     read_offset, write_offset,

@@ -513,7 +513,7 @@ fn build_album(app: &Deadwax, shelf: &Shelf, choices: &run::Choices, offset: i32
     let described = disc::chosen_index(&app.disc.page).is_none();
     let folder_artist = spelling_for(app, &release, choices);
     let album = Album {
-        cue: Album::cue_from_toc(&shelf.toc),
+        cue: Album::cue_from_toc(&shelf.toc, &shelf.control),
         toc: shelf.toc.clone(),
         release,
         medium,
@@ -808,7 +808,7 @@ fn page_for(app: &Deadwax) -> disc::Page {
         shelf.options.first().map(years_of).filter(|(original, edition)| !original.is_empty() || !edition.is_empty());
     disc::known_disc(disc::ShownDisc {
         summary: summary(&shelf.toc),
-        disc_type: String::new(),
+        disc_type: run::disc_words(&Album::cue_from_toc(&shelf.toc, &shelf.control)),
         disc_id: shelf.disc_id.clone(),
         accuraterip: if shelf.absent {
             "This disc is not in AccurateRip.".into()

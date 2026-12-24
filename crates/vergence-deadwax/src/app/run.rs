@@ -6,6 +6,7 @@
 //! already exists is left untouched. Without a sample offset, nothing is
 //! filed and no track is called accurate.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ use vergence_scene::Image;
 
 use vergence_deadwax::accuraterip::Block;
 use vergence_deadwax::disc_id;
-use vergence_deadwax::drive::{ReadWindow, RetryStatus, SectorState};
+use vergence_deadwax::drive::{PRE_EMPHASIS, ReadWindow, RetryStatus, SectorState};
 use vergence_deadwax::filing::{Filing, FolderStyle};
 use vergence_deadwax::json::{Json, JsonRead};
 use vergence_deadwax::library::{self, Tag};
@@ -134,17 +135,52 @@ pub(crate) struct Album {
 }
 
 impl Album {
-    pub(crate) fn cue_from_toc(toc: &Toc) -> CueDisc {
+    /// `control` is each track's CONTROL nibble from the table of contents.
+    /// A disc can also mark pre-emphasis in the subchannel alone, which is
+    /// not read here.
+    pub(crate) fn cue_from_toc(toc: &Toc, control: &BTreeMap<i32, u8>) -> CueDisc {
         CueDisc {
             catalog: None,
             tracks: toc
                 .tracks()
                 .iter()
                 .filter(|track| track.is_audio)
-                .map(|track| CueTrack { number: track.number, pregap_sectors: 0, pre_emphasis: false, isrc: None })
+                .map(|track| CueTrack {
+                    number: track.number,
+                    pregap_sectors: 0,
+                    pre_emphasis: control.get(&track.number).is_some_and(|bits| bits & PRE_EMPHASIS != 0),
+                    isrc: None,
+                })
                 .collect(),
         }
     }
+}
+
+/// The Disc page's word for the disc.
+pub(crate) fn disc_words(cue: &CueDisc) -> String {
+    let marked = cue.tracks.iter().filter(|track| track.pre_emphasis).count();
+    match marked {
+        0 => "Audio CD".into(),
+        n if n == cue.tracks.len() => "Audio CD, pre-emphasis".into(),
+        1 => "Audio CD, pre-emphasis on 1 track".into(),
+        n => format!("Audio CD, pre-emphasis on {n} tracks"),
+    }
+}
+
+/// Said once as a rip starts. The audio is filed as the disc has it, so the
+/// person has to know that these tracks want their treble turned down.
+fn emphasis_line(cue: &CueDisc) -> Option<String> {
+    let marked: Vec<String> =
+        cue.tracks.iter().filter(|track| track.pre_emphasis).map(|track| track.number.to_string()).collect();
+    let which = match marked.len() {
+        0 => return None,
+        n if n == cue.tracks.len() => "every track".to_string(),
+        1 => format!("track {}", marked[0]),
+        _ => format!("tracks {}", marked.join(", ")),
+    };
+    Some(format!(
+        "Pre-emphasis on {which}: mastered with raised treble, for the player to lower. Filed as on the disc, and marked in the cue sheet and the log."
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -519,6 +555,9 @@ fn execute_inner(
         return Outcome::Held(Held::Already { place: place.display().to_string() });
     }
 
+    if let Some(line) = emphasis_line(&album.cue) {
+        handle.push(&line);
+    }
     let saved = handle.snapshot().cover;
     let pressings = if !album.blocks.is_empty() {
         Pressings::OnFile(&album.blocks)
@@ -1028,7 +1067,7 @@ mod tests {
             release,
             medium,
             year: "1986".into(),
-            cue: Album::cue_from_toc(&toc()),
+            cue: Album::cue_from_toc(&toc(), &BTreeMap::new()),
             blocks: vec![Block {
                 track_count: 2,
                 id1: 1,
@@ -1264,6 +1303,32 @@ mod tests {
         assert!(removal(true, &folder, &folder, &choices.library).unwrap());
         assert!(!folder.exists());
         assert!(other.is_dir());
+    }
+
+    #[test]
+    fn pre_emphasis_on_the_disc_is_in_the_cue_the_log_and_the_words() {
+        let scratch = Scratch::new("emphasis");
+        let mut album = album(Some(48));
+        assert_eq!(disc_words(&album.cue), "Audio CD");
+        assert_eq!(emphasis_line(&album.cue), None);
+        // Track 1 permits copying and nothing else. Track 2 has both bits.
+        album.cue = Album::cue_from_toc(&toc(), &BTreeMap::from([(1, 0x02), (2, 0x03)]));
+        assert_eq!(disc_words(&album.cue), "Audio CD, pre-emphasis on 1 track");
+        let choices = choices_from(&text(&scratch.0, ""));
+        let handle = Handle::new();
+        let mut source = Script { audio: tone(1), reads: HashMap::new() };
+        let outcome = execute(&album, &choices, &mut source, &handle, false, None, None);
+        let Outcome::Filed { directory, .. } = outcome else { panic!("{:?}", handle.snapshot()) };
+        let cue = std::fs::read_to_string(directory.join("Harbor - North Wind.cue")).unwrap();
+        assert_eq!(cue.matches("FLAGS PRE").count(), 1, "{cue}");
+        assert!(cue.find("TRACK 02").unwrap() < cue.find("FLAGS PRE").unwrap(), "{cue}");
+        let log = std::fs::read_to_string(directory.join("Harbor - North Wind.log")).unwrap();
+        assert_eq!(log.matches("Pre-emphasis: true").count(), 1, "{log}");
+        assert!(handle.snapshot().log.iter().any(|line| line.starts_with("Pre-emphasis on track 2:")));
+
+        album.cue = Album::cue_from_toc(&toc(), &BTreeMap::from([(1, 0x01), (2, 0x01)]));
+        assert_eq!(disc_words(&album.cue), "Audio CD, pre-emphasis");
+        assert!(emphasis_line(&album.cue).unwrap().starts_with("Pre-emphasis on every track:"));
     }
 
     #[test]
