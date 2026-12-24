@@ -419,7 +419,7 @@ fn settle_track(
 
     let mut audio = first.audio;
     let report = first.report;
-    let mut test_crc = audio::crc32(&audio);
+    let mut test_crc = report.track_crc.unwrap_or_else(|| audio::crc32(&audio));
     let mut previous = test_crc;
     let mut copy_crc = None;
     let mut passes = 1;
@@ -478,7 +478,7 @@ fn settle_track(
             let again = source.read_track(number, &window)?;
             check_length(number, &again.audio, expected)?;
             passes += 1;
-            let crc = audio::crc32(&again.audio);
+            let crc = again.report.track_crc.unwrap_or_else(|| audio::crc32(&again.audio));
             repairs += again.report.repairs();
             skips += again.report.skips();
             elapsed = again.report.elapsed;

@@ -30,6 +30,7 @@
 use std::cell::Cell;
 use std::time::Instant;
 
+use crate::hash::{Crc32, crc32};
 use crate::toc::{Toc, TocTrack};
 
 use super::DriveError;
@@ -114,6 +115,9 @@ pub struct ReadReport {
     pub elapsed: std::time::Duration,
     /// Whether the drive returned C2 flags. None when no read succeeded.
     pub c2: Option<bool>,
+    /// The CRC of the track cut from this window, taken as it was read, so
+    /// the next track need not wait for it. None for a part of a track.
+    pub track_crc: Option<u32>,
 }
 
 impl ReadReport {
@@ -125,6 +129,7 @@ impl ReadReport {
             sectors: vec![SectorState::NotRead; n],
             elapsed: std::time::Duration::ZERO,
             c2: None,
+            track_crc: None,
         }
     }
 
@@ -168,7 +173,7 @@ impl ReadReport {
         let mut events = [0; 16];
         events[ParanoiaEvent::Skip as usize] = skipped;
         events[ParanoiaEvent::Repair as usize] = repaired;
-        Self { events, first_sector, sectors, elapsed, c2 }
+        Self { events, first_sector, sectors, elapsed, c2, track_crc: None }
     }
 
     fn event(&self, event: ParanoiaEvent) -> i32 {
@@ -310,13 +315,15 @@ pub(crate) struct PassReader<'a, S> {
     normal_speed: Option<i32>,
     slowed: bool,
     c2: &'a Cell<C2Memory>,
+    /// The window's bytes that are the track, when its CRC is wanted.
+    track: Option<(usize, usize)>,
 }
 
 impl<'a, S: AudioSource> PassReader<'a, S> {
     /// `normal_speed` is what a damaged stretch returns to. None lifts the
     /// limit. A clean read sends no speed command.
     pub(crate) fn new(source: S, normal_speed: Option<i32>, c2: &'a Cell<C2Memory>) -> Self {
-        Self { source, normal_speed, slowed: false, c2 }
+        Self { source, normal_speed, slowed: false, c2, track: None }
     }
 
     /// `[first_sector, end_sector)` comes back as bytes. Only
@@ -364,6 +371,8 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
         let budget = std::time::Duration::from_secs_f64(play + 60.0);
         let tries = max_retries.clamp(1, MAX_TRIES);
         let mut damaged_so_far = 0;
+        let mut crc =
+            self.track.filter(|(from, to)| from <= to && *to <= bytes).map(|(from, to)| (Crc32::new(), from, to));
 
         let mut at = readable_start;
         while at < readable_end {
@@ -418,6 +427,14 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
                 stop_requested(hooks)?;
                 self.slowed = !self.source.set_speed(self.normal_speed);
             }
+            // Every sector up to here is decided and will not change.
+            if let Some((sum, next, to)) = crc.as_mut() {
+                let decided = sector_offset(at + n, first_sector)?.min(*to);
+                if decided > *next {
+                    sum.add(&window[*next..decided]);
+                    *next = decided;
+                }
+            }
             if let Some(progress) = hooks.progress.as_mut() {
                 progress(at + n - readable_start, readable_end - readable_start);
             }
@@ -426,6 +443,11 @@ impl<'a, S: AudioSource> PassReader<'a, S> {
         self.restore_speed();
         report.elapsed = started.elapsed();
         report.c2 = self.c2.get().answer();
+        // Past the end of the audio nothing is read, and the zeros count.
+        report.track_crc = crc.map(|(mut sum, next, to)| {
+            sum.add(&window[next..to]);
+            sum.value()
+        });
         Ok((window, report))
     }
 
@@ -590,10 +612,14 @@ pub(crate) fn read_track<S: AudioSource>(
         return Err(DriveError::new(format!("Track {number} is data, not audio.")));
     }
     let window = ReadWindow::for_track(toc, track, offset_samples)?;
+    let start = usize::try_from(window.track_start_in_window).unwrap_or(usize::MAX);
+    let len = usize::try_from(window.track_bytes).unwrap_or(0);
+    let end = start.checked_add(len).ok_or_else(|| DriveError::new("The track does not fit."))?;
     let mut pass = PassReader::new(source, normal_speed, c2);
+    pass.track = Some((start, end));
     // The caller's audio end bounds the cache-defeating read. A track read
     // passes the audio lead-out, so that read stays in the audio.
-    let (bytes, report) = pass.read_sectors(
+    let (mut bytes, report) = pass.read_sectors(
         window.first_sector,
         window.end_sector,
         window.readable_start,
@@ -601,13 +627,14 @@ pub(crate) fn read_track<S: AudioSource>(
         max_retries,
         hooks,
     )?;
-    let start = usize::try_from(window.track_start_in_window).unwrap_or(usize::MAX);
-    let len = usize::try_from(window.track_bytes).unwrap_or(0);
-    let end = start.checked_add(len).ok_or_else(|| DriveError::new("The track does not fit."))?;
     if end > bytes.len() {
         return Err(DriveError::new("The track runs past the window."));
     }
-    Ok((bytes[start..end].to_vec(), report))
+    // Cut in place: a copy of a long track is a wait before the next one.
+    bytes.truncate(end);
+    bytes.drain(..start);
+    debug_assert_eq!(report.track_crc, Some(crc32(&bytes)));
+    Ok((bytes, report))
 }
 
 /// The bytes `window` names, read on their own.
