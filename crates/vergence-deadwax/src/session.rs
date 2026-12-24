@@ -227,93 +227,117 @@ pub fn rip(
     let mut sidecar_tracks = Vec::new();
     let mut loudness = Vec::new();
 
-    for (index, track) in audio_tracks.iter().enumerate() {
-        ensure_running(hooks)?;
-        let number = track.number;
-        let sectors = track_sectors(request.toc, number)?;
-        let cue_track = request
-            .cue
-            .tracks
-            .iter()
-            .find(|item| item.number == number)
-            .ok_or_else(|| SessionError::new(format!("The cue has no track {number}.")))?;
-        let is_first = number == audio_tracks[0].number;
-        let is_last = number == audio_tracks[audio_tracks.len() - 1].number;
-        let settled = settle_track(
-            SettleIn {
-                toc: request.toc,
-                track,
-                index,
+    // The drive goes on to the next track while this one is written and
+    // checked. Any error leaves the scope only after that file is done.
+    std::thread::scope(|scope| -> Result<(), SessionError> {
+        let mut behind: Option<Behind<'_>> = None;
+        for (index, track) in audio_tracks.iter().enumerate() {
+            ensure_running(hooks)?;
+            let number = track.number;
+            let sectors = track_sectors(request.toc, number)?;
+            let cue_track = request
+                .cue
+                .tracks
+                .iter()
+                .find(|item| item.number == number)
+                .ok_or_else(|| SessionError::new(format!("The cue has no track {number}.")))?;
+            let is_first = number == audio_tracks[0].number;
+            let is_last = number == audio_tracks[audio_tracks.len() - 1].number;
+            let settled = settle_track(
+                SettleIn {
+                    toc: request.toc,
+                    track,
+                    index,
+                    number,
+                    is_first,
+                    is_last,
+                    offset: request.offset_samples,
+                    max_passes: request.max_passes,
+                    one_read: request.one_read,
+                    blocks,
+                },
+                source,
+                hooks,
+            )?;
+
+            let isrc = cue_track.isrc.as_deref();
+            let tags = library::apply(
+                &release::for_track(request.release, request.medium, number, Some(&disc_id), isrc)?,
+                request.year,
+                request.folder_artist,
+            );
+            let title = required_tag(&tags, "TITLE")?.to_string();
+            let artist = tag_value(&tags, "ARTIST").map(str::to_string);
+            let file_name = names::track(request.filing.track, &album_artist, number, &title);
+            let path = album_dir.join(&file_name);
+            // One track behind at most, so no more than two are held in memory.
+            if let Some(earlier) = behind.take() {
+                finish_behind(earlier, &mut log_tracks, &mut loudness)?;
+            }
+
+            let seconds = f64::from(sectors) / f64::from(Toc::SECTORS_PER_SECOND);
+            let speed = seconds / settled.elapsed.as_secs_f64().max(0.001);
+            log_tracks.push(LogTrack {
                 number,
-                is_first,
-                is_last,
-                offset: request.offset_samples,
-                max_passes: request.max_passes,
-                one_read: request.one_read,
-                blocks,
-            },
-            source,
-            hooks,
-        )?;
-
-        let isrc = cue_track.isrc.as_deref();
-        let tags = library::apply(
-            &release::for_track(request.release, request.medium, number, Some(&disc_id), isrc)?,
-            request.year,
-            request.folder_artist,
-        );
-        let title = required_tag(&tags, "TITLE")?.to_string();
-        let artist = tag_value(&tags, "ARTIST").map(str::to_string);
-        let file_name = names::track(request.filing.track, &album_artist, number, &title);
-        let path = album_dir.join(&file_name);
-        write_flac(&path, &settled.audio, &tags, request.version)?;
-        if request.filing.replay_gain {
-            let mut meter = LoudnessMeter::new();
-            meter.add(&settled.audio);
-            loudness.push((path.clone(), meter));
+                file_name: library_relative(request.library, &path),
+                peak: 0.0, // finish_behind puts it here
+                pre_emphasis: cue_track.pre_emphasis,
+                speed,
+                test_crc: settled.test_crc,
+                copy_crc: settled.copy_crc,
+                repairs: settled.repairs,
+                skipped_sectors: settled.skips,
+                v1: ar_entry(blocks, index, settled.v1, settled.verdict.v1_confidence),
+                v2: ar_entry(blocks, index, settled.v2, settled.verdict.v2_confidence),
+                status: settled.status.clone(),
+                reads: Some(settled.reads.clone()),
+                read_once: settled.read_once,
+            });
+            sidecar_tracks.push(SidecarTrack {
+                number,
+                file_name: file_name.clone(),
+                title,
+                performer: artist,
+                sectors,
+            });
+            let (version, measure, to) = (request.version, request.filing.replay_gain, path.clone());
+            let audio = settled.audio;
+            behind = Some(scope.spawn(move || {
+                write_flac(&to, &audio, &tags, version)?;
+                let meter = measure.then(|| {
+                    let mut meter = LoudnessMeter::new();
+                    meter.add(&audio);
+                    (to, meter)
+                });
+                Ok(Written { index, peak: peak(&audio), meter })
+            }));
+            let result = RippedTrack {
+                number,
+                file: path,
+                copy_ok: settled.agreed,
+                passes: settled.passes,
+                crc: settled.copy_crc.unwrap_or(settled.test_crc),
+                verdict: settled.verdict,
+            };
+            if let Some(finished) = hooks.track_finished.as_mut() {
+                finished(&result);
+            }
+            let how = if settled.read_once { "one read".to_string() } else { format!("{} pass(es)", settled.passes) };
+            let accurate = if settled.verdict.is_accurate() {
+                format!("accurate ({} rips)", settled.verdict.confidence())
+            } else if blocks.is_none() {
+                "not in AccurateRip".to_string()
+            } else {
+                "no AccurateRip match".to_string()
+            };
+            say(hooks, &format!("Track {number}: {}, {how}, {accurate}", settled.status));
+            ripped.push(result);
         }
-
-        let seconds = f64::from(sectors) / f64::from(Toc::SECTORS_PER_SECOND);
-        let speed = seconds / settled.elapsed.as_secs_f64().max(0.001);
-        log_tracks.push(LogTrack {
-            number,
-            file_name: library_relative(request.library, &path),
-            peak: peak(&settled.audio),
-            pre_emphasis: cue_track.pre_emphasis,
-            speed,
-            test_crc: settled.test_crc,
-            copy_crc: settled.copy_crc,
-            repairs: settled.repairs,
-            skipped_sectors: settled.skips,
-            v1: ar_entry(blocks, index, settled.v1, settled.verdict.v1_confidence),
-            v2: ar_entry(blocks, index, settled.v2, settled.verdict.v2_confidence),
-            status: settled.status.clone(),
-            reads: Some(settled.reads.clone()),
-            read_once: settled.read_once,
-        });
-        sidecar_tracks.push(SidecarTrack { number, file_name: file_name.clone(), title, performer: artist, sectors });
-        let result = RippedTrack {
-            number,
-            file: path,
-            copy_ok: settled.agreed,
-            passes: settled.passes,
-            crc: settled.copy_crc.unwrap_or(settled.test_crc),
-            verdict: settled.verdict,
-        };
-        if let Some(finished) = hooks.track_finished.as_mut() {
-            finished(&result);
+        if let Some(last) = behind.take() {
+            finish_behind(last, &mut log_tracks, &mut loudness)?;
         }
-        let how = if settled.read_once { "one read".to_string() } else { format!("{} pass(es)", settled.passes) };
-        let accurate = if settled.verdict.is_accurate() {
-            format!("accurate ({} rips)", settled.verdict.confidence())
-        } else if blocks.is_none() {
-            "not in AccurateRip".to_string()
-        } else {
-            "no AccurateRip match".to_string()
-        };
-        say(hooks, &format!("Track {number}: {}, {how}, {accurate}", settled.status));
-        ripped.push(result);
-    }
+        Ok(())
+    })?;
 
     if request.filing.replay_gain && !loudness.is_empty() {
         write_replay_gain(&loudness, hooks)?;
@@ -326,6 +350,28 @@ pub fn rip(
         &log_tracks,
     )?;
     Ok(RipResult { album_directory: album_dir, tracks: ripped })
+}
+
+/// A track's file, written and checked while the next track is read.
+struct Written {
+    index: usize,
+    peak: f64,
+    meter: Option<(PathBuf, LoudnessMeter)>,
+}
+
+type Behind<'scope> = std::thread::ScopedJoinHandle<'scope, Result<Written, SessionError>>;
+
+fn finish_behind(
+    behind: Behind<'_>,
+    log_tracks: &mut [LogTrack],
+    loudness: &mut Vec<(PathBuf, LoudnessMeter)>,
+) -> Result<(), SessionError> {
+    let written = behind.join().map_err(|_| SessionError::new("Writing a track stopped unexpectedly."))??;
+    if let Some(entry) = log_tracks.get_mut(written.index) {
+        entry.peak = written.peak;
+    }
+    loudness.extend(written.meter);
+    Ok(())
 }
 
 struct SettleIn<'a> {
@@ -625,28 +671,19 @@ fn write_replay_gain(loudness: &[(PathBuf, LoudnessMeter)], hooks: &mut Hooks<'_
     let meters: Vec<LoudnessMeter> = loudness.iter().map(|(_, meter)| meter.clone()).collect();
     let album_lufs = loudness::album_lufs(&meters);
     let album_peak = meters.iter().map(LoudnessMeter::peak).fold(0.0, f64::max);
-    for (path, meter) in loudness {
-        let extra: Vec<Tag> = loudness::tags(meter, album_lufs, album_peak)
-            .into_iter()
-            .map(|(key, value)| Tag::new(key, value))
-            .collect();
-        if extra.is_empty() {
-            continue;
-        }
-        let bytes = std::fs::read(path).map_err(|err| io_err(path, err))?;
-        let before = flac::decode_pcm(&bytes).map_err(SessionError::new)?.0;
-        let mut tags = flac::read_tags(&bytes).map_err(SessionError::new)?;
-        tags.extend(extra);
-        let updated = flac::write_tags(&bytes, &tags).map_err(SessionError::new)?;
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track").to_string();
-        // Beside the finished file, then renamed into place. A failure
-        // removes the new file and leaves the ripped one whole.
-        commit_file(path, &updated, |read_back| {
-            let after = flac::decode_pcm(read_back).map_err(SessionError::new)?.0;
-            if before != after {
-                return Err(SessionError::new(format!("{name}: writing the tags changed the audio frames.")));
-            }
-            Ok(())
+    // A few files at once: each is decoded twice to prove its audio is the
+    // same, and all of a long track is in memory while it is.
+    for some in loudness.chunks(GAIN_AT_ONCE) {
+        std::thread::scope(|scope| {
+            let writing: Vec<_> = some
+                .iter()
+                .map(|(path, meter)| scope.spawn(move || add_gain(path, meter, album_lufs, album_peak)))
+                .collect();
+            // Every one is waited for, then the first error is the answer.
+            let ended: Vec<_> = writing.into_iter().map(|one| one.join()).collect();
+            ended
+                .into_iter()
+                .try_for_each(|one| one.map_err(|_| SessionError::new("Writing ReplayGain stopped unexpectedly."))?)
         })?;
     }
     if let Some(lufs) = album_lufs {
@@ -656,6 +693,32 @@ fn write_replay_gain(loudness: &[(PathBuf, LoudnessMeter)], hooks: &mut Hooks<'_
         say(hooks, "ReplayGain: the album is silent; no gain written.");
     }
     Ok(())
+}
+
+/// How many files get their ReplayGain tags at once.
+const GAIN_AT_ONCE: usize = 4;
+
+fn add_gain(path: &Path, meter: &LoudnessMeter, album_lufs: Option<f64>, album_peak: f64) -> Result<(), SessionError> {
+    let extra: Vec<Tag> =
+        loudness::tags(meter, album_lufs, album_peak).into_iter().map(|(key, value)| Tag::new(key, value)).collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(path).map_err(|err| io_err(path, err))?;
+    let before = flac::decode_pcm(&bytes).map_err(SessionError::new)?.0;
+    let mut tags = flac::read_tags(&bytes).map_err(SessionError::new)?;
+    tags.extend(extra);
+    let updated = flac::write_tags(&bytes, &tags).map_err(SessionError::new)?;
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track").to_string();
+    // Beside the finished file, then renamed into place. A failure
+    // removes the new file and leaves the ripped one whole.
+    commit_file(path, &updated, |read_back| {
+        let after = flac::decode_pcm(read_back).map_err(SessionError::new)?.0;
+        if before != after {
+            return Err(SessionError::new(format!("{name}: writing the tags changed the audio frames.")));
+        }
+        Ok(())
+    })
 }
 
 fn sector_at(report: &ReadReport, track_start: i32, at: usize) -> SectorState {

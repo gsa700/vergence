@@ -954,6 +954,32 @@ mod tests {
         }
     }
 
+    /// Puts a folder where the first track's file goes, so writing it fails
+    /// while the second track is being read.
+    struct InTheWay {
+        inner: Script,
+        at: PathBuf,
+    }
+
+    impl TrackSource for InTheWay {
+        fn read_track(&mut self, number: i32, window: &ReadWindow) -> Result<Pass, SessionError> {
+            if number == 1 {
+                std::fs::create_dir_all(self.at.join("full")).unwrap();
+            }
+            self.inner.read_track(number, window)
+        }
+
+        fn read_part(
+            &mut self,
+            number: i32,
+            window: &ReadWindow,
+            from: usize,
+            to: usize,
+        ) -> Result<Pass, SessionError> {
+            self.inner.read_part(number, window, from, to)
+        }
+    }
+
     struct SaysStopped;
 
     impl TrackSource for SaysStopped {
@@ -1238,6 +1264,20 @@ mod tests {
         assert!(removal(true, &folder, &folder, &choices.library).unwrap());
         assert!(!folder.exists());
         assert!(other.is_dir());
+    }
+
+    #[test]
+    fn a_track_that_cannot_be_written_fails_the_rip_though_the_next_was_read() {
+        let scratch = Scratch::new("behind");
+        let album = album(Some(48));
+        let choices = choices_from(&text(&scratch.0, ""));
+        let at = album_dir(&album, &choices).unwrap().join("Harbor - 01 - Opening.flac");
+        let mut source = InTheWay { inner: Script { audio: tone(1), reads: HashMap::new() }, at };
+        let outcome = execute(&album, &choices, &mut source, &Handle::new(), false, None, None);
+        let Outcome::Failed { message, folder: Some(folder) } = outcome else { panic!("{outcome:?}") };
+        assert!(message.contains("Opening"), "{message}");
+        assert_eq!(source.inner.reads.get(&2), Some(&1), "the second track was read meanwhile");
+        assert!(!folder.join("North Wind.log").exists() && !folder.join("Harbor - North Wind.log").exists());
     }
 
     #[test]
