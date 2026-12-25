@@ -109,11 +109,21 @@ impl Rows for FilesRows {
                     Row::new(
                         "opacity",
                         "Opacity",
-                        "30 to 100: below 100 the frame around the files is frosted glass, clearer the lower; the files keep a solid page.",
+                        "30 to 100: below 100 the frame around the files is frosted glass; the files keep a solid page.",
                         Control::Percent {
                             min: 30,
                             desktop: format!("Desktop default ({:.0})", opacity * 100.0),
                             now: (opacity * 100.0).round() as u32,
+                        },
+                    ),
+                    Row::new(
+                        "frost",
+                        "Frost",
+                        "0 to 100: how milky the glass frame is, while Opacity is below 100.",
+                        Control::Percent {
+                            min: 0,
+                            desktop: format!("Built-in ({:.0})", crate::view::FROST * 100.0),
+                            now: (crate::view::FROST * 100.0).round() as u32,
                         },
                     ),
                     Row::new(

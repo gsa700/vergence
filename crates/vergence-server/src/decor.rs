@@ -2187,8 +2187,10 @@ impl Server {
                             Uniform::new("radius", UniformValue::_1f(frost_r * per_point as f32)),
                             // The text toward the window's own ground (its page color, or
                             // its bar's), by the desktop's frost strength, as under other bars.
+                            // A page of the other style than the bar's (a dark bar over a
+                            // light window) would wash the bar out under its own ink.
                             Uniform::new("tint", {
-                                let (r, g, b) = match accent {
+                                let (r, g, b) = match accent.filter(|&c| page_light(c) == light) {
                                     Some(c) => ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff),
                                     None => {
                                         let g = style.ground;
