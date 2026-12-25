@@ -732,7 +732,8 @@ impl Desktop {
                 };
                 if *chosen {
                     let more = lines.len().saturating_sub(NAME_LINES) as f32 * NAME_STEP;
-                    let ground = Rect::new(c.x + 4.0, c.y + 1.0, c.w - 8.0, c.h - 4.0 + more);
+                    // Wider than the name, which can fill its line.
+                    let ground = Rect::new(c.x, c.y + 1.0, c.w, c.h - 4.0 + more);
                     if more > 0.0 {
                         // Over the icon below: dark enough to read on it.
                         scene.fill_rounded(ground, 8.0, Color::rgba(24, 27, 34, 225));
