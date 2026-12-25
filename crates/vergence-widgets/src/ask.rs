@@ -26,8 +26,38 @@ pub struct Ask {
     go: String,
     stay: String,
     save: Option<String>,
+    /// A window of its own, holding nothing ([`Ask::apart`]).
+    apart: bool,
+    front: Front,
     answer: Option<Box<dyn Fn(Said)>>,
     told: bool,
+}
+
+/// A question's window, kept by the program that asked: whether it is still
+/// open, and a way to bring it forward when the same thing is asked again.
+#[derive(Clone, Default)]
+pub struct Front(std::rc::Rc<std::cell::RefCell<FrontState>>);
+
+#[derive(Default)]
+struct FrontState {
+    done: bool,
+    wanted: bool,
+    waker: Option<crate::Waker>,
+}
+
+impl Front {
+    pub fn open(&self) -> bool {
+        !self.0.borrow().done
+    }
+
+    /// Asks the window to come forward.
+    pub fn bring(&self) {
+        let mut f = self.0.borrow_mut();
+        f.wanted = true;
+        if let Some(w) = &f.waker {
+            w.wake();
+        }
+    }
 }
 
 /// What the person said.
@@ -53,9 +83,31 @@ impl Ask {
             go: go.into(),
             stay: stay.into(),
             save: None,
+            apart: false,
+            front: Front::default(),
             answer: None,
             told: false,
         }
+    }
+
+    /// Something to be told, not asked: one button, OK.
+    pub fn notice(app_id: &str, title: &str, words: &str) -> Ask {
+        let mut a = Ask::new(app_id, words, "", "", "OK");
+        a.title = title.into();
+        a
+    }
+
+    /// In front in a window of its own, with nothing dimmed or held, for a
+    /// program whose window is no place to ask in (the desktop, under every
+    /// other window).
+    pub fn apart(mut self) -> Ask {
+        self.apart = true;
+        self
+    }
+
+    /// Its window, to bring forward later.
+    pub fn front(&self) -> Front {
+        self.front.clone()
     }
 
     pub fn answer(mut self, f: impl Fn(Said) + 'static) -> Ask {
@@ -104,6 +156,7 @@ impl Drop for Ask {
     // Closed from its bar, or its window gone: the safe answer.
     fn drop(&mut self) {
         self.tell(Said::Stay);
+        self.front.0.borrow_mut().done = true;
     }
 }
 
@@ -118,10 +171,25 @@ impl Program for Ask {
         self.app_id.clone()
     }
 
+    fn waker(&mut self, waker: crate::Waker) {
+        self.front.0.borrow_mut().waker = Some(waker);
+    }
+
+    fn woken(&mut self, window: &mut Window) -> bool {
+        if std::mem::take(&mut self.front.0.borrow_mut().wanted) {
+            window.activate();
+        }
+        false
+    }
+
     fn view(&self, _: &Theme) -> Element<Said> {
-        let words = column(vec![
-            label(self.words.clone()).size(15.0).weight(600).wrap().width(Length::FILL),
-            label(self.detail.clone()).dim().wrap().width(Length::FILL),
+        let stay =
+            || button(label(self.stay.clone())).look(ButtonLook::Accent).on_press(Said::Stay).name(self.stay.clone());
+        let mut words = vec![label(self.words.clone()).size(15.0).weight(600).wrap().width(Length::FILL)];
+        if !self.detail.is_empty() {
+            words.push(label(self.detail.clone()).dim().wrap().width(Length::FILL));
+        }
+        words.extend(vec![
             space().height(Length::Fixed(6.0)),
             row(match &self.save {
                 // Going ahead stands apart, at the start, from Cancel and Save.
@@ -131,21 +199,18 @@ impl Program for Ask {
                     button(label(self.stay.clone())).on_press(Said::Stay).name(self.stay.clone()),
                     button(label(save.clone())).look(ButtonLook::Accent).on_press(Said::Save).name(save.clone()),
                 ],
+                None if self.go.is_empty() => vec![space().width(Length::FILL), stay()],
                 None => vec![
                     space().width(Length::FILL),
                     button(label(self.go.clone())).on_press(Said::Go).name(self.go.clone()),
-                    button(label(self.stay.clone()))
-                        .look(ButtonLook::Accent)
-                        .on_press(Said::Stay)
-                        .name(self.stay.clone()),
+                    stay(),
                 ],
             })
             .spacing(8.0)
             .align(Align::Center)
             .width(Length::FILL),
-        ])
-        .spacing(8.0)
-        .width(Length::FILL);
+        ]);
+        let words = column(words).spacing(8.0).width(Length::FILL);
         panel(words).padding(20.0).width(Length::FILL)
     }
 
@@ -171,10 +236,10 @@ impl Program for Ask {
     fn style(&self) -> vergence_ui::Style {
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Dialog,
-            modal: true,
+            modal: !self.apart,
             min: (if self.save.is_some() { 420.0 } else { 360.0 }, 150.0),
             max: (0.0, 0.0),
-            alone: false,
+            alone: self.apart,
             frosted: false,
             glass: 0.0,
         }
@@ -208,6 +273,17 @@ mod tests {
         assert_eq!(a.words, "Save the changes to “notes.txt”?");
         assert_eq!(a.title, "Save changes");
         assert_eq!((a.go.as_str(), a.stay.as_str(), a.save.as_deref()), ("Don't save", "Cancel", Some("Save")));
+    }
+
+    #[test]
+    fn apart_it_holds_no_window_and_says_when_it_is_gone() {
+        let a = Ask::new("x", "Empty?", "", "Empty", "Cancel").apart();
+        assert!(a.style().alone && !a.style().modal);
+        assert!(discard("x", 1, "edit").style().modal);
+        let front = a.front();
+        assert!(front.open());
+        drop(a);
+        assert!(!front.open());
     }
 
     #[test]

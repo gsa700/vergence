@@ -51,6 +51,12 @@ impl Viewer {
                 changed = true;
             }
         }
+        // Agreed to in the question window: started here.
+        let agreed = std::mem::take(&mut *self.agreed.borrow_mut());
+        for a in agreed {
+            self.delete_agreed(a);
+            changed = true;
+        }
         if let Some(s) = &self.search
             && (s.count() != self.search_entries.len() || s.done() != self.search_done)
         {

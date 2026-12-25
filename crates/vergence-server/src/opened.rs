@@ -102,9 +102,16 @@ impl Server {
         self.redraw_all();
     }
 
-    /// Two windows of one program: the same identity (class, else instance), as
-    /// the dock groups them.
+    /// Two windows of one program: the same connection, or the same identity
+    /// (class, else instance), as the dock groups them. The desktop and a
+    /// dialog with no parent have no identity, so a question the desktop asked
+    /// opened without the keyboard, taken for a stranger's.
     pub fn same_program(&mut self, a: &Win, b: &Win) -> bool {
+        if let (Some(x), Some(y)) = (a.native(), b.native())
+            && x.client == y.client
+        {
+            return true;
+        }
         let key = |id: vergence_profile::windows::WindowId| if id.class.is_empty() { id.instance } else { id.class };
         match (self.window_identity(a), self.window_identity(b)) {
             (Some(x), Some(y)) => {

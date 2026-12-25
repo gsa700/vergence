@@ -173,14 +173,39 @@ pub fn restore(name: &str) -> io::Result<PathBuf> {
     Ok(to)
 }
 
-/// Empties the Trash: every file and its info.
-pub fn empty_trash() -> io::Result<()> {
+/// How many items the Trash holds.
+pub fn trash_count() -> usize {
+    trash_dir().and_then(|d| fs::read_dir(d.join("files")).ok()).map_or(0, |rd| rd.flatten().count())
+}
+
+/// Deletes one item for good; out of the Trash, its info goes too.
+pub fn delete_forever(p: &Path) -> io::Result<()> {
+    remove_tree(p)?;
+    if let (Some(dir), Some(n)) = (trash_dir(), p.file_name())
+        && p.parent() == Some(dir.join("files").as_path())
+    {
+        let _ = fs::remove_file(dir.join("info").join(format!("{}.trashinfo", n.to_string_lossy())));
+    }
+    Ok(())
+}
+
+/// Empties the Trash: every file and its info. Stopped between items, what
+/// is left keeps its info and can still be put back.
+pub fn empty_trash(progress: &Progress) -> io::Result<()> {
     let dir = trash_dir().ok_or_else(|| io::Error::other("no Trash folder"))?;
-    for sub in ["files", "info"] {
-        if let Ok(rd) = fs::read_dir(dir.join(sub)) {
-            for e in rd.flatten() {
-                remove_tree(&e.path())?;
-            }
+    for e in fs::read_dir(dir.join("files")).into_iter().flatten().flatten() {
+        if progress.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = e.file_name().to_string_lossy().into_owned();
+        delete_forever(&e.path())?;
+    }
+    // Infos whose file is long gone.
+    for e in fs::read_dir(dir.join("info")).into_iter().flatten().flatten() {
+        let info = e.file_name().to_string_lossy().into_owned();
+        let of = dir.join("files").join(info.strip_suffix(".trashinfo").unwrap_or(&info));
+        if of.symlink_metadata().is_err() {
+            remove_tree(&e.path())?;
         }
     }
     Ok(())
@@ -542,7 +567,7 @@ mod tests {
         fs::rename(&f, d.join("renamed.txt")).unwrap();
         undo(&Done::Renamed(f.clone(), d.join("renamed.txt"))).unwrap();
         assert!(f.exists());
-        empty_trash().unwrap();
+        empty_trash(&Progress::default()).unwrap();
         assert!(trashed().is_empty());
         unsafe { std::env::remove_var("XDG_DATA_HOME") };
         fs::remove_dir_all(&d).unwrap();

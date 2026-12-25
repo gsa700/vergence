@@ -94,9 +94,68 @@ pub fn card(app_id: &str, summary: &str, body: &str) {
     eprintln!("{app_id}: {summary}: {body}");
 }
 
+/// Text broken into at most `most` lines, each within `room` as `width`
+/// measures it, for names: broken after a space or a mark (`-`, `_`)
+/// when one is near the line's end, else anywhere, since a file's name may
+/// have no spaces. True with it if the last line was cut, with "…".
+pub fn fit_lines(text: &str, room: f32, most: usize, width: &mut dyn FnMut(&str) -> f32) -> (Vec<String>, bool) {
+    let chars: Vec<char> = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut from = 0;
+    loop {
+        let rest: String = chars[from..].iter().collect();
+        if width(&rest) <= room {
+            lines.push(rest);
+            return (lines, false);
+        }
+        let last = lines.len() + 1 >= most.max(1);
+        let end = if last { "…" } else { "" };
+        // The most characters that fit, at least one.
+        let (mut lo, mut hi) = (1, chars.len() - from);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let t: String = chars[from..from + mid].iter().collect::<String>() + end;
+            if width(&t) <= room { lo = mid } else { hi = mid - 1 }
+        }
+        if last {
+            lines.push(chars[from..from + lo].iter().collect::<String>().trim_end().to_string() + end);
+            return (lines, true);
+        }
+        let at = (lo / 3 + 1..=lo)
+            .rev()
+            .find(|&n| matches!(chars[from + n - 1], ' ' | '-' | '_') || chars.get(from + n) == Some(&' '))
+            .unwrap_or(lo);
+        lines.push(chars[from..from + at].iter().collect::<String>().trim_end().to_string());
+        from += at;
+        while chars.get(from) == Some(&' ') {
+            from += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_break_at_their_marks_and_the_last_line_is_cut() {
+        // Every character one wide.
+        let mut w = |s: &str| s.chars().count() as f32;
+        let one = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(fit_lines("short.txt", 12.0, 2, &mut w), (one(&["short.txt"]), false));
+        assert_eq!(fit_lines("Holiday photos 2026", 12.0, 2, &mut w), (one(&["Holiday", "photos 2026"]), false));
+        assert_eq!(fit_lines("tax-return-2026.pdf", 12.0, 2, &mut w), (one(&["tax-return-", "2026.pdf"]), false));
+        assert_eq!(
+            fit_lines("Holiday photos from the lake", 12.0, 2, &mut w),
+            (one(&["Holiday", "photos from…"]), true)
+        );
+        // A word goes whole to the next line even when that leaves this one short.
+        assert_eq!(fit_lines("second draft.txt", 15.0, 3, &mut w).0, one(&["second", "draft.txt"]));
+        // No place to break, and no room at all: still ends.
+        assert_eq!(fit_lines("abcdefghij", 4.0, 9, &mut w).0, one(&["abcd", "efgh", "ij"]));
+        assert_eq!(fit_lines("abc", 0.0, 2, &mut w).0.len(), 2);
+        assert_eq!(fit_lines("", 4.0, 2, &mut w), (one(&[""]), false));
+    }
     use std::io::{Error, ErrorKind};
 
     #[test]

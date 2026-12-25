@@ -39,6 +39,7 @@
 
 mod actions;
 mod archive;
+mod asking;
 mod commands;
 mod desktop;
 mod dnd;
@@ -89,7 +90,8 @@ const PANE_W: f32 = 260.0;
 /// A Trash row's own buttons (Put Back, Delete Forever), each this square.
 const ROW_TOOL: f32 = 22.0;
 
-/// A question in the strip above the folder.
+/// A question: in the strip above the folder, or, before anything is
+/// deleted for good, in a window over this one (asking.rs).
 #[derive(Clone, Debug)]
 enum Ask {
     /// A paste would replace these names.
@@ -270,6 +272,9 @@ struct Viewer {
     width: f32,
     prefs_open: Rc<Cell<bool>>,
     ask: Option<Ask>,
+    /// The question window over this one, and what its answer agreed to.
+    asking: Option<vergence_widgets::ask::Front>,
+    agreed: Rc<RefCell<Vec<Ask>>>,
     naming: Option<Naming>,
     /// A click on the item already chosen alone, and when: renamed in place
     /// once the double-click time has passed with no second click.
@@ -505,6 +510,8 @@ impl Viewer {
             width: 900.0,
             prefs_open: Rc::new(Cell::new(false)),
             ask: None,
+            asking: None,
+            agreed: Rc::default(),
             naming: None,
             rename_after: None,
             mounting: None,
@@ -800,7 +807,10 @@ impl Program for Viewer {
             self.path_edit = None;
         }
         match m {
-            Msg::Run(c) => return self.run(c, window),
+            Msg::Run(c) => {
+                self.run(c, window);
+                return self.ask_in_front(window);
+            }
             Msg::PathEdit => {
                 self.path_edit =
                     Some(self.front_tab().and_then(|t| t.dir()).map(|d| d.display().to_string()).unwrap_or_default())
@@ -929,32 +939,8 @@ impl Program for Viewer {
                 }
             }
             Msg::Confirm(yes) => match self.ask.take() {
-                Some(Ask::Forever(paths)) if yes => {
-                    for p in &paths {
-                        if let Err(e) = ops::remove_tree(p) {
-                            self.notice =
-                                Some(format!("“{}” could not be deleted: {}", self.shown_name(p), files::plain(&e)));
-                            break;
-                        }
-                        // Deleted out of the Trash: its info goes too.
-                        if self.in_trash()
-                            && let (Some(dir), Some(n)) = (ops::trash_dir(), p.file_name())
-                        {
-                            let _ = std::fs::remove_file(
-                                dir.join("info").join(format!("{}.trashinfo", n.to_string_lossy())),
-                            );
-                        }
-                    }
-                    self.read_all();
-                }
                 Some(Ask::Extract { archives, into, seen, .. }) if yes => {
                     self.start_extract(archives, into, Some(seen))
-                }
-                Some(Ask::EmptyTrash) if yes => {
-                    if let Err(e) = ops::empty_trash() {
-                        self.notice = Some(format!("The Trash could not be emptied: {}", files::plain(&e)));
-                    }
-                    self.read_all();
                 }
                 _ => {}
             },
@@ -974,6 +960,7 @@ impl Program for Viewer {
         self.want_picture();
         // A folder gone to: kept for the next start.
         self.keep();
+        self.ask_in_front(window);
         window.redraw();
     }
 
@@ -995,7 +982,9 @@ impl Program for Viewer {
     }
 
     fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
-        self.on_key_first(input, window)
+        let used = self.on_key_first(input, window);
+        self.ask_in_front(window);
+        used
     }
 
     fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, on: Option<DropOn<Msg>>) -> u8 {
@@ -1125,6 +1114,7 @@ impl Program for Viewer {
 
     fn command(&mut self, id: u32, window: &mut Window) {
         self.run(id, window);
+        self.ask_in_front(window);
     }
 
     fn style(&self) -> vergence_ui::Style {

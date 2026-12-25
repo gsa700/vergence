@@ -14,7 +14,13 @@
 //! - **What they do**: a click chooses (Ctrl+click adds), a double click
 //!   opens (a folder in FileView, a file with its app, a launcher starts
 //!   its program); dragged, they go to FileView, the dock, an app;
-//!   dropped here, files are moved in; Delete moves to the Trash; F2 renames.
+//!   dropped here, files are moved in; Delete moves to the Trash; F2, or a
+//!   click on the name of the one icon chosen, renames in place, as in FileView.
+//! - **Names**: two lines, the second cut with "…"; the one icon chosen shows
+//!   its whole name, and so does a tip while the pointer rests on a cut one.
+//! - **Questions** (Empty Trash, a launcher not yet allowed) and what went
+//!   wrong come in windows of their own in front: this window is under every
+//!   other, where a question could wait unseen.
 //! - **Launchers**: a desktop entry that is executable (the dock's "Add to
 //!   desktop" makes them so) starts at once; any other (a download, a copy)
 //!   asks first, once ("Allow this launcher to start a program?"), as GNOME
@@ -22,17 +28,19 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use vergence_protocol::web::LINK_KIND;
 use vergence_scene::{Color, Image, Point, Rect};
 use vergence_ui::{MenuLine, Modifiers};
+use vergence_widgets::ask::{self, Said};
 use vergence_widgets::files::{self, Entry, Kind};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Touch, Waker, Window, button, column, drawing,
-    field, label, panel, row, space, stack,
+    Element, Input, Length, Program, Theme, Tips, Touch, Waker, Window, column, drawing, field, panel, row, space,
+    stack,
 };
 
 use crate::ops;
@@ -42,13 +50,22 @@ const APP_ID: &str = "vergence-desktop";
 const CELL_W: f32 = 96.0;
 const CELL_H: f32 = 100.0;
 const MARGIN: f32 = 12.0;
-/// The icon's square in its cell.
+/// The icon's square in its cell, and the names under it: the first line's
+/// baseline below the icon, a line's height, and how many an icon not chosen has.
 const ICON: f32 = 56.0;
+const ICON_TOP: f32 = 4.0;
+const NAME_TEXT: f32 = 12.0;
+const NAME_BASE: f32 = 14.0;
+const NAME_STEP: f32 = 15.0;
+const NAME_LINES: usize = 2;
+/// The field a name is changed in, wider than the icon's cell.
+const FIELD_W: f32 = 180.0;
 /// The Desktop folder looked at where nothing tells of its changes
 /// (vergence_ui::watch): a network share, a system with no watcher.
 const WATCH_TIMER: u64 = 1;
 const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
-const DOUBLE: std::time::Duration = std::time::Duration::from_millis(450);
+/// A click on the chosen icon's name, once no second click can follow.
+const RENAME_TIMER: u64 = 2;
 
 /// The user's Desktop folder: the XDG user-dirs file's, else ~/Desktop.
 pub fn desktop_dir() -> PathBuf {
@@ -136,17 +153,24 @@ enum Fixed {
 /// A drag of the desktop's own fixed icons: their keys, a line each.
 const FIXED_KIND: &str = "application/x-vergence-desktop-icons";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Ask {
     /// May this launcher start a program?
     Trust(PathBuf),
-    /// A new name for a file.
-    Rename(PathBuf, String),
-    /// A new folder's name.
-    NewFolder(String),
     /// Empty the Trash for good?
     EmptyTrash,
+    /// Something to be told: what went wrong.
+    Told(String),
 }
+
+/// A name being changed in its place: whose, and the text so far.
+struct Naming {
+    from: PathBuf,
+    text: String,
+}
+
+/// Work on a thread of its own: what went wrong, once it has ended.
+type Outcome = Arc<Mutex<Option<Option<String>>>>;
 
 /// The right-click menu's commands (the server draws the menu; bus v18).
 mod cmd {
@@ -180,11 +204,8 @@ enum Order {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Touch(Touch),
-    Allow,
     NameTyped(String),
     NameDone,
-    EmptyTrash,
-    Cancel,
 }
 
 pub struct Desktop {
@@ -210,8 +231,22 @@ pub struct Desktop {
     /// Marks decoded by workers: a picture's own, a launcher's icon.
     marks: Arc<Mutex<HashMap<PathBuf, Option<Arc<Image>>>>>,
     asked: RefCell<HashSet<PathBuf>>,
+    /// Asked or told next (`ask_in_front` opens its window).
     ask: Option<Ask>,
     notice: Option<String>,
+    /// The windows open for them, and what the answers agreed to.
+    asking: Vec<(Ask, ask::Front)>,
+    agreed: Rc<RefCell<Vec<Ask>>>,
+    /// The Trash being emptied.
+    emptying: Option<Outcome>,
+    naming: Option<Naming>,
+    /// The press was on the name of the one icon chosen; let go there, it is
+    /// renamed once the double click's time has passed.
+    name_press: Option<PathBuf>,
+    rename_after: Option<(PathBuf, Instant)>,
+    /// Where each entry's name was drawn, and the tips of those cut.
+    names: Rc<RefCell<Vec<Rect>>>,
+    tips: Tips,
     desktop_text: String,
     /// The screen's pixels to a point, for the preview's pictures.
     scale: f32,
@@ -246,6 +281,14 @@ impl Desktop {
             asked: RefCell::default(),
             ask: None,
             notice: None,
+            asking: Vec::new(),
+            agreed: Rc::default(),
+            emptying: None,
+            naming: None,
+            name_press: None,
+            rename_after: None,
+            names: Rc::default(),
+            tips: Tips::default(),
             desktop_text,
             scale: 1.0,
             order: Order::Name,
@@ -314,6 +357,9 @@ impl Desktop {
         self.entries = all;
         let here: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
         self.chosen.retain(|p| here.contains(p));
+        if self.naming.as_ref().is_some_and(|n| !here.contains(&n.from)) {
+            self.naming = None;
+        }
     }
 
     fn load_places(&mut self) {
@@ -355,6 +401,22 @@ impl Desktop {
 
     fn icon_at(&self, x: f32, y: f32) -> Option<usize> {
         self.cells().iter().position(|c| x >= c.x + 4.0 && x < c.x + c.w - 4.0 && y >= c.y && y < c.y + c.h - 4.0)
+    }
+
+    /// The one icon chosen, alone.
+    fn only(&self) -> Option<usize> {
+        let [one] = self.chosen.as_slice() else { return None };
+        self.entries.iter().position(|e| &e.path == one)
+    }
+
+    /// Whether entry `i`'s name, as last drawn, is at `x`, `y`.
+    fn name_at(&self, i: usize, x: f32, y: f32) -> bool {
+        self.names.borrow().get(i).is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+    }
+
+    /// The icon pressed: the chosen one's whole name lies over what is under it.
+    fn pressed_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.only().filter(|&i| self.name_at(i, x, y)).or_else(|| self.icon_at(x, y))
     }
 
     fn fixed_of(&self, e: &Entry) -> Option<Fixed> {
@@ -613,7 +675,7 @@ impl Desktop {
     fn view_icons(&self, t: &Theme) -> Element<Msg> {
         let cells = self.cells();
         let marks = self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let items: Vec<(Rect, String, Kind, Option<Arc<Image>>, bool, Option<Fixed>)> = self
+        let items: Vec<(Rect, String, Kind, Option<Arc<Image>>, bool, Option<Fixed>, bool)> = self
             .entries
             .iter()
             .zip(cells)
@@ -626,6 +688,7 @@ impl Desktop {
                         .unwrap_or_else(|| e.name.clone()),
                     None => e.name.clone(),
                 };
+                let naming = self.naming.as_ref().is_some_and(|n| n.from == e.path);
                 (
                     c,
                     name,
@@ -633,22 +696,49 @@ impl Desktop {
                     marks.get(&self.mark_key(e)).cloned().flatten(),
                     self.chosen.contains(&e.path),
                     self.fixed_of(e),
+                    naming,
                 )
             })
             .collect();
+        // The one icon chosen, with its whole name: drawn last, over its neighbors.
+        let whole = self.only();
+        let mut order: Vec<usize> = (0..items.len()).filter(|i| Some(*i) != whole).collect();
+        order.extend(whole);
+        let (names, tips) = (self.names.clone(), self.tips.clone());
         let accent = t.accent;
         drawing(move |scene, fonts, r: Rect, t: &Theme| {
             let face = fonts.face("sans-serif", 400, false);
-            for (c, name, kind, img, chosen, fixed) in &items {
+            let mut names = names.borrow_mut();
+            names.clear();
+            names.resize(items.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
+            let mut tips = tips.borrow_mut();
+            tips.clear();
+            for &i in &order {
+                let (c, name, kind, img, chosen, fixed, naming) = &items[i];
                 let c = Rect::new(r.x + c.x, r.y + c.y, c.w, c.h);
+                let icon = Rect::new(c.x + (c.w - ICON) / 2.0, c.y + ICON_TOP, ICON, ICON);
+                let base = icon.y + ICON + NAME_BASE;
+                // As many lines as the whole name takes, down to the window's end.
+                let most = if whole == Some(i) {
+                    (((r.y + r.h - base - 6.0) / NAME_STEP) as usize + 1).clamp(NAME_LINES, 10)
+                } else {
+                    NAME_LINES
+                };
+                let (lines, short) = match face {
+                    Some(f) if !naming => vergence_widgets::words::fit_lines(name, c.w - 8.0, most, &mut |s| {
+                        fonts.layout(f, NAME_TEXT, s).1
+                    }),
+                    _ => (Vec::new(), false),
+                };
                 if *chosen {
-                    scene.fill_rounded(
-                        Rect::new(c.x + 4.0, c.y + 2.0, c.w - 8.0, c.h - 6.0),
-                        8.0,
-                        Color { a: 110, ..accent },
-                    );
+                    let more = lines.len().saturating_sub(NAME_LINES) as f32 * NAME_STEP;
+                    let ground = Rect::new(c.x + 4.0, c.y + 1.0, c.w - 8.0, c.h - 4.0 + more);
+                    if more > 0.0 {
+                        // Over the icon below: dark enough to read on it.
+                        scene.fill_rounded(ground, 8.0, Color::rgba(24, 27, 34, 225));
+                    }
+                    scene.fill_rounded(ground, 8.0, Color { a: 110, ..accent });
                 }
-                let icon = Rect::new(c.x + (c.w - ICON) / 2.0, c.y + 8.0, ICON, ICON);
                 match img {
                     // Our own icon, else the mark drawn here (no icon file found).
                     None if fixed.is_some() => draw_fixed(scene, icon, fixed.unwrap_or(Fixed::Home), t),
@@ -664,118 +754,189 @@ impl Desktop {
                     }
                     None => files::draw_kind(scene, icon, 3.2, *kind, t),
                 }
-                // The name, one line, cut to the cell, white with a shadow: it reads on any picture.
+                // The name, white with a shadow: it reads on any picture.
                 let Some(f) = face else { continue };
-                let size = 12.0;
-                let room = c.w - 8.0;
-                let mut text = name.clone();
-                if fonts.layout(f, size, &text).1 > room {
-                    let chars: Vec<char> = name.chars().collect();
-                    let mut n = chars.len();
-                    while n > 1 && fonts.layout(f, size, &(chars[..n].iter().collect::<String>() + "…")).1 > room {
-                        n -= 1;
-                    }
-                    text = chars[..n].iter().collect::<String>() + "…";
+                let place = Rect::new(c.x + 4.0, icon.y + ICON + 2.0, c.w - 8.0, lines.len() as f32 * NAME_STEP + 2.0);
+                names[i] = place;
+                if short {
+                    tips.push((place, name.clone()));
                 }
-                let w = fonts.layout(f, size, &text).1;
-                let at = Point::new(c.x + (c.w - w) / 2.0, icon.y + ICON + 18.0);
-                vergence_render::text(
-                    scene,
-                    fonts,
-                    f,
-                    size,
-                    Color::rgba(0, 0, 0, 200),
-                    Point::new(at.x + 1.0, at.y + 1.0),
-                    &text,
-                );
-                vergence_render::text(scene, fonts, f, size, Color::rgb(255, 255, 255), at, &text);
+                for (k, text) in lines.iter().enumerate() {
+                    let w = fonts.layout(f, NAME_TEXT, text).1;
+                    let at = Point::new(c.x + (c.w - w) / 2.0, base + k as f32 * NAME_STEP);
+                    let shadow = Point::new(at.x + 1.0, at.y + 1.0);
+                    vergence_render::text(scene, fonts, f, NAME_TEXT, Color::rgba(0, 0, 0, 200), shadow, text);
+                    vergence_render::text(scene, fonts, f, NAME_TEXT, Color::rgb(255, 255, 255), at, text);
+                }
             }
         })
         // A pointer passing with no button held means nothing here, and any
         // message redraws the whole desktop (a full-screen scene): not sent.
         .on_touch(|t| (!matches!(t, Touch::Move { pressed: false, .. })).then_some(Msg::Touch(t)))
+        .tips(self.tips.clone())
         .width(Length::FILL)
         .height(Length::FILL)
     }
 
-    fn strip(&self, t: &Theme) -> Option<Element<Msg>> {
-        let b = |text: &str, m: Msg, accent: bool| -> Element<Msg> {
-            button(label(text).size(12.0))
-                .look(if accent { ButtonLook::Accent } else { ButtonLook::Plain })
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press(m)
-                .name(text)
-        };
-        let items: Vec<Element<Msg>> = match (&self.ask, &self.notice) {
-            (Some(Ask::Trust(p)), _) => vec![
-                label({
-                    // Its own name is its own word (a launcher can call itself
-                    // "Invoice.pdf"): the file's real name, the program it
-                    // starts, and where it came from are said too.
-                    let entry = self.entries.iter().find(|e| &e.path == p).and_then(Desktop::entry_of);
-                    let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let shown = entry.as_ref().map_or(file.clone(), |x| x.name.clone());
-                    let program = entry
-                        .as_ref()
-                        .and_then(|x| x.exec.first().cloned())
-                        .map_or("a program".to_string(), |x| format!("“{x}”"));
-                    let from = match vergence_types::origin::read(p) {
-                        Some(m) if !m.host().is_empty() => format!("It was downloaded from {}.", m.host()),
-                        Some(_) => "It was downloaded.".to_string(),
-                        None => "It came from elsewhere.".to_string(),
-                    };
-                    format!(
-                        "Allow “{shown}” (the file {file}) to start {program}? {from} Allow it only if you trust it."
-                    )
-                })
-                .size(12.0)
-                .wrap()
-                .width(Length::Fixed(380.0)),
-                b("Cancel", Msg::Cancel, false),
-                b("Allow and start", Msg::Allow, true),
-            ],
-            (Some(Ask::NewFolder(text)), _) => vec![
-                label("New folder").size(12.0),
-                field(text.clone(), Msg::NameTyped)
-                    .on_submit(Msg::NameDone)
-                    .autofocus()
-                    .width(Length::Fixed(260.0))
-                    .name("Name"),
-                b("Cancel", Msg::Cancel, false),
-                b("Make", Msg::NameDone, true),
-            ],
-            (Some(Ask::EmptyTrash), _) => vec![
-                label("Empty the Trash? Its files are deleted for good.").size(12.0),
-                b("Cancel", Msg::Cancel, false),
-                b("Empty Trash", Msg::EmptyTrash, true),
-            ],
-            (Some(Ask::Rename(_, text)), _) => vec![
-                label("New name").size(12.0),
-                field(text.clone(), Msg::NameTyped)
-                    .on_submit(Msg::NameDone)
-                    .autofocus()
-                    .width(Length::Fixed(260.0))
-                    .name("Name"),
-                b("Cancel", Msg::Cancel, false),
-                b("Rename", Msg::NameDone, true),
-            ],
-            (None, Some(n)) => {
-                vec![label(n.clone()).size(12.0).wrap().width(Length::Fixed(380.0)), b("OK", Msg::Cancel, false)]
+    /// The name being changed: a field where the name stands.
+    fn name_field(&self, t: &Theme) -> Option<Element<Msg>> {
+        let n = self.naming.as_ref()?;
+        let c = self.entries.iter().position(|e| e.path == n.from).and_then(|i| self.cells().get(i).copied())?;
+        let x = (c.x + (c.w - FIELD_W) / 2.0).min(self.size.0 - FIELD_W - 4.0).max(4.0);
+        let typed = field(n.text.clone(), Msg::NameTyped)
+            .on_submit(Msg::NameDone)
+            .autofocus()
+            // One for each file, so the next name's field takes the keyboard too.
+            .key(files_key(&n.from))
+            .width(Length::Fixed(FIELD_W))
+            .name("New name");
+        let at = row(vec![space().width(Length::Fixed(x)), panel(typed).color(t.card).radius(6.0)]);
+        Some(column(vec![space().height(Length::Fixed(c.y + ICON_TOP + ICON + 2.0)), at]))
+    }
+
+    /// The name of `p` becomes a field in its place.
+    fn start_rename(&mut self, p: PathBuf) {
+        self.rename_after = None;
+        let text = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.chosen = vec![p.clone()];
+        self.naming = Some(Naming { from: p, text });
+    }
+
+    /// The name typed is kept: Enter, or a press anywhere else. One that
+    /// cannot be used says why; after Enter (`stay`) the field stays to mend it.
+    fn name_done(&mut self, stay: bool) {
+        let Some(n) = self.naming.take() else { return };
+        let name = n.text.trim().to_string();
+        let to = n.from.with_file_name(&name);
+        if name.is_empty() || name == "." || name == ".." || to == n.from {
+            return;
+        }
+        let why = if name.contains('/') {
+            "A name cannot have / in it.".to_string()
+        } else if to.symlink_metadata().is_ok() {
+            format!("Something named “{name}” is already here.")
+        } else if let Err(e) = std::fs::rename(&n.from, &to) {
+            format!("It could not be renamed: {}", files::plain(&e))
+        } else {
+            // It stays in its cell, not sorted off to another by its new name.
+            let old = n.from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let at = self.entries.iter().position(|e| e.path == n.from).and_then(|i| self.cells().get(i).copied());
+            if let Some(c) = at {
+                self.placed.remove(&old);
+                self.placed.insert(name, self.cell_at(c.x + c.w / 2.0, c.y + c.h / 2.0));
+                self.save_places();
             }
-            (None, None) => return None,
+            self.chosen.iter_mut().filter(|p| **p == n.from).for_each(|p| *p = to.clone());
+            self.read();
+            return;
         };
-        let card = panel(row(items).spacing(8.0).align(Align::Center))
-            .color(t.card)
-            .radius(10.0)
-            .edge(t.line, 1.0)
-            .padding(Padding::hv(8.0, 12.0));
-        Some(
-            column(vec![
-                space().height(Length::Fixed(16.0)),
-                row(vec![space().width(Length::FILL), card, space().width(Length::FILL)]).width(Length::FILL),
-            ])
-            .width(Length::FILL),
-        )
+        self.notice = Some(why);
+        if stay {
+            self.naming = Some(n);
+        }
+    }
+
+    /// A new folder where the menu was opened, its name ready to be typed.
+    fn new_folder(&mut self) {
+        let name = ops::free_name("New folder", |x| self.dir.join(x).symlink_metadata().is_ok());
+        let to = self.dir.join(&name);
+        match std::fs::create_dir(&to) {
+            Ok(()) => {
+                self.place_at(vec![name], self.menu_cell);
+                self.start_rename(to);
+            }
+            Err(e) => self.notice = Some(format!("The folder could not be made: {}", files::plain(&e))),
+        }
+    }
+
+    /// The window a question or a notice is shown in.
+    fn question(&self, what: &Ask) -> ask::Ask {
+        match what {
+            Ask::Trust(p) => {
+                // Its own name is its own word (a launcher can call itself
+                // "Invoice.pdf"): the file's real name, the program it
+                // starts, and where it came from are said too.
+                let entry = self.entries.iter().find(|e| &e.path == p).and_then(Desktop::entry_of);
+                let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let shown = entry.as_ref().map_or(file.clone(), |x| x.name.clone());
+                let program = entry
+                    .as_ref()
+                    .and_then(|x| x.exec.first().cloned())
+                    .map_or("a program".to_string(), |x| format!("“{x}”"));
+                let from = match vergence_types::origin::read(p) {
+                    Some(m) if !m.host().is_empty() => format!("It was downloaded from {}.", m.host()),
+                    Some(_) => "It was downloaded.".to_string(),
+                    None => "It came from elsewhere.".to_string(),
+                };
+                ask::Ask::new(
+                    APP_ID,
+                    &format!("Allow “{shown}” to start {program}?"),
+                    &format!("The launcher is the file {file}. {from} Allow it only if you trust it."),
+                    "Allow and Start",
+                    "Cancel",
+                )
+            }
+            Ask::EmptyTrash => crate::asking::empty_trash(APP_ID)
+                .unwrap_or_else(|| ask::Ask::notice(APP_ID, "Trash", "The Trash is empty.")),
+            Ask::Told(words) => ask::Ask::notice(APP_ID, "Desktop", words),
+        }
+    }
+
+    /// What is to be asked or told, each in a window in front; one already
+    /// open for the same thing comes forward instead.
+    fn ask_in_front(&mut self, window: &mut Window) {
+        self.asking.retain(|(_, f)| f.open());
+        for what in self.ask.take().into_iter().chain(self.notice.take().map(Ask::Told)) {
+            if let Some((_, f)) = self.asking.iter().find(|(w, _)| *w == what) {
+                f.bring();
+                continue;
+            }
+            let q = self.question(&what).apart();
+            self.asking.push((what.clone(), q.front()));
+            let (agreed, waker) = (self.agreed.clone(), self.waker.clone());
+            window.open_window(vergence_widgets::window(q.answer(move |said| {
+                if said == Said::Go {
+                    agreed.borrow_mut().push(what.clone());
+                    if let Some(w) = &waker {
+                        w.wake();
+                    }
+                }
+            })));
+        }
+    }
+
+    /// A question's answer was to go ahead.
+    fn go_ahead(&mut self, what: Ask) {
+        match what {
+            Ask::Trust(p) => {
+                use std::os::unix::fs::PermissionsExt;
+                // Allowed: not from the web any more, and runnable.
+                let _ = vergence_types::origin::clear(&p);
+                let _ = std::fs::metadata(&p).and_then(|m| {
+                    let mut perm = m.permissions();
+                    perm.set_mode(perm.mode() | 0o100);
+                    std::fs::set_permissions(&p, perm)
+                });
+                if let Some(e) = self.entries.iter().find(|e| e.path == p).cloned() {
+                    self.start_launcher(&e);
+                }
+            }
+            // On a worker: a full Trash takes a while, and the desktop goes on.
+            Ask::EmptyTrash if self.emptying.is_none() => {
+                let outcome = Outcome::default();
+                self.emptying = Some(outcome.clone());
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let error = ops::empty_trash(&ops::Progress::default()).err();
+                    let error = error.map(|e| format!("The Trash could not be emptied: {}", files::plain(&e)));
+                    *outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+                    if let Some(w) = waker {
+                        w.wake();
+                    }
+                });
+            }
+            Ask::EmptyTrash | Ask::Told(_) => {}
+        }
     }
 
     /// The right-click menu (bus v20, drawn by the server): for the icons
@@ -840,7 +1001,20 @@ impl Desktop {
     }
 }
 
+/// A widget's key for a file's name field.
+fn files_key(p: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    p.hash(&mut h);
+    h.finish()
+}
+
 impl Desktop {
+    /// A double click's longest gap: the desktop's own (Settings > Mouse).
+    fn double_gap(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.theme().double_click.clamp(100, 2000) as u64)
+    }
+
     fn close_peek(&mut self) {
         if let Some(l) = self.peek.take() {
             l.borrow_mut().close = true;
@@ -897,7 +1071,7 @@ impl Program for Desktop {
     fn view(&self, t: &Theme) -> Element<Msg> {
         self.sync_peek();
         let icons = self.view_icons(t);
-        match self.strip(t) {
+        match self.name_field(t) {
             Some(s) => stack(vec![icons, s]).width(Length::FILL).height(Length::FILL),
             None => icons,
         }
@@ -906,8 +1080,16 @@ impl Program for Desktop {
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
             Msg::Touch(Touch::Press { x, y }) => {
-                let hit = self.icon_at(x, y);
+                self.name_done(false);
+                self.rename_after = None;
+                let hit = self.pressed_at(x, y);
                 self.press = Some((x, y, hit));
+                let plain = !self.mods.ctrl && !self.mods.shift && !self.mods.alt;
+                self.name_press = hit
+                    .filter(|&i| plain && self.only() == Some(i) && self.name_at(i, x, y))
+                    .and_then(|i| self.entries.get(i))
+                    .filter(|e| self.fixed_of(e).is_none())
+                    .map(|e| e.path.clone());
                 self.dragged = false;
                 match hit {
                     Some(i) => {
@@ -923,10 +1105,12 @@ impl Program for Desktop {
                             self.chosen = vec![p];
                         }
                         let now = Instant::now();
-                        let double = self.last_click.is_some_and(|(t, j)| j == i && now.duration_since(t) < DOUBLE);
+                        let double =
+                            self.last_click.is_some_and(|(t, j)| j == i && now.duration_since(t) < self.double_gap());
                         self.last_click = Some((now, i));
                         if double {
                             self.last_click = None;
+                            self.name_press = None;
                             self.open(i);
                         }
                     }
@@ -979,7 +1163,13 @@ impl Program for Desktop {
             // pulled): the windows move aside, or come back, as on the Mac
             // (overview milestone 1).
             Msg::Touch(Touch::Release { x, y }) => {
-                if let Some((px, py, None)) = self.press.take()
+                let press = self.press.take();
+                if let Some(p) = self.name_press.take().filter(|_| !self.dragged) {
+                    // Renamed once no second click can make it a double click.
+                    self.rename_after = Some((p, Instant::now()));
+                    window.wake_after(RENAME_TIMER, self.double_gap() + std::time::Duration::from_millis(60));
+                }
+                if let Some((px, py, None)) = press
                     && !self.dragged
                     && ((x - px).powi(2) + (y - py).powi(2)) <= 36.0
                     && !self.mods.ctrl
@@ -989,75 +1179,15 @@ impl Program for Desktop {
                 }
             }
             Msg::Touch(_) => {}
-            Msg::Allow => {
-                if let Some(Ask::Trust(p)) = self.ask.take() {
-                    use std::os::unix::fs::PermissionsExt;
-                    // Allowed: not from the web any more, and runnable.
-                    let _ = vergence_types::origin::clear(&p);
-                    let _ = std::fs::metadata(&p).and_then(|m| {
-                        let mut perm = m.permissions();
-                        perm.set_mode(perm.mode() | 0o100);
-                        std::fs::set_permissions(&p, perm)
-                    });
-                    if let Some(e) = self.entries.iter().find(|e| e.path == p).cloned() {
-                        self.start_launcher(&e);
-                    }
-                }
-            }
             Msg::NameTyped(s) => {
-                if let Some(Ask::Rename(_, t) | Ask::NewFolder(t)) = &mut self.ask {
-                    *t = s;
+                if let Some(n) = &mut self.naming {
+                    n.text = s;
                 }
             }
-            Msg::NameDone if matches!(self.ask, Some(Ask::NewFolder(_))) => {
-                if let Some(Ask::NewFolder(name)) = self.ask.take() {
-                    let name = name.trim().to_string();
-                    if !name.is_empty() && !name.contains('/') {
-                        let to = self.dir.join(&name);
-                        if to.symlink_metadata().is_ok() {
-                            self.notice = Some(format!("Something named “{name}” is already here."));
-                        } else if let Err(e) = std::fs::create_dir(&to) {
-                            self.notice = Some(format!("The folder could not be made: {}", files::plain(&e)));
-                        } else {
-                            self.place_at(vec![name], self.menu_cell);
-                            self.chosen = vec![to];
-                        }
-                    }
-                }
-            }
-            Msg::EmptyTrash => {
-                self.ask = None;
-                if let Err(e) = ops::empty_trash() {
-                    self.notice = Some(format!("The Trash could not be emptied: {}", files::plain(&e)));
-                }
-            }
-            Msg::NameDone => {
-                if let Some(Ask::Rename(from, name)) = self.ask.take() {
-                    let name = name.trim().to_string();
-                    let to = from.with_file_name(&name);
-                    if !name.is_empty() && !name.contains('/') && to != from {
-                        if to.symlink_metadata().is_ok() {
-                            self.notice = Some(format!("Something named “{name}” is already here."));
-                        } else if let Err(e) = std::fs::rename(&from, &to) {
-                            self.notice = Some(format!("It could not be renamed: {}", files::plain(&e)));
-                        } else {
-                            // The cell goes with the new name.
-                            let old = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            if let Some(cell) = self.placed.remove(&old) {
-                                self.placed.insert(name.clone(), cell);
-                                self.save_places();
-                            }
-                            self.read();
-                        }
-                    }
-                }
-            }
-            Msg::Cancel => {
-                self.ask = None;
-                self.notice = None;
-            }
+            Msg::NameDone => self.name_done(true),
         }
         self.want_marks();
+        self.ask_in_front(window);
         window.redraw();
     }
 
@@ -1067,7 +1197,9 @@ impl Program for Desktop {
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         match input {
             Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
-                match self.icon_at(*x, *y) {
+                self.name_done(false);
+                self.ask_in_front(window);
+                match self.pressed_at(*x, *y) {
                     Some(i) => {
                         let p = self.entries[i].path.clone();
                         if !self.chosen.contains(&p) {
@@ -1104,6 +1236,7 @@ impl Program for Desktop {
                     .filter_map(|(_, to)| to.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .collect();
                 self.place_at(names, self.menu_cell);
+                self.ask_in_front(window);
                 true
             }
             _ => false,
@@ -1158,6 +1291,8 @@ impl Program for Desktop {
     fn command(&mut self, id: u32, window: &mut Window) {
         let chosen: Vec<Entry> = self.entries.iter().filter(|e| self.chosen.contains(&e.path)).cloned().collect();
         let paths = self.chosen_files();
+        self.rename_after = None;
+        self.name_done(false);
         match id {
             cmd::OPEN => {
                 let idx: Vec<usize> = self
@@ -1178,8 +1313,7 @@ impl Program for Desktop {
             }
             cmd::RENAME => {
                 if let [one] = paths.as_slice() {
-                    let name = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.ask = Some(Ask::Rename(one.clone(), name));
+                    self.start_rename(one.clone());
                 }
             }
             cmd::DUPLICATE => {
@@ -1227,7 +1361,7 @@ impl Program for Desktop {
                 }
                 self.read();
             }
-            cmd::NEW_FOLDER => self.ask = Some(Ask::NewFolder("New folder".into())),
+            cmd::NEW_FOLDER => self.new_folder(),
             cmd::PASTE => window.paste(),
             cmd::BY_NAME | cmd::BY_KIND | cmd::BY_DATE => {
                 self.order = match id {
@@ -1261,11 +1395,14 @@ impl Program for Desktop {
             _ => {}
         }
         self.want_marks();
+        self.ask_in_front(window);
         window.redraw();
     }
 
     fn saw(&mut self, input: &Input) {
         match input {
+            // The keyboard went elsewhere: a click waiting is no rename.
+            Input::Focus(false) => self.rename_after = None,
             Input::Button { modifiers, .. } | Input::Key { modifiers, .. } => self.mods = *modifiers,
             _ => {}
         }
@@ -1282,9 +1419,11 @@ impl Program for Desktop {
         const UP: u32 = 0xff52;
         const DOWN: u32 = 0xff54;
         let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return None };
-        if self.ask.is_some() {
+        self.rename_after = None;
+        // A name being typed: its field has the keys (Escape cancels it).
+        if self.naming.is_some() {
             if *sym == ESCAPE {
-                self.ask = None;
+                self.naming = None;
                 window.redraw();
                 return Some(true);
             }
@@ -1340,8 +1479,7 @@ impl Program for Desktop {
             }
             F2 => {
                 if let [one] = self.chosen_files().as_slice() {
-                    let name = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.ask = Some(Ask::Rename(one.clone(), name));
+                    self.start_rename(one.clone());
                 }
             }
             s if m.ctrl && (s == 0x61 || s == 0x41) => {
@@ -1354,6 +1492,7 @@ impl Program for Desktop {
             RIGHT => step(rows, self),
             _ => return None,
         }
+        self.ask_in_front(window);
         window.redraw();
         Some(true)
     }
@@ -1402,6 +1541,16 @@ impl Program for Desktop {
             }
         }
         self.sync_peek();
+        let agreed = std::mem::take(&mut *self.agreed.borrow_mut());
+        for what in agreed {
+            self.go_ahead(what);
+        }
+        let ended = self.emptying.as_ref().and_then(|o| o.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if let Some(error) = ended {
+            self.emptying = None;
+            self.notice = error;
+        }
+        self.ask_in_front(window);
         // Woken for a change told (the folder, the drives) or for the
         // preview: either way a look costs a stat and the drive list kept.
         if let Some(w) = &self.watch {
@@ -1416,6 +1565,16 @@ impl Program for Desktop {
     }
 
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == RENAME_TIMER {
+            // Still the one chosen, and no second click came: its name a field.
+            let Some((p, at)) = self.rename_after.take() else { return false };
+            let still = self.chosen == [p.clone()] && self.naming.is_none();
+            if still && at.elapsed() >= self.double_gap() {
+                self.start_rename(p);
+                return true;
+            }
+            return false;
+        }
         if id != WATCH_TIMER {
             return false;
         }
@@ -1465,6 +1624,7 @@ impl Program for Desktop {
             let names: Vec<String> = links.iter().filter_map(|(url, title)| self.make_link(title, url)).collect();
             self.read();
             self.place_at(names, Some((c0, r0)));
+            self.ask_in_front(window);
             window.redraw();
             return;
         }
@@ -1488,6 +1648,7 @@ impl Program for Desktop {
                     }
                 }
                 self.read();
+                self.ask_in_front(window);
                 window.redraw();
                 return;
             }
@@ -1500,6 +1661,7 @@ impl Program for Desktop {
                     self.notice = Some(e);
                 }
                 self.read();
+                self.ask_in_front(window);
                 window.redraw();
                 return;
             }
@@ -1519,6 +1681,7 @@ impl Program for Desktop {
             plan.iter().filter_map(|(_, to)| to.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
         };
         self.place_at(names, Some((c0, r0)));
+        self.ask_in_front(window);
         window.redraw();
     }
 

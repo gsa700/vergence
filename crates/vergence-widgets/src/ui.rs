@@ -254,6 +254,31 @@ struct Open {
     offset: f32,
 }
 
+/// The pointer rests this long on something cut before its tip shows, and
+/// the tip's text and widest line.
+const TIP_AFTER: Duration = Duration::from_millis(600);
+const TIP_TEXT: f32 = 12.0;
+const TIP_WIDE: f32 = 420.0;
+
+/// A tip: the whole of a text shown cut, by the thing the pointer rests on.
+#[derive(Debug, Clone, PartialEq)]
+struct Tip {
+    /// The thing's place in the window, and its whole text.
+    place: Rect,
+    text: String,
+    since: Instant,
+    state: TipState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TipState {
+    Waiting,
+    Shown,
+    /// A press or a key put it away: none again until the pointer goes to
+    /// something else.
+    Away,
+}
+
 /// The room a search field's magnifying glass takes before its text.
 const SEARCH_GLASS: f32 = 22.0;
 
@@ -286,6 +311,8 @@ pub struct Ui<M> {
     pointer_pos: Option<(f32, f32)>,
     /// The scrolling place whose bar the pointer has come for (it is drawn wide).
     bar_near: Option<Id>,
+    /// What the pointer rests on that has a tip.
+    tip: Option<Tip>,
     /// A bar the pointer came near, and since when (BAR_SETTLE).
     bar_wait: Option<(Id, std::time::Instant)>,
     pressed: Option<(Id, With)>,
@@ -382,6 +409,7 @@ impl<M> Default for Ui<M> {
             hover: None,
             pointer_pos: None,
             bar_near: None,
+            tip: None,
             bar_wait: None,
             pressed: None,
             pressed_at: (0.0, 0.0),
@@ -1505,6 +1533,7 @@ impl<M: Clone> Ui<M> {
 
     /// Moves momentum on to `now`. Called before each frame.
     pub fn advance(&mut self, now: Instant) {
+        self.tip_due(now);
         let dt = self.last_tick.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.1);
         self.last_tick = Some(now);
         if dt == 0.0 {
@@ -1524,8 +1553,107 @@ impl<M: Clone> Ui<M> {
         }
     }
 
-    /// When the toolkit wants to be woken next (the caret's blink).
+    /// When the toolkit wants to be woken next: the caret's blink, or a tip's time.
     pub fn next_timer(&self) -> Option<Instant> {
+        let tip = self
+            .tip
+            .as_ref()
+            .filter(|t| t.state == TipState::Waiting)
+            .map(|t| t.since + TIP_AFTER)
+            // Past: the frame already asked for shows it.
+            .filter(|at| *at > Instant::now());
+        match (self.next_blink(), tip) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The tip for what is at `x`, `y`: its place and its words.
+    fn tip_at(&self, x: f32, y: f32) -> Option<(Rect, String)> {
+        let hidden = self.hidden();
+        (0..self.nodes.len()).rev().filter(|&i| !hidden[i]).find_map(|i| match &self.nodes[i].what {
+            What::Label { whole: Some(text), .. } if self.hit(i, x, y) => Some((self.shown(i), text.clone())),
+            What::Drawing { tips: Some(tips), .. } if self.hit(i, x, y) => {
+                tips.borrow().iter().rev().find(|(r, _)| inside(r, x, y)).cloned()
+            }
+            _ => None,
+        })
+    }
+
+    /// The pointer's place against the tip: a new thing under it starts the wait.
+    fn tip_input(&mut self, input: &Input, r: &mut Response<M>) {
+        let was = self.tip.as_ref().is_some_and(|t| t.state == TipState::Shown);
+        match *input {
+            Input::PointerMoved { x, y } => {
+                let busy =
+                    self.pressed.is_some() || self.drag.is_some() || self.open.is_some() || self.field_menu.is_some();
+                let at = if busy { None } else { self.tip_at(x, y) };
+                match (at, &self.tip) {
+                    (Some((place, text)), Some(t)) if t.place == place && t.text == text => {}
+                    (Some((place, text)), _) => {
+                        self.tip = Some(Tip { place, text, since: Instant::now(), state: TipState::Waiting })
+                    }
+                    (None, _) => self.tip = None,
+                }
+            }
+            Input::PointerLeft | Input::Focus(false) => self.tip = None,
+            Input::Button { .. } | Input::Key { pressed: true, .. } | Input::Scroll { .. } | Input::Touch { .. } => {
+                if let Some(t) = &mut self.tip {
+                    t.state = TipState::Away;
+                }
+            }
+            _ => {}
+        }
+        if was && !self.tip.as_ref().is_some_and(|t| t.state == TipState::Shown) {
+            r.redraw = true;
+        }
+    }
+
+    /// Before a frame: the tip shows once its time has come, and goes with
+    /// the thing it was for (a folder read again, a list scrolled).
+    fn tip_due(&mut self, now: Instant) {
+        let Some(t) = &self.tip else { return };
+        let there = self.pointer_pos.and_then(|(x, y)| self.tip_at(x, y));
+        if there.is_none_or(|(place, text)| place != t.place || text != t.text) {
+            self.tip = None;
+        } else if t.state == TipState::Waiting
+            && now >= t.since + TIP_AFTER
+            && let Some(t) = &mut self.tip
+        {
+            t.state = TipState::Shown;
+        }
+    }
+
+    /// The tip, in front of everything and inside the window: under what it
+    /// is for, or over it where there is no room under.
+    fn draw_tip(&self, scene: &mut Scene, fonts: &mut Fonts, theme: &Theme) {
+        let Some(t) = self.tip.as_ref().filter(|t| t.state == TipState::Shown) else { return };
+        let Some(f) = crate::face_for(fonts, &theme.font, &theme.mono, 400) else { return };
+        let size = vergence_look::text_size(TIP_TEXT, self.text_factor);
+        let (pad_x, pad_y, edge) = (8.0, 5.0, 4.0);
+        let room = (self.size.0 - 2.0 * (edge + pad_x)).clamp(40.0, TIP_WIDE);
+        let (lines, _) = crate::words::fit_lines(&t.text, room, 12, &mut |s| fonts.layout(f, size, s).1);
+        let step = (size * 1.35).round();
+        let wide = lines.iter().map(|l| fonts.layout(f, size, l).1).fold(0.0, f32::max).ceil();
+        let (w, h) = (wide + 2.0 * pad_x, lines.len() as f32 * step + 2.0 * pad_y);
+        let x = (t.place.x + (t.place.w - w) / 2.0).min(self.size.0 - w - edge).max(edge).round();
+        let under = t.place.y + t.place.h + 4.0;
+        let y = if under + h + edge <= self.size.1 { under } else { (t.place.y - h - 4.0).max(edge) }.round();
+        let look = menu_ground(scene, Rect::new(x, y, w, h), theme);
+        let ascent = fonts.metrics(f, size).ascent;
+        for (k, l) in lines.iter().enumerate() {
+            let base = (y + pad_y + k as f32 * step + (step - size * 1.2) / 2.0 + ascent).round();
+            text_proportional(scene, fonts, f, size, look.ink, Point::new(x + pad_x, base), l);
+        }
+    }
+
+    /// The tip showing now, if one is.
+    pub fn tip_shown(&self) -> Option<&str> {
+        self.tip.as_ref().filter(|t| t.state == TipState::Shown).map(|t| t.text.as_str())
+    }
+
+    /// The caret's next blink.
+    fn next_blink(&self) -> Option<Instant> {
         // Steady, or the window without the keyboard: nothing blinks, and a
         // window in the background is not woken twice a second.
         if self.steady || !self.keyboard {
@@ -2317,6 +2445,7 @@ impl<M: Clone> Ui<M> {
             _ => None,
         };
         let mut r = self.input_widgets(input);
+        self.tip_input(input, &mut r);
         if let Some((x, y)) = chooser_change {
             r.cursor = Some(self.cursor_at(x, y));
         }
@@ -3419,7 +3548,7 @@ impl<M: Clone> Ui<M> {
                         }
                     }
                 }
-                What::Label { lines, size, weight, color, dim } => {
+                What::Label { lines, size, weight, color, dim, .. } => {
                     let col = color.unwrap_or(if *dim { theme.dim } else { inherited });
                     if let Some(f) = face(fonts, *weight) {
                         let put = if *weight & crate::element::PROSE != 0 { text_proportional } else { text };
@@ -3800,6 +3929,7 @@ impl<M: Clone> Ui<M> {
         self.draw_drop_line(scene, theme);
         self.draw_list(scene, fonts, theme);
         self.draw_field_menu(scene, fonts, theme);
+        self.draw_tip(scene, fonts, theme);
     }
 
     /// A field's right-click menu, in front of everything.
