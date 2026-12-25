@@ -97,11 +97,24 @@ pub fn tabs<M: Clone + 'static>(items: Vec<(&str, M)>, chosen: usize, t: &Theme)
         .padding(Padding::all(2.0))
 }
 
+/// What the strip lays over the window's ground.
+fn shade(t: &Theme) -> Color {
+    Color { a: if t.dark { 26 } else { 16 }, ..t.text }
+}
+
+/// The strip's color as it is seen (0xRRGGBB), for the tab in front of a
+/// window whose toolbar is right under its tabs: the two are one surface.
+pub fn ground(t: &Theme) -> u32 {
+    let s = shade(t);
+    let over = |g: u8, c: u8| (g as u32 * (255 - s.a as u32) + c as u32 * s.a as u32 + 127) / 255;
+    over(t.page.r, s.r) << 16 | over(t.page.g, s.g) << 8 | over(t.page.b, s.b)
+}
+
 /// The strip itself, the first thing in a window that draws under its bar
 /// (`Program::under_bar`): reaching up under the bar by `t.top`, so its
 /// color and the bar's frost are one band, then `HEIGHT` of tools.
 pub fn toolbar<M: 'static>(items: Vec<Element<M>>, t: &Theme) -> Element<M> {
-    let shade = Color { a: if t.dark { 26 } else { 16 }, ..t.text };
+    let shade = shade(t);
     panel(row(items).spacing(10.0).align(Align::Center).width(Length::FILL).height(Length::Fixed(HEIGHT)))
         .color(shade)
         .radius(0.0)

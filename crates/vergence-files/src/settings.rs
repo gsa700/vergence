@@ -103,7 +103,7 @@ impl Rows for FilesRows {
                         "bar-style",
                         "Title bar",
                         "",
-                        Control::Choose { choices: styles, desktop: Some("Built-in (Light)".into()), app_default: 0 },
+                        Control::Choose { choices: styles, desktop: Some("Built-in (Dark)".into()), app_default: 0 },
                     )
                     .locked(locked),
                     Row::new(

@@ -852,6 +852,13 @@ impl Program for Peek {
         }
     }
 
+    /// The glass is the bar's, bar and body one sheet: light or dark as the
+    /// preview's own content is, whatever the title bars of the desktop or of
+    /// FileView's windows are.
+    fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
+        Some(if self.theme.dark { vergence_ui::BarStyle::Dark } else { vergence_ui::BarStyle::Light })
+    }
+
     /// Its own place in window memory, apart from FileView's windows.
     fn role(&self) -> String {
         "preview".into()
