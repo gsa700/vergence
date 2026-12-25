@@ -3,7 +3,7 @@
 //! narrowing, a search below). The sidebar is drawn in sidebar_actions.rs, the
 //! preview pane in pane.rs. The window itself is in main.rs.
 
-use vergence_scene::Rect;
+use vergence_scene::{Color, Rect};
 use vergence_widgets::files::{self, Entry, GroupBy, ListLook, RowSize};
 use vergence_widgets::toolbar::{Icon, flexible, group, toggle, tool, toolbar};
 use vergence_widgets::{
@@ -52,6 +52,18 @@ pub(crate) fn thumb_order(wanted: &[usize], n: usize, per_row: usize, span: Opti
         }
     });
     order
+}
+
+/// The frost's strength unless the settings say: enough that dark words read
+/// over a dark picture behind a nearly clear window.
+pub(crate) const FROST: f32 = 0.7;
+
+/// How milky the glass frame is (`frost` in [files], 0 to 1).
+pub(crate) fn frost_setting(desktop: &str) -> f32 {
+    vergence_ui::table_value(desktop, SECTION, "frost")
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map_or(FROST, |v| v.clamp(0.0, 1.0))
 }
 
 impl Viewer {
@@ -499,9 +511,57 @@ impl Viewer {
         if self.trash_window { p.color(t.page).radius(8.0).edge(t.line, 1.0) } else { p.radius(0.0) }
     }
 
-    pub(crate) fn window_view(&self, t: &Theme) -> Element<Msg> {
+    /// Its frame (the bar, the toolbar, the foot, around the files) is glass:
+    /// the window's opacity is below 100%. The files keep a solid page.
+    pub(crate) fn glass(&self) -> bool {
+        vergence_ui::opacity_setting(&self.desktop, SECTION) < 1.0
+    }
+
+    /// How much of the frame's color lies on the blur: the window's opacity,
+    /// and the frost (`frost` in [files], 0 to 1) on what is left clear.
+    fn frame_cover(&self) -> f32 {
+        let opacity = vergence_ui::opacity_setting(&self.desktop, SECTION);
+        opacity + (1.0 - opacity) * frost_setting(&self.desktop)
+    }
+
+    /// The frame's colors: the window's own, light glass around a light page
+    /// and dark around a dark one. On glass its fields and buttons are a
+    /// shade on the frost, not solid boxes, and its small words are stronger,
+    /// as what is behind is not known.
+    pub(crate) fn frame_theme(&self, t: &Theme) -> Theme {
+        if !self.glass() {
+            return t.clone();
+        }
+        let half = |a: u8, b: u8| ((a as u16 + b as u16) / 2) as u8;
+        let dim = Color::rgb(half(t.dim.r, t.text.r), half(t.dim.g, t.text.g), half(t.dim.b, t.text.b));
+        Theme { page: Color { a: 150, ..t.page }, dim, ..t.clone() }
+    }
+
+    /// The ground under the title bar while the frame is glass: the bar's own
+    /// style, which need not be the window's, and solid: neither the opacity
+    /// nor the frost reaches the bar, the window's one firm edge.
+    fn bar_ground(&self, t: &Theme) -> Color {
+        let dark = match vergence_ui::bar_style_setting(&self.desktop, SECTION, vergence_ui::BarStyle::Dark) {
+            vergence_ui::BarStyle::Dark => true,
+            vergence_ui::BarStyle::Light => false,
+            _ => t.dark,
+        };
+        if dark != t.dark && !self.trash_window {
+            // The server draws a bar of the other style as over a solid
+            // window, told by the front tab's color (the Trash has no tabs):
+            // the strip is what the toolbar draws there in one.
+            let c = vergence_widgets::toolbar::ground(t);
+            return Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+        }
+        Theme::new(dark, t.accent, t.high_contrast).page
+    }
+
+    /// The window: `t` the files' colors, `frame` those of what is around them.
+    pub(crate) fn window_view(&self, t: &Theme, frame: &Theme) -> Element<Msg> {
         self.sync_peek();
-        let mut middle = if self.trash_window {
+        let mut middle = if self.trash_window && self.glass() {
+            vec![panel(self.folder_view(t)).color(t.page).radius(8.0).width(Length::FILL).height(Length::FILL)]
+        } else if self.trash_window {
             vec![self.folder_view(t)]
         } else {
             // The sidebar and the folder on one page, a line between them that
@@ -524,8 +584,11 @@ impl Viewer {
         if self.pane && !self.trash_window {
             middle.push(self.pane_view(t));
         }
-        let middle: Element<Msg> = row(middle).spacing(8.0).width(Length::FILL).height(Length::FILL);
-        let mut all = vec![self.tool_strip(t)];
+        let middle: Element<Msg> = row(middle).spacing(8.0).width(Length::FILL).height(Length::FILL).themed(t);
+        // On glass the strip under the bar is the bar's (below), so the toolbar
+        // starts under it.
+        let tools = if self.glass() { Theme { top: 0.0, ..frame.clone() } } else { frame.clone() };
+        let mut all = vec![self.tool_strip(&tools)];
         if let Some(n) = &self.notice {
             all.push(
                 panel(
@@ -544,7 +607,7 @@ impl Viewer {
                 .width(Length::FILL),
             );
         }
-        let strips = self.strips(t);
+        let strips = self.strips(frame);
         if !strips.is_empty() {
             all.push(
                 panel(column(strips).spacing(4.0).width(Length::FILL))
@@ -589,6 +652,14 @@ impl Viewer {
             .padding(Padding { top: 3.0, bottom: 3.0, left: 12.0, right: 12.0 })
             .width(Length::FILL),
         );
-        column(all).width(Length::FILL).height(Length::FILL)
+        let all = column(all).width(Length::FILL).height(Length::FILL);
+        if !self.glass() {
+            return all;
+        }
+        let cover = (self.frame_cover() * 255.0).round() as u8;
+        let under_bar =
+            panel(space()).color(self.bar_ground(t)).radius(0.0).width(Length::FILL).height(Length::Fixed(t.top));
+        let rest = panel(all).color(Color { a: cover, ..t.page }).radius(0.0).width(Length::FILL).height(Length::FILL);
+        column(vec![under_bar, rest]).width(Length::FILL).height(Length::FILL).themed(frame)
     }
 }

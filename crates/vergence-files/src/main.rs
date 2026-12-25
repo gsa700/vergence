@@ -213,6 +213,9 @@ struct Viewer {
     /// This window's toolkit number, once open; its persistence token for
     /// window memory (keep.rs); when the session said it is ending.
     me: Option<u32>,
+    /// The toolbar's color as last drawn (tinted with the wallpaper, if it
+    /// is), for the tab in front.
+    strip_drawn: Cell<Option<u32>>,
     token: String,
     ending: Option<Instant>,
     /// The path being typed (the path row clicked, or Ctrl+L), Explorer's way.
@@ -459,6 +462,7 @@ impl Viewer {
             tabs: Vec::new(),
             front: 0,
             me: None,
+            strip_drawn: Cell::new(None),
             token: String::new(),
             ending: None,
             path_edit: None,
@@ -650,8 +654,10 @@ impl Program for Viewer {
         self.trash_window.then_some((720, 460))
     }
 
+    /// Dark over the light window: its tabs and buttons stand on a ground of
+    /// their own, apart from the files.
     fn bar_style(&self) -> Option<BarStyle> {
-        Some(vergence_ui::bar_style_setting(&self.desktop, SECTION, BarStyle::Light))
+        Some(vergence_ui::bar_style_setting(&self.desktop, SECTION, BarStyle::Dark))
     }
 
     fn under_bar(&self) -> bool {
@@ -681,7 +687,13 @@ impl Program for Viewer {
             tabs,
             front: self.front_tab().map_or(0, |t| t.id),
             plus: true,
-            accent: None,
+            // The tab in front is the toolbar's color, joined to it. In the
+            // bar's own gray it could not be told from the tabs behind.
+            accent: Some(
+                self.strip_drawn
+                    .get()
+                    .unwrap_or_else(|| vergence_widgets::toolbar::ground(&self.frame_theme(&self.theme()))),
+            ),
             menu: Vec::new(),
         })
     }
@@ -730,7 +742,9 @@ impl Program for Viewer {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        self.window_view(t)
+        let frame = self.frame_theme(t);
+        self.strip_drawn.set(Some(vergence_widgets::toolbar::ground(&frame)));
+        self.window_view(t, &frame)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
@@ -1089,7 +1103,9 @@ impl Program for Viewer {
 
     fn style(&self) -> vergence_ui::Style {
         let min = if self.trash_window { (420.0, 260.0) } else { (560.0, 360.0) };
-        vergence_ui::Style { min, ..Default::default() }
+        // See-through, its frame is frosted glass: the server blurs what is
+        // behind, and the frame's ground is drawn over that at its opacity.
+        vergence_ui::Style { min, frosted: self.glass(), ..Default::default() }
     }
 }
 
