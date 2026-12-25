@@ -691,17 +691,21 @@ impl Layout<'_> {
             Kind::Label(l) => {
                 let (mut lines, _) = self.lines(&l, Some(rect.w));
                 let mut whole = None;
-                // Cut to its place, "…" at the end, characters taken off until it fits.
+                // Cut to its place, "…" at the end (or in the middle), characters taken off until it fits.
                 if l.elide && !l.wrap && lines.len() == 1 && lines[0].width > rect.w + 0.5 {
                     let size = l.size.map_or(self.text_size, |s| vergence_look::text_size(s, self.factor));
-                    let chars: Vec<char> = lines[0].text.chars().collect();
-                    let (mut lo, mut hi) = (0usize, chars.len());
-                    while lo < hi {
-                        let mid = (lo + hi).div_ceil(2);
-                        let t: String = chars[..mid].iter().collect::<String>() + "…";
-                        if self.measure.width(size, l.weight, &t) <= rect.w { lo = mid } else { hi = mid - 1 }
-                    }
-                    let t: String = chars[..lo].iter().collect::<String>().trim_end().to_string() + "…";
+                    let t = if l.middle {
+                        crate::words::cut_middle(&lines[0].text, rect.w, &mut |s| self.measure.width(size, l.weight, s))
+                    } else {
+                        let chars: Vec<char> = lines[0].text.chars().collect();
+                        let (mut lo, mut hi) = (0usize, chars.len());
+                        while lo < hi {
+                            let mid = (lo + hi).div_ceil(2);
+                            let t: String = chars[..mid].iter().collect::<String>() + "…";
+                            if self.measure.width(size, l.weight, &t) <= rect.w { lo = mid } else { hi = mid - 1 }
+                        }
+                        chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
+                    };
                     lines[0].width = self.measure.width(size, l.weight, &t);
                     lines[0].text = t;
                     whole = l.tip.then(|| l.text.clone());

@@ -16,7 +16,7 @@
 //!   its program); dragged, they go to FileView, the dock, an app;
 //!   dropped here, files are moved in; Delete moves to the Trash; F2, or a
 //!   click on the name of the one icon chosen, renames in place, as in FileView.
-//! - **Names**: two lines, the second cut with "…"; the one icon chosen shows
+//! - **Names**: two lines, the second cut in its middle with "…"; the one icon chosen shows
 //!   its whole name, and so does a tip while the pointer rests on a cut one.
 //! - **Questions** (Empty Trash, a launcher not yet allowed) and what went
 //!   wrong come in windows of their own in front: this window is under every

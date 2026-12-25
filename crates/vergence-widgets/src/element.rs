@@ -201,6 +201,8 @@ pub(crate) struct Label {
     pub wrap: bool,
     /// One line, cut with "…" where its place ends (a long file name).
     pub elide: bool,
+    /// Cut in its middle instead, its end kept ([`Element::elide_middle`]).
+    pub middle: bool,
     /// Cut, it shows its whole text while the pointer rests on it.
     pub tip: bool,
 }
@@ -901,6 +903,16 @@ impl<M> Element<M> {
         self
     }
 
+    /// As [`Element::elide`], cut in its middle: for a file's name, whose
+    /// end tells it from others and holds its extension.
+    pub fn elide_middle(mut self) -> Self {
+        if let Kind::Label(l) = &mut self.kind {
+            l.elide = true;
+            l.middle = true;
+        }
+        self
+    }
+
     pub fn wrap(mut self) -> Self {
         match &mut self.kind {
             Kind::Label(l) => l.wrap = true,
@@ -1145,6 +1157,7 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
             align: Align::Start,
             wrap: false,
             elide: false,
+            middle: false,
             tip: false,
         }),
         Length::Shrink,
