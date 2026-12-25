@@ -28,6 +28,7 @@ pub mod page;
 pub mod places;
 mod platform;
 pub mod protection;
+mod refresh;
 pub mod repeat;
 pub mod report;
 pub mod scriptlets;

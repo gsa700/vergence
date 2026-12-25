@@ -264,6 +264,8 @@ optional_calls! {
     wpe_screen_set_scale: unsafe extern "C" fn(GPointer, f64);
     wpe_screen_set_refresh_rate: unsafe extern "C" fn(GPointer, c_int);
     wpe_screen_set_physical_size: unsafe extern "C" fn(GPointer, c_int, c_int);
+    // When pages draw (refresh.rs).
+    wpe_screen_sync_observer_get_type: unsafe extern "C" fn() -> GType;
 }
 
 /// WebKitRectangle (WPE): a rectangle in the view's points.
