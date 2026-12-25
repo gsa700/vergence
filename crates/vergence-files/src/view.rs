@@ -537,15 +537,16 @@ impl Viewer {
         Theme { page: Color { a: 150, ..t.page }, dim, ..t.clone() }
     }
 
-    /// The ground under the title bar while the frame is glass: the bar's
-    /// own style, which need not be the window's.
+    /// The ground under the title bar while the frame is glass: the bar's own
+    /// style, which need not be the window's, and solid: neither the opacity
+    /// nor the frost reaches the bar, the window's one firm edge.
     fn bar_ground(&self, t: &Theme) -> Color {
         let dark = match vergence_ui::bar_style_setting(&self.desktop, SECTION, vergence_ui::BarStyle::Dark) {
             vergence_ui::BarStyle::Dark => true,
             vergence_ui::BarStyle::Light => false,
             _ => t.dark,
         };
-        Color { a: (self.frame_cover() * 255.0).round() as u8, ..Theme::new(dark, t.accent, t.high_contrast).page }
+        Theme::new(dark, t.accent, t.high_contrast).page
     }
 
     /// The window: `t` the files' colors, `frame` those of what is around them.
