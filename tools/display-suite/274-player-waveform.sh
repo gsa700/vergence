@@ -63,6 +63,8 @@ PY
     check "$(yes_if "shown 'label \"02 Short.wav\"' 60 && shown 'Waveform\"' 30")" "a short one, with another after it"
     shot MEM-1 short >/dev/null
     check "$(yes_if "shown 'label \"Test Tone\"' 90 && shown 'Cover art' 30 && shown 'Waveform\"' 30")" "the next, without a gap: its title, its cover and a waveform of its own"
+    size=$(tree | sed -nE 's/.*picture "Cover art" at -?[0-9.]+,-?[0-9.]+ ([0-9]+)x([0-9]+).*/\1 \2/p' | head -1)
+    set -- $size; check "$(yes_if "[ ${1:-0} -ge 900 ] && [ ${2:-0} -ge 600 ]")" "the cover is behind the whole window ($size)"
     shot MEM-1 cover >/dev/null
 
     # Damaged past its start.

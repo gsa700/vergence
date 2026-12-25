@@ -15,9 +15,10 @@
 //!   next; subtitles, the queue, the whole screen; under them the time and
 //!   the line through the file), gone a few seconds after the pointer last
 //!   moved while it plays; any movement, a key, or a pause brings them
-//!   back. A sound has them as a bar under its cover and title, always; its
-//!   waveform, between them, is the line through the file (a sound Hymie
-//!   does not decode has the plain line).
+//!   back. A sound has them as a bar at its foot, always; its waveform, under
+//!   its title, is the line through the file, and its cover the window's
+//!   wallpaper (backdrop.rs). A sound Hymie does not decode has its cover
+//!   over its title, and the plain line.
 //!   With the window to itself the video runs up under the title bar, and
 //!   the bar goes and comes with the controls. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
@@ -37,6 +38,7 @@
 //! Start reading: `Player` (the state), its `view`, then `woken` (what the
 //! helper told since the last look).
 
+mod backdrop;
 mod engine;
 mod hand;
 mod keep;
@@ -172,6 +174,8 @@ struct Player {
     covered: bool,
     /// How much of the waveform was there then (None: the sound has none).
     waved: Option<usize>,
+    /// The cover as the window's wallpaper, made when a cover comes.
+    backdrop: Option<backdrop::Backdrop>,
     /// The keyboard is on the position (the waveform, once pressed).
     on_position: bool,
     /// When the picture was last pressed (a second press soon after makes
@@ -247,6 +251,7 @@ impl Player {
             fullscreen: false,
             covered: false,
             waved: None,
+            backdrop: None,
             on_position: false,
             pressed: None,
             reveal: vergence_widgets::motion::Reveal::new(HIDE_AFTER),
@@ -635,28 +640,19 @@ impl Player {
         Some(wave_slider(have, engine::SLICES, stereo, length, at, Msg::Drag, Msg::Dropped, ("Position", words)))
     }
 
-    /// A sound with its waveform: the cover, where there is one (and room for
-    /// it), beside its words; under them the waveform, in all the room left.
+    /// A sound with its waveform: its words, and under them the waveform in
+    /// all the room left (its cover is the window's wallpaper: `view`).
     fn sound(&self, wave: Element<Msg>) -> Element<Msg> {
         let mut words = vec![label(self.name().unwrap_or_default()).size(20.0).weight(600).wrap().width(Length::FILL)];
         for w in [&self.state.artist, &self.state.album].into_iter().filter(|w| !w.is_empty()) {
             words.push(label(w.clone()).size(14.0).dim().wrap().width(Length::FILL));
         }
-        let words = column(words).spacing(4.0).width(Length::FILL);
-        let side = (self.height * 0.28).clamp(96.0, 280.0).round();
-        let head = match self.video.as_ref().and_then(|v| v.cover()).filter(|_| self.height >= 360.0) {
-            Some(cover) => row(vec![
-                picture(cover).width(Length::Fixed(side)).height(Length::Fixed(side)).radius(6.0).name("Cover art"),
-                words,
-            ])
-            .spacing(20.0)
-            .align(Align::Center)
-            .width(Length::FILL),
-            None => words,
-        };
         // The waveform's ends stand under the head's: the slider keeps half a
         // thumb of its own at each.
-        let head = panel(head).radius(0.0).padding(Padding::hv(0.0, 8.0)).width(Length::FILL);
+        let head = panel(column(words).spacing(4.0).width(Length::FILL))
+            .radius(0.0)
+            .padding(Padding::hv(0.0, 8.0))
+            .width(Length::FILL);
         panel(column(vec![head, wave]).spacing(16.0).width(Length::FILL).height(Length::FILL))
             .radius(0.0)
             .padding(Padding { top: 16.0, bottom: 12.0, left: 16.0, right: 16.0 })
@@ -916,16 +912,20 @@ impl Program for Player {
         // of the window's ground while they show; anything else stands on
         // the ground with the controls under it.
         let veil = vergence_scene::Color { a: 214, ..t.ground() };
+        // A sound with a waveform has its cover for a wallpaper, behind
+        // everything: nothing in front of it paints a ground.
+        let wall = self.backdrop.as_ref().filter(|_| !shown && self.wave().is_some());
+        let ground = if wall.is_some() { vergence_scene::Color::rgba(0, 0, 0, 0) } else { t.ground() };
         let stage = if shown {
             // There while they show, and while they fade away.
             let opacity = self.controls_opacity();
             let over = (opacity > 0.0).then(|| self.controls_over(t, veil).opacity(opacity));
             self.picture(over)
         } else {
-            panel(self.stage()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::FILL)
+            panel(self.stage()).radius(0.0).color(ground).width(Length::FILL).height(Length::FILL)
         };
         let top = if self.queue.len() > 1 && !self.queue_hidden && !self.fullscreen {
-            let list = panel(self.queue_list()).radius(0.0).color(t.ground()).height(Length::FILL);
+            let list = panel(self.queue_list()).radius(0.0).color(ground).height(Length::FILL);
             row(vec![stage, vrule(), list]).width(Length::FILL).height(Length::FILL)
         } else {
             stage
@@ -935,13 +935,29 @@ impl Program for Player {
         // glass over it while it shows.
         let mut all = Vec::new();
         if !self.alone() {
-            all.push(panel(space()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::Fixed(t.top)));
+            all.push(panel(space()).radius(0.0).color(ground).width(Length::FILL).height(Length::Fixed(t.top)));
         }
         all.push(top);
         if !shown {
-            all.push(panel(self.controls(t, false)).radius(0.0).color(t.ground()).width(Length::FILL));
+            all.push(panel(self.controls(t, false)).radius(0.0).color(ground).width(Length::FILL));
         }
-        column(all).width(Length::FILL).height(Length::FILL)
+        let all = column(all).width(Length::FILL).height(Length::FILL);
+        let Some(wall) = wall else { return all };
+        stack(vec![
+            picture(wall.picture.clone())
+                .fit(vergence_widgets::Fit::Cover)
+                .width(Length::FILL)
+                .height(Length::FILL)
+                .name("Cover art"),
+            panel(space())
+                .radius(0.0)
+                .color(wall.veil(vergence_scene::Color { a: 255, ..t.ground() }, t.dark))
+                .width(Length::FILL)
+                .height(Length::FILL),
+            all,
+        ])
+        .width(Length::FILL)
+        .height(Length::FILL)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
@@ -1090,6 +1106,10 @@ impl Program for Player {
         let waved = self.video.as_ref().and_then(|v| v.waved());
         let changed = now != self.state || covered != self.covered || waved != self.waved;
         (self.covered, self.waved) = (covered, waved);
+        match self.video.as_ref().and_then(|v| v.cover()) {
+            Some(c) if self.backdrop.as_ref().is_some_and(|b| b.is_of(&c)) => {}
+            cover => self.backdrop = cover.map(backdrop::Backdrop::new),
+        }
         self.state = now;
         // There, where it was asked to go (or it never said so: two seconds
         // is long enough to wait): the slider follows the playing again.
