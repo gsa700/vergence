@@ -9,9 +9,11 @@
 //! - `D` the file's bytes: the answer is [`Info`] (its facts, tags, cover).
 //! - `P` slices (u32), and the most frames to decode this time (u32,
 //!   optional; about a million when left out: no request runs long; a
-//!   player asks for less between pieces of sound): the first slice done
-//!   (u32), how many (u32), then each slice's four floats (min and max of
-//!   two channels); none when the waveform is whole.
+//!   player asks for less between pieces of sound), and 1 for the loudness
+//!   too (u32, optional): the first slice done (u32), how many (u32), then
+//!   each slice's floats, for each of two channels its min and max and, asked
+//!   for, its loudness (four or six: a program from before it asks for and
+//!   is told four); none when the waveform is whole.
 //! - `S` a frame (u64): the playing cursor put there.
 //! - `R` frames (u32): the next samples from the cursor, interleaved floats.
 //! - `F` a library's question (AlbumWall's scan): the file's size (u64), the
@@ -186,6 +188,7 @@ pub fn serve_with(
         playing: Box<dyn Track>,
         drawing: Box<dyn Track>,
         peaks: Vec<crate::Peak>,
+        power: crate::Power,
         drawn: u64,
         told: usize,
     }
@@ -213,7 +216,8 @@ pub fn serve_with(
                         .and_then(|p| vergence_decode::decode_bytes(&p.data, Some((COVER_PX, COVER_PX))).ok())
                         .and_then(|pic| Some((pic.width, pic.height, pic.frames.into_iter().next()?.rgba))),
                 };
-                open = Some(Open { playing, drawing, peaks: Vec::new(), drawn: 0, told: 0 });
+                open =
+                    Some(Open { playing, drawing, peaks: Vec::new(), power: crate::Power::new(0), drawn: 0, told: 0 });
                 Ok(info.encode())
             })()
             .map_err(|e| {
@@ -268,9 +272,11 @@ pub fn serve_with(
                     .get(4..8)
                     .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64)
                     .map_or(PEAK_STEP, |s| s.clamp(4096, PEAK_STEP));
+                let loudness = body.get(8..12).is_some_and(|b| b == 1u32.to_le_bytes());
                 let frames = o.drawing.frames().max(1);
                 if o.peaks.len() != slices {
-                    o.peaks = vec![[(0.0, 0.0); 2]; slices];
+                    o.peaks = vec![[(0.0, 0.0, 0.0); 2]; slices];
+                    o.power = crate::Power::new(slices);
                     o.drawn = 0;
                     o.told = 0;
                     o.drawing.seek(0).map_err(|e| e.to_string())?;
@@ -292,6 +298,7 @@ pub fn serve_with(
                             let p = &mut o.peaks[s][c];
                             p.0 = p.0.min(v);
                             p.1 = p.1.max(v);
+                            p.2 = o.power.add(s, c, v);
                         }
                         if ch == 1 {
                             o.peaks[s][1] = o.peaks[s][0];
@@ -309,9 +316,12 @@ pub fn serve_with(
                 b.extend_from_slice(&(o.told as u32).to_le_bytes());
                 b.extend_from_slice(&((done - o.told) as u32).to_le_bytes());
                 for p in &o.peaks[o.told..done] {
-                    for (lo, hi) in p {
+                    for (lo, hi, loud) in p {
                         b.extend_from_slice(&lo.to_le_bytes());
                         b.extend_from_slice(&hi.to_le_bytes());
+                        if loudness {
+                            b.extend_from_slice(&loud.to_le_bytes());
+                        }
                     }
                 }
                 o.told = done;
@@ -473,11 +483,17 @@ impl Sound {
     pub fn peaks_step(&mut self, slices: u32, frames: u32) -> Result<(usize, Vec<crate::Peak>), Error> {
         let mut body = slices.to_le_bytes().to_vec();
         body.extend_from_slice(&frames.to_le_bytes());
+        body.extend_from_slice(&1u32.to_le_bytes());
         let b = self.ask(b'P', &body)?;
         let first = u32::from_le_bytes(b.get(..4).ok_or_else(|| crate::damaged("short"))?.try_into().unwrap_or([0; 4]))
             as usize;
         let v: Vec<f32> = b.get(8..).unwrap_or(&[]).as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
-        Ok((first, v.as_chunks::<4>().0.iter().map(|c| [(c[0], c[1]), (c[2], c[3])]).collect()))
+        let count = u32::from_le_bytes(b.get(4..8).and_then(|c| c.try_into().ok()).unwrap_or([0; 4])) as usize;
+        // A helper from before the loudness (an update under way) tells four.
+        if v.len() == count * 4 {
+            return Ok((first, v.as_chunks::<4>().0.iter().map(|c| [(c[0], c[1], 0.0), (c[2], c[3], 0.0)]).collect()));
+        }
+        Ok((first, v.as_chunks::<6>().0.iter().map(|c| [(c[0], c[1], c[2]), (c[3], c[4], c[5])]).collect()))
     }
 
     pub fn seek(&mut self, frame: u64) -> Result<(), Error> {
@@ -680,6 +696,7 @@ mod tests {
         let mut req = Vec::new();
         super::write_frame(&mut req, b'D', include_bytes!("../fixtures/tone16.flac")).unwrap();
         super::write_frame(&mut req, b'P', &100u32.to_le_bytes()).unwrap();
+        super::write_frame(&mut req, b'P', &[50u32, 1 << 20, 1].map(u32::to_le_bytes).concat()).unwrap();
         super::write_frame(&mut req, b'S', &1000u64.to_le_bytes()).unwrap();
         super::write_frame(&mut req, b'R', &10u32.to_le_bytes()).unwrap();
         let mut out = Vec::new();
@@ -699,6 +716,9 @@ mod tests {
         );
         let (_, peaks) = super::read_frame(&mut r, 1 << 26).unwrap().unwrap();
         assert_eq!(u32::from_le_bytes(peaks[4..8].try_into().unwrap()), 100, "a short track's waveform in one piece");
+        assert_eq!(peaks.len(), 8 + 100 * 4 * 4, "asked as before the loudness: told as before it");
+        let (_, peaks) = super::read_frame(&mut r, 1 << 26).unwrap().unwrap();
+        assert_eq!(peaks.len(), 8 + 50 * 6 * 4, "asked for the loudness: six floats a slice");
         let (k, _) = super::read_frame(&mut r, 1 << 26).unwrap().unwrap();
         assert_eq!(k, 0);
         let (_, samples) = super::read_frame(&mut r, 1 << 26).unwrap().unwrap();

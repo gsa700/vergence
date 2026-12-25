@@ -176,6 +176,8 @@ struct Player {
     waved: Option<usize>,
     /// The cover as the window's wallpaper, made when a cover comes.
     backdrop: Option<backdrop::Backdrop>,
+    /// The screen's pixels to a point.
+    scale: f32,
     /// The keyboard is on the position (the waveform, once pressed).
     on_position: bool,
     /// When the picture was last pressed (a second press soon after makes
@@ -252,6 +254,7 @@ impl Player {
             covered: false,
             waved: None,
             backdrop: None,
+            scale: 1.0,
             on_position: false,
             pressed: None,
             reveal: vergence_widgets::motion::Reveal::new(HIDE_AFTER),
@@ -637,7 +640,17 @@ impl Player {
         let (have, stereo) = self.video.as_ref()?.wave()?;
         let at = self.dragging.unwrap_or(self.place() as f32 / 1e9).clamp(0.0, length);
         let words = clock((at as f64 * 1e9) as u64);
-        Some(wave_slider(have, engine::SLICES, stereo, length, at, Msg::Drag, Msg::Dropped, ("Position", words)))
+        Some(wave_slider(
+            have,
+            engine::SLICES,
+            stereo,
+            length,
+            at,
+            Msg::Drag,
+            Msg::Dropped,
+            self.scale,
+            ("Position", words),
+        ))
     }
 
     /// A sound with its waveform: its words, and under them the waveform in
@@ -912,10 +925,12 @@ impl Program for Player {
         // of the window's ground while they show; anything else stands on
         // the ground with the controls under it.
         let veil = vergence_scene::Color { a: 214, ..t.ground() };
-        // A sound with a waveform has its cover for a wallpaper, behind
-        // everything: nothing in front of it paints a ground.
+        // Without a video there is one ground, behind everything, and nothing
+        // in front of it paints another: two side by side show what is
+        // behind the window between them, where their edge falls inside a
+        // pixel. A sound with a waveform has its cover there too.
         let wall = self.backdrop.as_ref().filter(|_| !shown && self.wave().is_some());
-        let ground = if wall.is_some() { vergence_scene::Color::rgba(0, 0, 0, 0) } else { t.ground() };
+        let ground = if shown { t.ground() } else { vergence_scene::Color::rgba(0, 0, 0, 0) };
         let stage = if shown {
             // There while they show, and while they fade away.
             let opacity = self.controls_opacity();
@@ -942,7 +957,12 @@ impl Program for Player {
             all.push(panel(self.controls(t, false)).radius(0.0).color(ground).width(Length::FILL));
         }
         let all = column(all).width(Length::FILL).height(Length::FILL);
-        let Some(wall) = wall else { return all };
+        if shown {
+            return all;
+        }
+        let Some(wall) = wall else {
+            return panel(all).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::FILL);
+        };
         stack(vec![
             picture(wall.picture.clone())
                 .fit(vergence_widgets::Fit::Cover)
@@ -1008,6 +1028,11 @@ impl Program for Player {
     /// Only while the controls fade.
     fn animating(&self) -> bool {
         self.reveal.animating()
+    }
+
+    fn scale(&mut self, scale: f32) -> bool {
+        self.scale = scale;
+        true
     }
 
     fn focus_moved(&mut self, name: Option<String>) {

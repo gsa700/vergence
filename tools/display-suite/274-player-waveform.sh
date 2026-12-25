@@ -67,6 +67,43 @@ PY
     set -- $size; check "$(yes_if "[ ${1:-0} -ge 900 ] && [ ${2:-0} -ge 600 ]")" "the cover is behind the whole window ($size)"
     shot MEM-1 cover >/dev/null
 
+    # On a screen scaled to 167%, a light window behind: the player is one
+    # sheet. Its parts each had a ground of their own, and what is behind
+    # showed as a line where two of them met inside a pixel.
+    vctl scale MEM-1 1.6666666667 >/dev/null; sleep 1.5
+    vctl spawn "$run $TARGET/vergence-files $d" >/dev/null
+    wait_for 12 win_up vergence-files; sleep 1.5
+    vctl move "$(app_index vergence-files)" 100 60 >/dev/null; sleep 0.5
+    vctl spawn "$run $TARGET/vergence-player '$d/01 Quiet then loud.wav'" >/dev/null
+    shown 'label "01 Quiet then loud.wav"' 60; sleep 1
+    vctl focus "$(win)" >/dev/null; sleep 0.3
+    for at in "101 37" "120 41"; do
+        vctl move "$(win)" $at >/dev/null; sleep 1
+        set -- $(win_geo "01 Quiet then loud.wav")
+        foot=$(tree | sed -nE 's/.*slider "Position".* at -?[0-9.]+,(-?[0-9.]+) [0-9.]+x([0-9.]+).*/\1 \2/p' | awk '{ print $1 + $2 }')
+        pic=$(shot MEM-1 "sheet-$1")
+        worst=$(python3 - "$ROOT/tools/display-suite" "$pic" "$1" "$2" "$4" "$foot" <<'PY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import region
+got = region.read(sys.argv[2])
+w, h, bpp, rows = got[0], got[1], got[2], got[3]
+x, y, tall, foot = map(float, sys.argv[3:7])
+s = 5 / 3
+col = int((x + 240) * s) * bpp
+# (The tree counts from the title bar's top, the window from under it.)
+ys = range(int((y - 36 + foot + 2) * s), int((y + tall - 6) * s))
+px = [tuple(rows[r][col:col + 3]) for r in ys if r < h]
+mid = sorted(px)[len(px) // 2]
+print(max(max(abs(a - b) for a, b in zip(p, mid)) for p in px) if px else 999)
+PY
+)
+        check "$(yes_if "[ ${worst:-999} -le 2 ]")" "at $1,$2: nothing behind shows through between its parts (off by ${worst:-?} of 255)"
+    done
+    kill "$(vctl windows | grep '"vergence-files"' | head -1 | sed -n -E 's/.* pid ([0-9]+).*/\1/p')" 2>/dev/null
+    vctl scale MEM-1 1 >/dev/null; sleep 1
+
     # Damaged past its start.
     python3 - "$ROOT/crates/vergence-hymie/fixtures/tone16.flac" "$d/04 Damaged.flac" <<'PY'
 import sys

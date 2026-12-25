@@ -7,30 +7,76 @@ use vergence_scene::{Color, Rect};
 
 use crate::{Element, Length, SliderColors, Theme, drawing, panel, slider, stack};
 
-/// One slice: the lowest and highest sample of each of two channels.
-pub type Slice = [(f32, f32); 2];
+/// One slice, for each of two channels: the lowest and the highest sample,
+/// and its loudness (root mean square; 0 where it is not known).
+pub type Slice = [(f32, f32, f32); 2];
+
+/// How much of its color the peaks keep, the loudness in front of them in all
+/// of it: a loud record's peaks are a wall, its loudness still has a shape.
+const PEAKS: f32 = 0.42;
 
 /// The waveform drawn so far: `have` of `slices` slices (the rest is still to
 /// come: its middle line alone), a row for each side if `stereo`, `played`
-/// (0 to 1) of it in the accent color.
-pub fn waveform<M>(have: Vec<Slice>, slices: u32, stereo: bool, played: f32) -> Element<M> {
-    let slices = slices.max(1) as f32;
+/// (0 to 1) of it in the accent color. `scale`: the screen's pixels to a
+/// point, for bars that meet at its pixels.
+pub fn waveform<M>(have: Vec<Slice>, slices: u32, stereo: bool, played: f32, scale: f32) -> Element<M> {
     drawing(move |scene, _, r: Rect, t: &Theme| {
         let lanes = if stereo { 2 } else { 1 };
         let lane_h = r.h / lanes as f32;
-        // Each a little into the next: edges between pixels would leave seams.
-        let w = (r.w / slices).max(1.0) + 0.75;
+        let bars = bars(&have, slices, r.x, r.w, scale);
+        let told = have.iter().any(|s| s[0].2 > 0.0 || s[1].2 > 0.0);
+        let faint = |c: Color| Color { a: (c.a as f32 * PEAKS).round() as u8, ..c };
         for lane in 0..lanes {
             let mid = r.y + lane_h * (lane as f32 + 0.5);
             scene.fill(Rect::new(r.x, mid, r.w, 1.0), t.line);
-            for (i, p) in have.iter().enumerate() {
-                let along = i as f32 / slices;
-                let (top, h) = bar(p[lane], mid, lane_h);
-                scene.fill(Rect::new(r.x + r.w * along, top, w, h), if along < played { t.accent } else { t.dim });
+            for b in &bars {
+                let (lo, hi, loud) = b.slice[lane];
+                let color = if b.x - r.x < r.w * played { t.accent } else { t.dim };
+                let (top, h) = bar((lo, hi), mid, lane_h);
+                scene.fill(Rect::new(b.x, top, b.w, h), if told { faint(color) } else { color });
+                if told {
+                    // Never past the peaks (a wave all on one side of the middle).
+                    let (top, h) = bar(((-loud).max(lo), loud.min(hi)), mid, lane_h);
+                    scene.fill(Rect::new(b.x, top, b.w, h), color);
+                }
             }
         }
         scene.fill(Rect::new(r.x + r.w * played - 1.0, r.y, 2.0, r.h), t.accent);
     })
+}
+
+/// What stands between two of the screen's pixel columns.
+struct Bar {
+    x: f32,
+    w: f32,
+    slice: Slice,
+}
+
+/// The slices as bars from pixel column to pixel column: no gap and no
+/// overlap between them at any scale, and those that share a column drawn
+/// as one.
+fn bars(have: &[Slice], slices: u32, x: f32, w: f32, scale: f32) -> Vec<Bar> {
+    let (scale, slices) = (scale.max(0.25), slices.max(1) as f32);
+    let edge = |i: usize| ((x + w * i as f32 / slices) * scale).round() / scale;
+    let mut out: Vec<Bar> = Vec::with_capacity(have.len());
+    let (mut from, mut held): (f32, Option<(Slice, f32)>) = (edge(0), None);
+    for (i, s) in have.iter().enumerate() {
+        let (sum, n) = match held.take() {
+            None => (s.map(|c| (c.0, c.1, c.2 * c.2)), 1.0),
+            Some((h, n)) => {
+                let join = |c: usize| (h[c].0.min(s[c].0), h[c].1.max(s[c].1), h[c].2 + s[c].2 * s[c].2);
+                ([join(0), join(1)], n + 1.0)
+            }
+        };
+        let to = edge(i + 1);
+        if to - from < 0.5 / scale {
+            held = Some((sum, n));
+            continue;
+        }
+        out.push(Bar { x: from, w: to - from, slice: sum.map(|c| (c.0, c.1, (c.2 / n).sqrt())) });
+        from = to;
+    }
+    out
 }
 
 /// A slice's top and height in a row `lane_h` tall about `mid`: never
@@ -52,12 +98,13 @@ pub fn wave_slider<M: 'static>(
     value: f32,
     on_change: impl Fn(f32) -> M + 'static,
     released: M,
+    scale: f32,
     (name, words): (&str, String),
 ) -> Element<M> {
     let clear = Color::rgba(0, 0, 0, 0);
     let played = if length > 0.0 { (value / length).clamp(0.0, 1.0) } else { 0.0 };
     let whole = have.len() >= slices as usize;
-    let face = waveform(have, slices, stereo, played).width(Length::FILL).height(Length::FILL).name(if whole {
+    let face = waveform(have, slices, stereo, played, scale).width(Length::FILL).height(Length::FILL).name(if whole {
         "Waveform"
     } else {
         "Waveform (drawing)"
@@ -83,7 +130,7 @@ pub fn wave_slider<M: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::bar;
+    use super::{bar, bars};
 
     #[test]
     fn a_slice_stays_in_its_row() {
@@ -95,5 +142,20 @@ mod tests {
         // Above the middle only: ends there.
         let (top, h) = bar((0.0, 0.5), 50.0, 100.0);
         assert!((top - 26.0).abs() < 0.01 && (top + h - 50.0).abs() < 0.01, "{top} {h}");
+    }
+
+    #[test]
+    fn bars_meet_at_the_pixels() {
+        let have = vec![[(-0.5, 0.5, 0.3); 2]; 1000];
+        for (w, scale) in [(912.0, 5.0 / 3.0), (300.0, 1.0), (1700.0, 2.0), (640.5, 1.25)] {
+            let all = bars(&have, 1000, 24.0, w, scale);
+            for p in all.windows(2) {
+                assert!((p[0].x + p[0].w - p[1].x).abs() < 0.001, "no gap and no overlap");
+            }
+            assert!(all.iter().all(|b| ((b.x * scale).round() - b.x * scale).abs() < 0.01 && b.w * scale > 0.9));
+            let end = all.last().map_or(0.0, |b| b.x + b.w);
+            assert!((end - 24.0 - w).abs() <= 1.0 / scale, "{end}");
+            assert!((all[0].slice[0].2 - 0.3).abs() < 0.001, "loudness joined is loudness");
+        }
     }
 }
