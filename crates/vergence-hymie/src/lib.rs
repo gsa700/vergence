@@ -48,8 +48,10 @@ mod wav;
 pub use mp4::{FrameDecoder, MakeAac};
 pub use replaygain::ReplayGain;
 
-/// One waveform slice: the lowest and highest sample of two channels.
-pub type Peak = [(f32, f32); 2];
+/// One waveform slice, for each of two channels: the lowest and the highest
+/// sample, and how loud it is over the slice (the root of the mean square),
+/// which on a loud record says more than the peaks, all near full scale.
+pub type Peak = [(f32, f32, f32); 2];
 pub use tags::{Picture, Tags};
 
 /// Why a file is not played.
@@ -195,14 +197,15 @@ pub fn flac_check(data: &[u8]) -> Result<Option<bool>, Error> {
 }
 
 /// A waveform: for each of `slices` equal parts of the track, the lowest and
-/// highest sample of each channel (min, max), mixed to at most two channels.
+/// highest sample of each channel and its loudness (min, max, root mean square), mixed to at most two channels.
 /// `told` hears the slices done so far, as they come (a preview draws them
 /// left to right); returning false stops the work.
 pub fn peaks(track: &mut dyn Track, slices: usize, mut told: impl FnMut(&[Peak]) -> bool) -> Result<Vec<Peak>, Error> {
     let frames = track.frames();
     let ch = track.channels().max(1) as usize;
     let slices = slices.max(1);
-    let mut out = vec![[(0.0f32, 0.0f32); 2]; slices];
+    let mut out: Vec<Peak> = vec![[(0.0, 0.0, 0.0); 2]; slices];
+    let mut power = Power::new(slices);
     if frames == 0 {
         return Ok(out);
     }
@@ -223,6 +226,7 @@ pub fn peaks(track: &mut dyn Track, slices: usize, mut told: impl FnMut(&[Peak])
                 let p = &mut out[slice][c];
                 p.0 = p.0.min(v);
                 p.1 = p.1.max(v);
+                p.2 = power.add(slice, c, v);
             }
             if ch == 1 {
                 out[slice][1] = out[slice][0];
@@ -238,6 +242,23 @@ pub fn peaks(track: &mut dyn Track, slices: usize, mut told: impl FnMut(&[Peak])
         }
     }
     Ok(out)
+}
+
+/// Each slice's sum of squares and samples so far, for each of two channels.
+struct Power(Vec<[(f64, u64); 2]>);
+
+impl Power {
+    fn new(slices: usize) -> Power {
+        Power(vec![[(0.0, 0); 2]; slices])
+    }
+
+    /// A sample more: the slice's loudness with it.
+    fn add(&mut self, slice: usize, channel: usize, v: f32) -> f32 {
+        let (sum, n) = &mut self.0[slice][channel];
+        *sum += v as f64 * v as f64;
+        *n += 1;
+        (*sum / *n as f64).sqrt() as f32
+    }
 }
 
 #[cfg(test)]

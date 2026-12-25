@@ -130,6 +130,8 @@ fn peaks_follow_the_sound() {
     for s in &p {
         for c in s {
             assert!(c.0 < -0.095 && c.1 > 0.095 && c.1 < 0.101, "{c:?}");
+            // A sine's loudness is its peak over the root of two.
+            assert!((c.2 - 0.0707).abs() < 0.004, "{c:?}");
         }
     }
 }

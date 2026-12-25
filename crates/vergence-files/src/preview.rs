@@ -599,7 +599,7 @@ impl Peek {
         let (frames, at) = (s.info.as_ref().map_or(0, |i| i.frames), s.at);
         let played = if frames > 0 { (at as f64 / frames as f64) as f32 } else { 0.0 };
         let stereo = s.info.as_ref().is_some_and(|i| i.channels >= 2);
-        let wave = vergence_widgets::waveform::waveform(s.peaks.clone(), SLICES, stereo, played)
+        let wave = vergence_widgets::waveform::waveform(s.peaks.clone(), SLICES, stereo, played, self.scale)
             .on_touch(|t| match t {
                 vergence_widgets::Touch::Press { x, .. } => Some(Msg::Seek(x)),
                 _ => None,
