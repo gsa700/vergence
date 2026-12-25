@@ -42,6 +42,7 @@ mod backdrop;
 mod engine;
 mod hand;
 mod keep;
+use keep::Kind;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -74,6 +75,8 @@ const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at the window's foot where the controls are: the pointer resting
 /// there keeps them.
 const CONTROLS_H: f32 = 120.0;
+/// The queue's list, across.
+const LIST_W: f32 = 240.0;
 /// The player on the session bus.
 const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
@@ -120,8 +123,21 @@ struct Player {
     desktop: String,
     stamp: Option<vergence_config::Stamp>,
     prefs_open: Rc<Cell<bool>>,
-    /// The window's token, for window memory.
-    token: String,
+    /// The window's token and size, one of each for videos and for sounds.
+    session: keep::Session,
+    /// The kind the window opened for, whose token it has; and the kind it
+    /// is now, by the file playing.
+    born: Kind,
+    kind: Kind,
+    /// Its size now, in points, the strip under the title bar in it, the
+    /// whole screen aside (None: not told since it last asked for one); and
+    /// that strip's height, as the view was last told.
+    size: Option<(f32, f32)>,
+    strip: Cell<f32>,
+    /// A size to ask for, when it is not the whole screen.
+    asked: Option<(u32, u32)>,
+    /// How much of its width was added for the queue.
+    added: u32,
     /// The session is ending: the close that follows is not the person's.
     ending: bool,
     /// Where long files were left.
@@ -191,6 +207,16 @@ struct Player {
     unseen: bool,
 }
 
+/// The room a sound's window has added for its queue: the list's width, so
+/// the waveform keeps its own. A video's window is wide enough for both.
+fn room_for_queue(kind: Kind, files: usize) -> u32 {
+    if kind == Kind::Sound && files > 1 { LIST_W as u32 } else { 0 }
+}
+
+fn with_room((w, h): (u32, u32), added: u32) -> (u32, u32) {
+    (w + added, h)
+}
+
 /// A time as a clock shows it: 1:05, 1:02:05.
 fn clock(ns: u64) -> String {
     let s = ns / 1_000_000_000;
@@ -221,11 +247,24 @@ impl Player {
         let (desktop, stamp) = desktop_text();
         let session = keep::Session::load();
         let back = if files.is_empty() { session.file.clone() } else { None };
+        let pending = if files.is_empty() { back.iter().map(|(p, _)| p.clone()).collect() } else { files };
+        let first = Player::spread(&pending);
+        let kind = first.first().and_then(|p| Kind::of(p)).unwrap_or(Kind::Video);
+        let added = room_for_queue(kind, first.len());
+        let place = session.place(kind);
+        // Window memory's size, unless it is not this kind's own.
+        let asked = (place.ask || added > 0).then(|| with_room(place.size.unwrap_or(kind.size()), added));
         Player {
             desktop,
             stamp,
             prefs_open: Rc::new(Cell::new(false)),
-            token: session.token,
+            session,
+            born: kind,
+            kind,
+            size: None,
+            strip: Cell::new(0.0),
+            asked,
+            added,
             ending: false,
             places: keep::Places::load(),
             resume: back.as_ref().map(|(_, at)| (*at, false)),
@@ -236,7 +275,7 @@ impl Player {
             mpris_cmds: None,
             mpris_said: None,
             art: None,
-            pending: if files.is_empty() { back.map(|(p, _)| p).into_iter().collect() } else { files },
+            pending,
             queue: Vec::new(),
             index: 0,
             queue_hidden: false,
@@ -284,11 +323,50 @@ impl Player {
         true
     }
 
-    /// The window's token kept, and with it the file open and its place
-    /// when the session is ending.
+    /// The window's tokens and sizes kept, and with them the file open and
+    /// its place when the session is ending.
     fn keep_session(&self) {
         let file = self.path.clone().filter(|_| self.ending && self.video.is_some()).map(|p| (p, self.state.at));
-        keep::Session { token: self.token.clone(), file }.save();
+        keep::Session { file, ..self.session.clone() }.save();
+    }
+
+    /// The window's size noted as its kind's.
+    fn note_size(&mut self) {
+        let (Some((w, h)), None) = (self.size, self.asked) else { return };
+        let w = (w.round() as u32).saturating_sub(self.added).max(keep::LEAST.0);
+        let place = self.session.place_mut(self.kind);
+        place.size = Some((w, ((h - self.strip.get()).round() as u32).max(keep::LEAST.1)));
+        // Until it closes as it opened (`keep_size`), memory has another.
+        place.ask = true;
+    }
+
+    /// The same as the window goes: window memory keeps the size it has now
+    /// under the token it opened with, which is right if it is that kind's.
+    fn keep_size(&mut self) {
+        self.note_size();
+        self.session.place_mut(self.born).ask = self.kind != self.born || self.added > 0;
+    }
+
+    /// The window turned to what the file playing is: from a sound to a
+    /// video or back it takes that kind's size. Between two of a kind it
+    /// stays as it is.
+    fn turn(&mut self) {
+        let Some(kind) = self.path.as_deref().and_then(Kind::of).filter(|k| *k != self.kind) else { return };
+        self.note_size();
+        self.kind = kind;
+        self.added = if self.queue_hidden { 0 } else { room_for_queue(kind, self.queue.len()) };
+        self.asked = Some(with_room(self.session.place(kind).size.unwrap_or(kind.size()), self.added));
+    }
+
+    /// Asks for the size waiting, if there is one; the whole screen stays,
+    /// and it waits until that is left.
+    fn ask_size(&mut self, window: &mut Window) {
+        if !self.fullscreen
+            && let Some((w, h)) = self.asked.take()
+        {
+            self.size = None;
+            window.request_size(w, h);
+        }
     }
 
     /// The place of the file open kept if it is a long one left in its
@@ -315,6 +393,7 @@ impl Player {
         self.dragging = None;
         self.sought = None;
         self.path = Some(path.to_path_buf());
+        self.turn();
         let waker = self.waker.clone();
         let wake = move || {
             if let Some(w) = &waker {
@@ -455,6 +534,7 @@ impl Player {
     fn set_fullscreen(&mut self, on: bool, window: &mut Window) {
         self.fullscreen = on;
         window.set_fullscreen(on);
+        self.ask_size(window);
     }
 
     fn open_dialog(&mut self, window: &mut Window) {
@@ -892,7 +972,7 @@ impl Player {
                     .name(format!("Play {name}"))
             })
             .collect();
-        scroll(column(rows).width(Length::FILL)).width(Length::Fixed(240.0)).height(Length::FILL).name("Queue")
+        scroll(column(rows).width(Length::FILL)).width(Length::Fixed(LIST_W)).height(Length::FILL).name("Queue")
     }
 }
 
@@ -917,6 +997,9 @@ impl Program for Player {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
+        if !self.fullscreen {
+            self.strip.set(t.top);
+        }
         // The window paints its own ground (see `style`) everywhere but
         // where the helper's pictures show through: under a video that is
         // being shown, nothing is painted.
@@ -1021,8 +1104,11 @@ impl Program for Player {
         self.controls_turned()
     }
 
-    fn resized(&mut self, _width: f32, height: f32) {
+    fn resized(&mut self, width: f32, height: f32) {
         self.height = height;
+        if !self.fullscreen {
+            self.size = Some((width, height));
+        }
     }
 
     /// Only while the controls fade.
@@ -1087,6 +1173,12 @@ impl Program for Player {
         self.waker = Some(waker);
         let pending = std::mem::take(&mut self.pending);
         self.take(&pending, false);
+        // The size waiting is asked for then (`woken`).
+        if self.asked.is_some()
+            && let Some(w) = &self.waker
+        {
+            w.wake();
+        }
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
@@ -1113,8 +1205,10 @@ impl Program for Player {
             self.index = (self.index + (followed - self.followed) as usize).min(self.queue.len().saturating_sub(1));
             self.followed = followed;
             self.path = Some(path);
+            self.turn();
             self.follow();
         }
+        self.ask_size(window);
         // A cover the helper found in the file: decoded apart, shown when it comes.
         if let Some(v) = self.video.as_mut() {
             let waker = self.waker.clone();
@@ -1215,17 +1309,28 @@ impl Program for Player {
         Some(BarRow::title().hidden(self.alone() && !self.controls_shown()))
     }
 
+    /// A sound's window is another to window memory: its first opens at its
+    /// own size, not where the last video was.
+    fn role(&self) -> String {
+        match self.born {
+            Kind::Video => "main".into(),
+            Kind::Sound => "sound".into(),
+        }
+    }
+
     fn token(&self) -> String {
-        if self.token.is_empty() { "new".into() } else { self.token.clone() }
+        let token = &self.session.place(self.born).token;
+        if token.is_empty() { "new".into() } else { token.clone() }
     }
 
     fn token_given(&mut self, token: &str) {
-        self.token = token.to_string();
+        self.session.place_mut(self.born).token = token.to_string();
         self.keep_session();
     }
 
     fn session_ending(&mut self) {
         self.ending = true;
+        self.keep_size();
         self.keep_session();
         self.keep_place();
     }
@@ -1236,6 +1341,7 @@ impl Program for Player {
     fn closed(&mut self) {
         if !self.ending {
             self.keep_place();
+            self.keep_size();
             self.keep_session();
         }
         self.video = None;
@@ -1247,7 +1353,7 @@ impl Program for Player {
         // server takes it only from a window drawing under its bar
         // (`under_bar`), and the window then paints its own ground
         // wherever the video is not.
-        vergence_ui::Style { min: (360.0, 240.0), glass: 1.0, ..Default::default() }
+        vergence_ui::Style { min: (keep::LEAST.0.into(), keep::LEAST.1.into()), glass: 1.0, ..Default::default() }
     }
 }
 
@@ -1347,7 +1453,8 @@ fn main() {
     if let mpris::Start::First(client) = mpris::claim(&WHO) {
         player.bus = Some(client);
     }
-    if let Err(e) = vergence_widgets::run(player, (960, 620)) {
+    let size = with_room(player.kind.size(), player.added);
+    if let Err(e) = vergence_widgets::run(player, size) {
         eprintln!("vergence-player: {e}");
         std::process::exit(1);
     }

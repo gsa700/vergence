@@ -43,7 +43,7 @@ PY
     set -- $(win_geo "01 Quiet then loud.wav")
     p=$(sed -nE 's/.*slider "Position".* at (-?[0-9.]+),(-?[0-9.]+) ([0-9.]+)x([0-9.]+).*/\1 \2 \3 \4/p' "$OUT/tree.txt" | head -1)
     echo "  .. the window at $*, the waveform at $p"
-    check "$(yes_if "[ ${p##* } -gt 200 ]")" "with no cover it has the room (its height)"
+    check "$(yes_if "[ ${p##* } -gt 150 ]")" "with no cover it has the room (its height)"
     # to <part>: the pointer on the waveform there.
     wx=$1; wy=$2
     to() { vctl pointer $(echo "$p" | awk -v f="$1" -v x="$wx" -v y="$wy" '{ printf "%d %d", x + $1 + 8 + ($3 - 16) * f, y + $2 + $4 / 2 }') >/dev/null; sleep 0.3; }
@@ -64,7 +64,7 @@ PY
     shot MEM-1 short >/dev/null
     check "$(yes_if "shown 'label \"Test Tone\"' 90 && shown 'Cover art' 30 && shown 'Waveform\"' 30")" "the next, without a gap: its title, its cover and a waveform of its own"
     size=$(tree | sed -nE 's/.*picture "Cover art" at -?[0-9.]+,-?[0-9.]+ ([0-9]+)x([0-9]+).*/\1 \2/p' | head -1)
-    set -- $size; check "$(yes_if "[ ${1:-0} -ge 900 ] && [ ${2:-0} -ge 600 ]")" "the cover is behind the whole window ($size)"
+    set -- $size; check "$(yes_if "[ ${1:-0} -ge 700 ] && [ ${2:-0} -ge 390 ]")" "the cover is behind the whole window ($size)"
     shot MEM-1 cover >/dev/null
 
     # On a screen scaled to 167%, a light window behind: the player is one
