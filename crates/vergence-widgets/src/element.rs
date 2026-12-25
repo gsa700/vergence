@@ -228,6 +228,34 @@ pub enum Touch {
     Leave,
 }
 
+/// An element's part in choosing by a box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BoxPart {
+    pub item: Option<usize>,
+    pub touch_handles: bool,
+    pub pull_handles: bool,
+    pub handle: bool,
+}
+
+/// What a box pulled over a scrolling place's items is doing
+/// ([`Element::on_box`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Boxing {
+    /// The box begins: what was chosen before it is worth keeping, for
+    /// `Canceled`.
+    Begin,
+    /// It now touches these items (their numbers in [`Element::boxed`]).
+    Over(Vec<usize>),
+    /// Let go; the item it touches that is nearest the pointer.
+    Done(Option<usize>),
+    /// Escape: the choice is as it was at `Begin`.
+    Canceled,
+    /// No box: a plain click on the bare ground.
+    Ground,
+}
+
+pub(crate) type OnBox<M> = Box<dyn Fn(Boxing) -> M>;
+
 /// What a point of a [drawing] is over, for a part of it being chosen (a
 /// crop): the toolkit gives the pointer's shape from it
 /// ([`Element::part_chooser`]), the same in every app.
@@ -460,6 +488,10 @@ pub struct Element<M> {
     pub(crate) on_drop: Option<M>,
     /// The edge a drop would land at ([`Element::drop_line`]).
     pub(crate) drop_line: Option<Edge>,
+    /// What a box pulled over its items sends ([`Element::on_box`]).
+    pub(crate) on_box: Option<OnBox<M>>,
+    /// Its part in a box and in being pulled ([`Element::boxed`]).
+    pub(crate) boxed: BoxPart,
     /// How opaque it is with everything in it ([`Element::opacity`]).
     pub(crate) fade: f32,
     /// The colors it and everything in it are drawn in ([`Element::themed`]).
@@ -598,6 +630,11 @@ impl<M: 'static> Element<M> {
             menu_on_hold: self.menu_on_hold,
             on_drop: one(self.on_drop),
             drop_line: self.drop_line,
+            on_box: self.on_box.map(|g| {
+                let f = f.clone();
+                Box::new(move |b| f(g(b))) as OnBox<N>
+            }),
+            boxed: self.boxed,
             fade: self.fade,
             theme: self.theme,
             blur: self.blur,
@@ -624,6 +661,8 @@ impl<M> Element<M> {
             menu_on_hold: false,
             on_drop: None,
             drop_line: None,
+            on_box: None,
+            boxed: BoxPart::default(),
             fade: 1.0,
             theme: None,
             blur: 0.0,
@@ -739,6 +778,45 @@ impl<M> Element<M> {
     /// it (the gap between two) is still the item's.
     pub fn on_drop(mut self, message: M) -> Self {
         self.on_drop = Some(message);
+        self
+    }
+
+    /// On a scrolling place: its items ([`Element::boxed`]) are chosen by
+    /// pulling a box over them, begun on the bare ground between them (or on
+    /// a part of one that does not pull it: [`Element::pulled_by_handles`]).
+    /// The toolkit draws the box, scrolls at the edges and takes Escape; the
+    /// pointer only, since a finger scrolls.
+    pub fn on_box(mut self, f: impl Fn(Boxing) -> M + 'static) -> Self {
+        self.on_box = Some(Box::new(f));
+        self
+    }
+
+    /// Item `k` of the scrolling place's box: chosen when the box touches it
+    /// anywhere (a list's row).
+    pub fn boxed(mut self, k: usize) -> Self {
+        self.boxed.item = Some(k);
+        self
+    }
+
+    /// The same, but only when the box touches one of its handles
+    /// ([`Element::handle`]): an icon's cell is mostly ground.
+    pub fn boxed_by_handles(mut self, k: usize) -> Self {
+        self.boxed.item = Some(k);
+        self.boxed.touch_handles = true;
+        self
+    }
+
+    /// A button pulled away ([`Element::on_drag`]) only by its handles: pulled
+    /// by the rest of it, a box begins. A full list has no other ground.
+    pub fn pulled_by_handles(mut self) -> Self {
+        self.boxed.pull_handles = true;
+        self
+    }
+
+    /// A handle of the button around it: its mark, or its name (a label's
+    /// words only, not the empty room after them).
+    pub fn handle(mut self) -> Self {
+        self.boxed.handle = true;
         self
     }
 

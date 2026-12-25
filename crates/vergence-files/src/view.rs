@@ -353,7 +353,10 @@ impl Viewer {
     fn folder_view(&self, t: &Theme) -> Element<Msg> {
         let Some(tab) = self.front_tab() else { return space() };
         let visible = self.visible();
-        let chosen = |_: usize, e: &Entry| tab.chosen.contains(&e.path);
+        // A set: a box pulled over a folder of thousands draws them all again
+        // at each step, and a list would be searched whole for each row.
+        let picked: std::collections::HashSet<&std::path::PathBuf> = tab.chosen.iter().collect();
+        let chosen = |_: usize, e: &Entry| picked.contains(&e.path);
         let click = |k: usize| Msg::Click(k);
         let in_view = tab
             .cursor
@@ -390,7 +393,7 @@ impl Viewer {
             ])
             .spacing(4.0)
             .align(Align::Center);
-            if tab.chosen.contains(&e.path) { tools } else { tools.shown_on_hover() }
+            if picked.contains(&e.path) { tools } else { tools.shown_on_hover() }
         };
         let v = files::View {
             drop_on: self.drop_on,
@@ -399,6 +402,7 @@ impl Viewer {
             in_view,
             click: &click,
             drag: Some(&drag),
+            boxes: true,
             folders: trash || tab.showing == Showing::Recent || self.search.is_some(),
             thumb: if self.shown_view() == ViewKind::Icons { Some(&thumb) } else { None },
             menu: Some(&menu),
@@ -457,11 +461,12 @@ impl Viewer {
                 let (head, rows) = files::list(&v, self.sort, Msg::Sort);
                 let mut all = vec![head, rule()];
                 all.extend(body);
-                all.push(scroll(column(rows).spacing(1.0).width(Length::FILL)).name("Folder"));
+                all.push(scroll(column(rows).spacing(1.0).width(Length::FILL)).name("Folder").on_box(Msg::Boxing));
                 column(all).spacing(2.0).width(Length::FILL).height(Length::FILL)
             }
             ViewKind::Icons => {
-                body.push(scroll(panel(files::icons(&v)).padding(6.0).width(Length::FILL)).name("Folder"));
+                let icons = panel(files::icons(&v)).padding(6.0).width(Length::FILL);
+                body.push(scroll(icons).name("Folder").on_box(Msg::Boxing));
                 column(body).spacing(2.0).width(Length::FILL).height(Length::FILL)
             }
         };
