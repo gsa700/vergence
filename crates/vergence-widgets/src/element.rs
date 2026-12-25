@@ -452,6 +452,8 @@ pub struct Element<M> {
     pub(crate) drop_line: Option<Edge>,
     /// How opaque it is with everything in it ([`Element::opacity`]).
     pub(crate) fade: f32,
+    /// The colors it and everything in it are drawn in ([`Element::themed`]).
+    pub(crate) theme: Option<Arc<Theme>>,
     /// What it draws, blurred by this many points ([`Element::blur`]).
     pub(crate) blur: f32,
     /// Stands over the window's web views ([`Element::over_pages`]).
@@ -586,6 +588,7 @@ impl<M: 'static> Element<M> {
             on_drop: one(self.on_drop),
             drop_line: self.drop_line,
             fade: self.fade,
+            theme: self.theme,
             blur: self.blur,
             over: self.over,
         }
@@ -611,9 +614,18 @@ impl<M> Element<M> {
             on_drop: None,
             drop_line: None,
             fade: 1.0,
+            theme: None,
             blur: 0.0,
             over: false,
         }
+    }
+
+    /// Drawn in the colors of `theme`, with everything in it, instead of the
+    /// window's: a part on a ground of the other style (a dark frame around
+    /// a light page). Its sizes and fonts stay the window's.
+    pub fn themed(mut self, theme: &Theme) -> Self {
+        self.theme = Some(Arc::new(theme.clone()));
+        self
     }
 
     /// What it draws, and everything in it, blurred by `radius` points and

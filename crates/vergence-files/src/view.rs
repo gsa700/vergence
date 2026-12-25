@@ -499,9 +499,52 @@ impl Viewer {
         if self.trash_window { p.color(t.page).radius(8.0).edge(t.line, 1.0) } else { p.radius(0.0) }
     }
 
-    pub(crate) fn window_view(&self, t: &Theme) -> Element<Msg> {
+    /// Its frame (the bar, the toolbar, the foot, around the files) is glass:
+    /// the window's opacity is below 100%. The files keep a solid page.
+    pub(crate) fn glass(&self) -> bool {
+        vergence_ui::opacity_setting(&self.desktop, SECTION) < 1.0
+    }
+
+    /// The frame's colors: the window's own while it is solid; as glass, bar
+    /// and body are one sheet, so the title bar's.
+    pub(crate) fn frame_theme(&self, t: &Theme) -> Theme {
+        if !self.glass() {
+            return t.clone();
+        }
+        let dark = match vergence_ui::bar_style_setting(&self.desktop, SECTION, vergence_ui::BarStyle::Dark) {
+            vergence_ui::BarStyle::Dark => true,
+            vergence_ui::BarStyle::Light => false,
+            _ => t.dark,
+        };
+        // Its fields and buttons are glass too: a shade on the frost, not a
+        // solid box.
+        let glassy = |c: vergence_scene::Color| vergence_scene::Color { a: 130, ..c };
+        if dark == t.dark {
+            return Theme { page: glassy(t.page), ..t.clone() };
+        }
+        let p = Theme::new(dark, t.accent, t.high_contrast);
+        Theme {
+            dark,
+            page: glassy(p.page),
+            sidebar: p.sidebar,
+            card: p.card,
+            line: p.line,
+            dim: p.dim,
+            text: p.text,
+            hover: p.hover,
+            green: p.green,
+            orange: p.orange,
+            red: p.red,
+            ..t.clone()
+        }
+    }
+
+    /// The window: `t` the files' colors, `frame` those of what is around them.
+    pub(crate) fn window_view(&self, t: &Theme, frame: &Theme) -> Element<Msg> {
         self.sync_peek();
-        let mut middle = if self.trash_window {
+        let mut middle = if self.trash_window && self.glass() {
+            vec![panel(self.folder_view(t)).color(t.page).radius(8.0).width(Length::FILL).height(Length::FILL)]
+        } else if self.trash_window {
             vec![self.folder_view(t)]
         } else {
             // The sidebar and the folder on one page, a line between them that
@@ -524,8 +567,8 @@ impl Viewer {
         if self.pane && !self.trash_window {
             middle.push(self.pane_view(t));
         }
-        let middle: Element<Msg> = row(middle).spacing(8.0).width(Length::FILL).height(Length::FILL);
-        let mut all = vec![self.tool_strip(t)];
+        let middle: Element<Msg> = row(middle).spacing(8.0).width(Length::FILL).height(Length::FILL).themed(t);
+        let mut all = vec![self.tool_strip(frame)];
         if let Some(n) = &self.notice {
             all.push(
                 panel(
@@ -544,7 +587,7 @@ impl Viewer {
                 .width(Length::FILL),
             );
         }
-        let strips = self.strips(t);
+        let strips = self.strips(frame);
         if !strips.is_empty() {
             all.push(
                 panel(column(strips).spacing(4.0).width(Length::FILL))
@@ -589,6 +632,10 @@ impl Viewer {
             .padding(Padding { top: 3.0, bottom: 3.0, left: 12.0, right: 12.0 })
             .width(Length::FILL),
         );
-        column(all).width(Length::FILL).height(Length::FILL)
+        let all = column(all).width(Length::FILL).height(Length::FILL);
+        if !self.glass() {
+            return all;
+        }
+        panel(all).color(frame.ground()).radius(0.0).width(Length::FILL).height(Length::FILL).themed(frame)
     }
 }

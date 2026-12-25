@@ -689,7 +689,11 @@ impl Program for Viewer {
             plus: true,
             // The tab in front is the toolbar's color, joined to it. In the
             // bar's own gray it could not be told from the tabs behind.
-            accent: Some(self.strip_drawn.get().unwrap_or_else(|| vergence_widgets::toolbar::ground(&self.theme()))),
+            accent: Some(
+                self.strip_drawn
+                    .get()
+                    .unwrap_or_else(|| vergence_widgets::toolbar::ground(&self.frame_theme(&self.theme()))),
+            ),
             menu: Vec::new(),
         })
     }
@@ -738,8 +742,9 @@ impl Program for Viewer {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        self.strip_drawn.set(Some(vergence_widgets::toolbar::ground(t)));
-        self.window_view(t)
+        let frame = self.frame_theme(t);
+        self.strip_drawn.set(Some(vergence_widgets::toolbar::ground(&frame)));
+        self.window_view(t, &frame)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
@@ -1098,7 +1103,9 @@ impl Program for Viewer {
 
     fn style(&self) -> vergence_ui::Style {
         let min = if self.trash_window { (420.0, 260.0) } else { (560.0, 360.0) };
-        vergence_ui::Style { min, ..Default::default() }
+        // See-through, its frame is frosted glass: the server blurs what is
+        // behind, and the frame's ground is drawn over that at its opacity.
+        vergence_ui::Style { min, frosted: self.glass(), ..Default::default() }
     }
 }
 

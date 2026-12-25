@@ -3287,6 +3287,9 @@ impl<M: Clone> Ui<M> {
         self.spell = theme.spell;
         let face = |fonts: &mut Fonts, weight: u16| crate::face_for(fonts, &theme.font, &theme.mono, weight);
         let mut ink: Vec<Color> = Vec::with_capacity(self.nodes.len());
+        // The node whose colors each is drawn in, itself or one around it;
+        // none: the window's.
+        let mut colors: Vec<Option<usize>> = Vec::with_capacity(self.nodes.len());
         let hidden = self.hidden();
         // The scrolling places being drawn into, the innermost last.
         // What is open, innermost last: a clip (its node), or a node's fade
@@ -3308,7 +3311,6 @@ impl<M: Clone> Ui<M> {
             let g = 2.0;
             scene.stroke(Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, 2.0, theme.accent);
         };
-        let edge_c = if theme.high_contrast { theme.text } else { theme.line };
         let white = Color::rgb(255, 255, 255);
         for i in 0..self.nodes.len() {
             // Close what is open around nodes this one is not inside, the
@@ -3341,7 +3343,11 @@ impl<M: Clone> Ui<M> {
                 effects.push(Effect { node: i, from: scene.commands.len(), fade: n.fade, blur: n.blur > 0.0 });
             }
             let n = &self.nodes[i];
-            let inherited = n.parent.map_or(theme.text, |p| ink[p]);
+            let own = if n.theme.is_some() { Some(i) } else { n.parent.and_then(|p| colors[p]) };
+            colors.push(own);
+            let theme = own.and_then(|k| self.nodes[k].theme.as_deref()).unwrap_or(theme);
+            let edge_c = if theme.high_contrast { theme.text } else { theme.line };
+            let inherited = n.parent.filter(|_| n.theme.is_none()).map_or(theme.text, |p| ink[p]);
             let mut mine = inherited;
             let r = self.shown(i);
             let seen = !hidden[i] && {

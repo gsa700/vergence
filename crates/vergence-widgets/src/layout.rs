@@ -192,6 +192,8 @@ pub(crate) struct Node<M> {
     /// Its opacity and blur, with everything in it ([`crate::Element::opacity`], [`crate::Element::blur`]).
     pub fade: f32,
     pub blur: f32,
+    /// The colors it is drawn in, with everything in it ([`crate::Element::themed`]).
+    pub theme: Option<Arc<crate::theme::Theme>>,
     /// Stands over the window's web views ([`crate::Element::over_pages`]).
     pub over: bool,
 }
@@ -639,6 +641,7 @@ impl Layout<'_> {
         let on_drop = e.on_drop;
         let drop_line = e.drop_line;
         let (fade, blur) = (e.fade, e.blur);
+        let theme = e.theme;
         let over = e.over;
         let push = |out: &mut Vec<Node<M>>, what: What<M>| {
             out.push(Node {
@@ -658,6 +661,7 @@ impl Layout<'_> {
                 pointer,
                 fade,
                 blur,
+                theme: theme.clone(),
                 over,
             })
         };

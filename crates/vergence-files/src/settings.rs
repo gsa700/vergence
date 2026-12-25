@@ -109,7 +109,7 @@ impl Rows for FilesRows {
                     Row::new(
                         "opacity",
                         "Opacity",
-                        "30 to 100: how much of the window's ground shows.",
+                        "30 to 100: below 100 the frame around the files is frosted glass, clearer the lower; the files keep a solid page.",
                         Control::Percent {
                             min: 30,
                             desktop: format!("Desktop default ({:.0})", opacity * 100.0),
