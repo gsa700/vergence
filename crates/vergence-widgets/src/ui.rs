@@ -275,7 +275,7 @@ const BAR_SETTLE: std::time::Duration = crate::scrollbar::SETTLE;
 /// The longest text a field holds, in bytes.
 pub(crate) const MAX_FIELD: usize = 4096;
 const ITEM_PAD: f32 = 4.0;
-const THUMB: f32 = 16.0;
+pub(crate) const THUMB: f32 = 16.0;
 
 /// Widgets laid out, and what they remember between builds.
 pub struct Ui<M> {

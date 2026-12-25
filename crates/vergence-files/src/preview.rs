@@ -563,7 +563,7 @@ impl Peek {
 
     /// A sound: its cover and words, the waveform (played in the accent
     /// color, a click plays from there), Play or Pause and the time.
-    fn sound_view(&self, l: &vergence_play::listen::Listen, theme: &Theme) -> Element<Msg> {
+    fn sound_view(&self, l: &vergence_play::listen::Listen) -> Element<Msg> {
         let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(e) = &self.entry else { return space() };
         let cover: Element<Msg> = match &s.cover {
@@ -598,34 +598,15 @@ impl Peek {
         }
         let (frames, at) = (s.info.as_ref().map_or(0, |i| i.frames), s.at);
         let played = if frames > 0 { (at as f64 / frames as f64) as f32 } else { 0.0 };
-        let peaks = s.peaks.clone();
         let stereo = s.info.as_ref().is_some_and(|i| i.channels >= 2);
-        let (on, off, edge) = (theme.accent, theme.dim, theme.line);
-        let wave = drawing(move |scene, _, r: Rect, _t: &Theme| {
-            let lanes = if stereo { 2 } else { 1 };
-            let lane_h = r.h / lanes as f32;
-            for lane in 0..lanes {
-                let mid = r.y + lane_h * (lane as f32 + 0.5);
-                scene.fill(Rect::new(r.x, mid, r.w, 1.0), edge);
-                for (i, p) in peaks.iter().enumerate() {
-                    let x = r.x + r.w * i as f32 / SLICES as f32;
-                    let w = (r.w / SLICES as f32).max(1.0);
-                    let (lo, hi) = p[lane];
-                    let (top, bottom) =
-                        (mid - hi.clamp(-1.0, 1.0) * lane_h * 0.48, mid - lo.clamp(-1.0, 1.0) * lane_h * 0.48);
-                    let color = if (i as f32 / SLICES as f32) < played { on } else { off };
-                    scene.fill(Rect::new(x, top, w, (bottom - top).max(1.0)), color);
-                }
-            }
-            scene.fill(Rect::new(r.x + r.w * played - 1.0, r.y, 2.0, r.h), on);
-        })
-        .on_touch(|t| match t {
-            vergence_widgets::Touch::Press { x, .. } => Some(Msg::Seek(x)),
-            _ => None,
-        })
-        .width(Length::FILL)
-        .height(Length::Fixed(WAVE_H))
-        .name(if s.peaks.len() >= SLICES as usize { "Waveform" } else { "Waveform (drawing)" });
+        let wave = vergence_widgets::waveform::waveform(s.peaks.clone(), SLICES, stereo, played)
+            .on_touch(|t| match t {
+                vergence_widgets::Touch::Press { x, .. } => Some(Msg::Seek(x)),
+                _ => None,
+            })
+            .width(Length::FILL)
+            .height(Length::Fixed(WAVE_H))
+            .name(if s.peaks.len() >= SLICES as usize { "Waveform" } else { "Waveform (drawing)" });
         let seconds = s.info.as_ref().map_or(0.0, |i| i.seconds());
         let now = s.info.as_ref().map_or(0.0, |i| at as f64 / i.rate.max(1) as f64);
         // Play at the bottom, centered and large, the time
@@ -1085,7 +1066,7 @@ impl Program for Peek {
             Shows::Pages => panel(self.pages_view()).color(theme.card).padding(PAD),
             // The text area has no ground of its own: the page color under it.
             Shows::Text(doc) => panel(text_area(doc)).color(theme.page).padding(Padding::all(CARD_R / 2.0)),
-            Shows::Sound(l) => panel(self.sound_view(l, theme)).color(theme.card).padding(PAD),
+            Shows::Sound(l) => panel(self.sound_view(l)).color(theme.card).padding(PAD),
             Shows::Video(w) => panel(self.video_view(w)).color(theme.card),
         };
         let card = card.radius(CARD_R).width(Length::FILL).height(Length::FILL);

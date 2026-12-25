@@ -42,6 +42,9 @@ pub struct State {
     pub cover: Option<Arc<Image>>,
     /// The waveform so far, of `slices` slices.
     pub peaks: Vec<Peak>,
+    /// A waveform is here or coming: one was asked for, the file is no
+    /// longer than [`WAVE_MOST`], and drawing it has not failed.
+    pub waved: bool,
     pub error: Option<String>,
     /// The frame playing (the cursor), and whether it plays.
     pub at: u64,
@@ -53,6 +56,20 @@ pub struct State {
     pub path: PathBuf,
     pub followed: u64,
     asks: Vec<Ask>,
+}
+
+/// The longest file, in seconds, whose waveform is drawn. It takes decoding the
+/// file a second time, and the helper's processor time is limited: a longer
+/// one (an audiobook) keeps all of it for the playing.
+const WAVE_MOST: u64 = 4 * 3600;
+
+/// How long the waveform may take between two pieces of sound: well inside
+/// what the output buffers (vergence-sound's BUFFER, a fifth of a second).
+const WAVE_TURN: Duration = Duration::from_millis(40);
+
+/// Whether a waveform of `slices` is drawn for this file.
+fn wave_wanted(slices: u32, info: &Info) -> bool {
+    slices > 0 && info.frames <= WAVE_MOST * info.rate.max(1) as u64
 }
 
 /// The worker for one file: dropped, it stops (and the helper with it).
@@ -135,7 +152,8 @@ fn work(
     let mut info = sound.info.clone();
     let mut out: Option<(Box<dyn vergence_sound::Stream>, Resample)> = None;
     // No waveform wanted: as if it were whole.
-    let mut whole = slices == 0;
+    let mut whole = !wave_wanted(slices, &info);
+    state.lock().unwrap_or_else(|e| e.into_inner()).waved = !whole;
     let mut since_wake = 0u64;
     let (mut volume, mut muted) = (1.0f32, false);
     // Output frames still to be faded in after a jump: the sound at the new
@@ -247,7 +265,8 @@ fn work(
                         s.path = p.clone();
                         s.followed += 1;
                     }
-                    whole = slices == 0;
+                    whole = !wave_wanted(slices, &info);
+                    state.lock().unwrap_or_else(|e| e.into_inner()).waved = !whole;
                     announce(&mut sound, &p, &state, &wake);
                     continue;
                 }
@@ -301,14 +320,10 @@ fn work(
             }
             // The waveform goes on filling in while it plays, a small piece
             // between pieces of sound (otherwise it stays invisible until
-            // Pause): about three seconds' worth, decoded well inside
-            // the output's buffer.
-            if !whole {
-                match sound.peaks_step(slices, 131_072) {
-                    Ok((_, p)) if p.is_empty() => whole = true,
-                    Ok((_, p)) => state.lock().unwrap_or_else(|e| e.into_inner()).peaks.extend(p),
-                    Err(_) => whole = true,
-                }
+            // Pause): as many as fit in WAVE_TURN.
+            let turn = std::time::Instant::now();
+            while !whole && turn.elapsed() < WAVE_TURN {
+                whole = wave_piece(sound.peaks_step(slices, 65_536), slices, &state);
             }
             since_wake += frames;
             if since_wake >= info.rate as u64 / 10 {
@@ -318,24 +333,33 @@ fn work(
             continue;
         }
         if !whole {
-            match sound.peaks(slices) {
-                Ok((_, p)) if p.is_empty() => whole = true,
-                Ok((_, p)) => {
-                    state.lock().unwrap_or_else(|e| e.into_inner()).peaks.extend(p);
-                    wake();
-                }
-                Err(e) => {
-                    whole = true;
-                    state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e.to_string());
-                    wake();
-                }
-            }
+            whole = wave_piece(sound.peaks(slices), slices, &state);
+            wake();
             continue;
         }
         // Nothing to do: wait to be asked.
         let s = state.lock().unwrap_or_else(|e| e.into_inner());
         if s.asks.is_empty() {
             let _ = nudge.wait_timeout(s, Duration::from_millis(500));
+        }
+    }
+}
+
+/// A piece of the waveform into the state; whether that was the last. One that
+/// cannot be drawn is no trouble with the playing, which goes on without it
+/// (a file that will not play says so itself).
+fn wave_piece(piece: Result<(usize, Vec<Peak>), vergence_hymie::Error>, slices: u32, state: &Mutex<State>) -> bool {
+    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    match piece {
+        // A piece can be empty before the end: too short for a whole slice of a long file.
+        Ok((_, p)) => {
+            s.peaks.extend(p);
+            s.peaks.len() >= slices as usize
+        }
+        Err(_) => {
+            s.peaks.clear();
+            s.waved = false;
+            true
         }
     }
 }
