@@ -123,7 +123,7 @@ impl Viewer {
             mirror(p.clone(), work.clone(), running.0.clone());
             extract_all(&archives, into.as_deref(), agreed, &p, &work, &q)
         });
-        self.job = Some(Job { words, progress, result, ask });
+        self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask });
     }
 
     /// Extract To…: a folder chosen in the file dialog, then the chosen
@@ -151,6 +151,9 @@ impl Viewer {
         );
         if let Some(dir) = here {
             d = d.folder(&dir);
+        }
+        if self.on_desktop {
+            d = d.apart();
         }
         window.open_window(vergence_widgets::window(d));
     }
@@ -202,7 +205,7 @@ impl Viewer {
                 Err(e) => (ops::Done::Extracted(Vec::new()), Some(format!("“{name}” could not be made: {e}."))),
             }
         });
-        self.job = Some(Job { words, progress, result, ask: Arc::default() });
+        self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
     }
 }
 

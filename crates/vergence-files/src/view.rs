@@ -3,12 +3,11 @@
 //! narrowing, a search below). The sidebar is drawn in sidebar_actions.rs, the
 //! preview pane in pane.rs. The window itself is in main.rs.
 
-use vergence_scene::{Color, Rect};
+use vergence_scene::Color;
 use vergence_widgets::files::{self, Entry, GroupBy, ListLook, RowSize};
 use vergence_widgets::toolbar::{Icon, flexible, group, toggle, tool, toolbar};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, field, label, panel, row, rule,
-    scroll, space,
+    Align, ButtonLook, Element, Length, Padding, Theme, button, column, field, label, panel, row, rule, scroll, space,
 };
 
 use crate::{Ask, Msg, ROW_TOOL, SECTION, Showing, Viewer, cmd, ops, search};
@@ -210,32 +209,10 @@ impl Viewer {
             ]));
         }
         if let Some(job) = &self.job {
-            use std::sync::atomic::Ordering::Relaxed;
-            let (done, total) = (job.progress.done.load(Relaxed), job.progress.total.load(Relaxed).max(1));
-            let part = (done as f32 / total as f32).clamp(0.0, 1.0);
             let now = job.progress.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let bar = drawing(move |scene, _, r: Rect, t: &Theme| {
-                let r = Rect::new(r.x, r.y + (r.h - 6.0) / 2.0, r.w, 6.0);
-                scene.fill_rounded(r, 3.0, t.line);
-                scene.fill_rounded(Rect::new(r.x, r.y, r.w * part, r.h), 3.0, t.accent);
-            })
-            .width(Length::Fixed(160.0))
-            .height(Length::Fixed(16.0));
             out.push(strip(vec![
-                // A deletion has no size to go by: its words and the item now.
-                label(if job.progress.total.load(Relaxed) == 0 {
-                    job.words.clone()
-                } else {
-                    format!(
-                        "{} · {:.0}% · {} of {}",
-                        job.words,
-                        part * 100.0,
-                        files::size_words(done),
-                        files::size_words(total)
-                    )
-                })
-                .size(12.0),
-                bar,
+                label(crate::going::said(&job.words, &job.progress)).size(12.0),
+                crate::going::bar(&job.progress).width(Length::Fixed(160.0)),
                 label(now).size(11.0).dim().elide().width(Length::FILL),
                 b("Stop", Msg::StopJob, false),
             ]));

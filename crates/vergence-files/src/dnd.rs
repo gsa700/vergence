@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use vergence_widgets::Window;
 
-use crate::{Ask, Msg, SIDEBAR_KIND, Viewer, ops, sidebar};
+use crate::{Msg, SIDEBAR_KIND, Viewer, ops, sidebar};
 
 impl Viewer {
     /// A row pulled away: what is chosen goes (this row alone if it is not
@@ -162,34 +162,9 @@ impl Viewer {
                 }
             }
             Dest::Trash => {
-                // What is in the Trash already stays as it is.
-                let trash = ops::trash_dir();
-                for p in paths.iter().filter(|p| !trash.as_ref().is_some_and(|t| p.starts_with(t))) {
-                    if let Err(e) = ops::trash(p) {
-                        self.notice = Some(format!(
-                            "“{}” could not be moved to the Trash: {e}",
-                            p.file_name().unwrap_or_default().to_string_lossy()
-                        ));
-                        break;
-                    }
-                }
-                self.read_all();
+                self.trash_these(&paths);
             }
-            Dest::Folder(dir) => {
-                // A folder never goes into itself or below itself.
-                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !(dir == *p || dir.starts_with(p))).collect();
-                if paths.is_empty() {
-                    self.notice = Some("A folder cannot go into itself.".into());
-                } else {
-                    let cut = action == vergence_ui::DROP_MOVE;
-                    let names = ops::clashes(&paths, &dir);
-                    if names.is_empty() {
-                        self.start_paste(paths, dir, cut, ops::Clash::KeepBoth);
-                    } else {
-                        self.ask = Some(Ask::Clash { sources: paths, dir, cut, names });
-                    }
-                }
-            }
+            Dest::Folder(dir) => self.put_into(paths, dir, action == vergence_ui::DROP_MOVE),
         }
         window.redraw();
     }

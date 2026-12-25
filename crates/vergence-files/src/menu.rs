@@ -22,7 +22,10 @@ pub(crate) struct Chosen {
     pub folders: usize,
     /// They are in the Trash.
     pub trash: bool,
-    /// They are shown away from their folder (search results, Recent).
+    /// They are icons on the desktop, where a folder opens in FileView
+    /// however it is opened: no tabs, and one Open.
+    pub on_desktop: bool,
+    /// They are shown away from their folder (search results, Recent, the desktop).
     pub results: bool,
     /// The applications for their type, when they are files of one type
     /// (empty: none is installed for it); None: no Open With.
@@ -54,7 +57,7 @@ pub(crate) fn item_lines(c: &Chosen) -> Vec<MenuLine> {
     }
     // Open it.
     let mut lines = vec![MenuLine::item(cmd::OPEN, "Open", "Enter")];
-    if folder {
+    if folder && !c.on_desktop {
         lines.push(MenuLine::item(cmd::OPEN_NEW_TAB, "Open in New Tab", ""));
         lines.push(MenuLine::item(cmd::OPEN_IN_WINDOW, "Open in New Window", ""));
     }
@@ -222,6 +225,14 @@ mod tests {
         let kept = Chosen { in_sidebar: true, clip: false, ..c };
         let w = words(&kept);
         assert!(!w.contains(&"Add to Sidebar".to_string()) && !w.contains(&"Paste Into Folder".to_string()));
+    }
+
+    #[test]
+    fn on_the_desktop_a_folder_has_one_open() {
+        let c = Chosen { count: 1, folders: 1, on_desktop: true, results: true, ..Chosen::default() };
+        let w = words(&c);
+        assert_eq!(w[..3], ["Open", "Show in Folder", "-"]);
+        assert!(w.contains(&"Cut".to_string()) && w.contains(&"Compress".to_string()));
     }
 
     #[test]

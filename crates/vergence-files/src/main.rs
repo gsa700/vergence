@@ -40,10 +40,12 @@
 mod actions;
 mod archive;
 mod asking;
+mod clip;
 mod commands;
 mod desktop;
 mod dnd;
 mod drives;
+mod going;
 mod hand;
 mod keep;
 mod keys;
@@ -92,7 +94,7 @@ const ROW_TOOL: f32 = 22.0;
 
 /// A question: in the strip above the folder, or, before anything is
 /// deleted for good, in a window over this one (asking.rs).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Ask {
     /// A paste would replace these names.
     Clash {
@@ -133,6 +135,7 @@ type ExtractTo = Arc<Mutex<Option<(Vec<PathBuf>, PathBuf)>>>;
 /// A long copy or move on a worker.
 struct Job {
     words: String,
+    started: Instant,
     progress: Arc<ops::Progress>,
     result: JobResult,
     /// A question the job ended on (an extract past the caps), asked when it ends.
@@ -145,8 +148,6 @@ type Shown = Arc<Mutex<Option<(PathBuf, Option<Arc<Image>>)>>>;
 struct Shared {
     inbox: Arc<Mutex<Vec<Vec<PathBuf>>>>,
     next_tab: u32,
-    /// What Cut or Copy took, and whether it was a cut.
-    clip: Option<(Vec<PathBuf>, bool)>,
     /// What can be undone, the newest last.
     undo: Vec<ops::Done>,
     /// Each window by its toolkit number, to wake it (tabs moved to it,
@@ -169,7 +170,6 @@ impl Shared {
         Shared {
             inbox: Arc::default(),
             next_tab: 0,
-            clip: None,
             undo: Vec::new(),
             windows: Vec::new(),
             transfers: Vec::new(),
@@ -183,8 +183,7 @@ impl Shared {
 
 type SharedRef = Rc<RefCell<Shared>>;
 
-/// A Shared of its own, for a Properties window opened from the desktop's
-/// icons (its renames' undo is nobody's).
+/// A Shared of its own, for the desktop's icons.
 fn lone_shared() -> SharedRef {
     Rc::new(RefCell::new(Shared::new()))
 }
@@ -283,6 +282,11 @@ struct Viewer {
     /// once it comes (where it is mounted, or why not).
     mounting: Option<(String, Arc<Mutex<Option<Result<PathBuf, String>>>>)>,
     job: Option<Job>,
+    /// Where the paste last started puts each item, for the desktop, which
+    /// gives each a cell.
+    landing: Vec<PathBuf>,
+    /// The desktop's (desktop.rs): its commands and its work, no window.
+    on_desktop: bool,
     /// Extract To…'s answer from the file dialog: the archives and the folder.
     extract_to: ExtractTo,
     /// Pictures' thumbnails for the icon view, made in the background
@@ -515,6 +519,8 @@ impl Viewer {
             naming: None,
             rename_after: None,
             mounting: None,
+            landing: Vec::new(),
+            on_desktop: false,
             extract_to: Arc::default(),
             job: None,
             thumbs,
@@ -537,6 +543,15 @@ impl Viewer {
             size_asked: RefCell::new(std::collections::HashSet::new()),
             size_queue,
         }
+    }
+
+    /// What the desktop's icons are worked with: `dir` open in it, and no
+    /// window of its own, so the desktop does with its files what FileView does.
+    fn for_desktop(dir: PathBuf) -> Viewer {
+        let mut v = Viewer::new(lone_shared());
+        v.on_desktop = true;
+        v.new_tab(Showing::Folder(dir));
+        v
     }
 
     /// Paths handed over or given at the start: a folder opens, or a file's

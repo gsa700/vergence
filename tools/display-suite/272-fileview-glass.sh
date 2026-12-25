@@ -8,14 +8,17 @@ scenario() {
     d=$OUT/folder; rm -rf "$d"; mkdir -p "$d"; echo notes > "$d/notes.txt"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     kept=$(cat "$cfg")
+    # Without a [files] of its own (one run before this may have left one): a
+    # second makes the file one that is not used.
+    rest=$(printf '%s\n' "$kept" | awk '/^\[/ { on = $0 == "[files]" } !on')
     pattern P --size 1300 800 || { check 0 "the pattern"; return; }
     move P 100 100
     look() { # look <opacity> <frost> <name>
-        printf '%s\n\n[files]\nopacity = %s\nfrost = %s\n' "$kept" "$1" "$2" > "$cfg"
+        printf '%s\n\n[files]\nopacity = %s\nfrost = %s\n' "$rest" "$1" "$2" > "$cfg"
         sleep 2
         shot MEM-1 "$3" > /dev/null
     }
-    printf '%s\n\n[files]\nopacity = 1\n' "$kept" > "$cfg"
+    printf '%s\n\n[files]\nopacity = 1\n' "$rest" > "$cfg"
     vctl spawn "$TARGET/vergence-files $d" > /dev/null
     wait_for 12 win_up vergence-files || { check 0 "FileView opened"; return; }
     vctl move "$(app_index vergence-files)" 200 220 > /dev/null; sleep 1

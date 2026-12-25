@@ -17,7 +17,8 @@ impl Viewer {
     /// Asks the worker for the cursor's picture (if it is one, or a PDF's
     /// first page, and not asked already).
     pub(crate) fn want_picture(&self) {
-        let Some(e) = self.cursor_entry() else { return };
+        // The desktop has no pane to show one in.
+        let Some(e) = self.cursor_entry().filter(|_| !self.on_desktop) else { return };
         if e.dir || !vergence_thumbs::has_thumbnail(e.mime) || self.asked.borrow().as_ref() == Some(&e.path) {
             return;
         }

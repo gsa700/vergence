@@ -26,6 +26,8 @@ pub struct Ask {
     go: String,
     stay: String,
     save: Option<String>,
+    /// More ways to go ahead, in place of `go` ([`Ask::choices`]).
+    others: Vec<String>,
     /// A window of its own, holding nothing ([`Ask::apart`]).
     apart: bool,
     front: Front,
@@ -69,6 +71,8 @@ pub enum Said {
     Stay,
     /// Write the work first (a question made with `save_changes`).
     Save,
+    /// One of several ways to go ahead, by its place ([`Ask::choices`]).
+    Other(usize),
 }
 
 impl Ask {
@@ -83,11 +87,21 @@ impl Ask {
             go: go.into(),
             stay: stay.into(),
             save: None,
+            others: Vec::new(),
             apart: false,
             front: Front::default(),
             answer: None,
             told: false,
         }
+    }
+
+    /// A question with several ways to go ahead (Skip, Keep Both, Replace),
+    /// each a button of its own beside the safe answer.
+    pub fn choices(app_id: &str, words: &str, detail: &str, others: &[&str], stay: &str) -> Ask {
+        let mut a = Ask::new(app_id, words, detail, "", stay);
+        a.title = words.trim_end_matches(['?', '.']).into();
+        a.others = others.iter().map(|s| s.to_string()).collect();
+        a
     }
 
     /// Something to be told, not asked: one button, OK.
@@ -199,6 +213,15 @@ impl Program for Ask {
                     button(label(self.stay.clone())).on_press(Said::Stay).name(self.stay.clone()),
                     button(label(save.clone())).look(ButtonLook::Accent).on_press(Said::Save).name(save.clone()),
                 ],
+                None if !self.others.is_empty() => {
+                    let mut all = vec![space().width(Length::FILL)];
+                    all.extend(
+                        (self.others.iter().enumerate())
+                            .map(|(i, o)| button(label(o.clone())).on_press(Said::Other(i)).name(o.clone())),
+                    );
+                    all.push(stay());
+                    all
+                }
                 None if self.go.is_empty() => vec![space().width(Length::FILL), stay()],
                 None => vec![
                     space().width(Length::FILL),
@@ -237,7 +260,7 @@ impl Program for Ask {
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Dialog,
             modal: !self.apart,
-            min: (if self.save.is_some() { 420.0 } else { 360.0 }, 150.0),
+            min: (if self.save.is_some() || !self.others.is_empty() { 420.0 } else { 360.0 }, 150.0),
             max: (0.0, 0.0),
             alone: self.apart,
             frosted: false,
@@ -284,6 +307,16 @@ mod tests {
         assert!(front.open());
         drop(a);
         assert!(!front.open());
+    }
+
+    #[test]
+    fn several_ways_ahead_are_told_by_their_place() {
+        let got = Rc::new(Cell::new(None));
+        let seen = got.clone();
+        let mut a = Ask::choices("x", "It is here.", "", &["Skip", "Keep Both"], "Cancel")
+            .answer(move |said| seen.set(Some(said)));
+        a.tell(Said::Other(1));
+        assert_eq!(got.get(), Some(Said::Other(1)));
     }
 
     #[test]

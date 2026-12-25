@@ -157,6 +157,8 @@ pub struct FileDialog {
     accept: Option<String>,
     /// Bumped when the choice moves, so the chosen row is a new one and is scrolled to.
     turn: Rc<Cell<u64>>,
+    /// A window of its own, holding nothing ([`FileDialog::apart`]).
+    apart: bool,
 }
 
 impl FileDialog {
@@ -210,6 +212,7 @@ impl FileDialog {
             mods: vergence_ui::Modifiers::default(),
             accept: None,
             turn: Rc::new(Cell::new(0)),
+            apart: false,
         };
         d.read();
         d
@@ -228,6 +231,13 @@ impl FileDialog {
     /// In Open, several files may be chosen (Ctrl+click, Shift+click).
     pub fn multiple(mut self, yes: bool) -> FileDialog {
         self.multiple = yes && self.mode == Mode::Open;
+        self
+    }
+
+    /// In front in a window of its own, for a program whose window is no
+    /// place to ask in, as `Ask::apart`.
+    pub fn apart(mut self) -> FileDialog {
+        self.apart = true;
         self
     }
 
@@ -909,10 +919,10 @@ impl Program for FileDialog {
     fn style(&self) -> vergence_ui::Style {
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Dialog,
-            modal: true,
+            modal: !self.apart,
             min: (640.0, 400.0),
             max: (0.0, 0.0),
-            alone: false,
+            alone: self.apart,
             frosted: false,
             glass: 0.0,
         }
