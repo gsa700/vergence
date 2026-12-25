@@ -188,7 +188,7 @@ impl EditWindow {
                         said.set(Some(match a {
                             Said::Save => Answer::Save,
                             Said::Go => Answer::Discard,
-                            Said::Stay => Answer::Cancel,
+                            Said::Stay | Said::Other(_) => Answer::Cancel,
                         }));
                         if let Some(w) = &waker {
                             w.wake();

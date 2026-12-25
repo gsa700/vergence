@@ -147,7 +147,23 @@ impl Viewer {
             w.open_paths(&[p]);
             window.open_window(vergence_widgets::window(w));
         }
-        // A disk image mounted: in a tab of its own; or why not.
+        changed |= self.work_woken();
+        // A picture decoded: drawn if it is the cursor's.
+        if self.cursor_entry().is_some_and(|e| self.picture_of(&e.path).is_some()) {
+            changed = true;
+        }
+        // A folder shown changed (the watch woke us), or the drive list came.
+        let folder = self.watch.as_ref().is_some_and(|w| w.take_changed());
+        changed |= self.look(folder);
+        self.rewatch(window);
+        changed
+    }
+
+    /// The work on workers looked at: a disk image mounted, Extract To…'s
+    /// folder chosen, a copy going on or ended. True if anything came of it.
+    pub(crate) fn work_woken(&mut self) -> bool {
+        let mut changed = false;
+        // A disk image mounted, or why not.
         let answered = self
             .mounting
             .as_ref()
@@ -171,14 +187,6 @@ impl Viewer {
             self.job_ended();
             changed = true;
         }
-        // A picture decoded: drawn if it is the cursor's.
-        if self.cursor_entry().is_some_and(|e| self.picture_of(&e.path).is_some()) {
-            changed = true;
-        }
-        // A folder shown changed (the watch woke us), or the drive list came.
-        let folder = self.watch.as_ref().is_some_and(|w| w.take_changed());
-        changed |= self.look(folder);
-        self.rewatch(window);
         changed
     }
 

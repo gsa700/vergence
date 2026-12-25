@@ -9,7 +9,7 @@ use std::sync::Arc;
 use vergence_widgets::files;
 use vergence_widgets::{Program, Window};
 
-use crate::{Ask, DOUBLE, Job, JobResult, Naming, Viewer, cmd, ops};
+use crate::{Ask, DOUBLE, Job, JobResult, Naming, Viewer, clip, cmd, ops};
 
 impl Viewer {
     /// A double click's longest gap: the desktop's (Settings > Mouse), as
@@ -83,7 +83,20 @@ impl Viewer {
     /// What is copied or cut, pasted into `dir` (the folder shown, or one
     /// chosen in it).
     pub(crate) fn paste_into(&mut self, dir: PathBuf) {
-        let Some((sources, cut)) = self.shared.borrow().clip.clone() else { return };
+        if let Some((sources, cut)) = clip::get() {
+            self.put_into(sources, dir, cut);
+        }
+    }
+
+    /// These copied or moved into `dir`, after a question where their names
+    /// are taken there.
+    pub(crate) fn put_into(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool) {
+        // A folder never goes into itself or below itself.
+        let sources: Vec<PathBuf> = sources.into_iter().filter(|p| !dir.starts_with(p)).collect();
+        if sources.is_empty() {
+            self.notice = Some("A folder cannot go into itself.".into());
+            return;
+        }
         let names = ops::clashes(&sources, &dir);
         if names.is_empty() {
             self.start_paste(sources, dir, cut, ops::Clash::KeepBoth);
@@ -102,10 +115,11 @@ impl Viewer {
         if plan.is_empty() {
             return;
         }
-        if cut {
-            // A cut is used once.
-            self.shared.borrow_mut().clip = None;
+        // A cut is used once.
+        if cut && clip::get().is_some_and(|(p, was_cut)| was_cut && p == sources) {
+            clip::set(None);
         }
+        self.landing = plan.iter().map(|(_, to)| to.clone()).collect();
         let words = format!(
             "{} {} item{}",
             if cut { "Moving" } else { "Copying" },
@@ -144,7 +158,7 @@ impl Viewer {
                 w.wake();
             }
         });
-        self.job = Some(Job { words, progress, result, ask: Arc::default() });
+        self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
     }
 
     /// A question before something is deleted for good: a window over this
@@ -262,8 +276,15 @@ impl Viewer {
             self.ask = Some(Ask::Forever(paths));
             return;
         }
+        self.trash_these(&paths);
+    }
+
+    /// These moved to the Trash, to be undone as one.
+    pub(crate) fn trash_these(&mut self, paths: &[PathBuf]) {
+        // What is in the Trash already stays as it is.
+        let trash = ops::trash_dir();
         let mut done = Vec::new();
-        for p in &paths {
+        for p in paths.iter().filter(|p| !trash.as_ref().is_some_and(|t| p.starts_with(t))) {
             match ops::trash(p) {
                 Ok(name) => done.push((p.clone(), name)),
                 Err(e) => {
@@ -286,8 +307,7 @@ impl Viewer {
     /// "New folder 2" when that is taken), chosen, its name a field in its row
     /// ready to type over, as Finder and Explorer do; Escape keeps the name.
     /// The chosen items moved into a new folder beside them (macOS's New
-    /// Folder with Selection), the folder chosen after. What is copied or
-    /// cut for a paste is left as it is.
+    /// Folder with Selection), the folder chosen after.
     pub(crate) fn new_folder_with_chosen(&mut self) {
         let chosen = self.chosen_paths();
         let Some(dir) = chosen.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
@@ -300,9 +320,7 @@ impl Viewer {
             self.notice = Some(format!("It could not be done: {}", files::plain(&e)));
             return;
         }
-        let clip = self.shared.borrow().clip.clone();
         self.start_paste(chosen, to.clone(), true, ops::Clash::KeepBoth);
-        self.shared.borrow_mut().clip = clip;
         self.read_all();
         if let Some(t) = self.front_mut() {
             t.chosen = vec![to.clone()];
@@ -337,6 +355,22 @@ impl Viewer {
                     t.cursor = Some(to.clone());
                     t.turn += 1;
                 }
+                self.start_rename(to);
+            }
+            Err(e) => self.notice = Some(format!("It could not be done: {}", files::plain(&e))),
+        }
+    }
+
+    /// An empty file made at once, its name ready to type over, where there is
+    /// no strip to ask for the name in first (the desktop).
+    pub(crate) fn new_file_in_place(&mut self) {
+        let Some(dir) = self.here() else { return };
+        let to = dir.join(ops::free_name("New file.txt", |x| dir.join(x).symlink_metadata().is_ok()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&to) {
+            Ok(_) => {
+                self.shared.borrow_mut().undo.push(ops::Done::Made(to.clone()));
+                self.read_all();
+                self.choose_only(to.clone());
                 self.start_rename(to);
             }
             Err(e) => self.notice = Some(format!("It could not be done: {}", files::plain(&e))),

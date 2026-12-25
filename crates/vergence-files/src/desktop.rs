@@ -16,11 +16,16 @@
 //!   its program); dragged, they go to FileView, the dock, an app;
 //!   dropped here, files are moved in; Delete moves to the Trash; F2, or a
 //!   click on the name of the one icon chosen, renames in place, as in FileView.
+//! - **The work** is FileView's own (`Desktop::work`): its menu, its keys, its
+//!   copies on a worker, its undo, run by a `Viewer` with no window whose one
+//!   tab is the Desktop folder. What is only the desktop's stays here: the
+//!   cells, the fixed icons, the launchers' question.
 //! - **Names**: two lines, the second cut in its middle with "…"; the one icon chosen shows
 //!   its whole name, and so does a tip while the pointer rests on a cut one.
-//! - **Questions** (Empty Trash, a launcher not yet allowed) and what went
-//!   wrong come in windows of their own in front: this window is under every
-//!   other, where a question could wait unseen.
+//! - **Questions** (Empty Trash, a name already taken, a launcher not yet
+//!   allowed), a long copy's progress and what went wrong come in windows of
+//!   their own in front: this window is under every other, where a question
+//!   could wait unseen.
 //! - **Launchers**: a desktop entry that is executable (the dock's "Add to
 //!   desktop" makes them so) starts at once; any other (a download, a copy)
 //!   asks first, once ("Allow this launcher to start a program?"), as GNOME
@@ -43,7 +48,7 @@ use vergence_widgets::{
     stack,
 };
 
-use crate::ops;
+use crate::{Viewer, clip, going, ops};
 
 const APP_ID: &str = "vergence-desktop";
 /// A cell of the grid, and the margin around it all, in points.
@@ -77,6 +82,10 @@ pub fn desktop_dir() -> PathBuf {
 }
 
 fn places_path() -> Option<PathBuf> {
+    // The tests leave the person's own alone.
+    if cfg!(test) {
+        return None;
+    }
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -157,40 +166,19 @@ const FIXED_KIND: &str = "application/x-vergence-desktop-icons";
 enum Ask {
     /// May this launcher start a program?
     Trust(PathBuf),
-    /// Empty the Trash for good?
-    EmptyTrash,
+    /// FileView's own questions: names taken, deleting for good.
+    Work(crate::Ask),
     /// Something to be told: what went wrong.
     Told(String),
 }
 
-/// A name being changed in its place: whose, and the text so far.
-struct Naming {
-    from: PathBuf,
-    text: String,
-}
-
-/// Work on a thread of its own: what went wrong, once it has ended.
-type Outcome = Arc<Mutex<Option<Option<String>>>>;
-
-/// The right-click menu's commands (the server draws the menu; bus v18).
+/// The commands: FileView's, and past its numbers the desktop's own.
 mod cmd {
-    pub const OPEN: u32 = 1;
-    pub const CLOSE_UP: u32 = 2;
-    pub const RENAME: u32 = 3;
-    pub const DUPLICATE: u32 = 4;
-    pub const COPY: u32 = 5;
-    pub const TRASH: u32 = 6;
-    pub const SHOW: u32 = 7;
-    pub const EMPTY_TRASH: u32 = 8;
-    pub const EJECT: u32 = 9;
-    pub const NEW_FOLDER: u32 = 20;
-    pub const PASTE: u32 = 21;
-    pub const BY_NAME: u32 = 22;
-    pub const BY_KIND: u32 = 23;
-    pub const BY_DATE: u32 = 24;
-    pub const OPEN_FOLDER: u32 = 25;
-    pub const TERMINAL: u32 = 26;
-    pub const PROPERTIES: u32 = 27;
+    pub(super) use crate::cmd::*;
+    pub const BY_NAME: u32 = 2000;
+    pub const BY_KIND: u32 = 2001;
+    pub const BY_DATE: u32 = 2002;
+    pub const OPEN_FOLDER: u32 = 2003;
 }
 
 /// The order icons not placed by hand take.
@@ -236,10 +224,14 @@ pub struct Desktop {
     notice: Option<String>,
     /// The windows open for them, and what the answers agreed to.
     asking: Vec<(Ask, ask::Front)>,
-    agreed: Rc<RefCell<Vec<Ask>>>,
-    /// The Trash being emptied.
-    emptying: Option<Outcome>,
-    naming: Option<Naming>,
+    agreed: Rc<RefCell<Vec<(Ask, Said)>>>,
+    /// What does the work on the files, as in FileView (its undo, its job,
+    /// the name being changed).
+    viewer: Viewer,
+    /// The window a long job is shown in, and when that job began.
+    going: Option<(Instant, going::ShownRef)>,
+    /// How many marks were decoded when last drawn.
+    marks_seen: usize,
     /// The press was on the name of the one icon chosen; let go there, it is
     /// renamed once the double click's time has passed.
     name_press: Option<PathBuf>,
@@ -251,8 +243,12 @@ pub struct Desktop {
     /// The screen's pixels to a point, for the preview's pictures.
     scale: f32,
     order: Order,
-    /// The cell of the last right click (a new folder or a paste goes there).
+    /// The cell of the right click whose menu is open (a new folder or a
+    /// paste goes there), and where what is being made now goes.
     menu_cell: Option<(i32, i32)>,
+    land_at: Option<(i32, i32)>,
+    /// Where a Shift+click's run of icons begins.
+    anchor: Option<PathBuf>,
     /// Drives ejected but not yet pulled out: their icons are hidden (the
     /// system still offers a drive that is plugged in, and an icon left
     /// standing reads as an eject that failed).
@@ -262,8 +258,11 @@ pub struct Desktop {
 impl Desktop {
     pub fn new() -> Desktop {
         let desktop_text = vergence_config::effective_text_with(vergence_widgets::prefs::desktop_path().as_deref());
+        let dir = desktop_dir();
+        let _ = std::fs::create_dir_all(&dir);
         let mut d = Desktop {
-            dir: desktop_dir(),
+            viewer: Viewer::for_desktop(dir.clone()),
+            dir,
             entries: Vec::new(),
             fixed: HashMap::new(),
             stamp: None,
@@ -283,8 +282,8 @@ impl Desktop {
             notice: None,
             asking: Vec::new(),
             agreed: Rc::default(),
-            emptying: None,
-            naming: None,
+            going: None,
+            marks_seen: 0,
             name_press: None,
             rename_after: None,
             names: Rc::default(),
@@ -293,9 +292,10 @@ impl Desktop {
             scale: 1.0,
             order: Order::Name,
             menu_cell: None,
+            land_at: None,
+            anchor: None,
             ejected: HashSet::new(),
         };
-        let _ = std::fs::create_dir_all(&d.dir);
         d.read();
         d
     }
@@ -357,8 +357,8 @@ impl Desktop {
         self.entries = all;
         let here: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
         self.chosen.retain(|p| here.contains(p));
-        if self.naming.as_ref().is_some_and(|n| !here.contains(&n.from)) {
-            self.naming = None;
+        if self.naming().is_some_and(|(p, _)| !here.contains(&p.to_path_buf())) {
+            self.viewer.naming = None;
         }
     }
 
@@ -430,6 +430,11 @@ impl Desktop {
             .filter(|e| self.chosen.contains(&e.path) && self.fixed_of(e).is_none())
             .map(|e| e.path.clone())
             .collect()
+    }
+
+    /// Which entries are chosen, the fixed icons too.
+    fn chosen_places(&self) -> Vec<usize> {
+        (0..self.entries.len()).filter(|i| self.chosen.contains(&self.entries[*i].path)).collect()
     }
 
     /// Whether an entry is a launcher (a desktop entry file).
@@ -601,8 +606,31 @@ impl Desktop {
         }
     }
 
-    /// Opens an icon: a folder in FileView, a launcher's program (asking
-    /// first if it is not trusted), a file with its app.
+    /// Opens these icons: what is only the desktop's in its own way, the
+    /// other files together, as FileView opens them.
+    fn open_all(&mut self, which: Vec<usize>) {
+        let mut files = Vec::new();
+        for i in which {
+            let Some(e) = self.entries.get(i) else { continue };
+            if e.dir || Desktop::launcher(e) || Desktop::link_of(e).is_some() {
+                self.open(i);
+            } else {
+                files.push(e.path.clone());
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        self.lend();
+        if let Some(t) = self.viewer.front_mut() {
+            t.chosen = files.clone();
+        }
+        self.viewer.open_chosen();
+        self.take_back(&files);
+    }
+
+    /// Opens an icon that is no plain file: a folder in FileView, a page, a
+    /// launcher's program (asking first if it is not trusted).
     fn open(&mut self, i: usize) {
         let Some(e) = self.entries.get(i).cloned() else { return };
         // The Trash: its own window (backup milestone 1), made if not there yet.
@@ -630,10 +658,141 @@ impl Desktop {
                 self.ask = Some(Ask::Trust(e.path.clone()));
                 return;
             }
-            return self.start_launcher(&e);
+            self.start_launcher(&e);
         }
-        if let Err(why) = crate::open_files(&[e.path.clone()]) {
-            self.notice = Some(why);
+    }
+
+    /// The name being changed in its place: whose, and the text so far.
+    fn naming(&self) -> Option<(&Path, &str)> {
+        let n = self.viewer.naming.as_ref()?;
+        Some((n.rename.as_deref()?, n.text.as_str()))
+    }
+
+    /// What is chosen here chosen in the viewer's folder, before it works.
+    fn lend(&mut self) -> Vec<PathBuf> {
+        let files: Vec<Entry> = self.entries.iter().filter(|e| self.fixed_of(e).is_none()).cloned().collect();
+        let chosen = self.chosen_files();
+        if let Some(t) = self.viewer.front_mut() {
+            t.entries = files;
+            t.chosen = chosen.clone();
+            t.cursor = chosen.last().cloned();
+        }
+        chosen
+    }
+
+    /// What came of the viewer's work: what it chose (`before` is what was
+    /// chosen when it began), what it says, and a cell for each thing new here.
+    fn take_back(&mut self, before: &[PathBuf]) {
+        // Stopped by the person, who knows it.
+        if let Some(n) = self.viewer.notice.take().filter(|n| n != "Stopped.") {
+            self.notice = Some(n);
+        }
+        let mut new = std::mem::take(&mut self.viewer.landing);
+        let now = self.viewer.chosen_paths();
+        if now != before {
+            new.extend(now.iter().filter(|p| !new.contains(p)).cloned().collect::<Vec<_>>());
+            self.anchor = now.last().cloned();
+            self.chosen = now;
+        }
+        // One replaced keeps its cell.
+        let names = new
+            .iter()
+            .filter(|p| p.parent() == Some(self.dir.as_path()) && !self.entries.iter().any(|e| e.path == **p))
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        self.place_at(names, self.land_at);
+    }
+
+    /// One of FileView's commands, done as it does it, to what is chosen here.
+    fn work(&mut self, id: u32, window: &mut Window) {
+        let before = self.lend();
+        // Made from the bare desktop's menu: where the menu was opened.
+        self.land_at = self.menu_cell.filter(|_| before.is_empty());
+        let undone = self.viewer.shared.borrow().undo.last().filter(|_| id == cmd::UNDO).cloned();
+        self.viewer.run(id, window);
+        // A name given back: the icon keeps its cell, as when it was renamed.
+        if let Some(ops::Done::Renamed(from, to)) = undone
+            && from.symlink_metadata().is_ok()
+        {
+            self.keep_cell(&to, &from);
+        }
+        self.take_back(&before);
+    }
+
+    /// Files put into `dir` as FileView puts them; those that come here,
+    /// from cell `at` on.
+    fn put(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, at: Option<(i32, i32)>) {
+        let before = self.lend();
+        self.land_at = at;
+        self.viewer.put_into(paths, dir, cut);
+        self.take_back(&before);
+    }
+
+    fn to_trash(&mut self, paths: &[PathBuf]) {
+        let before = self.lend();
+        self.viewer.trash_these(paths);
+        self.take_back(&before);
+    }
+
+    /// The icon of `from`, now named `to`, stays in its cell, not sorted off
+    /// to another by its new name.
+    fn keep_cell(&mut self, from: &Path, to: &Path) {
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let at = self.entries.iter().position(|e| e.path == from).and_then(|i| self.cells().get(i).copied());
+        if let Some(c) = at {
+            self.placed.remove(&name(from));
+            self.placed.insert(name(to), self.cell_at(c.x + c.w / 2.0, c.y + c.h / 2.0));
+            self.save_places();
+        }
+    }
+
+    /// The icons from the last one clicked to `i`, in the order they stand:
+    /// down each column, then across.
+    fn run_to(&self, i: usize) -> Vec<PathBuf> {
+        let cells = self.cells();
+        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        order.sort_by(|a, b| (cells[*a].x, cells[*a].y).partial_cmp(&(cells[*b].x, cells[*b].y)).unwrap());
+        let place = |i: usize| order.iter().position(|o| *o == i).unwrap_or(0);
+        let from = self.anchor.as_ref().and_then(|p| self.entries.iter().position(|e| &e.path == p)).unwrap_or(i);
+        let (a, b) = (place(from).min(place(i)), place(from).max(place(i)));
+        order[a..=b].iter().map(|k| self.entries[*k].path.clone()).collect()
+    }
+
+    /// Space: the chosen icon's preview, a window of its own, or closed.
+    fn toggle_peek(&mut self, window: &mut Window) {
+        if self.peek.as_ref().is_some_and(|l| l.borrow().open) {
+            return self.close_peek();
+        }
+        let last = self.chosen.last().and_then(|p| self.entries.iter().find(|e| &e.path == p)).cloned();
+        if let Some(e) = last.filter(|e| self.fixed_of(e).is_none()) {
+            let link = crate::preview::link(e);
+            window.open_window(vergence_widgets::window(crate::preview::Peek::new(
+                link.clone(),
+                crate::files_theme(&self.desktop_text),
+                self.scale,
+            )));
+            self.peek = Some(link);
+        }
+    }
+
+    /// A long job's window: opened once it has run a while, looked at again
+    /// as it goes on, closed when it is over.
+    fn show_going(&mut self, window: &mut Window) {
+        let job = self.viewer.job.as_ref().map(|j| (j.started, j.words.clone(), j.progress.clone()));
+        if let Some((began, shown)) = &self.going {
+            let over = job.as_ref().is_none_or(|(s, ..)| s != began);
+            going::tell(shown, over);
+            if over {
+                self.going = None;
+            }
+        }
+        if let Some((began, words, progress)) = job
+            && self.going.is_none()
+            && began.elapsed() >= going::SHOW_AFTER
+        {
+            let w = going::Going::new(APP_ID, &words, progress);
+            self.going = Some((began, w.shown()));
+            window.open_window(vergence_widgets::window(w));
         }
     }
 
@@ -688,7 +847,7 @@ impl Desktop {
                         .unwrap_or_else(|| e.name.clone()),
                     None => e.name.clone(),
                 };
-                let naming = self.naming.as_ref().is_some_and(|n| n.from == e.path);
+                let naming = self.naming().is_some_and(|(p, _)| p == e.path);
                 (
                     c,
                     name,
@@ -740,7 +899,7 @@ impl Desktop {
             };
             let over = whole.map(ground_of).filter(|(_, more)| *more > 0.0).map(|(ground, _)| ground);
             for &i in &order {
-                let (c, name, kind, img, chosen, fixed, naming) = &items[i];
+                let (c, name, kind, img, chosen, fixed, _) = &items[i];
                 let c = Rect::new(r.x + c.x, r.y + c.y, c.w, c.h);
                 let icon = Rect::new(c.x + (c.w - ICON) / 2.0, c.y + ICON_TOP, ICON, ICON);
                 let base = icon.y + ICON + NAME_BASE;
@@ -803,14 +962,14 @@ impl Desktop {
 
     /// The name being changed: a field where the name stands.
     fn name_field(&self, t: &Theme) -> Option<Element<Msg>> {
-        let n = self.naming.as_ref()?;
-        let c = self.entries.iter().position(|e| e.path == n.from).and_then(|i| self.cells().get(i).copied())?;
+        let (from, text) = self.naming()?;
+        let c = self.entries.iter().position(|e| e.path == from).and_then(|i| self.cells().get(i).copied())?;
         let x = (c.x + (c.w - FIELD_W) / 2.0).min(self.size.0 - FIELD_W - 4.0).max(4.0);
-        let typed = field(n.text.clone(), Msg::NameTyped)
+        let typed = field(text.to_string(), Msg::NameTyped)
             .on_submit(Msg::NameDone)
             .autofocus()
             // One for each file, so the next name's field takes the keyboard too.
-            .key(files_key(&n.from))
+            .key(files_key(from))
             .width(Length::Fixed(FIELD_W))
             .name("New name");
         let at = row(vec![space().width(Length::Fixed(x)), panel(typed).color(t.card).radius(6.0)]);
@@ -820,55 +979,26 @@ impl Desktop {
     /// The name of `p` becomes a field in its place.
     fn start_rename(&mut self, p: PathBuf) {
         self.rename_after = None;
-        let text = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.chosen = vec![p.clone()];
-        self.naming = Some(Naming { from: p, text });
+        self.viewer.start_rename(p);
     }
 
     /// The name typed is kept: Enter, or a press anywhere else. One that
     /// cannot be used says why; after Enter (`stay`) the field stays to mend it.
     fn name_done(&mut self, stay: bool) {
-        let Some(n) = self.naming.take() else { return };
-        let name = n.text.trim().to_string();
-        let to = n.from.with_file_name(&name);
-        if name.is_empty() || name == "." || name == ".." || to == n.from {
-            return;
-        }
-        let why = if name.contains('/') {
-            "A name cannot have / in it.".to_string()
-        } else if to.symlink_metadata().is_ok() {
-            format!("Something named “{name}” is already here.")
-        } else if let Err(e) = std::fs::rename(&n.from, &to) {
-            format!("It could not be renamed: {}", files::plain(&e))
-        } else {
-            // It stays in its cell, not sorted off to another by its new name.
-            let old = n.from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let at = self.entries.iter().position(|e| e.path == n.from).and_then(|i| self.cells().get(i).copied());
-            if let Some(c) = at {
-                self.placed.remove(&old);
-                self.placed.insert(name, self.cell_at(c.x + c.w / 2.0, c.y + c.h / 2.0));
-                self.save_places();
-            }
-            self.chosen.iter_mut().filter(|p| **p == n.from).for_each(|p| *p = to.clone());
-            self.read();
+        let Some((from, to)) = self.naming().map(|(p, text)| (p.to_path_buf(), p.with_file_name(text.trim()))) else {
             return;
         };
-        self.notice = Some(why);
-        if stay {
-            self.naming = Some(n);
-        }
-    }
-
-    /// A new folder where the menu was opened, its name ready to be typed.
-    fn new_folder(&mut self) {
-        let name = ops::free_name("New folder", |x| self.dir.join(x).symlink_metadata().is_ok());
-        let to = self.dir.join(&name);
-        match std::fs::create_dir(&to) {
-            Ok(()) => {
-                self.place_at(vec![name], self.menu_cell);
-                self.start_rename(to);
+        self.viewer.name_done();
+        self.notice = self.viewer.notice.take().or(self.notice.take());
+        if self.viewer.naming.is_some() {
+            if !stay {
+                self.viewer.naming = None;
             }
-            Err(e) => self.notice = Some(format!("The folder could not be made: {}", files::plain(&e))),
+        } else if to != from && from.symlink_metadata().is_err() && to.symlink_metadata().is_ok() {
+            self.keep_cell(&from, &to);
+            self.chosen.iter_mut().filter(|p| **p == from).for_each(|p| *p = to.clone());
+            self.read();
         }
     }
 
@@ -899,8 +1029,29 @@ impl Desktop {
                     "Cancel",
                 )
             }
-            Ask::EmptyTrash => crate::asking::empty_trash(APP_ID)
+            Ask::Work(crate::Ask::EmptyTrash) => crate::asking::empty_trash(APP_ID)
                 .unwrap_or_else(|| ask::Ask::notice(APP_ID, "Trash", "The Trash is empty.")),
+            Ask::Work(crate::Ask::Forever(paths)) => {
+                let name = paths.first().map(|p| self.viewer.shown_name(p)).unwrap_or_default();
+                crate::asking::forever(APP_ID, &name, paths.len())
+            }
+            Ask::Work(crate::Ask::Clash { names, dir, .. }) => {
+                let place = if *dir == self.dir {
+                    "on the desktop".to_string()
+                } else {
+                    format!("in “{}”", dir.file_name().unwrap_or_default().to_string_lossy())
+                };
+                let words = match names.as_slice() {
+                    [one] => format!("“{one}” is already {place}."),
+                    many => format!("{} items of these names are already {place}.", many.len()),
+                };
+                let what = if names.len() == 1 { "the one there goes" } else { "the ones there go" };
+                let detail = format!("If you replace, {what} to the Trash.");
+                ask::Ask::choices(APP_ID, &words, &detail, &["Skip", "Keep both", "Replace"], "Cancel")
+            }
+            Ask::Work(crate::Ask::Extract { why, .. }) => {
+                ask::Ask::new(APP_ID, "Extract it anyway?", why, "Extract anyway", "Cancel")
+            }
             Ask::Told(words) => ask::Ask::notice(APP_ID, "Desktop", words),
         }
     }
@@ -909,7 +1060,8 @@ impl Desktop {
     /// open for the same thing comes forward instead.
     fn ask_in_front(&mut self, window: &mut Window) {
         self.asking.retain(|(_, f)| f.open());
-        for what in self.ask.take().into_iter().chain(self.notice.take().map(Ask::Told)) {
+        let work = self.viewer.ask.take().map(Ask::Work);
+        for what in self.ask.take().into_iter().chain(work).chain(self.notice.take().map(Ask::Told)) {
             if let Some((_, f)) = self.asking.iter().find(|(w, _)| *w == what) {
                 f.bring();
                 continue;
@@ -918,8 +1070,8 @@ impl Desktop {
             self.asking.push((what.clone(), q.front()));
             let (agreed, waker) = (self.agreed.clone(), self.waker.clone());
             window.open_window(vergence_widgets::window(q.answer(move |said| {
-                if said == Said::Go {
-                    agreed.borrow_mut().push(what.clone());
+                if said != Said::Stay {
+                    agreed.borrow_mut().push((what.clone(), said));
                     if let Some(w) = &waker {
                         w.wake();
                     }
@@ -929,7 +1081,7 @@ impl Desktop {
     }
 
     /// A question's answer was to go ahead.
-    fn go_ahead(&mut self, what: Ask) {
+    fn go_ahead(&mut self, what: Ask, said: Said) {
         match what {
             Ask::Trust(p) => {
                 use std::os::unix::fs::PermissionsExt;
@@ -944,32 +1096,39 @@ impl Desktop {
                     self.start_launcher(&e);
                 }
             }
-            // On a worker: a full Trash takes a while, and the desktop goes on.
-            Ask::EmptyTrash if self.emptying.is_none() => {
-                let outcome = Outcome::default();
-                self.emptying = Some(outcome.clone());
-                let waker = self.waker.clone();
-                std::thread::spawn(move || {
-                    let error = ops::empty_trash(&ops::Progress::default()).err();
-                    let error = error.map(|e| format!("The Trash could not be emptied: {}", files::plain(&e)));
-                    *outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
-                    if let Some(w) = waker {
-                        w.wake();
+            Ask::Work(work) => {
+                let before = self.lend();
+                match (work, said) {
+                    (crate::Ask::Clash { sources, dir, cut, .. }, Said::Other(i)) => {
+                        let answers = [ops::Clash::Skip, ops::Clash::KeepBoth, ops::Clash::Replace];
+                        if let Some(clash) = answers.get(i) {
+                            self.viewer.start_paste(sources, dir, cut, *clash);
+                        }
                     }
-                });
+                    (crate::Ask::Extract { archives, into, seen, .. }, Said::Go) => {
+                        self.viewer.start_extract(archives, into, Some(seen))
+                    }
+                    (what, Said::Go) => self.viewer.delete_agreed(what),
+                    _ => {}
+                }
+                self.take_back(&before);
             }
-            Ask::EmptyTrash | Ask::Told(_) => {}
+            Ask::Told(_) => {}
         }
     }
 
     /// The right-click menu (bus v20, drawn by the server): for the icons
     /// chosen, or for the desktop itself when none is.
-    fn menu_lines(&self) -> Vec<MenuLine> {
+    fn menu_lines(&mut self) -> Vec<MenuLine> {
+        self.lend();
         let chosen: Vec<&Entry> = self.entries.iter().filter(|e| self.chosen.contains(&e.path)).collect();
         if chosen.is_empty() {
             return vec![
-                MenuLine::item(cmd::NEW_FOLDER, "New Folder", ""),
-                MenuLine::item(cmd::PASTE, "Paste", ""),
+                MenuLine::item(cmd::NEW_FOLDER, "New Folder", "Ctrl+Shift+N"),
+                MenuLine::item(cmd::NEW_FILE, "New File", ""),
+                MenuLine::Separator,
+                MenuLine::item(cmd::UNDO, "Undo", "Ctrl+Z").enabled(!self.viewer.shared.borrow().undo.is_empty()),
+                MenuLine::item(cmd::PASTE, "Paste", "Ctrl+V"),
                 MenuLine::Separator,
                 MenuLine::Sub {
                     label: "Arrange By".into(),
@@ -983,7 +1142,7 @@ impl Desktop {
                 MenuLine::item(cmd::OPEN_FOLDER, "Open Desktop in FileView", ""),
                 MenuLine::item(cmd::TERMINAL, "Open in Terminal", ""),
                 MenuLine::Separator,
-                MenuLine::item(cmd::PROPERTIES, "Properties", ""),
+                MenuLine::item(cmd::INFO, "Properties", "Ctrl+I"),
                 // The desktop's own lines, the server's: Change wallpaper…,
                 // Display settings… (Log Out is the launcher's power button).
                 MenuLine::Separator,
@@ -992,22 +1151,8 @@ impl Desktop {
         }
         let fixed: Vec<Fixed> = chosen.iter().filter_map(|e| self.fixed_of(e)).collect();
         let files = chosen.len() - fixed.len();
-        let mut l = vec![MenuLine::item(cmd::OPEN, "Open", "Enter")];
-        if let [one] = chosen.as_slice()
-            && !one.dir
-            && !Desktop::launcher(one)
-        {
-            l.push(MenuLine::item(cmd::CLOSE_UP, "Open in Close-Up", ""));
-        }
-        if files > 0 {
-            l.push(MenuLine::item(cmd::SHOW, "Show in FileView", ""));
-            l.push(MenuLine::Separator);
-            l.push(MenuLine::item(cmd::COPY, "Copy", ""));
-            l.push(MenuLine::item(cmd::DUPLICATE, "Duplicate", ""));
-            l.push(MenuLine::Separator);
-            l.push(MenuLine::item(cmd::RENAME, "Rename…", "F2").enabled(files == 1 && fixed.is_empty()));
-            l.push(MenuLine::item(cmd::TRASH, "Move to the Trash", "Delete"));
-        }
+        // The files' lines are FileView's; the fixed icons have their own.
+        let mut l = if files > 0 { self.viewer.item_menu() } else { vec![MenuLine::item(cmd::OPEN, "Open", "Enter")] };
         if fixed.contains(&Fixed::Trash) {
             l.push(MenuLine::Separator);
             l.push(MenuLine::item(cmd::EMPTY_TRASH, "Empty Trash…", ""));
@@ -1015,10 +1160,6 @@ impl Desktop {
         if fixed.contains(&Fixed::Volume) {
             l.push(MenuLine::Separator);
             l.push(MenuLine::item(cmd::EJECT, "Eject", ""));
-        }
-        if files > 0 {
-            l.push(MenuLine::Separator);
-            l.push(MenuLine::item(cmd::PROPERTIES, "Properties", ""));
         }
         l
     }
@@ -1105,6 +1246,7 @@ impl Program for Desktop {
             Msg::Touch(Touch::Press { x, y }) => {
                 self.name_done(false);
                 self.rename_after = None;
+                self.menu_cell = None;
                 let hit = self.pressed_at(x, y);
                 self.press = Some((x, y, hit));
                 let plain = !self.mods.ctrl && !self.mods.shift && !self.mods.alt;
@@ -1117,15 +1259,21 @@ impl Program for Desktop {
                 match hit {
                     Some(i) => {
                         let p = self.entries[i].path.clone();
-                        if self.mods.ctrl {
+                        if self.mods.shift {
+                            self.chosen = self.run_to(i);
+                        } else if self.mods.ctrl {
+                            self.anchor = Some(p.clone());
                             match self.chosen.iter().position(|c| *c == p) {
                                 Some(k) => {
                                     self.chosen.remove(k);
                                 }
                                 None => self.chosen.push(p),
                             }
-                        } else if !self.chosen.contains(&p) {
-                            self.chosen = vec![p];
+                        } else {
+                            self.anchor = Some(p.clone());
+                            if !self.chosen.contains(&p) {
+                                self.chosen = vec![p];
+                            }
                         }
                         let now = Instant::now();
                         let double =
@@ -1134,7 +1282,7 @@ impl Program for Desktop {
                         if double {
                             self.last_click = None;
                             self.name_press = None;
-                            self.open(i);
+                            self.open_all(vec![i]);
                         }
                     }
                     None => self.chosen.clear(),
@@ -1203,7 +1351,7 @@ impl Program for Desktop {
             }
             Msg::Touch(_) => {}
             Msg::NameTyped(s) => {
-                if let Some(n) = &mut self.naming {
+                if let Some(n) = &mut self.viewer.naming {
                     n.text = s;
                 }
             }
@@ -1216,7 +1364,8 @@ impl Program for Desktop {
 
     /// A right press: the icon under it chosen (or none), then the
     /// right-click menu for what is chosen ([`Desktop::menu_lines`]). The clipboard's text, asked
-    /// for by Paste: its files copied here.
+    /// for by Paste: what Cut or Copy took, here or in FileView, if the text
+    /// is still theirs; else the files another program named.
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         match input {
             Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
@@ -1237,29 +1386,26 @@ impl Program for Desktop {
                 true
             }
             Input::Paste(text) => {
-                let paths: Vec<PathBuf> = text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .filter_map(|l| {
-                        vergence_types::path_of_link(l).or_else(|| l.starts_with('/').then(|| PathBuf::from(l)))
-                    })
-                    .filter(|p| p.symlink_metadata().is_ok())
-                    .collect();
-                if paths.is_empty() {
-                    return false;
+                let at = self.menu_cell;
+                if let Some((paths, cut)) = clip::get().filter(|(p, _)| clip::text(p) == text.trim_end()) {
+                    self.put(paths, self.dir.clone(), cut, at);
+                } else {
+                    let paths: Vec<PathBuf> = text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .filter_map(|l| {
+                            vergence_types::path_of_link(l).or_else(|| l.starts_with('/').then(|| PathBuf::from(l)))
+                        })
+                        .filter(|p| p.symlink_metadata().is_ok())
+                        .collect();
+                    if paths.is_empty() {
+                        return false;
+                    }
+                    self.put(paths, self.dir.clone(), false, at);
                 }
-                let plan = ops::plan_paste(&paths, &self.dir, false, ops::Clash::KeepBoth);
-                let (_, error) = ops::run_paste(&plan, false, &Arc::new(ops::Progress::default()));
-                if let Some(e) = error {
-                    self.notice = Some(e);
-                }
-                let names = plan
-                    .iter()
-                    .filter_map(|(_, to)| to.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .collect();
-                self.place_at(names, self.menu_cell);
                 self.ask_in_front(window);
+                window.redraw();
                 true
             }
             _ => false,
@@ -1268,39 +1414,43 @@ impl Program for Desktop {
 
     /// The commands for what is chosen: an icon's, or the bare desktop's.
     fn commands(&self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
-        use vergence_ui::AppCommand as C;
+        use vergence_ui::{AppCommand as C, Role};
+        let mut c = vec![
+            C::own(cmd::NEW_FOLDER, "Desktop", "New folder", "Ctrl+Shift+N"),
+            C::own(cmd::NEW_FILE, "Desktop", "New file", ""),
+            C::role(cmd::UNDO, Role::Undo).enabled(!self.viewer.shared.borrow().undo.is_empty()),
+            C::role(cmd::PASTE, Role::Paste),
+            C::role(cmd::SELECT_ALL, Role::SelectAll),
+        ];
         let chosen: Vec<&Entry> = self.entries.iter().filter(|e| self.chosen.contains(&e.path)).collect();
         if chosen.is_empty() {
-            return Some((
-                false,
-                vec![
-                    C::own(cmd::NEW_FOLDER, "Desktop", "New folder", ""),
-                    C::own(cmd::PASTE, "Desktop", "Paste", ""),
-                    C::own(cmd::BY_NAME, "Desktop arrange", "Arrange by name", "").checked(self.order == Order::Name),
-                    C::own(cmd::BY_KIND, "Desktop arrange", "Arrange by kind", "").checked(self.order == Order::Kind),
-                    C::own(cmd::BY_DATE, "Desktop arrange", "Arrange by date", "").checked(self.order == Order::Date),
-                    C::own(cmd::OPEN_FOLDER, "Desktop open", "Open Desktop in FileView", ""),
-                    C::own(cmd::TERMINAL, "Desktop open", "Open Terminal here", ""),
-                ],
-            ));
+            c.extend([
+                C::own(cmd::BY_NAME, "Desktop arrange", "Arrange by name", "").checked(self.order == Order::Name),
+                C::own(cmd::BY_KIND, "Desktop arrange", "Arrange by kind", "").checked(self.order == Order::Kind),
+                C::own(cmd::BY_DATE, "Desktop arrange", "Arrange by date", "").checked(self.order == Order::Date),
+                C::own(cmd::OPEN_FOLDER, "Desktop open", "Open Desktop in FileView", ""),
+                C::own(cmd::TERMINAL, "Desktop open", "Open Terminal here", ""),
+                C::own(cmd::INFO, "Desktop", "Properties", "Ctrl+I"),
+            ]);
+            return Some((false, c));
         }
         let fixed: Vec<Fixed> = chosen.iter().filter_map(|e| self.fixed_of(e)).collect();
         let files = chosen.len() - fixed.len();
-        let mut c = vec![C::own(cmd::OPEN, "Open", "Open", "Enter")];
-        if let [one] = chosen.as_slice()
-            && !one.dir
-            && !Desktop::launcher(one)
-        {
-            c.push(C::own(cmd::CLOSE_UP, "Open", "Open in Close-Up", ""));
-        }
+        c.push(C::own(cmd::OPEN, "Open", "Open", "Enter"));
         if files > 0 {
+            c.push(C::own(cmd::PREVIEW, "Open", "Preview", "Space"));
+            c.push(C::own(cmd::INFO, "Open", "Properties", "Ctrl+I"));
+            c.push(C::role(cmd::CUT, Role::Cut));
+            c.push(C::role(cmd::COPY, Role::Copy));
+            c.push(C::own(cmd::DUPLICATE, "Edit", "Duplicate", "Ctrl+D"));
             if files == 1 && fixed.is_empty() {
                 c.push(C::own(cmd::RENAME, "Edit", "Rename…", "F2"));
             }
-            c.push(C::own(cmd::DUPLICATE, "Edit", "Duplicate", ""));
-            c.push(C::own(cmd::COPY, "Edit", "Copy", ""));
             c.push(C::own(cmd::TRASH, "Trash", "Move to the Trash", "Delete"));
-            c.push(C::own(cmd::SHOW, "Show", "Show in FileView", ""));
+            c.push(C::own(cmd::DELETE, "Trash", "Delete for good…", "Shift+Delete"));
+            if files == 1 {
+                c.push(C::own(cmd::SHOW_IN_FOLDER, "Show", "Show in Folder", ""));
+            }
         }
         if fixed.contains(&Fixed::Trash) {
             c.push(C::own(cmd::EMPTY_TRASH, "Trash", "Empty Trash…", ""));
@@ -1318,52 +1468,17 @@ impl Program for Desktop {
         self.name_done(false);
         match id {
             cmd::OPEN => {
-                let idx: Vec<usize> = self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| self.chosen.contains(&e.path))
-                    .map(|(i, _)| i)
-                    .collect();
-                for i in idx {
-                    self.open(i);
-                }
+                self.open_all(self.chosen_places());
             }
-            cmd::CLOSE_UP => {
+            cmd::PREVIEW => self.toggle_peek(window),
+            cmd::SELECT_ALL => self.chosen = self.entries.iter().map(|e| e.path.clone()).collect(),
+            // In FileView, chosen in the Desktop folder.
+            cmd::SHOW_IN_FOLDER => {
                 if let [one] = paths.as_slice() {
-                    let _ = crate::start(std::process::Command::new("vergence-closeup").arg(one));
+                    let at = if one.is_dir() { &self.dir } else { one };
+                    let _ = crate::start(std::process::Command::new("vergence-files").arg(at));
                 }
             }
-            cmd::RENAME => {
-                if let [one] = paths.as_slice() {
-                    self.start_rename(one.clone());
-                }
-            }
-            cmd::DUPLICATE => {
-                let plan = ops::plan_paste(&paths, &self.dir, false, ops::Clash::KeepBoth);
-                let (_, error) = ops::run_paste(&plan, false, &Arc::new(ops::Progress::default()));
-                if let Some(e) = error {
-                    self.notice = Some(e);
-                }
-                self.read();
-            }
-            cmd::COPY => window.copy(&paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n")),
-            cmd::TRASH => {
-                for p in &paths {
-                    if let Err(e) = ops::trash(p) {
-                        self.notice = Some(format!(
-                            "“{}” could not be moved to the Trash: {e}",
-                            p.file_name().unwrap_or_default().to_string_lossy()
-                        ));
-                        break;
-                    }
-                }
-                self.read();
-            }
-            cmd::SHOW => {
-                let _ = crate::start(std::process::Command::new("vergence-files").arg(&self.dir));
-            }
-            cmd::EMPTY_TRASH => self.ask = Some(Ask::EmptyTrash),
             cmd::EJECT => {
                 let disks: Vec<Entry> =
                     chosen.iter().filter(|e| self.fixed_of(e) == Some(Fixed::Volume)).cloned().collect();
@@ -1384,7 +1499,7 @@ impl Program for Desktop {
                 }
                 self.read();
             }
-            cmd::NEW_FOLDER => self.new_folder(),
+            // Its text comes as Input::Paste.
             cmd::PASTE => window.paste(),
             cmd::BY_NAME | cmd::BY_KIND | cmd::BY_DATE => {
                 self.order = match id {
@@ -1400,22 +1515,7 @@ impl Program for Desktop {
             cmd::OPEN_FOLDER => {
                 let _ = crate::start(std::process::Command::new("vergence-files").arg(&self.dir));
             }
-            cmd::TERMINAL => {
-                let _ = crate::start(std::process::Command::new("vergence-term").current_dir(&self.dir));
-            }
-            // Its own window, as FileView's (one per item, at most eight);
-            // the Desktop folder's own when nothing is chosen.
-            cmd::PROPERTIES => {
-                let items = if paths.is_empty() { vec![self.dir.clone()] } else { paths.clone() };
-                for p in items.into_iter().take(8) {
-                    window.open_window(vergence_widgets::window(crate::props::Properties::new(
-                        p,
-                        crate::lone_shared(),
-                        crate::files_theme(&self.desktop_text),
-                    )));
-                }
-            }
-            _ => {}
+            _ => self.work(id, window),
         }
         self.want_marks();
         self.ask_in_front(window);
@@ -1426,6 +1526,11 @@ impl Program for Desktop {
         match input {
             // The keyboard went elsewhere: a click waiting is no rename.
             Input::Focus(false) => self.rename_after = None,
+            // A command by its key is not the menu's.
+            Input::Key { modifiers, pressed: true, .. } => {
+                self.mods = *modifiers;
+                self.menu_cell = None;
+            }
             Input::Button { modifiers, .. } | Input::Key { modifiers, .. } => self.mods = *modifiers,
             _ => {}
         }
@@ -1444,9 +1549,9 @@ impl Program for Desktop {
         let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return None };
         self.rename_after = None;
         // A name being typed: its field has the keys (Escape cancels it).
-        if self.naming.is_some() {
+        if self.naming().is_some() {
             if *sym == ESCAPE {
-                self.naming = None;
+                self.viewer.naming = None;
                 window.redraw();
                 return Some(true);
             }
@@ -1463,50 +1568,37 @@ impl Program for Desktop {
                 Some(i) => (i as i32 + by).clamp(0, n - 1),
                 None => 0,
             };
-            d.chosen = vec![d.entries[i as usize].path.clone()];
+            let p = d.entries[i as usize].path.clone();
+            if m.shift {
+                // The choice grows; the last is where the arrows go on from.
+                d.chosen.retain(|c| *c != p);
+                d.chosen.push(p);
+            } else {
+                d.anchor = Some(p.clone());
+                d.chosen = vec![p];
+            }
         };
         match *sym {
-            // Space: the chosen icon's preview, a window of its own, or closed.
-            0x20 if !m.ctrl && !m.alt => {
-                if self.peek.as_ref().is_some_and(|l| l.borrow().open) {
-                    self.close_peek();
-                } else if let Some(e) = at.map(|i| self.entries[i].clone()).filter(|e| self.fixed_of(e).is_none()) {
-                    let link = crate::preview::link(e);
-                    window.open_window(vergence_widgets::window(crate::preview::Peek::new(
-                        link.clone(),
-                        crate::files_theme(&self.desktop_text),
-                        self.scale,
-                    )));
-                    self.peek = Some(link);
+            0x20 if !m.ctrl && !m.alt => self.toggle_peek(window),
+            RETURN | KP_ENTER if m.shift && !self.chosen_files().is_empty() => {
+                self.lend();
+                if self.viewer.chosen_media() {
+                    self.work(cmd::ADD_TO_QUEUE, window);
                 }
             }
             RETURN | KP_ENTER => {
                 self.close_peek();
-                if let Some(i) = at {
-                    self.open(i);
-                }
+                self.open_all(self.chosen_places());
             }
             ESCAPE if self.peek.is_some() => self.close_peek(),
             ESCAPE => self.chosen.clear(),
             DELETE if !self.chosen_files().is_empty() => {
-                for p in self.chosen_files() {
-                    if let Err(e) = ops::trash(&p) {
-                        self.notice = Some(format!(
-                            "“{}” could not be moved to the Trash: {e}",
-                            p.file_name().unwrap_or_default().to_string_lossy()
-                        ));
-                        break;
-                    }
-                }
-                self.read();
+                self.work(if m.shift { cmd::DELETE } else { cmd::TRASH }, window)
             }
             F2 => {
                 if let [one] = self.chosen_files().as_slice() {
                     self.start_rename(one.clone());
                 }
-            }
-            s if m.ctrl && (s == 0x61 || s == 0x41) => {
-                self.chosen = self.entries.iter().map(|e| e.path.clone()).collect()
             }
             // The arrows move through the icons in their order (down a column, then across).
             UP => step(-1, self),
@@ -1518,6 +1610,15 @@ impl Program for Desktop {
         self.ask_in_front(window);
         window.redraw();
         Some(true)
+    }
+
+    /// A setting changed (the icons shown, the double click's time, the look).
+    fn desktop_changed(&mut self, window: &mut Window) {
+        self.desktop_text = vergence_config::effective_text_with(vergence_widgets::prefs::desktop_path().as_deref());
+        self.viewer.desktop = self.desktop_text.clone();
+        self.read();
+        self.want_marks();
+        window.redraw();
     }
 
     fn scale(&mut self, scale: f32) -> bool {
@@ -1540,13 +1641,19 @@ impl Program for Desktop {
         let w = waker.clone();
         self.watch = vergence_ui::watch::Watch::start(std::slice::from_ref(&self.dir), move || w.wake());
         files::wake_on_drives(waker.clone());
+        self.viewer.waker = Some(waker.clone());
+        *self.viewer.thumb_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker.clone());
         waker.wake();
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
+        // A copy going on wakes this several times a second: the desktop, a
+        // screen's worth, is drawn again only when something here changed.
+        let mut changed = self.viewer.job.is_none();
         // The preview's keys (the arrows, Enter) as if pressed here; closed, let go of.
         if let Some(l) = self.peek.clone() {
             let keys = std::mem::take(&mut l.borrow_mut().keys);
+            changed |= !keys.is_empty() || !l.borrow().open;
             for sym in keys {
                 let key = Input::Key {
                     code: 0,
@@ -1565,33 +1672,40 @@ impl Program for Desktop {
         }
         self.sync_peek();
         let agreed = std::mem::take(&mut *self.agreed.borrow_mut());
-        for what in agreed {
-            self.go_ahead(what);
+        for (what, said) in agreed {
+            self.go_ahead(what, said);
+            changed = true;
         }
-        let ended = self.emptying.as_ref().and_then(|o| o.lock().unwrap_or_else(|e| e.into_inner()).take());
-        if let Some(error) = ended {
-            self.emptying = None;
-            self.notice = error;
+        let working = self.viewer.job.is_some();
+        // What is chosen by now, which may not be what was when it began.
+        let before = if working { self.lend() } else { self.viewer.chosen_paths() };
+        self.viewer.work_woken();
+        if self.viewer.job.is_some() != working || self.viewer.notice.is_some() {
+            self.take_back(&before);
+            changed = true;
         }
+        self.show_going(window);
         self.ask_in_front(window);
         // Woken for a change told (the folder, the drives) or for the
         // preview: either way a look costs a stat and the drive list kept.
         if let Some(w) = &self.watch {
             w.take_changed();
         }
-        self.look();
+        changed |= self.look();
+        let marks = self.marks.lock().unwrap_or_else(|e| e.into_inner()).len();
+        changed |= std::mem::replace(&mut self.marks_seen, marks) != marks;
         if self.watch.is_none() {
             window.wake_after(WATCH_TIMER, WATCH_EVERY);
         }
         self.want_marks();
-        true
+        changed
     }
 
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
         if id == RENAME_TIMER {
             // Still the one chosen, and no second click came: its name a field.
             let Some((p, at)) = self.rename_after.take() else { return false };
-            let still = self.chosen == [p.clone()] && self.naming.is_none();
+            let still = self.chosen == [p.clone()] && self.naming().is_none();
             if still && at.elapsed() >= self.double_gap() {
                 self.start_rename(p);
                 return true;
@@ -1661,29 +1775,13 @@ impl Program for Desktop {
             .filter(|e| fixed_keys.is_empty() && !paths.contains(&e.path));
         if let Some(target) = onto {
             if self.fixed_of(&target) == Some(Fixed::Trash) {
-                for p in &paths {
-                    if let Err(e) = ops::trash(p) {
-                        self.notice = Some(format!(
-                            "“{}” could not be moved to the Trash: {e}",
-                            p.file_name().unwrap_or_default().to_string_lossy()
-                        ));
-                        break;
-                    }
-                }
-                self.read();
+                self.to_trash(&paths);
                 self.ask_in_front(window);
                 window.redraw();
                 return;
             }
             if target.dir {
-                let plan =
-                    ops::plan_paste(&paths, &target.path, action == vergence_ui::DROP_MOVE, ops::Clash::KeepBoth);
-                let (_, error) =
-                    ops::run_paste(&plan, action == vergence_ui::DROP_MOVE, &Arc::new(ops::Progress::default()));
-                if let Some(e) = error {
-                    self.notice = Some(e);
-                }
-                self.read();
+                self.put(paths, target.path, action == vergence_ui::DROP_MOVE, None);
                 self.ask_in_front(window);
                 window.redraw();
                 return;
@@ -1695,13 +1793,10 @@ impl Program for Desktop {
             // The desktop's own icons, moved: to where they were let go.
             paths.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
         } else {
-            let plan = ops::plan_paste(&paths, &self.dir, action == vergence_ui::DROP_MOVE, ops::Clash::KeepBoth);
-            let progress = Arc::new(ops::Progress::default());
-            let (_, error) = ops::run_paste(&plan, action == vergence_ui::DROP_MOVE, &progress);
-            if let Some(e) = error {
-                self.notice = Some(e);
-            }
-            plan.iter().filter_map(|(_, to)| to.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
+            self.put(paths, self.dir.clone(), action == vergence_ui::DROP_MOVE, Some((c0, r0)));
+            self.ask_in_front(window);
+            window.redraw();
+            return;
         };
         self.place_at(names, Some((c0, r0)));
         self.ask_in_front(window);
@@ -1874,6 +1969,103 @@ mod tests {
         assert_eq!(dropped_links(&ours), vec![("https://example.com/a".into(), "A page".into())]);
         let list = vec![("text/uri-list".to_string(), b"file:///home/a/x.pdf\r\nhttps://example.org/b\r\n".to_vec())];
         assert_eq!(dropped_links(&list), vec![("https://example.org/b".into(), "example.org".into())]);
+    }
+
+    /// A desktop of its own folder, with these files, and no fixed icons.
+    fn desk(tag: &str, files: &[&str]) -> Desktop {
+        let dir = std::env::temp_dir().join(format!("vergence-desk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in files {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        let mut d = Desktop::new();
+        d.dir = dir.clone();
+        d.desktop_text = "[desktop]\nhome = false\ntrash = false\nvolumes = false\n".into();
+        d.viewer = Viewer::for_desktop(dir);
+        d.size = (1000.0, 800.0);
+        d.read();
+        d
+    }
+
+    /// The work on the worker, waited for.
+    fn finish(d: &mut Desktop, w: &mut Window) {
+        for _ in 0..500 {
+            if d.viewer.job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            d.woken(w);
+        }
+        panic!("the job did not end");
+    }
+
+    #[test]
+    fn copies_and_undo_are_fileviews() {
+        let mut d = desk("copy", &["a.txt", "b.txt"]);
+        let mut w = Window::default();
+        d.chosen = vec![d.dir.join("a.txt")];
+        d.command(cmd::DUPLICATE, &mut w);
+        d.chosen = vec![d.dir.join("b.txt")];
+        finish(&mut d, &mut w);
+        assert_eq!(d.chosen, [d.dir.join("b.txt")], "chosen since: it stays so");
+        assert!(d.dir.join("a copy.txt").exists());
+        assert!(matches!(d.viewer.shared.borrow().undo.last(), Some(ops::Done::Copied(_))));
+        // A new file, its name ready; renamed, it keeps its cell, and undone too.
+        d.chosen.clear();
+        d.menu_cell = Some((3, 2));
+        d.command(cmd::NEW_FILE, &mut w);
+        assert_eq!(d.naming().map(|(_, t)| t.to_string()), Some("New file.txt".into()));
+        assert_eq!(d.placed.get("New file.txt"), Some(&(3, 2)));
+        d.update(Msg::NameTyped("list.txt".into()), &mut w);
+        d.update(Msg::NameDone, &mut w);
+        assert!(d.dir.join("list.txt").exists());
+        assert_eq!(d.placed.get("list.txt"), Some(&(3, 2)));
+        d.menu_cell = None;
+        d.command(cmd::UNDO, &mut w);
+        assert!(d.dir.join("New file.txt").exists());
+        assert_eq!(d.placed.get("New file.txt"), Some(&(3, 2)));
+        std::fs::remove_dir_all(&d.dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_taken_is_asked_about_and_a_cut_moves() {
+        let mut d = desk("clash", &["a.txt", "b.txt"]);
+        let from = d.dir.with_extension("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "new").unwrap();
+        std::fs::write(from.join("c.txt"), "c").unwrap();
+        let mut w = Window::default();
+        let both = vec![from.join("a.txt"), from.join("c.txt")];
+        clip::set(Some((both.clone(), true)));
+        d.menu_cell = Some((4, 1));
+        d.input(&Input::Paste(clip::text(&both)), &mut w);
+        assert!(d.viewer.job.is_none() && from.join("c.txt").exists(), "asked first");
+        let (what, _) = d.asking.last().cloned().expect("a question");
+        assert!(matches!(&what, Ask::Work(crate::Ask::Clash { names, .. }) if names == &["a.txt"]));
+        d.go_ahead(what, Said::Other(1));
+        finish(&mut d, &mut w);
+        assert!(d.dir.join("a 2.txt").exists() && d.dir.join("c.txt").exists());
+        assert!(!from.join("a.txt").exists() && !from.join("c.txt").exists(), "a cut moves");
+        assert!(clip::get().is_none(), "and is used once");
+        assert_eq!((d.placed.get("a 2.txt"), d.placed.get("c.txt")), (Some(&(4, 1)), Some(&(4, 2))));
+        std::fs::remove_dir_all(&d.dir).unwrap();
+        std::fs::remove_dir_all(&from).unwrap();
+    }
+
+    #[test]
+    fn shift_chooses_the_run_as_it_stands() {
+        let mut d = desk("run", &["a", "b", "c", "d"]);
+        // d stands between a and b.
+        for (n, r) in [("a", 0), ("d", 1), ("b", 2), ("c", 3)] {
+            d.placed.insert(n.into(), (0, r));
+        }
+        d.anchor = Some(d.dir.join("a"));
+        let i = d.entries.iter().position(|e| e.name == "b").unwrap();
+        let names: Vec<String> =
+            d.run_to(i).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a", "d", "b"]);
+        std::fs::remove_dir_all(&d.dir).unwrap();
     }
 
     #[test]

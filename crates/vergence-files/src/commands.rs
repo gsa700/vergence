@@ -9,7 +9,8 @@ use vergence_widgets::files::{self, Entry, GroupBy, RowSize, SortBy};
 use vergence_widgets::{Program, Window};
 
 use crate::{
-    APP_ID, Ask, Naming, Showing, ViewKind, Viewer, home, notify, open_files, open_files_with, ops, props, sidebar,
+    APP_ID, Ask, Naming, Showing, ViewKind, Viewer, clip, home, notify, open_files, open_files_with, ops, props,
+    sidebar,
 };
 
 pub(crate) mod cmd {
@@ -221,8 +222,8 @@ impl Viewer {
             cmd::CUT | cmd::COPY => {
                 let paths = self.chosen_paths();
                 if !paths.is_empty() {
-                    window.copy(&paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
-                    self.shared.borrow_mut().clip = Some((paths, id == cmd::CUT));
+                    window.copy(&clip::text(&paths));
+                    clip::set(Some((paths, id == cmd::CUT)));
                 }
             }
             cmd::PASTE => self.paste(),
@@ -335,7 +336,9 @@ impl Viewer {
                 }
             }
             cmd::NEW_FILE => {
-                if self.here().is_some() {
+                if self.on_desktop {
+                    self.new_file_in_place();
+                } else if self.here().is_some() {
                     self.naming = Some(Naming { rename: None, text: "New file.txt".into(), file: true });
                 }
             }
@@ -363,7 +366,7 @@ impl Viewer {
             cmd::COPY_PATH => {
                 let paths = self.chosen_paths();
                 if !paths.is_empty() {
-                    window.copy(&paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
+                    window.copy(&clip::text(&paths));
                 }
             }
             cmd::TERMINAL => {
@@ -538,7 +541,10 @@ impl Viewer {
             count: chosen.len(),
             folders,
             trash,
-            results: self.search.is_some() || self.front_tab().is_some_and(|t| t.showing == Showing::Recent),
+            on_desktop: self.on_desktop,
+            results: self.on_desktop
+                || self.search.is_some()
+                || self.front_tab().is_some_and(|t| t.showing == Showing::Recent),
             open_with,
             picture: one && folders == 0 && mimes.first().is_some_and(|m| m.starts_with("image/")),
             // A disk image: mounted, as a drive plugged in.
@@ -548,7 +554,7 @@ impl Viewer {
             // Sound and video: after what the media player plays, not in its place.
             media: !trash && self.chosen_media(),
             archives: self.chosen_archives().len(),
-            clip: self.shared.borrow().clip.is_some(),
+            clip: clip::get().is_some(),
             in_sidebar: first.is_some_and(|p| sidebar::favorites(&self.side_setup()).contains(p)),
         };
         crate::menu::item_lines(&c)
@@ -564,7 +570,7 @@ impl Viewer {
             MenuLine::item(cmd::NEW_FILE, "New File", "").enabled(here && !trash),
         ];
         // Only when there is something to paste, and somewhere for it.
-        if here && !trash && self.shared.borrow().clip.is_some() {
+        if here && !trash && clip::get().is_some() {
             lines.push(MenuLine::item(cmd::PASTE, "Paste", "Ctrl+V"));
         }
         lines.extend([

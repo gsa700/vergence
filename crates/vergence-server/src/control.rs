@@ -491,6 +491,7 @@ impl Server {
                         // The keypad's Enter (KEY_KPENTER).
                         "KP_Enter" => vec![96],
                         "BackSpace" => vec![14],
+                        "Delete" => vec![111],
                         "Tab" => vec![15],
                         "space" => vec![57],
                         "Up" => vec![103],

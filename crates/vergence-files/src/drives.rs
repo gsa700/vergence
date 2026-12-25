@@ -42,7 +42,10 @@ impl Viewer {
                 w.wake();
             }
         });
-        self.notice = Some(format!("Mounting “{name}”…"));
+        // The desktop would say it in a window: its icon appearing is enough.
+        if !self.on_desktop {
+            self.notice = Some(format!("Mounting “{name}”…"));
+        }
         self.mounting = Some((name, answer));
     }
 
