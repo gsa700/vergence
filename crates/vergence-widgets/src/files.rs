@@ -503,6 +503,19 @@ pub type Under<'a> = &'a dyn Fn(&Entry) -> Option<String>;
 /// A row's own controls ([`View::trailing`]).
 pub type Trailing<'a, M> = &'a dyn Fn(usize, &Entry) -> Element<M>;
 
+/// What is chosen while a box touches `over`: those alone; with Shift, what
+/// was chosen `before` too; with Ctrl, each one touched is changed over, as a
+/// Ctrl+click changes one. The same in every view of files.
+pub fn box_choice(before: &[PathBuf], shift: bool, ctrl: bool, over: Vec<PathBuf>) -> Vec<PathBuf> {
+    if !shift && !ctrl {
+        return over;
+    }
+    let was: std::collections::HashSet<&PathBuf> = before.iter().collect();
+    let now: std::collections::HashSet<&PathBuf> = over.iter().collect();
+    let kept = before.iter().filter(|p| !ctrl || !now.contains(p));
+    kept.chain(over.iter().filter(|p| !was.contains(p))).cloned().collect()
+}
+
 /// How the list or icon view shows its entries.
 pub struct View<'a, M> {
     pub entries: &'a [&'a Entry],
@@ -513,6 +526,11 @@ pub struct View<'a, M> {
     pub click: &'a dyn Fn(usize) -> M,
     /// What pulling a row away sends (the start of a drag), if rows can be dragged.
     pub drag: Option<&'a dyn Fn(usize) -> M>,
+    /// The rows are chosen by a box too ([`Element::on_box`], on the scroll
+    /// they are put in). A row not chosen is then pulled away by its mark or
+    /// its name, and the rest of it is ground a box begins on; a chosen one
+    /// is pulled by any part.
+    pub boxes: bool,
     /// Show each file's folder under its name (the recent files).
     pub folders: bool,
     /// A file's thumbnail, if it has one made (the icon view shows it in
@@ -643,7 +661,7 @@ pub fn list<M: Clone + 'static>(
         }
         let name_el = match &v.rename {
             Some(r) if r.row == k => r.field(rs.text(), Length::FILL),
-            _ => label(e.name.clone()).size(rs.text()).elide().tip().width(Length::FILL),
+            _ => label(e.name.clone()).size(rs.text()).elide().tip().width(Length::FILL).handle(),
         };
         let mut name_col: Vec<Element<M>> = vec![name_el];
         if v.folders {
@@ -657,7 +675,10 @@ pub fn list<M: Clone + 'static>(
         }
         let small = rs.text() - 1.0;
         let mut cells: Vec<Element<M>> = vec![
-            entry_icon_sized(e, rs.mark()).width(Length::Fixed(icon_w)).height(Length::Fixed(18.0 * rs.mark())),
+            entry_icon_sized(e, rs.mark())
+                .width(Length::Fixed(icon_w))
+                .height(Length::Fixed(18.0 * rs.mark()))
+                .handle(),
             column(name_col).width(Length::FILL),
         ];
         for &c in &shown {
@@ -692,6 +713,12 @@ pub fn list<M: Clone + 'static>(
         odd = !odd;
         if let Some(d) = v.drag {
             b = b.on_drag(d(k));
+        }
+        if v.boxes {
+            b = b.boxed(k);
+            if !(v.chosen)(k, e) {
+                b = b.pulled_by_handles();
+            }
         }
         if let Some(m) = v.menu {
             b = b.on_menu(m(k));
@@ -729,9 +756,10 @@ pub fn icons<M: Clone + 'static>(v: &View<M>) -> Element<M> {
                     .align(Align::Center)
                     .elide_middle()
                     .tip()
-                    .width(Length::Fixed(88.0)),
+                    .width(Length::Fixed(88.0))
+                    .handle(),
             };
-            let mut b = button(column(vec![mark, name_el]).spacing(4.0).align(Align::Center))
+            let mut b = button(column(vec![mark.handle(), name_el]).spacing(4.0).align(Align::Center))
                 .look(if (v.chosen)(k, e) || v.drop_on == Some(k) { ButtonLook::Chosen } else { ButtonLook::Plain })
                 .padding(Padding::hv(6.0, 4.0))
                 .on_press((v.click)(k))
@@ -742,6 +770,12 @@ pub fn icons<M: Clone + 'static>(v: &View<M>) -> Element<M> {
             }
             if let Some(d) = v.drag {
                 b = b.on_drag(d(k));
+            }
+            if v.boxes {
+                b = b.boxed_by_handles(k);
+                if !(v.chosen)(k, e) {
+                    b = b.pulled_by_handles();
+                }
             }
             if let Some((i, key)) = v.in_view
                 && i == k
@@ -1692,6 +1726,17 @@ mod tests {
         );
         assert_eq!(all[2].kind(), Kind::Folder);
         assert_eq!(all[0].kind(), Kind::Text);
+    }
+
+    #[test]
+    fn a_box_replaces_adds_or_changes_over() {
+        let p = |s: &[&str]| s.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let before = p(&["a", "b"]);
+        assert_eq!(box_choice(&before, false, false, p(&["b", "c"])), p(&["b", "c"]));
+        assert_eq!(box_choice(&before, true, false, p(&["b", "c"])), p(&["a", "b", "c"]));
+        assert_eq!(box_choice(&before, false, true, p(&["b", "c"])), p(&["a", "c"]));
+        // The box pulled back to nothing: as it was.
+        assert_eq!(box_choice(&before, false, true, Vec::new()), before);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use vergence_widgets::files::Entry;
-use vergence_widgets::{Input, Window};
+use vergence_widgets::files::{self, Entry};
+use vergence_widgets::{Boxing, Input, Window};
 
 use crate::{PANE_W, ViewKind, Viewer, cmd};
 
@@ -52,6 +52,57 @@ impl Viewer {
                 self.last_click = None;
                 self.rename_after = None;
                 self.open_chosen();
+            }
+        }
+    }
+
+    /// Files chosen by a box pulled over them, or a click on the bare ground,
+    /// which lets go of what is chosen (Shift or Ctrl held, it stays).
+    pub(crate) fn boxing(&mut self, b: Boxing) {
+        let (shift, ctrl) = (self.mods.shift, self.mods.ctrl);
+        self.last_click = None;
+        match b {
+            Boxing::Begin => {
+                let Some(t) = self.front_mut() else { return };
+                let before = t.chosen.clone();
+                if !shift && !ctrl {
+                    t.chosen.clear();
+                }
+                self.box_from = Some((before, shift, ctrl));
+            }
+            Boxing::Over(rows) => {
+                let Some((before, shift, ctrl)) = &self.box_from else { return };
+                let visible = self.visible();
+                let over = rows.iter().filter_map(|&k| visible.get(k)).map(|e| e.path.clone()).collect();
+                let chosen = files::box_choice(before, *shift, *ctrl, over);
+                if let Some(t) = self.front_mut() {
+                    t.chosen = chosen;
+                }
+            }
+            // The arrows, and a Shift+click, go on from where the pointer was.
+            Boxing::Done(k) => {
+                self.box_from = None;
+                let at = k.and_then(|k| self.visible().get(k).map(|e| e.path.clone()));
+                if let Some(t) = self.front_mut()
+                    && let Some(p) = at.filter(|p| t.chosen.contains(p))
+                {
+                    t.cursor = Some(p);
+                }
+            }
+            Boxing::Canceled => {
+                if let Some((before, ..)) = self.box_from.take()
+                    && let Some(t) = self.front_mut()
+                {
+                    t.chosen = before;
+                }
+            }
+            Boxing::Ground => {
+                if !shift
+                    && !ctrl
+                    && let Some(t) = self.front_mut()
+                {
+                    t.chosen.clear();
+                }
             }
         }
     }

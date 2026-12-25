@@ -9,7 +9,7 @@ use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::{FaceId, Fonts};
 use vergence_ui::{Button as MouseButton, Cursor, Input, Modifiers, sym, touch::Phase};
 
-use crate::element::{ButtonLook, Element, FIELD_PAD_H, FIELD_RADIUS, Fit, Touch};
+use crate::element::{Boxing, ButtonLook, Element, FIELD_PAD_H, FIELD_RADIUS, Fit, Touch};
 use crate::layout::{CHEVRON, Id, Layout, Measure, Node, What};
 use crate::theme::Theme;
 
@@ -156,6 +156,19 @@ enum Drag {
     AreaSelect {
         id: Id,
     },
+    /// A box pulled over a scrolling place's items (Element::on_box).
+    Box {
+        id: Id,
+        /// Where it was pressed, in the place's content: it stays by the
+        /// items there when the place scrolls.
+        from: (f32, f32),
+        /// Where the pointer is, in the window.
+        at: (f32, f32),
+        /// Pulled far enough to be a box and not a click.
+        began: bool,
+        /// When it last scrolled the place at its edge.
+        stepped: Option<Instant>,
+    },
     /// A text area's scroll bar.
     AreaBar {
         id: Id,
@@ -179,6 +192,7 @@ fn drag_id(d: &Drag) -> Id {
         | Drag::Flick { id, .. }
         | Drag::Drawing { id, .. }
         | Drag::AreaSelect { id }
+        | Drag::Box { id, .. }
         | Drag::AreaBar { id, .. }
         | Drag::AreaTouch { id, .. } => id,
     }
@@ -282,6 +296,23 @@ enum TipState {
 /// The room a search field's magnifying glass takes before its text.
 const SEARCH_GLASS: f32 = 22.0;
 
+/// A box pulled this near a scrolling place's edge scrolls it: points a
+/// second for each point past that, and the most.
+const BOX_EDGE: f32 = 24.0;
+const BOX_SPEED: f32 = 45.0;
+const BOX_FASTEST: f32 = 2400.0;
+
+/// The box pulled over items to choose them, the same in every app. A light
+/// line inside its edge: over chosen icons, themselves in the accent, the
+/// edge alone would be lost.
+pub fn draw_box(scene: &mut Scene, r: Rect, theme: &Theme) {
+    scene.fill_rounded(r, 2.0, Color { a: 48, ..theme.accent });
+    if r.w > 4.0 && r.h > 4.0 {
+        scene.stroke(Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0), 1.0, 1.0, Color::rgba(255, 255, 255, 120));
+    }
+    scene.stroke(r, 2.0, 1.0, Color { a: if theme.high_contrast { 255 } else { 210 }, ..theme.accent });
+}
+
 const BLINK: Duration = Duration::from_millis(530);
 const SLIDE: Duration = Duration::from_millis(120);
 /// A finger moves this far before a press becomes a scroll.
@@ -361,6 +392,8 @@ pub struct Ui<M> {
     web_waker: Option<(vergence_ui::Waker, String)>,
     switches: HashMap<Id, SwitchState>,
     drag: Option<Drag>,
+    /// The items the box touches, as last told.
+    box_over: Vec<usize>,
     open: Option<Open>,
     /// When the caret was last shown at once (it blinks from there).
     blink: Instant,
@@ -433,6 +466,7 @@ impl<M> Default for Ui<M> {
             regions: Vec::new(),
             switches: HashMap::new(),
             drag: None,
+            box_over: Vec::new(),
             open: None,
             blink: Instant::now(),
             keyboard: true,
@@ -2323,6 +2357,175 @@ impl<M: Clone> Ui<M> {
         f.caret = b;
     }
 
+    /// Node `i`'s handles (Element::handle), where they are on the screen.
+    fn handles(&self, i: usize) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for j in i + 1..self.nodes.len() {
+            // What is inside a node follows it.
+            if self.nodes[j].parent.is_none_or(|p| p < i) {
+                break;
+            }
+            if !self.nodes[j].boxed.handle {
+                continue;
+            }
+            let r = self.shown(j);
+            out.push(match &self.nodes[j].what {
+                What::Label { lines, .. } => {
+                    let from = lines.iter().map(|l| l.x).fold(r.w, f32::min);
+                    let to = lines.iter().map(|l| l.x + l.width).fold(from, f32::max);
+                    Rect::new(r.x + from, r.y, (to - from).min(r.w), r.h)
+                }
+                _ => r,
+            });
+        }
+        out
+    }
+
+    /// The scrolling place around node `i` whose items a box chooses.
+    fn box_place(&self, i: usize) -> Option<usize> {
+        let mut p = self.nodes[i].parent;
+        while let Some(q) = p {
+            if self.nodes[q].on_box.is_some() {
+                return Some(q);
+            }
+            p = self.nodes[q].parent;
+        }
+        None
+    }
+
+    /// How far scrolling place `s` is scrolled, across and down.
+    fn scrolled_by(&self, s: usize) -> (f32, f32) {
+        let o = self.scrolls.get(&self.nodes[s].id).map_or(0.0, |s| s.offset);
+        if self.across(s) { (o, 0.0) } else { (0.0, o) }
+    }
+
+    /// A press in `s` that is a box once it is pulled.
+    fn box_press(&mut self, s: usize, x: f32, y: f32) {
+        let (dx, dy) = self.scrolled_by(s);
+        let id = self.nodes[s].id;
+        self.drag = Some(Drag::Box { id, from: (x + dx, y + dy), at: (x, y), began: false, stepped: None });
+    }
+
+    /// Where the box is on the screen, inside its place, once it is one.
+    fn box_rect(&self) -> Option<(usize, Rect)> {
+        let Some(Drag::Box { id, from, at, began: true, .. }) = self.drag else { return None };
+        let s = self.index(id)?;
+        let (dx, dy) = self.scrolled_by(s);
+        let area = self.shown(s);
+        // The pointer can be past the place: what is out of sight there is not taken.
+        let (x, y) = (at.0.clamp(area.x, area.x + area.w), at.1.clamp(area.y, area.y + area.h));
+        let (fx, fy) = (from.0 - dx, from.1 - dy);
+        Some((s, Rect::new(fx.min(x), fy.min(y), (fx - x).abs(), (fy - y).abs())))
+    }
+
+    /// The pointer moved, or stayed at an edge, with a box's button held.
+    fn box_moved(&mut self, x: f32, y: f32, r: &mut Response<M>) {
+        let Some(Drag::Box { id, from, began, stepped, .. }) = self.drag else { return };
+        let Some(s) = self.index(id) else { return };
+        r.used = true;
+        r.cursor = Some(Cursor::Default);
+        let (dx, dy) = self.scrolled_by(s);
+        let (fx, fy) = (from.0 - dx, from.1 - dy);
+        if !began {
+            if (x - fx).powi(2) + (y - fy).powi(2) <= 36.0 {
+                return;
+            }
+            self.hover = None;
+            self.box_over.clear();
+            if let Some(f) = &self.nodes[s].on_box {
+                r.messages.push(f(Boxing::Begin));
+            }
+        }
+        // Near an edge, and pulled toward it: the place scrolls, faster the
+        // further past; a move is repeated until it is at its end.
+        let area = self.shown(s);
+        let (at, start, lo, hi) =
+            if self.across(s) { (x, fx, area.x, area.x + area.w) } else { (y, fy, area.y, area.y + area.h) };
+        let past = if at < start { (at - (lo + BOX_EDGE)).min(0.0) } else { (at - (hi - BOX_EDGE)).max(0.0) };
+        let mut step = None;
+        if past != 0.0 {
+            let now = Instant::now();
+            let dt = stepped.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+            let moved = self.scroll_by(s, (past * BOX_SPEED).clamp(-BOX_FASTEST, BOX_FASTEST) * dt);
+            if moved || dt == 0.0 {
+                r.recheck = Some(Duration::from_millis(15));
+            }
+            step = Some(now);
+        }
+        self.drag = Some(Drag::Box { id, from, at: (x, y), began: true, stepped: step });
+        self.box_tell(r);
+        r.redraw = true;
+    }
+
+    /// What the box touches now, told when it is not what was last told.
+    fn box_tell(&mut self, r: &mut Response<M>) {
+        let Some((s, area)) = self.box_rect() else { return };
+        let touches =
+            |q: &Rect| q.x <= area.x + area.w && area.x <= q.x + q.w && q.y <= area.y + area.h && area.y <= q.y + q.h;
+        let over: Vec<usize> = (s + 1..self.nodes.len())
+            .filter_map(|i| {
+                let part = self.nodes[i].boxed;
+                let k = part.item?;
+                let hit = self.box_place(i) == Some(s)
+                    && touches(&self.shown(i))
+                    && (!part.touch_handles || self.handles(i).iter().any(touches));
+                hit.then_some(k)
+            })
+            .collect();
+        if over != self.box_over {
+            self.box_over = over.clone();
+            if let Some(f) = &self.nodes[s].on_box {
+                r.messages.push(f(Boxing::Over(over)));
+            }
+        }
+    }
+
+    /// The box is let go, or the press that was none.
+    fn box_done(&mut self, r: &mut Response<M>) {
+        let Some(Drag::Box { id, at, began, .. }) = self.drag.take() else { return };
+        let Some(s) = self.index(id) else { return };
+        let far = |i: usize| {
+            let q = self.shown(i);
+            let (x, y) = (at.0.clamp(q.x, q.x + q.w), at.1.clamp(q.y, q.y + q.h));
+            (at.0 - x).powi(2) + (at.1 - y).powi(2)
+        };
+        let nearest = (s + 1..self.nodes.len())
+            .filter_map(|i| Some((self.nodes[i].boxed.item.filter(|k| self.box_over.contains(k))?, far(i))))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k);
+        if let Some(f) = &self.nodes[s].on_box {
+            r.messages.push(f(if began { Boxing::Done(nearest) } else { Boxing::Ground }));
+        }
+        r.redraw = true;
+        r.used = true;
+    }
+
+    /// Whether a box is being pulled: the keys and the other buttons then
+    /// do nothing else.
+    pub(crate) fn boxing(&self) -> bool {
+        matches!(self.drag, Some(Drag::Box { began: true, .. }))
+    }
+
+    /// Escape while a box is pulled: it goes, and what is still held is no press.
+    pub(crate) fn box_cancel(&mut self) -> Response<M> {
+        let mut r = Response { redraw: true, used: true, ..Response::default() };
+        if let Some(Drag::Box { id, .. }) = self.drag.take()
+            && let Some(f) = self.index(id).and_then(|s| self.nodes[s].on_box.as_ref())
+        {
+            r.messages.push(f(Boxing::Canceled));
+        }
+        r
+    }
+
+    /// Where the last move is repeated ([`Response::recheck`]): a box's
+    /// pointer can be out of the window.
+    pub(crate) fn recheck_at(&self) -> Option<(f32, f32)> {
+        match self.drag {
+            Some(Drag::Box { at, began: true, .. }) => Some(at),
+            _ => self.pointer_pos,
+        }
+    }
+
     /// A press of the pointer or a finger at `x`, `y` on whatever is there.
     fn press_at(&mut self, x: f32, y: f32, with: With, r: &mut Response<M>) {
         let Some(id) = self.target(x, y) else {
@@ -2330,6 +2533,14 @@ impl<M: Clone> Ui<M> {
             if self.focus.and_then(|f| self.node(f)).is_some_and(|n| matches!(n.what, What::Field { .. })) {
                 self.focus = None;
                 r.redraw = true;
+            }
+            // Ground whose items a box chooses.
+            if with == With::Pointer
+                && let Some(s) =
+                    (0..self.nodes.len()).rev().find(|&i| self.nodes[i].on_box.is_some() && self.hit(i, x, y))
+            {
+                self.box_press(s, x, y);
+                r.used = true;
             }
             return;
         };
@@ -2645,6 +2856,12 @@ impl<M: Clone> Ui<M> {
                 if selecting && let Some(text) = self.focus.and_then(|id| self.primary_text(id)) {
                     r.select = Some(text);
                 }
+                if let Some(Drag::Box { .. }) = self.drag {
+                    self.box_moved(x, y, &mut r);
+                    self.box_done(&mut r);
+                    // What the pointer is over now.
+                    self.pointer_moved(x, y, &mut r);
+                }
                 match self.drag.take() {
                     Some(Drag::Slider { id, with: With::Pointer, .. }) => self.slider_release(id, &mut r),
                     Some(Drag::Drawing { id, with: With::Pointer }) => {
@@ -2698,6 +2915,10 @@ impl<M: Clone> Ui<M> {
                     let d = if self.across(s) && dx != 0.0 { dx } else { dy };
                     r.redraw = self.scroll_by(s, d * WHEEL);
                     r.used = true;
+                    if self.boxing() {
+                        self.box_tell(&mut r);
+                        return r;
+                    }
                     // What is now under the pointer, which did not move.
                     let t = self.target(x, y);
                     if t != self.hover {
@@ -2743,6 +2964,9 @@ impl<M: Clone> Ui<M> {
                 self.keyboard = false;
                 self.pressed = None;
                 self.fingers.clear();
+                if self.boxing() {
+                    self.box_done(&mut r);
+                }
                 match self.drag.take() {
                     Some(Drag::Slider { id, .. }) => self.slider_release(id, &mut r),
                     Some(Drag::Drawing { id, .. }) => self.tell_drawing(id, Touch::Leave, &mut r),
@@ -2899,6 +3123,21 @@ impl<M: Clone> Ui<M> {
 
     fn pointer_moved(&mut self, x: f32, y: f32, r: &mut Response<M>) {
         self.pointer_pos = Some((x, y));
+        // Pulled by a part of it that is ground: a box begins where it was pressed.
+        let (px, py) = self.pressed_at;
+        if let Some((id, With::Pointer)) = self.pressed
+            && (x - px).powi(2) + (y - py).powi(2) > 36.0
+            && let Some(i) = self.index(id)
+            && self.nodes[i].boxed.pull_handles
+            && let Some(s) = self.box_place(i)
+            && !self.handles(i).iter().any(|h| inside(h, px, py))
+        {
+            self.pressed = None;
+            self.box_press(s, px, py);
+        }
+        if let Some(Drag::Box { .. }) = self.drag {
+            return self.box_moved(x, y, r);
+        }
         // A scroll bar widens as the pointer comes for it, and narrows as it leaves;
         // a text area's own bar too (Edit), held wide while it is dragged.
         let area_drag = match self.drag {
@@ -3963,6 +4202,11 @@ impl<M: Clone> Ui<M> {
     }
 
     fn draw_bar(&self, scene: &mut Scene, i: usize, theme: &Theme) {
+        if let Some((s, r)) = self.box_rect()
+            && s == i
+        {
+            draw_box(scene, meet(r, self.shown(s)), theme);
+        }
         if let Some((bar, state)) = self.bar(i) {
             bar.draw(scene, theme.text, state);
         }

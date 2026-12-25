@@ -278,6 +278,9 @@ struct Viewer {
     /// A click on the item already chosen alone, and when: renamed in place
     /// once the double-click time has passed with no second click.
     rename_after: Option<(PathBuf, Instant)>,
+    /// A box being pulled over the files: what was chosen before it, and
+    /// whether Shift and Ctrl were held.
+    box_from: Option<(Vec<PathBuf>, bool, bool)>,
     /// A disk image being mounted (on a worker): its name, and the answer
     /// once it comes (where it is mounted, or why not).
     mounting: Option<(String, Arc<Mutex<Option<Result<PathBuf, String>>>>)>,
@@ -330,6 +333,8 @@ struct Viewer {
 enum Msg {
     /// A row pulled away: a drag starts.
     DragRow(usize),
+    /// A box pulled over the files, or a click on the ground between them.
+    Boxing(vergence_widgets::Boxing),
     Answer(Option<ops::Clash>),
     Confirm(bool),
     NameTyped(String),
@@ -518,6 +523,7 @@ impl Viewer {
             agreed: Rc::default(),
             naming: None,
             rename_after: None,
+            box_from: None,
             mounting: None,
             landing: Vec::new(),
             on_desktop: false,
@@ -804,7 +810,7 @@ impl Program for Viewer {
                 window.wake_after(RENAME_TIMER, self.double_gap() + std::time::Duration::from_millis(60));
             }
         }
-        if matches!(m, Msg::DragRow(_)) {
+        if matches!(m, Msg::DragRow(_) | Msg::Boxing(_)) {
             self.rename_after = None;
         }
         // Anything else done lets the path field go: left open, it kept the
@@ -883,6 +889,7 @@ impl Program for Viewer {
                 }
             }
             Msg::Click(k) => self.click(k),
+            Msg::Boxing(b) => self.boxing(b),
             Msg::Sort(by) => self.sort = if self.sort.0 == by { (by, !self.sort.1) } else { (by, by == SortBy::Name) },
             Msg::Narrow(s) => {
                 self.narrow = s;

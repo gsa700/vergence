@@ -601,6 +601,7 @@ impl Program for FileDialog {
             in_view: self.selected.map(|k| (k, self.turn.get() << 32 | k as u64)),
             click: &click,
             drag: None,
+            boxes: false,
             folders: recent,
             thumb: None,
             menu: None,

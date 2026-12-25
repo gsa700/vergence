@@ -184,6 +184,10 @@ pub(crate) struct Node<M> {
     pub on_drop: Option<M>,
     /// The edge a drop would land at ([`crate::Element::drop_line`]).
     pub drop_line: Option<crate::element::Edge>,
+    /// What a box pulled over its items sends ([`crate::Element::on_box`]).
+    pub on_box: Option<crate::element::OnBox<M>>,
+    /// Its part in a box ([`crate::Element::boxed`]).
+    pub boxed: crate::element::BoxPart,
     /// Scrolled into view when it first appears ([`crate::Element::keep_in_view`]).
     pub reveal: bool,
     /// Shown only while the pointer is on the button around it ([`crate::Element::shown_on_hover`]).
@@ -643,6 +647,8 @@ impl Layout<'_> {
         let menu_on_hold = e.menu_on_hold;
         let on_drop = e.on_drop;
         let drop_line = e.drop_line;
+        let on_box = e.on_box;
+        let boxed = e.boxed;
         let (fade, blur) = (e.fade, e.blur);
         let theme = e.theme;
         let over = e.over;
@@ -658,6 +664,8 @@ impl Layout<'_> {
                 menu_on_hold,
                 on_drop: None,
                 drop_line,
+                on_box: None,
+                boxed,
                 reveal,
                 hover_only,
                 takes_enter,
@@ -673,6 +681,7 @@ impl Layout<'_> {
         if let Some(n) = out.get_mut(me) {
             n.on_menu = on_menu;
             n.on_drop = on_drop;
+            n.on_box = on_box;
         }
     }
 

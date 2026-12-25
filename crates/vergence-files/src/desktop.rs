@@ -196,6 +196,15 @@ pub enum Msg {
     NameDone,
 }
 
+/// A box pulled over the icons: what was chosen before it, whether Shift and
+/// Ctrl were held, and where the pointer is once it is a box.
+struct Boxed {
+    before: Vec<PathBuf>,
+    shift: bool,
+    ctrl: bool,
+    at: Option<(f32, f32)>,
+}
+
 pub struct Desktop {
     dir: PathBuf,
     entries: Vec<Entry>,
@@ -209,6 +218,8 @@ pub struct Desktop {
     chosen: Vec<PathBuf>,
     press: Option<(f32, f32, Option<usize>)>,
     dragged: bool,
+    /// The bare ground pressed: what a box pulled from there begins with.
+    boxing: Option<Boxed>,
     last_click: Option<(Instant, usize)>,
     mods: Modifiers,
     waker: Option<Waker>,
@@ -255,6 +266,12 @@ pub struct Desktop {
     ejected: HashSet<PathBuf>,
 }
 
+/// Where in its cell an icon is pressed, and touched by a box: all but the
+/// edges, so neighbors are apart.
+fn icon_place(c: &Rect) -> Rect {
+    Rect::new(c.x + 4.0, c.y, c.w - 8.0, c.h - 4.0)
+}
+
 impl Desktop {
     pub fn new() -> Desktop {
         let desktop_text = vergence_config::effective_text_with(vergence_widgets::prefs::desktop_path().as_deref());
@@ -271,6 +288,7 @@ impl Desktop {
             chosen: Vec::new(),
             press: None,
             dragged: false,
+            boxing: None,
             last_click: None,
             mods: Modifiers::default(),
             waker: None,
@@ -400,7 +418,32 @@ impl Desktop {
     }
 
     fn icon_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.cells().iter().position(|c| x >= c.x + 4.0 && x < c.x + c.w - 4.0 && y >= c.y && y < c.y + c.h - 4.0)
+        let on = |c: &Rect| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h;
+        self.cells().iter().position(|c| on(&icon_place(c)))
+    }
+
+    /// The box being pulled, if one is.
+    fn box_rect(&self) -> Option<Rect> {
+        let (px, py, _) = self.press?;
+        let (x, y) = self.boxing.as_ref()?.at?;
+        Some(Rect::new(px.min(x), py.min(y), (px - x).abs(), (py - y).abs()))
+    }
+
+    /// The box pulled to `x`, `y`: what it touches is chosen.
+    fn box_to(&mut self, x: f32, y: f32) {
+        let at = (x.clamp(0.0, self.size.0), y.clamp(0.0, self.size.1));
+        let Some(b) = &mut self.boxing else { return };
+        b.at = Some(at);
+        let Some(r) = self.box_rect() else { return };
+        let touched = |c: &Rect| {
+            let c = icon_place(c);
+            c.x <= r.x + r.w && r.x <= c.x + c.w && c.y <= r.y + r.h && r.y <= c.y + c.h
+        };
+        let cells = self.cells();
+        let over = self.entries.iter().zip(&cells).filter(|(_, c)| touched(c)).map(|(e, _)| e.path.clone()).collect();
+        if let Some(b) = &self.boxing {
+            self.chosen = files::box_choice(&b.before, b.shift, b.ctrl, over);
+        }
     }
 
     /// The one icon chosen, alone.
@@ -865,6 +908,7 @@ impl Desktop {
         order.extend(whole);
         let (names, tips) = (self.names.clone(), self.tips.clone());
         let accent = t.accent;
+        let boxed = self.box_rect();
         drawing(move |scene, fonts, r: Rect, t: &Theme| {
             let face = fonts.face("sans-serif", 400, false);
             let mut names = names.borrow_mut();
@@ -950,6 +994,9 @@ impl Desktop {
                     vergence_render::text(scene, fonts, f, NAME_TEXT, Color::rgba(0, 0, 0, 200), shadow, text);
                     vergence_render::text(scene, fonts, f, NAME_TEXT, Color::rgb(255, 255, 255), at, text);
                 }
+            }
+            if let Some(b) = boxed {
+                vergence_widgets::draw_box(scene, Rect::new(r.x + b.x, r.y + b.y, b.w, b.h), t);
             }
         })
         // A pointer passing with no button held means nothing here, and any
@@ -1285,10 +1332,25 @@ impl Program for Desktop {
                             self.open_all(vec![i]);
                         }
                     }
-                    None => self.chosen.clear(),
+                    // The bare ground: nothing is chosen (Shift or Ctrl held, a
+                    // box adds to what is), and a box can begin.
+                    None => {
+                        let (shift, ctrl) = (self.mods.shift, self.mods.ctrl);
+                        self.boxing = Some(Boxed { before: self.chosen.clone(), shift, ctrl, at: None });
+                        if !shift && !ctrl {
+                            self.chosen.clear();
+                        }
+                    }
                 }
             }
             Msg::Touch(Touch::Move { x, y, pressed: true }) => {
+                if let Some((px, py, None)) = self.press
+                    && self.boxing.is_some()
+                    && (self.dragged || (x - px).powi(2) + (y - py).powi(2) > 36.0)
+                {
+                    self.dragged = true;
+                    self.box_to(x, y);
+                }
                 // An icon pulled away: a drag of what is chosen.
                 if let Some((px, py, Some(_))) = self.press
                     && !self.dragged
@@ -1334,6 +1396,9 @@ impl Program for Desktop {
             // pulled): the windows move aside, or come back, as on the Mac
             // (overview milestone 1).
             Msg::Touch(Touch::Release { x, y }) => {
+                if self.boxing.take().is_some_and(|b| b.at.is_some()) {
+                    self.anchor = self.chosen.last().cloned();
+                }
                 let press = self.press.take();
                 if let Some(p) = self.name_press.take().filter(|_| !self.dragged) {
                     // Renamed once no second click can make it a double click.
@@ -1349,6 +1414,7 @@ impl Program for Desktop {
                     window.ground_clicked();
                 }
             }
+            Msg::Touch(Touch::Leave) => self.boxing = None,
             Msg::Touch(_) => {}
             Msg::NameTyped(s) => {
                 if let Some(n) = &mut self.viewer.naming {
@@ -1368,6 +1434,9 @@ impl Program for Desktop {
     /// is still theirs; else the files another program named.
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         match input {
+            Input::Button { button: vergence_ui::Button::Right, pressed: true, .. } if self.box_rect().is_some() => {
+                true
+            }
             Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
                 self.name_done(false);
                 self.ask_in_front(window);
@@ -1548,6 +1617,16 @@ impl Program for Desktop {
         const DOWN: u32 = 0xff54;
         let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return None };
         self.rename_after = None;
+        // A box being pulled has the keys: Escape gives it up.
+        if self.box_rect().is_some() {
+            if *sym == ESCAPE
+                && let Some(b) = self.boxing.take()
+            {
+                self.chosen = b.before;
+                window.redraw();
+            }
+            return Some(true);
+        }
         // A name being typed: its field has the keys (Escape cancels it).
         if self.naming().is_some() {
             if *sym == ESCAPE {
@@ -1998,6 +2077,54 @@ mod tests {
             d.woken(w);
         }
         panic!("the job did not end");
+    }
+
+    #[test]
+    fn a_box_from_the_bare_ground_chooses_the_icons_it_touches() {
+        let mut d = desk("box", &["a.txt", "b.txt", "c.txt"]);
+        let mut w = Window::default();
+        let at = |d: &Desktop, i: usize| d.cells()[i];
+        let touch = |d: &mut Desktop, t: Touch, w: &mut Window| d.update(Msg::Touch(t), w);
+        let p = |d: &Desktop, n: &str| d.dir.join(n);
+        let (a, b, c) = (p(&d, "a.txt"), p(&d, "b.txt"), p(&d, "c.txt"));
+        // From the right of the column up over b and a's cells.
+        let (x, y) = (at(&d, 0).x + 300.0, at(&d, 1).y + 60.0);
+        d.chosen = vec![c.clone()];
+        touch(&mut d, Touch::Press { x, y }, &mut w);
+        assert!(d.chosen.is_empty());
+        touch(&mut d, Touch::Move { x: x - 3.0, y, pressed: true }, &mut w);
+        assert!(d.box_rect().is_none(), "a hand's shake is a click");
+        let (tx, ty) = (at(&d, 0).x + 50.0, at(&d, 0).y + 50.0);
+        touch(&mut d, Touch::Move { x: tx, y: ty, pressed: true }, &mut w);
+        assert_eq!(d.chosen, [a.clone(), b.clone()]);
+        // Pulled back off a, it is let go of.
+        touch(&mut d, Touch::Move { x: tx, y, pressed: true }, &mut w);
+        assert_eq!(d.chosen, [b.clone()]);
+        touch(&mut d, Touch::Release { x: tx, y }, &mut w);
+        assert!(d.box_rect().is_none());
+        assert_eq!(d.anchor, Some(b.clone()));
+        // Ctrl: those touched change over; Escape: as it was.
+        d.mods.ctrl = true;
+        touch(&mut d, Touch::Press { x, y }, &mut w);
+        assert_eq!(d.chosen, [b.clone()], "Ctrl on the ground keeps the choice");
+        touch(&mut d, Touch::Move { x: tx, y: ty, pressed: true }, &mut w);
+        assert_eq!(d.chosen, [a.clone()]);
+        let key = |sym| Input::Key {
+            code: 0,
+            sym,
+            text: None,
+            pressed: true,
+            repeat: false,
+            composing: false,
+            modifiers: Modifiers::default(),
+        };
+        assert_eq!(d.key_first(&key(0xffff), &mut w), Some(true), "Delete waits for the box");
+        assert!(a.exists());
+        d.key_first(&key(0xff1b), &mut w);
+        assert_eq!(d.chosen, [b.clone()]);
+        touch(&mut d, Touch::Move { x: tx, y: ty, pressed: true }, &mut w);
+        touch(&mut d, Touch::Release { x: tx, y: ty }, &mut w);
+        assert_eq!(d.chosen, [b], "given up, it stays so");
     }
 
     #[test]

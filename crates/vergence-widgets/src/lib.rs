@@ -65,17 +65,17 @@ use std::time::Instant;
 
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
-    Align, ButtonLook, DropOn, Edge, Element, Fit, Length, Over, Padding, SliderColors, Span, Tips, Touch, Weight,
-    button, checkbox, choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule,
-    scroll, slider, space, stack, switch, vrule, web_view,
+    Align, Boxing, ButtonLook, DropOn, Edge, Element, Fit, Length, Over, Padding, SliderColors, Span, Tips, Touch,
+    Weight, button, checkbox, choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich,
+    row, rule, scroll, slider, space, stack, switch, vrule, web_view,
 };
 pub use layout::{Id, Line, Measure};
 pub use marks::{Chip, chip, key_cap};
 pub use region::Region;
 pub use textarea::{AreaOptions, CODE_SPACING, Case, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
-pub use ui::ScrollSpan;
 pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
+pub use ui::{ScrollSpan, draw_box};
 pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
@@ -878,6 +878,21 @@ impl<P: Program> vergence_ui::App for Host<P> {
                 }
             }
         }
+        // A box being pulled has the keys and the other buttons: Escape gives
+        // it up, and nothing else happens to the files half chosen.
+        if self.ui.boxing() {
+            match input {
+                Input::Key { sym, pressed: true, .. } => {
+                    if *sym == vergence_ui::sym::ESCAPE {
+                        let r = self.ui.box_cancel();
+                        self.respond(r, window);
+                    }
+                    return;
+                }
+                Input::Button { button, pressed: true, .. } if *button != vergence_ui::Button::Left => return,
+                _ => {}
+            }
+        }
         self.program.saw(input);
         if matches!(input, Input::Key { .. })
             && let Some(changed) = self.program.key_first(input, window)
@@ -1000,7 +1015,7 @@ impl<P: Program> vergence_ui::App for Host<P> {
         }
         if id == BAR_TIMER {
             // A scroll bar the pointer stayed near widens now (or not, if it moved on).
-            if let Some((x, y)) = self.ui.pointer_at() {
+            if let Some((x, y)) = self.ui.recheck_at() {
                 self.input(&Input::PointerMoved { x, y }, window);
             }
             return;

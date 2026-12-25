@@ -2017,3 +2017,101 @@ fn a_drawing_gives_the_places_of_its_tips() {
     ui.input(&Input::PointerLeft);
     assert_eq!(ui.tip_shown(), None);
 }
+
+/// Files chosen by a box: which rows, from where, and what a click is.
+#[test]
+fn a_box_chooses_what_it_touches() {
+    #[derive(Debug, Clone, PartialEq)]
+    enum M {
+        Press(usize),
+        Pull(usize),
+        Box(Boxing),
+    }
+    // Ten rows of 20 in a place 100 high: the name 20 wide from the left.
+    let rows = (0..10usize)
+        .map(|k| {
+            button(label("name").width(Length::FILL).handle())
+                .padding(0.0)
+                .on_press(M::Press(k))
+                .on_drag(M::Pull(k))
+                .boxed(k)
+                .pulled_by_handles()
+                .width(Length::FILL)
+                .height(Length::Fixed(20.0))
+        })
+        .collect();
+    let mut ui: Ui<M> = Ui::new();
+    let tree = scroll(column(rows).width(Length::FILL)).on_box(M::Box);
+    ui.layout(tree, 200.0, 100.0, &mut Fixed, 10.0);
+    let mods = Modifiers::default();
+    let button = |ui: &mut Ui<M>, x, y, pressed| {
+        ui.input(&Input::Button { button: MouseButton::Left, pressed, x, y, modifiers: mods }).messages
+    };
+    let to = |ui: &mut Ui<M>, x, y| ui.input(&Input::PointerMoved { x, y });
+    // By its name, a row is pulled away.
+    button(&mut ui, 5.0, 8.0, true);
+    assert_eq!(to(&mut ui, 5.0, 30.0).messages, [M::Pull(0)]);
+    button(&mut ui, 5.0, 30.0, false);
+    // A click on the rest of it is still a click.
+    button(&mut ui, 120.0, 30.0, true);
+    assert!(to(&mut ui, 122.0, 31.0).messages.is_empty());
+    assert_eq!(button(&mut ui, 122.0, 31.0, false), [M::Press(1)]);
+    // Pulled from there: a box.
+    button(&mut ui, 120.0, 30.0, true);
+    assert_eq!(to(&mut ui, 110.0, 50.0).messages, [M::Box(Boxing::Begin), M::Box(Boxing::Over(vec![1, 2]))]);
+    assert!(to(&mut ui, 100.0, 51.0).messages.is_empty(), "nothing new");
+    // The wheel turned meanwhile: it stays by the row it began at.
+    let r = ui.input(&Input::Scroll { x: 100.0, y: 51.0, dx: 0.0, dy: 20.0 });
+    assert_eq!(r.messages, [M::Box(Boxing::Over(vec![1, 2, 3, 4]))]);
+    assert_eq!(button(&mut ui, 100.0, 51.0, false), [M::Box(Boxing::Done(Some(4)))]);
+    // Past the foot it scrolls to the end, one repeated move at a time.
+    button(&mut ui, 120.0, 30.0, true);
+    let mut last = Vec::new();
+    let mut r = to(&mut ui, 120.0, 150.0);
+    for _ in 0..200 {
+        last.extend(r.messages);
+        let Some(after) = r.recheck else { break };
+        std::thread::sleep(after);
+        let (x, y) = ui.recheck_at().unwrap();
+        r = to(&mut ui, x, y);
+    }
+    assert_eq!(last.last(), Some(&M::Box(Boxing::Over(vec![3, 4, 5, 6, 7, 8, 9]))));
+    // Given up with Escape: the button still held does nothing more.
+    assert_eq!(ui.box_cancel().messages, [M::Box(Boxing::Canceled)]);
+    assert!(to(&mut ui, 120.0, 20.0).messages.is_empty());
+    assert!(button(&mut ui, 120.0, 20.0, false).is_empty());
+}
+
+#[test]
+fn a_box_from_the_ground_and_a_plain_click_there() {
+    #[derive(Debug, Clone, PartialEq)]
+    enum M {
+        Box(Boxing),
+    }
+    // Two cells of 60, a handle 20 square in each at its left, halfway down.
+    let cell = |k: usize| {
+        button(row(vec![space().width(Length::Fixed(20.0)).height(Length::Fixed(20.0)).handle()]))
+            .padding(0.0)
+            .on_press(M::Box(Boxing::Ground))
+            .boxed_by_handles(k)
+            .width(Length::Fixed(60.0))
+            .height(Length::Fixed(60.0))
+    };
+    let mut ui: Ui<M> = Ui::new();
+    let tree = scroll(row(vec![cell(0), cell(1)]).width(Length::FILL)).on_box(M::Box);
+    ui.layout(tree, 200.0, 200.0, &mut Fixed, 10.0);
+    let button = |ui: &mut Ui<M>, x, y, pressed| {
+        let modifiers = Modifiers::default();
+        ui.input(&Input::Button { button: MouseButton::Left, pressed, x, y, modifiers }).messages
+    };
+    button(&mut ui, 150.0, 150.0, true);
+    assert_eq!(button(&mut ui, 151.0, 150.0, false), [M::Box(Boxing::Ground)]);
+    button(&mut ui, 150.0, 150.0, true);
+    // Over the second cell, but short of its handle.
+    let r = ui.input(&Input::PointerMoved { x: 65.0, y: 50.0 });
+    assert_eq!(r.messages, [M::Box(Boxing::Begin)]);
+    let r = ui.input(&Input::PointerMoved { x: 65.0, y: 30.0 });
+    assert_eq!(r.messages, [M::Box(Boxing::Over(vec![1]))]);
+    // The keyboard gone elsewhere: it is done.
+    assert_eq!(ui.input(&Input::Focus(false)).messages, [M::Box(Boxing::Done(Some(1)))]);
+}
