@@ -15,6 +15,8 @@ impl Rows for FilesRows {
         let locked = vergence_ui::desktop_pick(text).map(|light| {
             format!("{} for every app: Settings > Appearance > Style", if light { "Light" } else { "Dark" })
         });
+        let solid = (vergence_ui::opacity_setting(text, SECTION) >= 1.0)
+            .then(|| "The frame is solid: Opacity below 100 makes it glass".to_string());
         let styles = vec![Choice::text("Dark", "dark"), Choice::text("Light", "light")];
         vec![
             Part {
@@ -119,13 +121,14 @@ impl Rows for FilesRows {
                     Row::new(
                         "frost",
                         "Frost",
-                        "0 to 100: how milky the glass frame is, while Opacity is below 100.",
+                        "0 to 100: how milky the glass frame is.",
                         Control::Percent {
                             min: 0,
                             desktop: format!("Built-in ({:.0})", crate::view::FROST * 100.0),
                             now: (crate::view::FROST * 100.0).round() as u32,
                         },
-                    ),
+                    )
+                    .locked(solid),
                     Row::new(
                         "",
                         "Window places",
@@ -170,5 +173,35 @@ impl Viewer {
                 }
             });
         window.open_window(vergence_widgets::window(prefs));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Why the Frost row takes no change, from desktop.toml's text.
+    fn frost_locked(text: &str) -> bool {
+        let parts = FilesRows.parts(text);
+        parts.iter().flat_map(|p| &p.rows).find(|r| r.key == "frost").expect("a Frost row").locked.is_some()
+    }
+
+    /// Frost is offered only while there is glass, by FileView's own opacity
+    /// or the desktop's.
+    #[test]
+    fn frost_waits_for_a_glass_frame() {
+        assert!(frost_locked(""));
+        assert!(!frost_locked("[files]\nopacity = 0.3\n"));
+        assert!(!frost_locked("[appearance]\nwindow-opacity = 0.8\n"));
+        assert!(frost_locked("[files]\nopacity = 1\n[appearance]\nwindow-opacity = 0.8\n"));
+    }
+
+    #[test]
+    fn frost_is_a_fraction_and_the_built_in_when_not_said() {
+        use crate::view::{FROST, frost_setting};
+        assert_eq!(frost_setting(""), FROST);
+        assert_eq!(frost_setting("[files]\nfrost = 0.25\n"), 0.25);
+        assert_eq!(frost_setting("[files]\nfrost = 7\n"), 1.0);
+        assert_eq!(frost_setting("[files]\nfrost = milky\n"), FROST);
     }
 }

@@ -609,13 +609,14 @@ impl Prefs {
                 }
                 if own.is_some() {
                     let key = r.key.clone();
+                    let back = if desktop.starts_with("Built-in") { "Use the built-in" } else { "Use the desktop's" };
                     left.push(
                         row(vec![
-                            button(label("Use the desktop's").size(11.0).color(theme.accent))
+                            button(label(back).size(11.0).color(theme.accent))
                                 .look(ButtonLook::Plain)
                                 .padding(Padding::hv(0.0, 0.0))
                                 .on_press(PrefsMsg::Set(key, None))
-                                .name(format!("{}: use the desktop's", r.name)),
+                                .name(format!("{}: {}", r.name, back.to_lowercase())),
                             space().width(Length::FILL),
                         ])
                         .width(Length::FILL),

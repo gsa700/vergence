@@ -56,7 +56,7 @@ pub(crate) fn thumb_order(wanted: &[usize], n: usize, per_row: usize, span: Opti
 
 /// The frost's strength unless the settings say: enough that dark words read
 /// over a dark picture behind a nearly clear window.
-pub(crate) const FROST: f32 = 0.6;
+pub(crate) const FROST: f32 = 0.7;
 
 /// How milky the glass frame is (`frost` in [files], 0 to 1).
 pub(crate) fn frost_setting(desktop: &str) -> f32 {
@@ -546,6 +546,13 @@ impl Viewer {
             vergence_ui::BarStyle::Light => false,
             _ => t.dark,
         };
+        if dark != t.dark && !self.trash_window {
+            // The server draws a bar of the other style as over a solid
+            // window, told by the front tab's color (the Trash has no tabs):
+            // the strip is what the toolbar draws there in one.
+            let c = vergence_widgets::toolbar::ground(t);
+            return Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+        }
         Theme::new(dark, t.accent, t.high_contrast).page
     }
 

@@ -1800,13 +1800,24 @@ impl Server {
                 // what is behind it, as a Wayland window's, since its regions show
                 // there; the band below the bar is frosted after its picture.
                 let glass_band = w.native().map_or(0, |n| n.glass());
+                // A frosted window whose bar is of the other style than its page
+                // (FileView's dark bar over its light frame): the bar is no part of
+                // the glass, and is drawn as over a solid window.
+                let bar_apart = ground_frosted
+                    && w.native().is_some_and(|n| n.inset() > 0)
+                    && frame
+                        .as_ref()
+                        .and_then(|f| f.tabs.as_ref().and_then(|t| t.accent))
+                        .is_some_and(|c| page_light(c) != light);
                 // A native window that draws under its bar, with its picture on the
                 // GPU: the strip at the picture's top is frosted into the bar (not a
                 // frosted window's: its strip is clear, the frost behind shows).
                 let under = frost
                     .as_ref()
                     .filter(|_| {
-                        !ground_frosted && glass_band == 0 && (w.native().is_some_and(|n| n.inset() > 0) || over)
+                        (!ground_frosted || bar_apart)
+                            && glass_band == 0
+                            && (w.native().is_some_and(|n| n.inset() > 0) || over)
                     })
                     .and_then(|_| native_texture(renderer, &w));
                 // A frosted window whose glass is its own (the terminal's, frost
@@ -1815,7 +1826,7 @@ impl Server {
                 // under the glass bar as under every other bar.
                 let glass = frost
                     .as_ref()
-                    .filter(|_| ground_frosted && w.native().is_some_and(|n| n.inset() > 0))
+                    .filter(|_| ground_frosted && !bar_apart && w.native().is_some_and(|n| n.inset() > 0))
                     .and_then(|_| native_texture(renderer, &w));
                 // A Wayland or X11 window's bar: frosted over what is behind it.
                 let behind = frost.is_some() && (w.native().is_none() || glass_band > 0);
@@ -2187,10 +2198,8 @@ impl Server {
                             Uniform::new("radius", UniformValue::_1f(frost_r * per_point as f32)),
                             // The text toward the window's own ground (its page color, or
                             // its bar's), by the desktop's frost strength, as under other bars.
-                            // A page of the other style than the bar's (a dark bar over a
-                            // light window) would wash the bar out under its own ink.
                             Uniform::new("tint", {
-                                let (r, g, b) = match accent.filter(|&c| page_light(c) == light) {
+                                let (r, g, b) = match accent {
                                     Some(c) => ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff),
                                     None => {
                                         let g = style.ground;
