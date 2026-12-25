@@ -213,6 +213,8 @@ pub struct Desktop {
     ask: Option<Ask>,
     notice: Option<String>,
     desktop_text: String,
+    /// The screen's pixels to a point, for the preview's pictures.
+    scale: f32,
     order: Order,
     /// The cell of the last right click (a new folder or a paste goes there).
     menu_cell: Option<(i32, i32)>,
@@ -245,6 +247,7 @@ impl Desktop {
             ask: None,
             notice: None,
             desktop_text,
+            scale: 1.0,
             order: Order::Name,
             menu_cell: None,
             ejected: HashSet::new(),
@@ -1310,6 +1313,7 @@ impl Program for Desktop {
                     window.open_window(vergence_widgets::window(crate::preview::Peek::new(
                         link.clone(),
                         crate::files_theme(&self.desktop_text),
+                        self.scale,
                     )));
                     self.peek = Some(link);
                 }
@@ -1352,6 +1356,11 @@ impl Program for Desktop {
         }
         window.redraw();
         Some(true)
+    }
+
+    fn scale(&mut self, scale: f32) -> bool {
+        self.scale = scale;
+        false
     }
 
     fn resized(&mut self, width: f32, height: f32) {

@@ -153,6 +153,8 @@ impl Viewer {
     }
 
     pub(crate) fn run(&mut self, id: u32, window: &mut Window) {
+        // A command lets the path field go (cmd::PATH opens it again).
+        self.path_edit = None;
         match id {
             // New windows and tabs open at home (files milestone 3, item 7).
             cmd::NEW_WINDOW => {

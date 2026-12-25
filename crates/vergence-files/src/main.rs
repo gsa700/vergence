@@ -216,6 +216,8 @@ struct Viewer {
     /// The toolbar's color as last drawn (tinted with the wallpaper, if it
     /// is), for the tab in front.
     strip_drawn: Cell<Option<u32>>,
+    /// The screen's pixels to a point, for the preview's pictures.
+    scale: f32,
     token: String,
     ending: Option<Instant>,
     /// The path being typed (the path row clicked, or Ctrl+L), Explorer's way.
@@ -463,6 +465,7 @@ impl Viewer {
             front: 0,
             me: None,
             strip_drawn: Cell::new(None),
+            scale: 1.0,
             token: String::new(),
             ending: None,
             path_edit: None,
@@ -782,6 +785,20 @@ impl Program for Viewer {
         if matches!(m, Msg::DragRow(_)) {
             self.rename_after = None;
         }
+        // Anything else done lets the path field go: left open, it kept the
+        // folder before's path, and the folder's plain keys did nothing.
+        if !matches!(
+            m,
+            Msg::Run(_)
+                | Msg::PathEdit
+                | Msg::PathTyped(_)
+                | Msg::PathGo
+                | Msg::DismissNotice
+                | Msg::Grip(..)
+                | Msg::SideDivide(_)
+        ) {
+            self.path_edit = None;
+        }
         match m {
             Msg::Run(c) => return self.run(c, window),
             Msg::PathEdit => {
@@ -1044,7 +1061,16 @@ impl Program for Viewer {
         std::mem::take(&mut self.find_wanted).then(|| Some("Search".into()))
     }
 
+    fn scale(&mut self, scale: f32) -> bool {
+        self.scale = scale;
+        false
+    }
+
     fn focus_moved(&mut self, name: Option<String>) {
+        // The keyboard gone elsewhere: the path is a path again.
+        if name.as_deref() != Some("Path") {
+            self.path_edit = None;
+        }
         self.searching = name.as_deref() == Some("Search");
     }
 

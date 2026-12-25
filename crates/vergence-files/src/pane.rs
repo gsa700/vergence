@@ -172,7 +172,11 @@ impl Viewer {
         }
         let Some(e) = self.cursor_entry() else { return };
         let link = preview::link(e);
-        window.open_window(vergence_widgets::window(preview::Peek::new(link.clone(), files_theme(&self.desktop))));
+        window.open_window(vergence_widgets::window(preview::Peek::new(
+            link.clone(),
+            files_theme(&self.desktop),
+            self.scale,
+        )));
         self.peek = Some(link);
     }
 
