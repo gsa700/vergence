@@ -717,14 +717,19 @@ pub fn icons<M: Clone + 'static>(v: &View<M>) -> Element<M> {
         .iter()
         .enumerate()
         .map(|(k, e)| {
-            // One line, cut with "…" to the cell (a name without spaces cannot wrap).
+            // One line, cut in its middle to the cell (a name without spaces cannot wrap).
             let mark = match v.thumb.and_then(|t| t(e)) {
                 Some(img) => crate::picture(img).width(Length::Fixed(80.0)).height(Length::Fixed(52.0)),
                 None => entry_icon_sized(e, 3.0).width(Length::Fixed(80.0)).height(Length::Fixed(52.0)),
             };
             let name_el = match &v.rename {
                 Some(r) if r.row == k => r.field(11.0, Length::Fixed(88.0)),
-                _ => label(e.name.clone()).size(11.0).align(Align::Center).elide().tip().width(Length::Fixed(88.0)),
+                _ => label(e.name.clone())
+                    .size(11.0)
+                    .align(Align::Center)
+                    .elide_middle()
+                    .tip()
+                    .width(Length::Fixed(88.0)),
             };
             let mut b = button(column(vec![mark, name_el]).spacing(4.0).align(Align::Center))
                 .look(if (v.chosen)(k, e) || v.drop_on == Some(k) { ButtonLook::Chosen } else { ButtonLook::Plain })

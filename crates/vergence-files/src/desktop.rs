@@ -16,7 +16,7 @@
 //!   its program); dragged, they go to FileView, the dock, an app;
 //!   dropped here, files are moved in; Delete moves to the Trash; F2, or a
 //!   click on the name of the one icon chosen, renames in place, as in FileView.
-//! - **Names**: two lines, the second cut with "…"; the one icon chosen shows
+//! - **Names**: two lines, the second cut in its middle with "…"; the one icon chosen shows
 //!   its whole name, and so does a tip while the pointer rests on a cut one.
 //! - **Questions** (Empty Trash, a launcher not yet allowed) and what went
 //!   wrong come in windows of their own in front: this window is under every
@@ -713,26 +713,40 @@ impl Desktop {
             names.resize(items.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
             let mut tips = tips.borrow_mut();
             tips.clear();
+            // Every name's lines; the whole name's as many as it takes, down to
+            // the window's end.
+            let fitted: Vec<(Vec<String>, bool)> = (items.iter().enumerate())
+                .map(|(i, (c, name, .., naming))| {
+                    let base = r.y + c.y + ICON_TOP + ICON + NAME_BASE;
+                    let most = if whole == Some(i) {
+                        (((r.y + r.h - base - 6.0) / NAME_STEP) as usize + 1).clamp(NAME_LINES, 10)
+                    } else {
+                        NAME_LINES
+                    };
+                    match face {
+                        Some(f) if !naming => vergence_widgets::words::fit_lines(name, c.w - 8.0, most, &mut |s| {
+                            fonts.layout(f, NAME_TEXT, s).1
+                        }),
+                        _ => (Vec::new(), false),
+                    }
+                })
+                .collect();
+            // A chosen icon's ground, and how far it reaches past its cell.
+            // Wider than the name, which can fill its line.
+            let ground_of = |i: usize| {
+                let c = items[i].0;
+                let more = fitted[i].0.len().saturating_sub(NAME_LINES) as f32 * NAME_STEP;
+                (Rect::new(r.x + c.x, r.y + c.y + 1.0, c.w, c.h - 4.0 + more), more)
+            };
+            let over = whole.map(ground_of).filter(|(_, more)| *more > 0.0).map(|(ground, _)| ground);
             for &i in &order {
                 let (c, name, kind, img, chosen, fixed, naming) = &items[i];
                 let c = Rect::new(r.x + c.x, r.y + c.y, c.w, c.h);
                 let icon = Rect::new(c.x + (c.w - ICON) / 2.0, c.y + ICON_TOP, ICON, ICON);
                 let base = icon.y + ICON + NAME_BASE;
-                // As many lines as the whole name takes, down to the window's end.
-                let most = if whole == Some(i) {
-                    (((r.y + r.h - base - 6.0) / NAME_STEP) as usize + 1).clamp(NAME_LINES, 10)
-                } else {
-                    NAME_LINES
-                };
-                let (lines, short) = match face {
-                    Some(f) if !naming => vergence_widgets::words::fit_lines(name, c.w - 8.0, most, &mut |s| {
-                        fonts.layout(f, NAME_TEXT, s).1
-                    }),
-                    _ => (Vec::new(), false),
-                };
+                let (lines, short) = &fitted[i];
                 if *chosen {
-                    let more = lines.len().saturating_sub(NAME_LINES) as f32 * NAME_STEP;
-                    let ground = Rect::new(c.x + 4.0, c.y + 1.0, c.w - 8.0, c.h - 4.0 + more);
+                    let (ground, more) = ground_of(i);
                     if more > 0.0 {
                         // Over the icon below: dark enough to read on it.
                         scene.fill_rounded(ground, 8.0, Color::rgba(24, 27, 34, 225));
@@ -758,7 +772,16 @@ impl Desktop {
                 let Some(f) = face else { continue };
                 let place = Rect::new(c.x + 4.0, icon.y + ICON + 2.0, c.w - 8.0, lines.len() as f32 * NAME_STEP + 2.0);
                 names[i] = place;
-                if short {
+                // Under the whole name, even in part: not drawn, or a sliver of
+                // it would show below that one's ground.
+                if whole != Some(i)
+                    && over.is_some_and(|o| {
+                        o.x < place.x + place.w && place.x < o.x + o.w && o.y < place.y + place.h && place.y < o.y + o.h
+                    })
+                {
+                    continue;
+                }
+                if *short {
                     tips.push((place, name.clone()));
                 }
                 for (k, text) in lines.iter().enumerate() {

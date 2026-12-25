@@ -14,6 +14,10 @@ scenario() {
     : > "$desk/$long"
     : > "$desk/notes.txt"
     printf '[Desktop Entry]\nType=Application\nName=Invoice\nExec=touch %s/started\n' "$OUT" > "$desk/zz-run.desktop"
+    # Two names alike but for their ends, which the cut keeps (last in the
+    # column: the places below count on it).
+    : > "$desk/zzz survey of the harbor and the bridge 2025.pdf"
+    : > "$desk/zzz survey of the harbor and the bridge 2026.pdf"
     rm -f "$OUT/started"
     fill() {
         for n in one two three; do
@@ -42,7 +46,7 @@ scenario() {
     asked() { vctl tree | grep -qF "$1"; }
     in_trash() { ls "$trash/files" | wc -l | tr -d ' '; }
 
-    # Names: two lines; whole on the chosen one; a tip on one that is cut.
+    # Names: two lines, cut in the middle of the second; whole on the chosen one; a tip on one that is cut.
     away; shot MEM-1 names >/dev/null
     to 2 70; sleep 1; shot MEM-1 tip >/dev/null
     to 2 30; click; away; shot MEM-1 whole >/dev/null
@@ -98,6 +102,9 @@ scenario() {
     set -- $(app_geo vergence-files) $(app_tree vergence-files | grep -F 'button "Minutes' | head -1 | sed -E 's/.* at (-?[0-9]+)[0-9.]*,(-?[0-9]+)[0-9.]* .*/\1 \2/')
     vctl pointer $(($1 + $5 + 120)) $(($2 + $6 - 20)) >/dev/null; sleep 1.2
     shot MEM-1 fileview-tip >/dev/null
+    # As icons: one line, cut in its middle too.
+    vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4
+    vctl key ctrl+2 >/dev/null; sleep 1; shot MEM-1 fileview-icons >/dev/null
     to 1 30; menu 2
     wait_for 5 asked 'Empty the Trash?'
     sleep 1
