@@ -201,6 +201,8 @@ pub(crate) struct Label {
     pub wrap: bool,
     /// One line, cut with "…" where its place ends (a long file name).
     pub elide: bool,
+    /// Cut, it shows its whole text while the pointer rests on it.
+    pub tip: bool,
 }
 
 /// What a [drawing] is told of the pointer or a finger, in its own
@@ -271,6 +273,11 @@ pub enum Fit {
 pub(crate) type Draw = Box<dyn Fn(&mut Scene, &mut Fonts, Rect, &Theme)>;
 pub(crate) type OnTouch<M> = Box<dyn Fn(Touch) -> Option<M>>;
 pub(crate) type Chooser = Box<dyn Fn(f32, f32) -> Over>;
+/// The places of a [drawing] that have a tip, and its words: filled by the
+/// drawing as it draws (in the window's coordinates, as it is given them) and
+/// read by the toolkit as the pointer rests, so the program hears nothing of a
+/// pointer passing over ([`Element::tips`]).
+pub type Tips = std::rc::Rc<std::cell::RefCell<Vec<(Rect, String)>>>;
 /// How a [grid] fills its width: for a width, its columns and each cell's
 /// width and height.
 pub(crate) type GridFit = Box<dyn Fn(f32) -> (usize, f32, f32)>;
@@ -399,6 +406,7 @@ pub(crate) enum Kind<M> {
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
         chooser: Option<Chooser>,
+        tips: Option<Tips>,
     },
     /// A web view (web milestone 2): a region of the window vergence-web fills.
     Web {
@@ -546,7 +554,7 @@ impl<M: 'static> Element<M> {
                 }
             }
             Kind::Picture { image, fit, radius, opacity } => Kind::Picture { image, fit, radius, opacity },
-            Kind::Drawing { draw, on_touch, cursor, chooser } => Kind::Drawing {
+            Kind::Drawing { draw, on_touch, cursor, chooser, tips } => Kind::Drawing {
                 draw,
                 on_touch: on_touch.map(|g| {
                     let f = f.clone();
@@ -554,6 +562,7 @@ impl<M: 'static> Element<M> {
                 }),
                 cursor,
                 chooser,
+                tips,
             },
             Kind::Web { view } => Kind::Web { view },
             Kind::Region { region } => Kind::Region { region },
@@ -1136,6 +1145,7 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
             align: Align::Start,
             wrap: false,
             elide: false,
+            tip: false,
         }),
         Length::Shrink,
         Length::Shrink,
@@ -1370,7 +1380,7 @@ pub fn grid<M>(
 /// any, is told of the pointer and fingers in the place's own coordinates.
 pub fn drawing<M>(draw: impl Fn(&mut Scene, &mut Fonts, Rect, &Theme) + 'static) -> Element<M> {
     Element::new(
-        Kind::Drawing { draw: Box::new(draw), on_touch: None, cursor: None, chooser: None },
+        Kind::Drawing { draw: Box::new(draw), on_touch: None, cursor: None, chooser: None, tips: None },
         Length::FILL,
         Length::Fixed(100.0),
     )
@@ -1419,6 +1429,23 @@ impl<M> Element<M> {
     pub fn on_change(mut self, m: M) -> Self {
         if let Kind::Area { on_change, .. } = &mut self.kind {
             *on_change = Some(m);
+        }
+        self
+    }
+
+    /// A label that is cut ([`Element::elide`]) shows its whole text in a tip
+    /// while the pointer rests on it; one that fits shows none.
+    pub fn tip(mut self) -> Self {
+        if let Kind::Label(l) = &mut self.kind {
+            l.tip = true;
+        }
+        self
+    }
+
+    /// Tips for places in a drawing (names it cut): see [`Tips`].
+    pub fn tips(mut self, t: Tips) -> Self {
+        if let Kind::Drawing { tips, .. } = &mut self.kind {
+            *tips = Some(t);
         }
         self
     }

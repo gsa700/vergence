@@ -53,6 +53,8 @@ pub(crate) enum What<M> {
         weight: Weight,
         color: Option<Color>,
         dim: bool,
+        /// Its whole text, when it was cut and shows that in a tip.
+        whole: Option<String>,
     },
     Panel {
         fill: Option<Color>,
@@ -119,6 +121,7 @@ pub(crate) enum What<M> {
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
         chooser: Option<Chooser>,
+        tips: Option<crate::element::Tips>,
     },
     Web {
         view: crate::web::WebView,
@@ -687,6 +690,7 @@ impl Layout<'_> {
             Kind::Rule { color, .. } => push(out, What::Rule { color }),
             Kind::Label(l) => {
                 let (mut lines, _) = self.lines(&l, Some(rect.w));
+                let mut whole = None;
                 // Cut to its place, "…" at the end, characters taken off until it fits.
                 if l.elide && !l.wrap && lines.len() == 1 && lines[0].width > rect.w + 0.5 {
                     let size = l.size.map_or(self.text_size, |s| vergence_look::text_size(s, self.factor));
@@ -700,6 +704,7 @@ impl Layout<'_> {
                     let t: String = chars[..lo].iter().collect::<String>().trim_end().to_string() + "…";
                     lines[0].width = self.measure.width(size, l.weight, &t);
                     lines[0].text = t;
+                    whole = l.tip.then(|| l.text.clone());
                 }
                 for line in &mut lines {
                     line.x = match l.align {
@@ -709,7 +714,7 @@ impl Layout<'_> {
                     };
                 }
                 let size = l.size.map_or(self.text_size, |s| vergence_look::text_size(s, self.factor));
-                push(out, What::Label { lines, size, weight: l.weight, color: l.color, dim: l.dim });
+                push(out, What::Label { lines, size, weight: l.weight, color: l.color, dim: l.dim, whole });
             }
             Kind::Panel { child, padding, fill, edge, radius, align_x, align_y, clip } => {
                 push(out, What::Panel { fill, edge, radius, clip });
@@ -849,8 +854,8 @@ impl Layout<'_> {
                 );
             }
             Kind::Picture { image, fit, radius, opacity } => push(out, What::Picture { image, fit, radius, opacity }),
-            Kind::Drawing { draw, on_touch, cursor, chooser } => {
-                push(out, What::Drawing { draw, on_touch, cursor, chooser })
+            Kind::Drawing { draw, on_touch, cursor, chooser, tips } => {
+                push(out, What::Drawing { draw, on_touch, cursor, chooser, tips })
             }
             Kind::Web { view } => push(out, What::Web { view }),
             Kind::Region { region } => push(out, What::Region { region }),

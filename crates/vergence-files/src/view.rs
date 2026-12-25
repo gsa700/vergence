@@ -180,29 +180,6 @@ impl Viewer {
                     b("Replace", Msg::Answer(Some(ops::Clash::Replace)), true),
                 ]));
             }
-            Some(Ask::Forever(paths)) => {
-                let what = if paths.len() == 1 {
-                    format!("Delete “{}” for good? It cannot be undone.", self.shown_name(&paths[0]))
-                } else {
-                    format!("Delete {} items for good? They cannot be undone.", paths.len())
-                };
-                out.push(strip(vec![
-                    label(what).size(12.0).weight(600).wrap().width(Length::FILL),
-                    b("Cancel", Msg::Confirm(false), false),
-                    b("Delete", Msg::Confirm(true), true),
-                ]));
-            }
-            Some(Ask::EmptyTrash) => {
-                out.push(strip(vec![
-                    label("Empty the Trash? What is in it cannot be got back.")
-                        .size(12.0)
-                        .weight(600)
-                        .wrap()
-                        .width(Length::FILL),
-                    b("Cancel", Msg::Confirm(false), false),
-                    b("Empty Trash", Msg::Confirm(true), true),
-                ]));
-            }
             Some(Ask::Extract { why, .. }) => {
                 out.push(strip(vec![
                     label(format!("{why} Extract it anyway?")).size(12.0).weight(600).wrap().width(Length::FILL),
@@ -210,7 +187,8 @@ impl Viewer {
                     b("Extract anyway", Msg::Confirm(true), true),
                 ]));
             }
-            None => {}
+            // Asked in a window of its own (asking.rs).
+            Some(Ask::Forever(_) | Ask::EmptyTrash) | None => {}
         }
         if let Some(n) = self.naming.as_ref().filter(|n| n.rename.is_none() || self.renaming_row().is_none()) {
             out.push(strip(vec![
@@ -244,13 +222,18 @@ impl Viewer {
             .width(Length::Fixed(160.0))
             .height(Length::Fixed(16.0));
             out.push(strip(vec![
-                label(format!(
-                    "{} · {:.0}% · {} of {}",
-                    job.words,
-                    part * 100.0,
-                    files::size_words(done),
-                    files::size_words(total)
-                ))
+                // A deletion has no size to go by: its words and the item now.
+                label(if job.progress.total.load(Relaxed) == 0 {
+                    job.words.clone()
+                } else {
+                    format!(
+                        "{} · {:.0}% · {} of {}",
+                        job.words,
+                        part * 100.0,
+                        files::size_words(done),
+                        files::size_words(total)
+                    )
+                })
                 .size(12.0),
                 bar,
                 label(now).size(11.0).dim().elide().width(Length::FILL),

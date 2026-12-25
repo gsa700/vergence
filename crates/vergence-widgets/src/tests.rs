@@ -1958,3 +1958,62 @@ fn a_picture_sizes_itself_to_its_place() {
     let b = bounds(&wide, "pic");
     assert_eq!((b.w, b.h), (640.0, 320.0), "capped at its most");
 }
+
+/// A cut name shows its whole text once the pointer has rested on it; one
+/// that fits never does, and a press puts it away until the pointer goes
+/// to something else.
+#[test]
+fn a_cut_label_shows_its_whole_text_to_a_pointer_that_rests() {
+    let long = "a name much too long for its place.txt";
+    let tree = || {
+        column(vec![
+            label(long).elide().tip().width(Length::Fixed(80.0)),
+            label("short").elide().tip().width(Length::Fixed(80.0)),
+            label(long).elide().width(Length::Fixed(80.0)),
+        ])
+    };
+    let mut ui = laid(tree(), 200.0, 100.0);
+    let later = || std::time::Instant::now() + std::time::Duration::from_secs(1);
+    ui.input(&Input::PointerMoved { x: 20.0, y: 5.0 });
+    assert!(ui.next_timer().is_some(), "woken for the tip");
+    ui.advance(std::time::Instant::now());
+    assert_eq!(ui.tip_shown(), None, "not at once");
+    ui.advance(later());
+    assert_eq!(ui.tip_shown(), Some(long));
+    press(&mut ui, 20.0, 5.0, true);
+    press(&mut ui, 20.0, 5.0, false);
+    ui.input(&Input::PointerMoved { x: 21.0, y: 5.0 });
+    ui.advance(later());
+    assert_eq!(ui.tip_shown(), None, "a press put it away");
+    // One that fits, and one that did not ask for a tip.
+    for y in [18.0, 30.0] {
+        ui.input(&Input::PointerMoved { x: 20.0, y });
+        ui.advance(later());
+        assert_eq!(ui.tip_shown(), None, "at {y}");
+    }
+    // Back to the first; then the tree laid out without it: gone.
+    ui.input(&Input::PointerMoved { x: 20.0, y: 5.0 });
+    ui.advance(later());
+    assert_eq!(ui.tip_shown(), Some(long));
+    ui.layout(label("other"), 200.0, 100.0, &mut Fixed, 10.0);
+    ui.advance(later());
+    assert_eq!(ui.tip_shown(), None);
+}
+
+/// A drawing's own tips: the places it filled in as it drew.
+#[test]
+fn a_drawing_gives_the_places_of_its_tips() {
+    let tips = crate::Tips::default();
+    tips.borrow_mut().push((Rect::new(10.0, 10.0, 50.0, 20.0), "whole".into()));
+    let tree = drawing(|_, _, _, _| {}).tips(tips).height(Length::FILL);
+    let mut ui = laid(tree, 200.0, 100.0);
+    let later = || std::time::Instant::now() + std::time::Duration::from_secs(1);
+    ui.input(&Input::PointerMoved { x: 100.0, y: 80.0 });
+    ui.advance(later());
+    assert_eq!(ui.tip_shown(), None);
+    ui.input(&Input::PointerMoved { x: 30.0, y: 20.0 });
+    ui.advance(later());
+    assert_eq!(ui.tip_shown(), Some("whole"));
+    ui.input(&Input::PointerLeft);
+    assert_eq!(ui.tip_shown(), None);
+}

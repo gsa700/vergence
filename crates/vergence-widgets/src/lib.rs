@@ -65,9 +65,9 @@ use std::time::Instant;
 
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
-    Align, ButtonLook, DropOn, Edge, Element, Fit, Length, Over, Padding, SliderColors, Span, Touch, Weight, button,
-    checkbox, choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule, scroll,
-    slider, space, stack, switch, vrule, web_view,
+    Align, ButtonLook, DropOn, Edge, Element, Fit, Length, Over, Padding, SliderColors, Span, Tips, Touch, Weight,
+    button, checkbox, choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule,
+    scroll, slider, space, stack, switch, vrule, web_view,
 };
 pub use layout::{Id, Line, Measure};
 pub use marks::{Chip, chip, key_cap};

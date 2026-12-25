@@ -112,6 +112,16 @@ impl Viewer {
             plan.len(),
             if plan.len() == 1 { "" } else { "s" }
         );
+        self.start_job(words, move |p| ops::run_paste(&plan, cut, p));
+    }
+
+    /// Work on a thread of its own, told of in the strip until it ends
+    /// (`job_ended`): what it did, and what went wrong.
+    pub(crate) fn start_job(
+        &mut self,
+        words: String,
+        work: impl FnOnce(&Arc<ops::Progress>) -> (ops::Done, Option<String>) + Send + 'static,
+    ) {
         let progress = Arc::new(ops::Progress::default());
         let result: JobResult = Arc::default();
         let (p, r, waker) = (progress.clone(), result.clone(), self.waker.clone());
@@ -127,7 +137,7 @@ impl Viewer {
                     }
                 }
             });
-            let out = ops::run_paste(&plan, cut, &p);
+            let out = work(&p);
             *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
             ticking.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(w) = waker {
@@ -135,6 +145,75 @@ impl Viewer {
             }
         });
         self.job = Some(Job { words, progress, result, ask: Arc::default() });
+    }
+
+    /// A question before something is deleted for good: a window over this
+    /// one, which waits for it. Asked again while it is open, it comes forward.
+    pub(crate) fn ask_in_front(&mut self, window: &mut Window) {
+        if !matches!(self.ask, Some(Ask::Forever(_) | Ask::EmptyTrash)) {
+            return;
+        }
+        let Some(what) = self.ask.take() else { return };
+        if let Some(f) = self.asking.as_ref().filter(|f| f.open()) {
+            f.bring();
+            return;
+        }
+        let app = vergence_widgets::Program::app_id(self);
+        let question = match &what {
+            Ask::Forever(paths) => {
+                let name = paths.first().map(|p| self.shown_name(p)).unwrap_or_default();
+                Some(crate::asking::forever(&app, &name, paths.len()))
+            }
+            _ => crate::asking::empty_trash(&app),
+        };
+        let Some(question) = question else {
+            self.notice = Some("The Trash is empty.".into());
+            return;
+        };
+        self.asking = Some(question.front());
+        let (agreed, waker) = (self.agreed.clone(), self.waker.clone());
+        window.open_window(vergence_widgets::window(question.answer(move |said| {
+            if said == vergence_widgets::ask::Said::Go {
+                agreed.borrow_mut().push(what.clone());
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            }
+        })));
+    }
+
+    /// What the question window's answer agreed to, on a worker: a large
+    /// folder takes a while to delete, and the window goes on meanwhile.
+    pub(crate) fn delete_agreed(&mut self, what: Ask) {
+        if self.job.is_some() {
+            self.notice = Some("Something is still going on here. Try again when it is done.".into());
+            return;
+        }
+        // Nothing to undo afterwards.
+        let none = || ops::Done::Copied(Vec::new());
+        match what {
+            Ask::EmptyTrash => self.start_job("Emptying the Trash".into(), move |p| {
+                let error = ops::empty_trash(p).err();
+                (none(), error.map(|e| format!("The Trash could not be emptied: {}", files::plain(&e))))
+            }),
+            Ask::Forever(paths) => {
+                let all: Vec<(PathBuf, String)> = paths.into_iter().map(|p| (p.clone(), self.shown_name(&p))).collect();
+                let words = format!("Deleting {} item{}", all.len(), if all.len() == 1 { "" } else { "s" });
+                self.start_job(words, move |progress| {
+                    for (p, name) in &all {
+                        if progress.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
+                        if let Err(e) = ops::delete_forever(p) {
+                            return (none(), Some(format!("“{name}” could not be deleted: {}", files::plain(&e))));
+                        }
+                    }
+                    (none(), None)
+                });
+            }
+            _ => {}
+        }
     }
 
     /// A finished job: what it did goes on the undo stack; its error is said.

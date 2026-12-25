@@ -643,7 +643,7 @@ pub fn list<M: Clone + 'static>(
         }
         let name_el = match &v.rename {
             Some(r) if r.row == k => r.field(rs.text(), Length::FILL),
-            _ => label(e.name.clone()).size(rs.text()).elide().width(Length::FILL),
+            _ => label(e.name.clone()).size(rs.text()).elide().tip().width(Length::FILL),
         };
         let mut name_col: Vec<Element<M>> = vec![name_el];
         if v.folders {
@@ -724,7 +724,7 @@ pub fn icons<M: Clone + 'static>(v: &View<M>) -> Element<M> {
             };
             let name_el = match &v.rename {
                 Some(r) if r.row == k => r.field(11.0, Length::Fixed(88.0)),
-                _ => label(e.name.clone()).size(11.0).align(Align::Center).elide().width(Length::Fixed(88.0)),
+                _ => label(e.name.clone()).size(11.0).align(Align::Center).elide().tip().width(Length::Fixed(88.0)),
             };
             let mut b = button(column(vec![mark, name_el]).spacing(4.0).align(Align::Center))
                 .look(if (v.chosen)(k, e) || v.drop_on == Some(k) { ButtonLook::Chosen } else { ButtonLook::Plain })

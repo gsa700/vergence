@@ -309,7 +309,10 @@ impl Viewer {
                 }
                 self.read_all();
             }
-            cmd::EMPTY_TRASH => self.ask = Some(Ask::EmptyTrash),
+            cmd::EMPTY_TRASH => {
+                self.notice = None;
+                self.ask = Some(Ask::EmptyTrash);
+            }
             cmd::EJECT => {
                 if let Some(here) = self.here().filter(|_| self.here_ejectable()) {
                     let name = here.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
