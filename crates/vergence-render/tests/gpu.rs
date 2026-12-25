@@ -534,7 +534,9 @@ fn a_grid_of_cells_is_drawn_as_its_fills_and_glyphs() {
 fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
     use vergence_render::blur::{FROST_SHADER, Frost, frost};
     let Some(mut g) = gpu() else { return };
-    let (w, h) = (96usize, 48usize);
+    // Not a multiple of 16 wide: there the page's middle row of samples falls
+    // on the line between two pixels, and each GPU rounds it its own way.
+    let (w, h) = (100usize, 48usize);
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         for x in 0..w {
