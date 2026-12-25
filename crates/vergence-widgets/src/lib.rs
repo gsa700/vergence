@@ -56,6 +56,7 @@ mod theme;
 pub mod toolbar;
 pub mod transport;
 mod ui;
+pub mod waveform;
 pub mod web;
 pub mod words;
 

@@ -20,6 +20,9 @@ pub enum Engine {
 /// A cover decoded on a thread of its own, for the window to show.
 type Cover = Arc<Mutex<Option<Arc<Image>>>>;
 
+/// How many slices a sound's waveform is drawn in.
+pub const SLICES: u32 = 1000;
+
 /// The side a cover is decoded to at least, as Hymie's are.
 const COVER_PX: u32 = 600;
 
@@ -49,7 +52,7 @@ impl Engine {
     /// thread) whenever there is something new to see.
     pub fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Result<Engine, String> {
         if vergence_play::hymie_plays(Some(vergence_types::of_file(path))) {
-            Ok(Engine::Hymie(Listen::start(path.to_path_buf(), 0, Some(Arc::new(wake)), "Media Player")))
+            Ok(Engine::Hymie(Listen::start(path.to_path_buf(), SLICES, Some(Arc::new(wake)), "Media Player")))
         } else {
             Ok(Engine::Helper(Video::open(path, wake)?, Cover::default()))
         }
@@ -107,6 +110,21 @@ impl Engine {
             Engine::Helper(_, cover) => cover.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             Engine::Hymie(l) => l.state.lock().unwrap_or_else(|e| e.into_inner()).cover.clone(),
         }
+    }
+
+    /// Whether the sound has a waveform (here, or coming), and how much of it
+    /// is here. Hymie's sounds do; GStreamer's helper draws none.
+    pub fn waved(&self) -> Option<usize> {
+        let Engine::Hymie(l) = self else { return None };
+        let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.waved.then_some(s.peaks.len())
+    }
+
+    /// The waveform so far, and whether the sound is stereo.
+    pub fn wave(&self) -> Option<(Vec<vergence_widgets::waveform::Slice>, bool)> {
+        let Engine::Hymie(l) = self else { return None };
+        let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.waved.then(|| (s.peaks.clone(), s.info.as_ref().is_some_and(|i| i.channels >= 2)))
     }
 
     /// A cover the helper told the bytes of is decoded (once), `wake` called
