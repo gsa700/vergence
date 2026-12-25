@@ -188,6 +188,10 @@ pub struct Peek {
     app: Option<(String, String)>,
     waker: Option<Waker>,
     theme: Theme,
+    /// The screen's pixels to a point: a picture is shown a pixel a pixel, as
+    /// Close-Up shows it (a pixel a point was too large on a scaled screen,
+    /// and blurred).
+    scale: f32,
     /// The window's size, and the last size asked for.
     size: (f32, f32),
     asked: Option<(u32, u32)>,
@@ -217,7 +221,8 @@ pub enum Msg {
 }
 
 impl Peek {
-    pub fn new(link: LinkRef, theme: Theme) -> Peek {
+    /// `scale`: the screen's pixels to a point, as FileView's window has it.
+    pub fn new(link: LinkRef, theme: Theme, scale: f32) -> Peek {
         let mut p = Peek {
             link,
             seen: 0,
@@ -231,6 +236,7 @@ impl Peek {
             app: None,
             waker: None,
             theme,
+            scale: scale.max(0.25),
             size: (0.0, 0.0),
             asked: None,
             given: None,
@@ -342,6 +348,9 @@ impl Peek {
     fn decode(&self, path: PathBuf) {
         *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
         let (out, wanted, waker) = (self.picture.clone(), self.wanted.clone(), self.waker.clone());
+        // A large one at no more than a preview shows of it, in this screen's pixels.
+        let k = self.scale.clamp(1.0, 2.0);
+        let most = ((2400.0 * k) as u32, (1800.0 * k) as u32);
         if out.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
@@ -357,7 +366,7 @@ impl Peek {
             if wanted.lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&path) {
                 return;
             }
-            let img = vergence_decode::decode_file(&path, Some((2400, 1800))).ok().and_then(|p| {
+            let img = vergence_decode::decode_file(&path, Some(most)).ok().and_then(|p| {
                 let f = p.frames.into_iter().next()?;
                 Some(Arc::new(Image { width: p.width, height: p.height, rgba: f.rgba }))
             });
@@ -458,7 +467,7 @@ impl Peek {
             Shows::Facts => (440.0, 300.0),
             Shows::Picture => match self.look() {
                 Look::Here(img) => {
-                    let (w, h) = (img.width as f32, img.height as f32);
+                    let (w, h) = (img.width as f32 / self.scale, img.height as f32 / self.scale);
                     // Small pictures shown at least this big; large ones as they are, the server shrinks them.
                     let up = (360.0 / w.max(h)).max(1.0);
                     (w * up, h * up)
@@ -850,6 +859,15 @@ impl Program for Peek {
             frosted: true,
             glass: 0.0,
         }
+    }
+
+    fn scale(&mut self, scale: f32) -> bool {
+        self.scale = scale.max(0.25);
+        // Another size may be wanted now: asked for when woken.
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+        true
     }
 
     /// The glass is the bar's, bar and body one sheet: light or dark as the
