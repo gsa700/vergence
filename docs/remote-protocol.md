@@ -13,7 +13,7 @@ SSH. Nothing listens on the network.
 
 On the host, `vergence-remote` reaches the session's socket in
 `$XDG_RUNTIME_DIR` (its owner only). The installed `vergence-remote` started
-under sshd is let in at once; any other program that reaches the socket is
+under the system's sshd (root's) is let in at once; any other program that reaches the socket is
 asked about at the host's desk after its Hello, before it sees the screen,
 and is refused where nobody can answer (the screen locked, a session with no
 monitors). Refused, it gets Bye with the reason.

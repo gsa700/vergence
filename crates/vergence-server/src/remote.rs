@@ -15,10 +15,10 @@
 //! sent after the viewer's Ack, with whatever changed meanwhile merged in
 //! (drm.rs keeps it until it is pulled).
 //!
-//! Who comes in unasked: the installed `vergence-remote` started under
-//! sshd (SSH with the session's own user's key is the person); the tile
-//! always shows, with the address it came from. Anything else that reaches
-//! the socket (any program of the same user, on this machine) is asked
+//! Who comes in unasked: the installed `vergence-remote` started under the
+//! system's sshd, root's (SSH with the session's own user's key is the
+//! person); the tile always shows, with the address it came from. Anything
+//! else that reaches the socket (any program of the same user, on this machine) is asked
 //! about at the desk before it sees a pixel or sends a key, and refused
 //! where nobody can answer (locked, no monitors). Its name on the tile is
 //! its own word: format characters are taken out of it.
@@ -202,29 +202,16 @@ pub fn listen(state: &mut Server) {
 
 /// One connection's reading side (and its writer thread).
 /// The SSH client's address, if `pid` is the installed vergence-remote (the
-/// one beside this server) with sshd among its parents; "SSH" if its
-/// environment does not say the address.
+/// one beside this server) with the system's sshd among its parents; "SSH" if
+/// its environment does not say the address (its own word: sshd set it, but
+/// the login may have changed it since).
 fn through_ssh(pid: u32) -> Option<String> {
     let ours = std::env::current_exe().ok()?.parent()?.join("vergence-remote");
     let theirs = vergence_dm::elevate::program_path(pid)?;
     if std::fs::canonicalize(&theirs).ok()? != std::fs::canonicalize(&ours).ok()? {
         return None;
     }
-    let mut p = pid;
-    let mut sshd = false;
-    for _ in 0..16 {
-        let Some(id) = vergence_sysinfo::procs::identity(p) else { break };
-        // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
-        if id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:") {
-            sshd = true;
-            break;
-        }
-        if id.ppid <= 1 {
-            break;
-        }
-        p = id.ppid;
-    }
-    if !sshd {
+    if !under_sshd(pid, vergence_sysinfo::procs::identity) {
         return None;
     }
     let env = vergence_sysinfo::procs::details(pid).env;
@@ -235,6 +222,26 @@ fn through_ssh(pid: u32) -> Option<String> {
         .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
         .map(str::to_string);
     Some(from.unwrap_or_else(|| "SSH".into()))
+}
+
+/// Whether root's sshd is among the parents of `pid`. Its process that runs
+/// as the user who logged in does not count, nor any other of that user's:
+/// a process's name is its file's, so any program can be called sshd. Each
+/// connection has one of root's above that one.
+fn under_sshd(pid: u32, identity: impl Fn(u32) -> Option<vergence_sysinfo::procs::Identity>) -> bool {
+    let mut p = pid;
+    for _ in 0..16 {
+        let Some(id) = identity(p) else { return false };
+        // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
+        if id.uid == 0 && (id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:")) {
+            return true;
+        }
+        if id.ppid <= 1 {
+            return false;
+        }
+        p = id.ppid;
+    }
+    false
 }
 
 /// Local connections let in unasked: only in a session started without
@@ -661,7 +668,42 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    use super::clean_name;
+    use super::*;
+    use vergence_sysinfo::procs::Identity;
+
+    #[test]
+    fn only_root_s_sshd_counts() {
+        // pid: (name, uid, parent)
+        let under = |table: &[(u32, &str, u32, u32)]| {
+            under_sshd(table[0].0, |pid| {
+                table.iter().find(|t| t.0 == pid).map(|&(_, name, uid, ppid)| Identity {
+                    started: 0,
+                    name: name.into(),
+                    uid,
+                    ppid,
+                    kernel: false,
+                })
+            })
+        };
+        // As OpenSSH runs it: the user's own process, root's above it.
+        for name in ["sshd-session", "sshd"] {
+            assert!(under(&[
+                (50, "vergence-remote", 1000, 40),
+                (40, name, 1000, 30),
+                (30, name, 0, 20),
+                (20, "sshd", 0, 1)
+            ]));
+        }
+        // A shell copied to a file called sshd, started from the desktop.
+        assert!(!under(&[
+            (50, "vergence-remote", 1000, 40),
+            (40, "sshd", 1000, 30),
+            (30, "vergence-server", 1000, 20),
+            (20, "vdm", 0, 1)
+        ]));
+        // A parent that cannot be read is no sshd.
+        assert!(!under(&[(50, "vergence-remote", 1000, 40), (40, "sshd-session", 1000, 30)]));
+    }
 
     #[test]
     fn a_viewers_name_cannot_pose() {
