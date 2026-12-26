@@ -2762,17 +2762,14 @@ fn main() {
             let who = pid.map(vergence_dm::elevate::program_shown).unwrap_or_default();
             let first = {
                 let mut r = sys::Deadline { stream: &c, until };
-                match (proto::read_to_vdm(&mut r), proto::read_to_vdm(&mut r)) {
-                    (Ok(ToVdm::Hello { version: proto::VERSION, service: proto::Service::Elevate }), Ok(m)) => Some(m),
-                    _ => None,
-                }
+                proto::read_request(&mut r)
             };
             let refuse_with = |mut c: UnixStream, why: &str| {
                 let _ = proto::send_from_vdm(&mut c, &FromVdm::Error(why.into()));
                 let _ = proto::send_from_vdm(&mut c, &FromVdm::Done { ok: false, wait: 0 });
             };
             match (first, uid, pid) {
-                (Some(ToVdm::Act(words)), Some(uid), Some(pid)) => {
+                (Ok(ToVdm::Act(words)), Some(uid), Some(pid)) => {
                     let acct = user_name(uid).and_then(|n| account(&n));
                     let action = vergence_dm::elevate::Action::parse(&words);
                     // Started from the person's own session at the machine: below
@@ -2863,7 +2860,7 @@ fn main() {
                     }
                 }
                 // The person's server answers prompt `id`: its PAM check, in a worker.
-                (Some(ToVdm::Answering(id)), Some(uid), Some(pid))
+                (Ok(ToVdm::Answering(id)), Some(uid), Some(pid))
                     if sys::on_console(pid) && vergence_dm::elevate::is_server(pid) =>
                 {
                     let elevation_fds: Vec<c_int> = elevations
@@ -2928,7 +2925,7 @@ fn main() {
                         }
                     }
                 }
-                (Some(ToVdm::Decline(id)), Some(uid), Some(pid))
+                (Ok(ToVdm::Decline(id)), Some(uid), Some(pid))
                     if sys::on_console(pid) && vergence_dm::elevate::is_server(pid) =>
                 {
                     if let Some(i) = elevations.iter().position(|e| e.id == id && e.uid == uid && e.checking.is_none())
@@ -2940,13 +2937,19 @@ fn main() {
                         finish(e.program, Err("declined at the prompt".into()));
                     }
                 }
-                // Unreadable (a word it doesn't take, or another version): said,
-                // not a closed connection the asker can only report as cut off.
-                (None, Some(_), Some(_)) => refuse_with(c, "vdm could not read the request"),
+                // The server asks whether a Vergence Remote connection came
+                // through the system's sshd (sshd.rs).
+                (Ok(ToVdm::IsSshd(q)), Some(uid), _) => {
+                    let _ = proto::send_from_vdm(&mut c, &FromVdm::Sshd(vergence_dm::sshd::answer(&q, uid)));
+                }
+                // Unreadable (a word it doesn't take, or another version), or cut
+                // short: said, each in its own words, not a closed connection
+                // the asker can only report as cut off.
+                (Err(why), Some(_), Some(_)) => refuse_with(c, why),
                 // A prompt's answer from what is not the session's display
                 // server at the machine: refused, and said in the log (it
                 // was silent, and the prompt only showed "could not be reached").
-                (Some(ToVdm::Answering(_) | ToVdm::Decline(_)), _, Some(pid)) => {
+                (Ok(ToVdm::Answering(_) | ToVdm::Decline(_)), _, Some(pid)) => {
                     let what = vergence_dm::elevate::program_path(pid)
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| format!("process {pid}"));

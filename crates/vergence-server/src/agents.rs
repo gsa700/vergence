@@ -706,6 +706,39 @@ impl Agents {
             .collect()
     }
 
+    /// The agent on bus client `client` left, or the program of that window:
+    /// its requests go, and the questions about its windows. A question it
+    /// asked goes too, unless another connection of the same agent waits on
+    /// it: that one asks it from now on. Whether the question showing went.
+    fn forget_questions(&mut self, client: u32, who: &HashMap<u32, Who>) -> bool {
+        self.pending.retain(|(c, _, _)| *c != client);
+        let front = |a: &Agents| a.asking.front().map(|q| (q.agent.clone(), q.key()));
+        let before = front(self);
+        let pending = &self.pending;
+        self.asking.retain_mut(|q| {
+            if q.scope.as_ref().is_some_and(|sc| sc.client == client) {
+                return false;
+            }
+            if q.client != client {
+                return true;
+            }
+            let key = q.key();
+            let next = pending.iter().find(|(c, k, _)| *k == key && who.get(c) == Some(&q.agent));
+            next.map(|(c, _, _)| q.client = *c).is_some()
+        });
+        front(self) != before
+    }
+
+    /// The requests no question stands for any more, taken out: nothing
+    /// would answer them.
+    fn take_unasked(&mut self, who: &HashMap<u32, Who>) -> Vec<(u32, String, AgentRequest)> {
+        let (kept, unasked): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|(c, key, _)| self.asking.iter().any(|q| q.key() == *key && who.get(c) == Some(&q.agent)));
+        self.pending = kept.into();
+        unasked
+    }
+
     /// The minutes a timed grant has left, if the agent has one for the app.
     fn minutes_left(&self, agent: &Who, app: &str) -> Option<u64> {
         match self.grants.get(&(agent.clone(), app.to_string())) {
@@ -836,6 +869,7 @@ impl Server {
                 self.agents.armed = Some(Instant::now());
                 self.agents.picture = None;
             }
+            self.agent_refuse_unasked("the person stopped you in this tab (ask again later)");
             self.redraw_all();
         }
         if !gone.is_empty() {
@@ -990,19 +1024,42 @@ impl Server {
         if self.agents.last_tab.is_some_and(|(c, _)| c == client) {
             self.agents.last_tab = None;
         }
-        self.agents.pending.retain(|(c, _, _)| *c != client);
         let before = self.agents.asking.len();
-        let was_first = self.agents.asking.front().is_some_and(|q| q.client == client);
-        self.agents.asking.retain(|q| q.client != client && q.scope.as_ref().is_none_or(|sc| sc.client != client));
+        let who = self.agents_waiting();
+        if self.agents.forget_questions(client, &who) {
+            self.agents.focus = DEFAULT;
+            self.agents.armed = Some(Instant::now());
+            self.agents.picture = None;
+        }
         if self.agents.asking.len() != before {
-            if was_first {
-                self.agents.focus = DEFAULT;
-                self.agents.armed = Some(Instant::now());
-                self.agents.picture = None;
-            }
+            self.agent_refuse_unasked("the window closed before the person answered");
             self.redraw_all();
         }
         self.agent_tabs_sync();
+    }
+
+    /// Who each bus client with a request waiting is.
+    fn agents_waiting(&self) -> HashMap<u32, Who> {
+        self.agents.pending.iter().filter_map(|(c, _, _)| Some((*c, self.bus_agent_who(*c)?))).collect()
+    }
+
+    /// Requests whose question was taken down with no answer are refused,
+    /// saying `why`: the agent would wait for ever, and a later grant would
+    /// run an old command.
+    fn agent_refuse_unasked(&mut self, why: &str) {
+        let who = self.agents_waiting();
+        for (c, key, r) in self.agents.take_unasked(&who) {
+            let app = key.split('\0').next().unwrap_or_default();
+            self.agent_log(c, app, &format!("refused: {why}"));
+            self.bus_send(
+                c,
+                vergence_protocol::bus::ServerMsg::Error {
+                    serial: r.serial(),
+                    code: vergence_protocol::bus::ErrorCode::Denied,
+                    message: why.into(),
+                },
+            );
+        }
     }
 
     fn agent_dialog_open(&mut self) {
@@ -2024,6 +2081,53 @@ mod tests {
         // A stop for an agent that held nothing there yet holds too.
         a.stop_all_in(20, 14, [c.clone()]);
         assert_eq!(a.may_scoped(&c, 4, app, &tab(14, Level::Read)), May::No);
+    }
+
+    /// A question taken down with no answer leaves no request waiting on it.
+    #[test]
+    fn no_request_waits_on_a_question_that_went() {
+        let term = "vergence-term @ /usr/bin/vergence-term";
+        let question = |client: u32, agent: &str, app: &str, scope: Option<Scope>| Question {
+            agent: who(agent),
+            client,
+            app: app.into(),
+            shown: app.into(),
+            expired: false,
+            scope,
+        };
+        let wait = |client: u32, app: &str, scope: Option<&Scope>| {
+            (client, gate_key(app, scope), AgentRequest::Windows { serial: client })
+        };
+        // Clients 3 and 4 are one agent, 5 another; client 20 is a terminal.
+        let known: HashMap<u32, Who> = [(3, who("Claude")), (4, who("Claude")), (5, who("Other"))].into();
+        let tab = tab_on(20, 10, Level::Read);
+        let fresh = || Agents {
+            loaded: true,
+            asking: [
+                question(3, "Claude", "calc", None),
+                question(5, "Other", term, Some(tab.clone())),
+                question(5, "Other", "calc", None),
+            ]
+            .into(),
+            pending: [wait(3, "calc", None), wait(5, term, Some(&tab)), wait(4, "calc", None), wait(5, "calc", None)]
+                .into(),
+            ..Default::default()
+        };
+        // The agent's first connection goes: its second asks now, and the
+        // question showing is the same one.
+        let mut a = fresh();
+        assert!(!a.forget_questions(3, &known));
+        assert_eq!(a.asking.iter().map(|q| q.client).collect::<Vec<_>>(), [4, 5, 5]);
+        assert!(a.take_unasked(&known).is_empty());
+        assert_eq!(a.pending.iter().map(|p| p.0).collect::<Vec<_>>(), [5, 4, 5]);
+        // The second goes too: no one waits, the question goes.
+        assert!(a.forget_questions(4, &known), "another question shows");
+        assert_eq!(a.asking.iter().map(|q| q.client).collect::<Vec<_>>(), [5, 5]);
+        // The terminal goes: its question, and the request waiting on it, no other.
+        let mut a = fresh();
+        assert!(!a.forget_questions(20, &known), "the question showing is about something else");
+        assert_eq!(a.take_unasked(&known), [wait(5, term, Some(&tab))]);
+        assert_eq!((a.asking.len(), a.pending.len()), (2, 3));
     }
 
     /// The review's critical finding: two terminal processes count their tabs

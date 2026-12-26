@@ -476,7 +476,7 @@ fn replaced_by_update(p: &std::path::Path) -> std::path::PathBuf {
 
 /// Whether a program file is one root installed: the file and its
 /// directory root's, and neither writable by anyone else.
-fn installed_by_root(path: &std::path::Path) -> bool {
+pub(crate) fn installed_by_root(path: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let ok = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0);
     ok(path) && path.parent().is_some_and(ok)

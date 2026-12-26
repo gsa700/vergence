@@ -13,10 +13,19 @@ SSH. Nothing listens on the network.
 
 On the host, `vergence-remote` reaches the session's socket in
 `$XDG_RUNTIME_DIR` (its owner only). The installed `vergence-remote` started
-under sshd is let in at once; any other program that reaches the socket is
-asked about at the host's desk after its Hello, before it sees the screen,
-and is refused where nobody can answer (the screen locked, a session with no
-monitors). Refused, it gets Bye with the reason.
+under the system's sshd (root's), and not from inside the session, is let in
+at once; any other program that reaches the socket is asked about at the
+host's desk after its Hello, before it sees the screen, and is refused where
+nobody can answer (the screen locked, a session with no monitors). Refused,
+it gets Bye with the reason.
+
+Two limits of that check. Only root can see which program a process of
+root's runs, so the host asks vdm whether it is sshd. Where vdm does not run,
+or is an older one, a process of root's that is called sshd is taken for it
+(a machine with nobody at it could not be reached otherwise), and a program
+of the user's that may use `sudo` can pose as one. And a program that can
+write the user's `authorized_keys` can log in by SSH as the person does, with
+vdm or without.
 
 ## The stream
 

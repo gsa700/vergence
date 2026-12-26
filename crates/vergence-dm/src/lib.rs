@@ -36,6 +36,7 @@ pub mod proto;
 pub mod resolv;
 pub mod secret;
 pub mod sessions;
+pub mod sshd;
 pub mod sys;
 pub mod vpn;
 pub mod vt;
