@@ -191,6 +191,30 @@ fn each_kind_of_change_in_both_versions() {
 }
 
 #[test]
+fn a_date_in_other_digits_or_damaged_is_no_panic() {
+    // 2.3 keeps the year alone, four characters of it: each of these is three bytes.
+    for (asked, year) in
+        [("１９９９", "１９９９"), ("１９９９-０８-２３", "１９９９"), ("１９", "１９"), ("1999-éé-éé", "1999")]
+    {
+        let b = sample(3);
+        let changes = [
+            Change::set_field(P, DATE, Some("1984".into()), Some(asked.into())),
+            Change::set_field(P, ORIGINAL_DATE, None, Some(asked.into())),
+        ];
+        let new = apply(&b, &changes).unwrap_or_else(|e| panic!("{asked}: {e}"));
+        verify(&b, &new, &changes).unwrap_or_else(|e| panic!("{asked}: {e}"));
+        assert_eq!(Mp3::parse(&new).unwrap().get(DATE).as_deref(), Some(year));
+    }
+    // A day and month no tagger should have written: the year alone is read.
+    for day in ["1é1", "é12"] {
+        let mut m = Mp3::parse(&sample(3)).unwrap();
+        assert_eq!(day.len(), 4);
+        m.tag.as_mut().unwrap().frames.push(text(3, b"TDAT", day));
+        assert_eq!(m.get(DATE).as_deref(), Some("1984"));
+    }
+}
+
+#[test]
 fn a_field_removed_goes_and_nothing_else_does() {
     let b = sample(4);
     let changes = [Change::set_field(P, GENRE, Some("Hard Rock".into()), None)];

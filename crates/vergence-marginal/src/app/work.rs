@@ -156,6 +156,15 @@ fn read_album(folder: &Path, hymie: &mut Option<vergence_hymie::helper::Scanner>
     }
 }
 
+/// The albums a Write or an Undo touched, read again. One whose reading meets a
+/// fault (a panic) stays as the window has it: the answer still goes out.
+fn read_again(folders: &[PathBuf], hymie: &mut Option<vergence_hymie::helper::Scanner>) -> Vec<Album> {
+    folders
+        .iter()
+        .filter_map(|f| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_album(f, hymie))).ok())
+        .collect()
+}
+
 fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
     let hymie = Mutex::new(scanner());
     let mut lengths = scanner();
@@ -182,7 +191,7 @@ fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
                     Some(root) => write::write(&changes, &root).problems,
                     None => vec![("Write".into(), "there is no home folder to keep backups in".into())],
                 };
-                let albums = folders.iter().map(|f| read_album(f, &mut lengths)).collect();
+                let albums = read_again(&folders, &mut lengths);
                 Event::Written { undo: false, problems, albums }
             }
             Job::Undo => {
@@ -194,7 +203,7 @@ fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
                             b.paths().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
                         folders.sort();
                         folders.dedup();
-                        let albums = folders.iter().map(|f| read_album(f, &mut lengths)).collect();
+                        let albums = read_again(&folders, &mut lengths);
                         Event::Written { undo: true, problems, albums }
                     }
                     None => Event::Written {

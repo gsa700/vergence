@@ -153,7 +153,7 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
     };
     let mut sides = Vec::new();
     for (n, c) in sides_asked.iter().enumerate() {
-        match write_side(c, &folder, &backup_name(n + 1, &c.path)) {
+        match caught(|| write_side(c, &folder, &backup_name(n + 1, &c.path))) {
             Ok(side) => {
                 if let Err(e) = append_manifest(&folder, &side_line(&side)) {
                     out.problems.push((name_of(&c.path), format!("written, but its Undo could not be saved: {e}")));
@@ -165,7 +165,7 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
     }
     let mut done = Vec::new();
     for (n, (path, group)) in files.iter().enumerate() {
-        match write_one(path, group, &folder, &backup_name(sides_asked.len() + n + 1, path)) {
+        match caught(|| write_one(path, group, &folder, &backup_name(sides_asked.len() + n + 1, path))) {
             Ok(entry) => {
                 // The manifest is read by Undo: its line is on disk before the next file.
                 if let Err(e) = append_manifest(&folder, &entry_line(&entry)) {
@@ -446,14 +446,14 @@ pub fn undo(batch: &Batch) -> Vec<(String, String)> {
     let mut problems = Vec::new();
     let mut failed = Vec::new();
     for entry in &batch.files {
-        if let Err(e) = undo_one(entry) {
+        if let Err(e) = caught(|| undo_one(entry)) {
             problems.push((name_of(&entry.original), e));
             failed.push(entry.clone());
         }
     }
     let mut failed_sides = Vec::new();
     for side in &batch.sides {
-        if let Err(e) = undo_side(side) {
+        if let Err(e) = caught(|| undo_side(side)) {
             problems.push((name_of(&side.path), e));
             failed_sides.push(side.clone());
         }
@@ -523,6 +523,13 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
 }
 
 // ---- small parts ----------------------------------------------------------------
+
+/// `work` on one file, a fault in it (a panic) said as that file's problem: the
+/// other files are still done, and the window that waits gets its answer.
+fn caught<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err("Marginal met a fault of its own in it".into()))
+}
 
 fn entry_line(e: &Entry) -> String {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -755,5 +762,11 @@ mod tests {
         assert!(!is_target(Path::new("/music/../etc/01.flac")));
         assert!(!is_target(Path::new("/music/.marginal-1234.flac")));
         assert!(!is_target(Path::new("/music/notes.txt")));
+    }
+
+    #[test]
+    fn a_fault_in_one_file_is_its_problem() {
+        assert_eq!(caught(|| Ok(1)), Ok(1));
+        assert!(caught(|| -> Result<(), String> { panic!("a fault") }).unwrap_err().contains("fault"));
     }
 }

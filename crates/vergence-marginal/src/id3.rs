@@ -184,6 +184,7 @@ impl Mp3 {
             if field == DATE
                 && let (Some(year), Some(ddmm)) = (&value, self.find("TDAT"))
                 && ddmm.len() == 4
+                && ddmm.bytes().all(|b| b.is_ascii_digit())
             {
                 value = Some(format!("{year}-{}-{}", &ddmm[2..], &ddmm[..2]));
             }
@@ -577,6 +578,11 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, Error> {
     m.to_bytes()
 }
 
+/// A 2.3 date's year: its first four characters, in whatever digits they were typed.
+pub fn first_four(date: &str) -> &str {
+    date.char_indices().nth(4).map_or(date, |(end, _)| &date[..end])
+}
+
 fn set_field(frames: &mut Vec<Frame>, field: Field, to: Option<&str>, v: u8) {
     let id = field.id3v2;
     if field == LYRICS {
@@ -596,12 +602,11 @@ fn set_field(frames: &mut Vec<Frame>, field: Field, to: Option<&str>, v: u8) {
             Some(t) if v == 4 => vec![text_frame(id, t, v)],
             Some(t) => {
                 // 2.3 keeps a year (TYER, TORY) and a day and month (TDAT, "DDMM").
-                let year = &t[..t.len().min(4)];
+                let year = first_four(t);
                 let mut new = vec![text_frame(field.id3v23.unwrap_or(id), year, v)];
                 if field == DATE
                     && let [_, m, d] = t.splitn(3, '-').collect::<Vec<_>>()[..]
-                    && m.len() == 2
-                    && d.len() == 2
+                    && [m, d].iter().all(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
                 {
                     new.push(text_frame("TDAT", &format!("{d}{m}"), v));
                 }
