@@ -278,6 +278,7 @@ impl EditWindow {
                         tab_width: None,
                         disk,
                         changed_on_disk: now.is_some() && now != disk,
+                        content: None,
                         lang,
                         lang_chosen: false,
                         preview: false,

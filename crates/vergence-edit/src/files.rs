@@ -33,6 +33,24 @@ pub struct Loaded {
     pub read_only: Option<String>,
     /// Something to say about how it was read (a guessed encoding).
     pub notice: Option<String>,
+    /// The bytes it was read from; None: there was no file.
+    pub content: Option<Content>,
+}
+
+/// What a file held, to tell another content from it: its length and a hash.
+pub type Content = (u64, u64);
+
+pub fn content(bytes: &[u8]) -> Content {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    (bytes.len() as u64, h.finish())
+}
+
+/// Whether the file at `path`, `len` bytes long, holds `what`: read only if
+/// its length is the same.
+pub fn holds(path: &Path, len: u64, what: Option<Content>) -> bool {
+    what.is_some_and(|c| c.0 == len && vergence_types::read_regular(path, MAX_BYTES).is_ok_and(|b| content(&b) == c))
 }
 
 /// Reads `path`. A file that does not exist is an empty new one.
@@ -50,6 +68,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
                 encoding: encoding.unwrap_or_default(),
                 read_only: None,
                 notice: None,
+                content: None,
             });
         }
         Err(e) => return Err(format!("{} could not be opened: {}", name(path), plain(&e))),
@@ -77,6 +96,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => return Err(too_large(MAX_BYTES + 1)),
         Err(e) => return Err(format!("{} could not be read: {}", name(path), plain(&e))),
     };
+    let content = Some(content(&bytes));
     let writable = !meta.permissions().readonly() && writable(path);
     let detected = match encoding {
         Some(e) => Detected::Text(e),
@@ -89,6 +109,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
             encoding: Encoding::Utf8,
             read_only: Some("This file does not look like text (it holds zero bytes), so it is open read-only.".into()),
             notice: None,
+            content,
         },
         Detected::Text(e) => {
             let (text, damaged) = e.decode(&bytes);
@@ -105,7 +126,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
                     e.name()
                 )
             });
-            Loaded { text, encoding: e, read_only, notice }
+            Loaded { text, encoding: e, read_only, notice, content }
         }
     })
 }
@@ -261,7 +282,7 @@ mod tests {
         let new = d.join("new.txt");
         assert_eq!(
             load(&new).unwrap(),
-            Loaded { text: String::new(), encoding: Encoding::Utf8, read_only: None, notice: None }
+            Loaded { text: String::new(), encoding: Encoding::Utf8, read_only: None, notice: None, content: None }
         );
         save(&new, b"hello").unwrap();
         assert_eq!(fs::read_to_string(&new).unwrap(), "hello");

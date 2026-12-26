@@ -67,7 +67,11 @@ impl EditWindow {
     pub(crate) fn save_or_ask_newer(&mut self, id: u32, agreed: Option<Stamp>, window: &mut Window) -> Saved {
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return Saved::No };
         let now = t.path.as_deref().and_then(stamp);
-        let newer = now.is_some() && now != t.disk && now != agreed;
+        let mut newer = now.is_some() && now != t.disk && now != agreed;
+        // Another time, but the same in it: there is nothing to lose.
+        if newer && let Some(p) = t.path.clone() {
+            newer = !t.only_touched(&p, now);
+        }
         // What cannot be written at all is said by the save, with nothing asked.
         if !newer || t.read_only.is_some() || t.encoding.encode(&t.doc.borrow().text()).is_err() {
             return if self.save(id) { Saved::Yes } else { Saved::No };
@@ -127,6 +131,7 @@ impl EditWindow {
                 files::note_recent(&path);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.disk = stamp(&path);
+                    t.content = Some(files::content(&bytes));
                     t.changed_on_disk = false;
                 }
                 // A crash now brings back the file, not the text from before.
@@ -207,6 +212,7 @@ impl EditWindow {
                     });
                     if !same {
                         t.disk = stamp(&p);
+                        t.content = None;
                         t.changed_on_disk = false;
                     }
                     // A new name may mean a new language (notes.txt saved as
