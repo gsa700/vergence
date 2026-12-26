@@ -69,6 +69,9 @@ pub struct WebView {
     step: Option<Step>,
     behind: Option<String>,
     ahead: Vec<String>,
+    /// Entries just before `floor` that are pages of the trail stepped away
+    /// from (a step that had to add an entry): Back passes over them.
+    over: i32,
     /// Pages of the trail to go back through once the view is at `floor`
     /// again (one of them chosen from further on: [`WebView::go_to`]).
     then: Vec<String>,
@@ -89,7 +92,12 @@ pub struct Step {
     from: GPointer,
     /// It leads to a place in the page shown.
     same_page: bool,
+    began: std::time::Instant,
 }
+
+/// How long a step's load may take to begin with nothing loading in the view;
+/// past it, one that never will no longer holds Back and Forward up.
+const STEP_BEGINS: std::time::Duration = std::time::Duration::from_secs(2);
 
 thread_local! {
     /// When a person last pressed a button in each view (by its id): what a
@@ -251,8 +259,8 @@ pub enum Change {
     ResourceEnded(usize, usize),
     /// The page's document is parsed (the page process extension's word).
     Parsed(usize),
-    /// The page's load ended, well or not; whether it was one the program
-    /// asked for whose page never came.
+    /// The page's load ended, well or not; whether its page never came, and
+    /// no other load is asked for.
     LoadEnded(usize, bool),
     /// A request of the page was refused: its host is not answering.
     LeftOut(usize, String),
@@ -412,6 +420,7 @@ impl WebView {
             size: (0.0, 0.0, 1.0),
             floor: std::ptr::null_mut(),
             step: None,
+            over: 0,
             behind: None,
             ahead: Vec::new(),
             then: Vec::new(),
@@ -493,8 +502,11 @@ impl WebView {
     /// or, at a resumed trail's page, along the trail.
     pub fn history(&self) -> (bool, bool) {
         let (back, forward) = self.own_history();
-        let floor = self.at_floor();
-        (back || (floor && self.behind.is_some()), forward || (floor && !self.ahead.is_empty()))
+        if !self.at_floor() {
+            return (back, forward);
+        }
+        let back = back && (self.over == 0 || !self.nth(-1 - self.over).is_null());
+        (back || self.behind.is_some(), forward || !self.ahead.is_empty())
     }
 
     /// The entry of its history so many on from the one it is at (less than
@@ -520,7 +532,7 @@ impl WebView {
         // The address of the page at the floor, for the trail behind it.
         let mut floor_uri = self.uri();
         let mut own = Vec::new();
-        for n in 1..=most as i32 + 1 {
+        for n in 1..=most as i32 + 1 + self.over {
             let item = self.nth(if back { -n } else { n });
             if item.is_null() {
                 break;
@@ -543,7 +555,7 @@ impl WebView {
         }
         let mut out = if back {
             let behind = trail.map(|t| t.led_to(&floor_uri, most + 1)).unwrap_or_default();
-            places::back(own, floor, behind)
+            places::back(own, floor, self.over as usize, behind)
         } else {
             let ahead = if self.at_floor() { self.ahead.as_slice() } else { &[] };
             places::forward(own, ahead.iter().rev().map(|u| (u.clone(), title(u))).collect())
@@ -560,7 +572,7 @@ impl WebView {
 
     /// To one of [`WebView::places`], read just now.
     pub fn go_to(&mut self, to: &places::Reach) {
-        if self.step.is_some() {
+        if self.stepping() {
             return;
         }
         self.then.clear();
@@ -628,7 +640,7 @@ impl WebView {
     /// there (the view's own history has only what was open before the
     /// trail was resumed); else in the view's own history.
     pub fn back(&mut self) {
-        if self.step.is_some() {
+        if self.stepping() {
             return;
         }
         if self.at_floor()
@@ -639,6 +651,10 @@ impl WebView {
             self.step(&to, ahead);
             return;
         }
+        if self.at_floor() && self.over > 0 {
+            self.go_by(-1 - self.over);
+            return;
+        }
         crate::loads::asked(self.id());
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_go_back)(self.web) }
@@ -647,7 +663,7 @@ impl WebView {
     /// Forward: at a resumed trail's page, to the page stepped back from (it
     /// was passed last); else in the view's own history.
     pub fn forward(&mut self) {
-        if self.step.is_some() {
+        if self.stepping() {
             return;
         }
         if self.at_floor()
@@ -679,7 +695,17 @@ impl WebView {
             resume,
             from: self.entry(),
             same_page: same_page(&self.page_uri(), uri),
+            began: std::time::Instant::now(),
         });
+    }
+
+    /// Whether a step is under way, for a new one to wait for. One left over
+    /// (its load never began, and nothing told so) is ended here.
+    fn stepping(&mut self) -> bool {
+        if self.step.as_ref().is_some_and(|s| s.began.elapsed() >= STEP_BEGINS) && !self.progress().1 {
+            self.came_to_nothing();
+        }
+        self.step.is_some()
     }
 
     /// The resume or step under way.
@@ -710,11 +736,17 @@ impl WebView {
 
     /// A step along the trail: `uri` takes the place of the entry the view
     /// is at (the page's own location.replace, in our world: a load would
-    /// add an entry, and Back would then lead forward along the trail).
+    /// add an entry, and Back would then lead forward along the trail). A
+    /// file no page from the web may go to: it is loaded, and the entry of
+    /// the page left passed over from then on (`over`).
     fn step(&mut self, uri: &str, ahead: Vec<String>) {
         self.begin_step(uri, ahead, false);
-        crate::loads::asked(self.id());
-        self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
+        if uri.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) && !same_page(&self.page_uri(), uri) {
+            self.load(uri);
+        } else {
+            crate::loads::asked(self.id());
+            self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
+        }
         push_change(Change::Stepped(self.web as usize));
     }
 
@@ -727,6 +759,11 @@ impl WebView {
         if let Some(s) = self.step.take() {
             self.floor = self.entry();
             self.ahead = s.ahead;
+            if s.resume {
+                self.over = 0;
+            } else if !s.from.is_null() && self.nth(-1) == s.from {
+                self.over += 1;
+            }
         } else if self.floor.is_null() || self.entry() != self.floor {
             self.ahead.clear();
         }
@@ -752,19 +789,28 @@ impl WebView {
         self.then_on = 0;
     }
 
-    /// The load asked for is over and no page came of it (stopped, refused,
-    /// a download): the page it was to replace is still there, with what was
-    /// behind and ahead of it.
+    /// The load asked for is over, or never began, and no page came of it
+    /// (stopped, refused, a download): the page it was to replace is still
+    /// there, with what was behind and ahead of it.
     pub fn came_to_nothing(&mut self) {
         self.step = None;
         self.then.clear();
         self.then_on = 0;
     }
 
+    /// The page asked whether to leave it, and stays: what was asked for does
+    /// not come.
+    pub fn stays(&mut self) {
+        crate::loads::not_coming(self.id());
+        self.came_to_nothing();
+        push_change(Change::State(self.id()));
+    }
+
     /// No trail behind the view any more (its page starts another, or its
     /// process ended).
     pub fn leave_trail(&mut self) {
         self.floor = std::ptr::null_mut();
+        self.over = 0;
         self.step = None;
         self.behind = None;
         self.ahead.clear();

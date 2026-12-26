@@ -1412,7 +1412,13 @@ impl Service {
                         self.site_data_changed();
                     }
                 }
-                Some(Ask::Dialog(d)) => d.answer(yes, &text),
+                Some(Ask::Dialog(d)) => {
+                    let stays = d.kind == web::DialogKind::BeforeUnload && !yes;
+                    d.answer(yes, &text);
+                    if stays {
+                        v.web.stays();
+                    }
+                }
                 None => {}
             },
             WebRequest::Close { .. }

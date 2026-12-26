@@ -34,8 +34,10 @@ impl Loads {
     }
 
     /// WebKit's load-changed: 0 started, 1 redirected, 2 committed, 3 finished.
-    /// True: a load the program asked for is over and its page never came
-    /// (stopped, refused, turned into a download), and no other is asked for.
+    /// True: a load is over and its page never came (stopped, refused, turned
+    /// into a download), and the program asked for no other since. Whoever
+    /// began it: a load asked for of a page too busy to begin it in time
+    /// counts as the page's own.
     fn changed(&mut self, web: usize, event: u32, now: Instant) -> bool {
         let mut came_to_nothing = false;
         match event {
@@ -45,9 +47,9 @@ impl Loads {
             }
             2 | 3 => {
                 if let Some(l) = self.0.get_mut(&web) {
-                    let asked_for = l.coming.take() == Some(true);
+                    let under_way = l.coming.take().is_some();
                     if l.asked.is_none_or(|at| now.duration_since(at) >= ASKED) {
-                        came_to_nothing = event == 3 && asked_for;
+                        came_to_nothing = event == 3 && under_way;
                         self.0.remove(&web);
                     }
                 }
@@ -69,6 +71,16 @@ thread_local! {
 /// The program is about to have view `web` load something.
 pub(crate) fn asked(web: usize) {
     LOADS.with(|l| l.borrow_mut().asked(web, Instant::now()));
+}
+
+/// The load asked for of view `web` will not start (the page asked whether
+/// to leave it, and the answer was no).
+pub(crate) fn not_coming(web: usize) {
+    LOADS.with(|l| {
+        if let Some(l) = l.borrow_mut().0.get_mut(&web) {
+            l.asked = None;
+        }
+    });
 }
 
 /// As [`Loads::changed`].
@@ -120,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn a_load_asked_for_that_ends_without_its_page_came_to_nothing() {
+    fn a_load_that_ends_without_its_page_came_to_nothing() {
         let (mut l, t) = (Loads::default(), Instant::now());
         l.asked(1, t);
         assert!(!l.changed(1, 0, t));
@@ -134,10 +146,11 @@ mod tests {
         l.changed(1, 0, t);
         l.asked(1, t);
         assert!(!l.changed(1, 3, t));
-        // The page's own is not the program's.
+        // One counted as the page's own, begun long after it was asked for.
         let mut l = Loads::default();
-        l.changed(1, 0, t);
-        assert!(!l.changed(1, 3, t));
+        l.asked(1, t);
+        l.changed(1, 0, t + ASKED);
+        assert!(l.changed(1, 3, t + ASKED));
     }
 
     #[test]
