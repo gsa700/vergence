@@ -113,7 +113,11 @@ mod linux {
         {
             out.push((system.into(), read | EXECUTE));
         }
-        for told in ["/proc", "/sys", "/run"] {
+        // Of /run only what udev knows of the devices: drives are mounted
+        // under it (/run/media/<user>), and a rule holds for everything
+        // beneath its place, mounts too. The sockets there (the sound
+        // server's, the system bus) are connected to, which needs no right.
+        for told in ["/proc", "/sys", "/run/udev"] {
             out.push((told.into(), read));
         }
         out.push(("/dev".into(), read | WRITE_FILE));
@@ -373,6 +377,10 @@ mod linux {
             // The runtime directory is read (its sockets are connected to), never changed.
             let run = of("/run/user/1000").expect("the runtime directory");
             assert!(run & READ_FILE != 0 && run & (WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE) == 0);
+            // Drives are mounted under /run/media: no rule holds them, or /run whole.
+            let drive = Path::new("/run/media/a/STICK/private.txt");
+            assert!(!all.iter().any(|(p, _)| drive.starts_with(p)), "a mounted drive can be read");
+            assert!(of("/run/udev").is_some(), "what udev knows of the devices");
             // Every rule under the home is one of the few named, none writable but the cache.
             for (p, r) in all.iter().filter(|(p, _)| p.starts_with("/home/a")) {
                 let cache = p.ends_with(".cache/vergence-gstreamer");
