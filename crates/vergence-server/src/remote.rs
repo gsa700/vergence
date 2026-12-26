@@ -141,7 +141,7 @@ fn unlisten(state: &mut Server) {
         state.remote_left(c);
     }
     if state.lock.curtain {
-        state.lock.curtain = false;
+        state.curtain_to_lock();
     }
     tracing::info!("remote: off (Privacy > Remote)");
 }
@@ -617,7 +617,7 @@ impl Server {
         // any lock (whoever comes back needs the password; no later viewer
         // passes it).
         if self.remote.conns.is_empty() && self.lock.curtain {
-            self.lock.curtain = false;
+            self.curtain_to_lock();
             tracing::info!("remote: the curtain stays as a lock (its viewer left)");
         }
     }

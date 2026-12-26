@@ -632,6 +632,28 @@ impl Server {
         self.tell_seen();
     }
 
+    /// The curtain stays as a plain lock (its viewer left, or Remote was turned
+    /// off): what the viewer had open goes, as at any lock, and no program's
+    /// own cursor is left to be drawn over it.
+    pub fn curtain_to_lock(&mut self) {
+        self.lock.curtain = false;
+        self.session_ui_close();
+        self.pointer_image.status = CursorImageStatus::default_named();
+        self.tell_seen();
+        self.redraw_all();
+    }
+
+    /// Nothing of the session's stays open over the lock.
+    fn session_ui_close(&mut self) {
+        self.close_menu();
+        self.app_menu_close();
+        self.launcher_close();
+        self.card_close();
+        self.drawer_close();
+        self.shelf_cancel();
+        self.capture_let_go();
+    }
+
     fn lock_now_keeping(&mut self, keep_keyboard: bool) {
         self.lock.on = true;
         self.lock.times += 1;
@@ -656,13 +678,7 @@ impl Server {
         let out = self.input.seat.lock();
         let pos = self.pointer_location();
         self.apply(out, pos, smithay::backend::input::InputTime::now(), &crate::dispatch::Came::Nothing);
-        self.close_menu();
-        self.app_menu_close();
-        self.launcher_close();
-        self.card_close();
-        self.drawer_close();
-        self.shelf_cancel();
-        self.capture_let_go();
+        self.session_ui_close();
         // No window keeps the keyboard; no program's own cursor is drawn.
         // Behind the curtain the window keeps it: only the remote viewer's
         // keys reach it (the seat sends the desk's to the lock).

@@ -78,4 +78,26 @@ scenario() {
     check "$(yes_if "! below '$d' 0.05")" "the viewer's shows the thumbnail (differs from the screen without it by $d)"
     vctl lock test-unlock >/dev/null
     kill $p 2>/dev/null; wait $p 2>/dev/null
+
+    # The viewer opens the bar behind the curtain and leaves: a plain lock,
+    # and no bar when the desk unlocks.
+    sleep 5
+    env XDG_RUNTIME_DIR="$run" "$TARGET/vergence-remote-probe" --size 1280x800 --frames 2 --seconds 20 --name Viewer \
+        --script "privacy on; wait 1200; down 125; down 42; key 6; up 42; up 125; wait 2500" \
+        -- "$TARGET/vergence-remote" > "$OUT/probe2.txt" 2>&1 &
+    p=$!
+    wait_for 8 eval "vctl lock curtain | grep -q '^curtain'"
+    sleep 2.2
+    v=$(vctl remote list | head -1 | cut -d' ' -f1)
+    vctl remote check "$v" >/dev/null; sleep 0.5
+    cp "$SHOTS/remote-$v.png" "$OUT/view-bar.png" 2>/dev/null
+    d=$(python3 -I "$ROOT/tools/display-suite/region.py" "$OUT/view-bar.png" "$OUT/unlocked.png" 340 560 600 180)
+    check "$(yes_if "! below '$d' 0.05")" "the viewer opened the bar (differs by $d)"
+    wait $p 2>/dev/null
+    sleep 0.5
+    check "$(yes_if "vctl lock | grep -q '^locked' && vctl lock curtain | grep -q '^no curtain'")" "the viewer gone: a plain lock"
+    vctl lock test-unlock >/dev/null; sleep 0.8
+    shot MEM-1 unlocked-after >/dev/null
+    d=$(python3 -I "$ROOT/tools/display-suite/region.py" "$OUT/unlocked-after.png" "$OUT/unlocked.png" 340 560 600 180)
+    check "$(yes_if "below '$d' 0.05")" "unlocked: the viewer's bar is not there (differs by $d)"
 }
