@@ -7,8 +7,7 @@ scenario() {
     export VERGENCE_REMOTE_LOCAL=
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     run=$(dirname "$VCTL_SOCKET")
-    log=$HEADLESS_HOME/.local/state/vergence/server.log
-    [ -e "$log" ] || log=$(find "$HEADLESS" -name 'server.log' | head -1)
+    log=$HEADLESS/server.log
     cp /bin/sh "$HEADLESS_HOME/sshd"
     sleep 1.5
     # Left by its parent (the subshell ends at once), so a suite run over SSH

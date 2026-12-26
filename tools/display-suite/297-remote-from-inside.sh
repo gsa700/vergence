@@ -64,4 +64,5 @@ EOF
     cp "$log" "$OUT/monitorless-server.log" 2>/dev/null
     stop_it
     wait "$login" 2>/dev/null
+    rm -rf "$base"
 }

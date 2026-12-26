@@ -88,4 +88,5 @@ EOF
     check "$(yes_if "grep -q 'turned off on this computer' '$OUT/late.txt'")" "and is told why"
     cp "$log" "$OUT/monitorless-server.log" 2>/dev/null
     stop_it
+    rm -rf "$base"
 }

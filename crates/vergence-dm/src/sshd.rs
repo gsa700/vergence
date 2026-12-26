@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use vergence_sysinfo::procs::Identity;
 
-use crate::proto::{self, FromVdm, Service, ToVdm};
+use crate::proto::{self, FromVdm, ProtoError, Service, ToVdm};
 
 /// The question: is `above`, a process above `pid`, the system's sshd? Each
 /// with its start (procs::Identity's), so that a number used again since is
@@ -60,7 +60,8 @@ const RESTART: Duration = Duration::from_secs(2);
 ///   that is starting again.
 ///
 /// The rest is No: no answer in time or no room in vdm's queue (any account
-/// can keep it busy), a connection closed with no answer, and whatever this
+/// can keep it busy), a connection closed with no answer twice (once is a vdm
+/// that ended with the question waiting: asked again), and whatever this
 /// process runs out of (descriptors, threads).
 pub fn ask(q: Question) -> Said {
     ask_at(Path::new(crate::paths::ELEVATE_SOCKET), q, LIMIT, RESTART)
@@ -68,8 +69,13 @@ pub fn ask(q: Question) -> Said {
 
 fn ask_at(socket: &Path, q: Question, limit: Duration, restart: Duration) -> Said {
     let until = Instant::now() + limit;
-    let heard = match ask_once(socket, q, until) {
+    let mut heard = ask_once(socket, q, until);
+    if heard == Heard::Closed {
+        heard = ask_once(socket, q, until);
+    }
+    let heard = match heard {
         Heard::None if !socket.parent().is_some_and(Path::exists) => return Said::Unknown,
+        Heard::None if until.saturating_duration_since(Instant::now()) <= restart => return Said::No,
         Heard::None => {
             std::thread::sleep(restart);
             ask_once(socket, q, until)
@@ -79,7 +85,7 @@ fn ask_at(socket: &Path, q: Question, limit: Duration, restart: Duration) -> Sai
     };
     match heard {
         Heard::Yes => Said::Yes,
-        Heard::No => Said::No,
+        Heard::No | Heard::Closed => Said::No,
         Heard::Older | Heard::None => Said::Unknown,
     }
 }
@@ -93,6 +99,8 @@ enum Heard {
     Older,
     /// No vdm listens.
     None,
+    /// The connection closed with no answer: vdm ended under the question.
+    Closed,
 }
 
 fn ask_once(socket: &Path, q: Question, until: Instant) -> Heard {
@@ -118,12 +126,16 @@ fn ask_on(s: &UnixStream, q: Question, until: Instant) -> Heard {
     let mut b = Vec::new();
     let _ = proto::send_to_vdm(&mut b, &ToVdm::Hello { version: proto::VERSION, service: Service::Elevate });
     let _ = proto::send_to_vdm(&mut b, &ToVdm::IsSshd(q));
-    if (&*s).write_all(&b).is_err() {
-        return Heard::No;
+    let ended = |e: &io::Error| {
+        matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe)
+    };
+    if let Err(e) = (&*s).write_all(&b) {
+        return if ended(&e) { Heard::Closed } else { Heard::No };
     }
     match proto::read_from_vdm(&mut crate::sys::Deadline { stream: s, until }) {
         Ok(FromVdm::Sshd(true)) => Heard::Yes,
         Ok(FromVdm::Error(why)) if why == proto::NOT_READ => Heard::Older,
+        Err(ProtoError::Io(e)) if ended(&e) => Heard::Closed,
         _ => Heard::No,
     }
 }
@@ -284,7 +296,7 @@ mod tests {
     fn only_an_older_vdm_s_own_words_are_an_older_vdm() {
         assert_eq!(over_a_pair(|s| refuse(s, "vdm could not read the request")), Heard::Older);
         assert_eq!(over_a_pair(|s| refuse(s, proto::CUT_SHORT)), Heard::No);
-        assert_eq!(over_a_pair(drop), Heard::No, "closed with no answer");
+        assert_eq!(over_a_pair(drop), Heard::Closed);
         let silent = |s| {
             std::thread::sleep(Duration::from_millis(600));
             drop(s)
@@ -358,6 +370,63 @@ mod tests {
         });
         assert_eq!(ask(SHORT), Said::No);
         t.join().unwrap();
+    }
+
+    /// A vdm that ends with the question waiting closes the connection.
+    #[test]
+    fn a_vdm_that_ends_under_the_question_is_asked_again() {
+        let place = Place::new("ends");
+        let socket = place.socket();
+        let bind = || {
+            let _ = std::fs::remove_file(&socket);
+            std::os::unix::net::UnixListener::bind(&socket).unwrap()
+        };
+        // Closed so many times, the socket gone meanwhile (it is back after
+        // a moment) or not; then yes.
+        for (closes, gone, said) in [(1, false, Said::Yes), (1, true, Said::Yes), (2, false, Said::No)] {
+            let mut listener = bind();
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    for _ in 0..closes {
+                        let (s, _) = listener.accept().unwrap();
+                        proto::read_request(&mut &s).unwrap();
+                        if gone {
+                            std::fs::remove_file(&socket).unwrap();
+                        }
+                    }
+                    if gone {
+                        std::thread::sleep(Duration::from_millis(100));
+                        listener = bind();
+                    }
+                    if said == Said::Yes {
+                        listener.set_nonblocking(true).unwrap();
+                        let until = Instant::now() + SHORT * 4;
+                        while Instant::now() < until {
+                            if let Ok((mut s, _)) = listener.accept() {
+                                s.set_nonblocking(false).unwrap();
+                                proto::read_request(&mut &s).unwrap();
+                                proto::send_from_vdm(&mut s, &FromVdm::Sshd(true)).unwrap();
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                });
+                assert_eq!(ask_at(&socket, q(50, 30), SHORT * 10, SHORT), said, "{closes} {gone}");
+            });
+        }
+        // Not past the limit: with no time to wait for one, no.
+        let listener = bind();
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let (s, _) = listener.accept().unwrap();
+                std::fs::remove_file(&socket).unwrap();
+                proto::read_request(&mut &s).unwrap();
+            });
+            let since = Instant::now();
+            assert_eq!(ask_at(&socket, q(50, 30), SHORT, SHORT * 4), Said::No);
+            assert!(since.elapsed() < SHORT * 3, "{:?}", since.elapsed());
+        });
     }
 
     /// Connections nobody takes fill the queue: a no within the limit.
