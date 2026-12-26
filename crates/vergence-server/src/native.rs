@@ -226,6 +226,8 @@ struct State {
     picture_damage: std::collections::VecDeque<(u64, Option<Vec<[i32; 4]>>)>,
     /// It attached a picture and waits to hear when to draw the next.
     frame_wanted: bool,
+    /// The scene being drawn has had its frame already (native_frames).
+    frame_early: bool,
     /// The pointer's shape over it, as it asked (step 4).
     cursor: smithay::input::pointer::CursorIcon,
     /// Its meaning as last sent (Contract 3): the focused widget, the caret, the tree.
@@ -305,6 +307,7 @@ impl State {
             picture: None,
             picture_damage: std::collections::VecDeque::new(),
             frame_wanted: false,
+            frame_early: false,
             cursor: smithay::input::pointer::CursorIcon::Default,
             meaning: None,
             menu: None,
@@ -457,6 +460,9 @@ pub struct Picture {
     /// Declared opaque to the renderer (an Xrgb picture of a window that is
     /// not frosted): a picture made otherwise is made again, not reused.
     opaque: bool,
+    /// A scene drawn by the server through which nothing shows (scenes.rs):
+    /// what is behind it is not drawn (decor.rs).
+    pub solid: bool,
 }
 
 #[derive(Clone)]
@@ -524,6 +530,13 @@ pub fn points_of(px: i32, scale: f64) -> i32 {
 static PICTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl NativeWindow {
+    /// Whether nothing shows through the picture just attached.
+    pub(crate) fn picture_solid(&self, solid: bool) {
+        if let Some(p) = self.state.lock().unwrap().picture.as_mut() {
+            p.solid = solid;
+        }
+    }
+
     /// The scale the window was last told (its screen's).
     pub fn scale(&self) -> f64 {
         self.state.lock().unwrap().scale
@@ -1865,6 +1878,7 @@ impl Server {
                 logical: Size::default(),
                 format,
                 opaque: declared,
+                solid: false,
             });
         }
         let scale = s.scale;
@@ -1886,7 +1900,7 @@ impl Server {
     pub(crate) fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
         let show = {
             let mut s = n.state.lock().unwrap();
-            s.frame_wanted = true;
+            s.frame_wanted = !std::mem::take(&mut s.frame_early);
             let was_shown = std::mem::replace(&mut s.shown, true);
             !was_shown
         };
@@ -1923,7 +1937,8 @@ impl Server {
         let buffer = MemoryRenderBuffer::from_slice(rgba, Fourcc::Abgr8888, px, 1, Transform::Normal, None);
         let mut s = n.state.lock().unwrap();
         let logical = (points_of(px.w, s.scale), points_of(px.h, s.scale)).into();
-        s.picture = Some(Picture { content: Content::Memory(buffer), px, logical, format: 0, opaque: false });
+        s.picture =
+            Some(Picture { content: Content::Memory(buffer), px, logical, format: 0, opaque: false, solid: false });
         // Not a GPU picture: the history of what changed starts again.
         s.picture_damage.clear();
         Ok(())
@@ -1976,8 +1991,14 @@ impl Server {
         let gpu = GpuPicture { dmabuf, texture: None, gles: None, failed: false, ctx: None, serial };
         // A picture of another size changed all of it.
         let same_size = s.picture.as_ref().is_some_and(|p| p.px == px);
-        s.picture =
-            Some(Picture { content: Content::Gpu(Arc::new(Mutex::new(gpu))), px, logical, format, opaque: false });
+        s.picture = Some(Picture {
+            content: Content::Gpu(Arc::new(Mutex::new(gpu))),
+            px,
+            logical,
+            format,
+            opaque: false,
+            solid: false,
+        });
         s.picture_damage.push_back((serial, damage.filter(|_| same_size)));
         while s.picture_damage.len() > 8 {
             s.picture_damage.pop_front();
@@ -2210,6 +2231,26 @@ impl Server {
         out
     }
 
+    /// Whether window `n` is to hear of a frame now: its picture is in the one
+    /// just drawn, or its scene is still being drawn a refresh after it came.
+    /// Then its next scene is asked for ahead, to wait its turn (scenes.rs).
+    /// Asked for only once the picture was shown, a scene that takes a little
+    /// over a refresh was shown every second one, and the GPU, idle between
+    /// them, kept its clock too low to do better.
+    fn frame_due(&self, n: &NativeWindow) -> bool {
+        let behind = self.scenes.behind(n.client, n.id);
+        let mut s = n.state.lock().unwrap();
+        if std::mem::take(&mut s.frame_wanted) {
+            return true;
+        }
+        behind && !std::mem::replace(&mut s.frame_early, true)
+    }
+
+    /// A scene of the window's begins to be drawn: it is owed a frame.
+    pub(crate) fn native_scene_begun(&self, n: &NativeWindow) {
+        n.state.lock().unwrap().frame_early = false;
+    }
+
     /// `output` has been drawn: windows on it that wait for a frame hear so,
     /// and a window that has moved to a monitor of another scale is told it.
     pub fn native_frames(&mut self, output: &Output) {
@@ -2220,12 +2261,12 @@ impl Server {
             if !self.space.outputs_for_element(&w).contains(output) {
                 continue;
             }
-            if std::mem::take(&mut n.state.lock().unwrap().frame_wanted) {
+            if self.frame_due(n) {
                 self.bus_send(n.client, ServerMsg::Window(WinEvent::Frame { window: n.id, time_ms }));
             }
             // The windows in its regions go at its pace.
             for e in n.region_windows() {
-                if std::mem::take(&mut e.state.lock().unwrap().frame_wanted) {
+                if self.frame_due(&e) {
                     self.bus_send(e.client, ServerMsg::Window(WinEvent::Frame { window: e.id, time_ms }));
                 }
             }

@@ -439,7 +439,10 @@ pub(crate) fn native_texture(
                     t,
                     1,
                     Transform::Normal,
-                    None,
+                    // A maximized window's: its corners are square (a rounded one is backdrop.rs's Shaded).
+                    p.solid.then(|| {
+                        vec![Rectangle::new((2, 2).into(), ((p.px.w - 4).max(0), (p.px.h - 4).max(0)).into())]
+                    }),
                 ));
             }
             Err(e) => {
@@ -2416,7 +2419,7 @@ impl Server {
                                         let src = src_cut;
                                         let slot = &mut self.decor.entry(w.clone()).or_insert_with(Decor::new).round;
                                         // Only what changed in its picture drawn again, where known.
-                                        elements.push(SceneElement::Shaded(crate::backdrop::Shaded::new_damaged(
+                                        let e = crate::backdrop::Shaded::new_damaged(
                                             slot,
                                             dst,
                                             src,
@@ -2425,7 +2428,15 @@ impl Server {
                                             |since| n.picture_damage_since(since),
                                             program.clone(),
                                             uniforms,
-                                        )));
+                                        );
+                                        // What a solid picture hides is not drawn (at 5K, a
+                                        // frosted window behind one cost every frame of it).
+                                        let e = if p.solid && alt.is_none() {
+                                            e.solid((vergence_look::RADIUS as f64 * scale).ceil() as i32 + 1)
+                                        } else {
+                                            e
+                                        };
+                                        elements.push(SceneElement::Shaded(e));
                                     }
                                     None => {
                                         let e = smithay::backend::renderer::element::texture::TextureRenderElement::from_texture_buffer(at_cut, &t, None, Some(src_logical), Some(size_cut), Kind::Unspecified);

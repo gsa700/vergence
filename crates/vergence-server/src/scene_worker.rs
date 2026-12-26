@@ -57,6 +57,8 @@ pub enum Done {
         key: Key,
         shown: Shown,
         damage: Option<Vec<[i32; 4]>>,
+        /// Nothing behind the window shows through it ([`solid`]).
+        solid: bool,
         took: Duration,
         times: GpuTimes,
     },
@@ -64,6 +66,7 @@ pub enum Done {
     Same {
         key: Key,
         shown: Shown,
+        solid: bool,
     },
     /// Drawn on the CPU (no GPU renderer, or it failed).
     Cpu {
@@ -227,6 +230,22 @@ impl Drawer {
     }
 }
 
+/// Whether nothing behind a window shows through its scene: its first fill
+/// is a ground that is not see-through over all of it, as the toolkit sends a
+/// window's own. What is drawn over that leaves it so.
+fn solid(scene: &Scene) -> bool {
+    matches!(
+        scene.commands.first(),
+        Some(vergence_scene::Command::Fill { rect, radius, color })
+            if color.a == 255
+                && *radius <= 0.0
+                && rect.x <= 0.0
+                && rect.y <= 0.0
+                && rect.x + rect.w >= scene.width
+                && rect.y + rect.h >= scene.height
+    )
+}
+
 /// A buffer's descriptor copied, for the server to show.
 fn shown(b: &GpuBuffer) -> Result<Shown, String> {
     Ok(Shown {
@@ -279,7 +298,7 @@ fn draw_gpu(
         _ => Changed::All,
     };
     if change == Changed::Nothing {
-        return Ok(Done::Same { key, shown: shown(&w.bufs[w.shown])? });
+        return Ok(Done::Same { key, shown: shown(&w.bufs[w.shown])?, solid: solid(scene) });
     }
     w.owe(&change);
     let next = w.next;
@@ -304,5 +323,30 @@ fn draw_gpu(
         }
         _ => None,
     };
-    Ok(Done::Gpu { key, shown: shown(b)?, damage, took: now.elapsed(), times: gpu.last_times })
+    Ok(Done::Gpu { key, shown: shown(b)?, damage, solid: solid(scene), took: now.elapsed(), times: gpu.last_times })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vergence_scene::{Color, Rect};
+
+    #[test]
+    fn only_a_whole_ground_that_is_not_see_through_is_solid() {
+        let ground = |r: Rect, radius: f32, a: u8| {
+            let mut s = Scene::new(200.0, 100.0);
+            s.fill_rounded(r, radius, Color::rgba(40, 40, 40, a));
+            s
+        };
+        let whole = Rect::new(0.0, 0.0, 200.0, 100.0);
+        assert!(solid(&ground(whole, 0.0, 255)));
+        assert!(!solid(&ground(whole, 0.0, 254)), "frosted");
+        assert!(!solid(&ground(whole, 5.0, 255)), "round corners");
+        assert!(!solid(&ground(Rect::new(0.0, 0.0, 200.0, 99.0), 0.0, 255)), "not all of it");
+        assert!(!solid(&Scene::new(200.0, 100.0)), "nothing drawn");
+        // Something see-through over a solid ground leaves it solid.
+        let mut s = ground(whole, 0.0, 255);
+        s.fill(whole, Color::rgba(255, 255, 255, 20));
+        assert!(solid(&s));
+    }
 }

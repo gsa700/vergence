@@ -104,6 +104,12 @@ pub struct Scenes {
 }
 
 impl Scenes {
+    /// Whether a scene of the window's is being drawn and no newer one waits.
+    pub(crate) fn behind(&self, client: u32, window: u32) -> bool {
+        let key = (client, window);
+        self.drawing.contains(&key) && !self.waiting.contains(&key)
+    }
+
     /// Gives buffers back to the renderer (the server keeps its own hold on
     /// any it still shows).
     fn release(&mut self, bufs: Vec<GpuBuffer>) {
@@ -197,6 +203,7 @@ impl Server {
             return Err("the scenes thread is gone".into());
         }
         self.scenes.drawing.insert(key);
+        self.native_scene_begun(n);
         Ok(())
     }
 
@@ -247,10 +254,11 @@ impl Server {
             Ok(())
         } else {
             match done {
-                Done::Gpu { shown, damage, took, times, .. } => {
+                Done::Gpu { shown, damage, solid, took, times, .. } => {
                     let (w, h) = (shown.width, shown.height);
                     let t_attach = Instant::now();
                     let r = attach(self, shown, damage);
+                    n.picture_solid(solid);
                     self.scenes.drawn_gpu += 1;
                     // The frame report (drm.rs): where a scene draw's time went.
                     if crate::drm::frame_times_on() {
@@ -270,7 +278,11 @@ impl Server {
                     self.scene_timed(&n, took);
                     r
                 }
-                Done::Same { shown, .. } => attach(self, shown, Some(Vec::new())),
+                Done::Same { shown, solid, .. } => {
+                    let r = attach(self, shown, Some(Vec::new()));
+                    n.picture_solid(solid);
+                    r
+                }
                 Done::Cpu { pixels, took, .. } => {
                     let px: Size<i32, BufferCoords> = (pixels.width as i32, pixels.height as i32).into();
                     let t_attach = Instant::now();

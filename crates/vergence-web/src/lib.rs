@@ -143,11 +143,14 @@ pub fn wpe_modifiers(xkb: u32) -> u32 {
     m
 }
 
-/// A wheel's turn as WPE's scroll steps: one notch is one step, exactly, as
-/// everywhere in Vergence (WebKit may glide to where it leads: `set_smooth`);
-/// down and right are negative, as WPE's Wayland platform sends them.
-pub fn wheel_steps(v120: i32) -> f64 {
-    -(v120 as f64) / 120.0
+/// A wheel's turn as WPE's scroll steps, so that one notch moves a page as far
+/// as anything else in Vergence (WebKit may glide to where it leads:
+/// `set_smooth`); down and right are negative, as WPE's Wayland platform sends
+/// them. WebKit makes a step longer the longer the view is (`length`, the way
+/// scrolled: its Scrollbar::pixelsPerLineStep), which is taken out again here.
+pub fn wheel_steps(v120: i32, length: f64) -> f64 {
+    let step = if length >= 1.0 { length.trunc().powf(2.0 / 3.0).trunc() } else { 40.0 };
+    -(v120 as f64) / 120.0 * vergence_look::WHEEL_NOTCH as f64 / step
 }
 
 /// The size of a frame in pixels for a window of `w` by `h` points at `scale`.
@@ -1028,7 +1031,7 @@ impl WebView {
         let (x, y) = self.pointer;
         let wheel = source == 0 || source == 3;
         let (sx, sy, precise, src) = if wheel {
-            (wheel_steps(v120x), wheel_steps(v120y), 0, wpe_enum::INPUT_SOURCE_MOUSE)
+            (wheel_steps(v120x, self.size.0), wheel_steps(v120y, self.size.1), 0, wpe_enum::INPUT_SOURCE_MOUSE)
         } else {
             (-dx, -dy, 1, wpe_enum::INPUT_SOURCE_TOUCHPAD)
         };
@@ -1234,9 +1237,13 @@ mod tests {
     }
 
     #[test]
-    fn a_notch_is_one_step() {
-        assert_eq!(wheel_steps(120), -1.0);
-        assert_eq!(wheel_steps(-240), 2.0);
+    fn a_notch_goes_as_far_in_a_view_of_any_size() {
+        for height in [300.0f64, 826.0, 1038.5, 1500.0] {
+            let step = height.trunc().powf(2.0 / 3.0).trunc();
+            assert!((wheel_steps(120, height) * step + 60.0).abs() < 1e-9);
+            assert!((wheel_steps(-240, height) * step - 120.0).abs() < 1e-9);
+        }
+        assert_eq!(wheel_steps(120, 0.0), -1.5);
     }
 
     #[test]

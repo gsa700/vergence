@@ -74,7 +74,7 @@ pub use marks::{Chip, chip, key_cap};
 pub use region::Region;
 pub use textarea::{AreaOptions, CODE_SPACING, Case, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
-pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
+pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, scrolled};
 pub use ui::{ScrollSpan, draw_box};
 pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};
@@ -335,6 +335,10 @@ pub trait Program {
     fn animating(&self) -> bool {
         false
     }
+
+    /// Before each frame while [`Program::animating`]: for motion that moves
+    /// the program's own state on (a [`motion::Glide`]), not only its picture.
+    fn tick(&mut self, _now: Instant) {}
 
     /// When the program's picture next changes by itself, if that is slower
     /// than frame after frame (a color fading over seconds): the tree is
@@ -1074,9 +1078,12 @@ impl<P: Program> Host<P> {
         self.native = frame.native;
         // A grid scrolled past the rows it built: built again for where it
         // is; the program's own motion: built again for this frame's time.
-        self.stale |= self.ui.take_relayout()
-            || self.program.animating()
-            || self.program.changes_at().is_some_and(|at| at <= Instant::now());
+        let moving = self.program.animating();
+        if moving {
+            self.program.tick(Instant::now());
+        }
+        self.stale |=
+            self.ui.take_relayout() || moving || self.program.changes_at().is_some_and(|at| at <= Instant::now());
         if frame.scale != self.scale {
             self.scale = frame.scale;
             self.stale |= self.program.scale(frame.scale);

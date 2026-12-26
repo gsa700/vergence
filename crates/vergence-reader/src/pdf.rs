@@ -796,30 +796,44 @@ impl Layout {
     /// Scrolled by window points; one page at a time, a scroll at the
     /// page's edge goes on to the next page (or back to the one before).
     pub fn scroll(&mut self, dy: f32, dx: f32, r: Rect) {
-        let z = self.zoom(r);
-        if self.view == View::Single && dy != 0.0 {
-            let view = (r.h - 2.0 * MARGIN) / z;
-            let (a, b) = self.bounds(r);
-            let at_end = self.top >= (b - view).max(a) - 0.5;
-            let at_start = self.top <= a + 0.5;
-            let rows = self.rows();
-            let row = self.row_of(self.current(r));
-            if dy > 0.0 && at_end && row + 1 < rows.len() {
-                self.go_to(rows[row + 1].start, r);
-                let (a, _) = self.bounds(r);
-                self.top = self.top.min(a);
-                self.clamp(r);
-                return;
-            }
-            if dy < 0.0 && at_start && row > 0 {
-                self.go_to(rows[row - 1].start, r);
-                let (_, b) = self.bounds(r);
-                self.top = (b - view).max(self.top);
-                self.clamp(r);
-                return;
-            }
+        if !self.scroll_on(dy, r) {
+            self.scroll_within(dy, dx, r);
         }
-        // One page at a time: held within the page it was on.
+    }
+
+    /// One page at a time and the view at the page's edge: on to the next
+    /// page, or back to the one before. False: nothing of the kind.
+    pub fn scroll_on(&mut self, dy: f32, r: Rect) -> bool {
+        if self.view != View::Single || dy == 0.0 {
+            return false;
+        }
+        let view = (r.h - 2.0 * MARGIN) / self.zoom(r);
+        let (a, b) = self.bounds(r);
+        let at_end = self.top >= (b - view).max(a) - 0.5;
+        let at_start = self.top <= a + 0.5;
+        let rows = self.rows();
+        let row = self.row_of(self.current(r));
+        if dy > 0.0 && at_end && row + 1 < rows.len() {
+            self.go_to(rows[row + 1].start, r);
+            let (a, _) = self.bounds(r);
+            self.top = self.top.min(a);
+            self.clamp(r);
+            return true;
+        }
+        if dy < 0.0 && at_start && row > 0 {
+            self.go_to(rows[row - 1].start, r);
+            let (_, b) = self.bounds(r);
+            self.top = (b - view).max(self.top);
+            self.clamp(r);
+            return true;
+        }
+        false
+    }
+
+    /// Scrolled by window points; one page at a time, held within the page
+    /// it is on (a glide's steps: its notch turns no page on the way).
+    pub fn scroll_within(&mut self, dy: f32, dx: f32, r: Rect) {
+        let z = self.zoom(r);
         let held = (self.view == View::Single).then(|| self.bounds(r));
         self.top += dy / z;
         if let Some((a, b)) = held {
@@ -1015,7 +1029,6 @@ impl Layout {
         wide: Option<Bar>,
     ) {
         scene.push_clip(r, 0.0);
-        scene.fill(r, ground);
         let z = self.zoom(r);
         let turn = self.turn;
         let look = self.look();
@@ -1031,12 +1044,26 @@ impl Layout {
         let mut tile_jobs = Vec::new();
         let mut keep_tiles: Vec<TileKey> = Vec::new();
         let middle = self.current(r);
+        // Under a page's picture nothing shows but at its edges, and each
+        // layer painted there costs the GPU as much as it: the ground, the shadow and the
+        // paper are left out where a picture covers them.
+        let pictured = |p: usize| done.get(&p).is_some_and(|d| d.1 == look);
+        let covered: Vec<Rect> =
+            (first..=last).filter(|&p| pictured(p)).map(|p| within(self.dest(r, z, &spots, p), scale)).collect();
+        for part in around_all(r, &covered) {
+            scene.fill(part, ground);
+        }
         for p in first..=last {
             let (pw, ph) = self.pages[p];
             let (sw, sh) = self.sizes[p];
             let dest = self.dest(r, z, &spots, p);
-            scene.fill(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), Color::rgba(0, 0, 0, 0x50));
-            scene.fill(dest, paper);
+            let under: &[Rect] = if pictured(p) { &[within(dest, scale)] } else { &[] };
+            for part in around_all(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), under) {
+                scene.fill(part, Color::rgba(0, 0, 0, 0x50));
+            }
+            for part in around_all(dest, under) {
+                scene.fill(part, paper);
+            }
             if crate::times::on() {
                 blank_for(p, done.get(&p).is_some_and(|d| d.1 == look));
             }
@@ -1360,7 +1387,9 @@ impl Layout {
     pub fn show_thumb(&mut self, p: usize, r: Rect) {
         let Some(&t) = self.thumb_tops().get(p) else { return };
         let h = self.thumb_size(p).1;
-        if t < self.thumb_top + THUMB_GAP {
+        // A strip too short for it (or not shown: no height yet) begins at
+        // it: there "above" and "below" are both true, turn about.
+        if t < self.thumb_top + THUMB_GAP || r.h < h + 2.0 * THUMB_GAP {
             self.thumb_top = t - THUMB_GAP;
         } else if t + h > self.thumb_top + r.h - THUMB_GAP {
             self.thumb_top = t + h + THUMB_GAP - r.h;
@@ -1578,9 +1607,81 @@ pub mod places {
     }
 }
 
+/// The part of a page's place its picture surely covers, a pixel or more in
+/// from the edges, which are drawn part over what is under them. Its own
+/// edges are between two pixels of the screen (`scale` pixels to the point):
+/// parts that met inside a pixel would let what is under both show, a line.
+fn within(dest: Rect, scale: f32) -> Rect {
+    let (x0, y0) = (((dest.x * scale).ceil() + 1.0) / scale, ((dest.y * scale).ceil() + 1.0) / scale);
+    let x1 = (((dest.x + dest.w) * scale).floor() - 1.0) / scale;
+    let y1 = (((dest.y + dest.h) * scale).floor() - 1.0) / scale;
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// `r` without `holes`, in rectangles that do not overlap.
+fn around_all(r: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let mut parts = vec![r];
+    for h in holes {
+        parts = parts
+            .into_iter()
+            .flat_map(|p| {
+                let (x0, y0) = (h.x.max(p.x), h.y.max(p.y));
+                let (x1, y1) = ((h.x + h.w).min(p.x + p.w), (h.y + h.h).min(p.y + p.h));
+                if x1 <= x0 || y1 <= y0 {
+                    return vec![p];
+                }
+                let (right, bottom) = (p.x + p.w, p.y + p.h);
+                [
+                    Rect::new(p.x, p.y, p.w, y0 - p.y),
+                    Rect::new(p.x, y0, x0 - p.x, y1 - y0),
+                    Rect::new(x1, y0, right - x1, y1 - y0),
+                    Rect::new(p.x, y1, p.w, bottom - y1),
+                ]
+                .into_iter()
+                .filter(|q| q.w > 0.0 && q.h > 0.0)
+                .collect()
+            })
+            .collect();
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_page_covers_ends_between_pixels() {
+        for scale in [1.0, 1.25, 1.333, 1.6667, 2.5] {
+            for at in [0.0, 7.3, -412.77] {
+                let dest = Rect::new(9.4, at, 600.3, 801.9);
+                let w = within(dest, scale);
+                for edge in [w.x, w.y, w.x + w.w, w.y + w.h] {
+                    let px = edge * scale;
+                    assert!((px - px.round()).abs() < 1e-3, "{scale} {at}: {px}");
+                }
+                assert!(w.x > dest.x && w.y > dest.y);
+                assert!(w.x + w.w < dest.x + dest.w && w.y + w.h < dest.y + dest.h);
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_around_the_holes_is_all_of_it_once() {
+        let r = Rect::new(0.0, 0.0, 100.0, 80.0);
+        let holes = [Rect::new(10.0, -5.0, 30.0, 40.0), Rect::new(50.0, 20.0, 200.0, 30.0)];
+        let parts = around_all(r, &holes);
+        let inside = |q: &Rect, x: f32, y: f32| x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h;
+        for y in 0..80 {
+            for x in 0..100 {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let hole = holes.iter().any(|h| inside(h, x, y));
+                assert_eq!(parts.iter().filter(|q| inside(q, x, y)).count(), usize::from(!hole), "{x} {y}");
+            }
+        }
+        assert_eq!(around_all(r, &[]), vec![r]);
+        assert!(around_all(r, &[r]).is_empty());
+    }
 
     const LETTER: (f32, f32) = (612.0, 792.0);
 
@@ -1597,6 +1698,38 @@ mod tests {
         d.set_mode(Mode::Page, None, r);
         assert!((d.zoom(r) - 468.0 / 792.0).abs() < 1e-5);
         assert!(d.page_fits(r));
+    }
+
+    #[test]
+    fn a_hidden_strip_keeps_one_place_for_a_page() {
+        let mut d = Layout::sized(vec![LETTER; 9]);
+        let hidden = Rect::new(0.0, 0.0, 0.0, 0.0);
+        d.show_thumb(4, hidden);
+        let once = d.thumb_top;
+        d.show_thumb(4, hidden);
+        assert_eq!(d.thumb_top, once, "asked again, it stays");
+        assert_eq!(once, d.thumb_tops()[4] - THUMB_GAP);
+    }
+
+    #[test]
+    fn a_glide_stops_at_the_page_and_the_next_notch_turns_it() {
+        let mut d = Layout::sized(vec![LETTER; 3]);
+        let r = place();
+        d.view = View::Single;
+        d.go_to(0, r);
+        // Steps past the page's end stay on it.
+        for _ in 0..200 {
+            d.scroll_within(10.0, 0.0, r);
+        }
+        assert_eq!(d.current(r), 0);
+        assert!(!d.scroll_on(0.0, r), "no turn of the wheel, no page");
+        assert!(d.scroll_on(10.0, r), "at the end: on to the next");
+        assert_eq!(d.current(r), 1);
+        assert!(d.scroll_on(-10.0, r), "at its start: back");
+        assert_eq!(d.current(r), 0);
+        // Continuous: no edge turns anything.
+        d.view = View::Continuous;
+        assert!(!d.scroll_on(10.0, r));
     }
 
     #[test]

@@ -145,6 +145,70 @@ impl Reveal {
     }
 }
 
+/// How long a notch of the wheel glides, in milliseconds: about what a web
+/// page's does in Navigate. Short, so the view is where the hand put it
+/// before the next notch.
+const GLIDE: u64 = 80;
+
+/// Whether a wheel's notch glides (Settings › Mouse), from desktop.toml's
+/// text; never with reduced motion.
+pub fn smooth_scrolling(desktop: &str) -> bool {
+    let on = |table, key| vergence_ui::table_value(desktop, table, key).as_deref() == Some("true");
+    on("[mouse]", "smooth-scroll") && !on("[appearance]", "reduced-motion")
+}
+
+/// A view gliding to where the wheel leads: each notch adds its distance to
+/// what is left, and the steps add up to exactly the notches, so a notch
+/// goes as far as without it, and one back undoes one forward. For the
+/// wheel alone: a touchpad follows the fingers already. The program steps
+/// it in [`crate::Program::tick`], says it is `animating` while it runs,
+/// and stops it when anything else moves the view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Glide {
+    /// All there was to go when the last notch came, across and down, and
+    /// how much of it has gone.
+    to: (f32, f32),
+    gone: (f32, f32),
+    over: Option<Tween>,
+}
+
+impl Glide {
+    /// A notch at `now`: `dx`, `dy` more to go.
+    pub fn push(&mut self, dx: f32, dy: f32, now: Instant) {
+        let left = if self.running() { (self.to.0 - self.gone.0, self.to.1 - self.gone.1) } else { (0.0, 0.0) };
+        *self = Glide {
+            to: (left.0 + dx, left.1 + dy),
+            gone: (0.0, 0.0),
+            over: Some(Tween { start: now, duration: Duration::from_millis(GLIDE) }),
+        };
+    }
+
+    /// How far to move the view at `now`, since the last step.
+    pub fn step(&mut self, now: Instant) -> (f32, f32) {
+        let Some(over) = self.over else { return (0.0, 0.0) };
+        let gone = if over.running(now) {
+            let u = 1.0 - over.linear(now);
+            let k = 1.0 - u * u;
+            (self.to.0 * k, self.to.1 * k)
+        } else {
+            self.over = None;
+            self.to
+        };
+        let step = (gone.0 - self.gone.0, gone.1 - self.gone.1);
+        self.gone = gone;
+        step
+    }
+
+    /// The view stays where it is.
+    pub fn stop(&mut self) {
+        self.over = None;
+    }
+
+    pub fn running(&self) -> bool {
+        self.over.is_some()
+    }
+}
+
 /// Cubic ease-out.
 pub fn ease_out(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
@@ -201,6 +265,53 @@ mod tests {
         assert!(h.turned(true, false) && h.animating());
         assert!(r.turned(false, true));
         assert_eq!(r.opacity(false), 0.0);
+    }
+
+    #[test]
+    fn a_glide_goes_exactly_as_far_as_its_notches() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut g = Glide::default();
+        assert!(!g.running() && g.step(t0) == (0.0, 0.0));
+        g.push(0.0, 30.0, t0);
+        let (mut y, mut last) = (0.0, f32::MAX);
+        for ms in (8..=80).step_by(8) {
+            let (_, dy) = g.step(at(ms));
+            assert!(dy > 0.0 && dy < last, "it slows: {dy} after {last}");
+            (y, last) = (y + dy, dy);
+        }
+        assert!((y - 30.0).abs() < 1e-3 && !g.running(), "{y}");
+        // A second notch on the way adds to what is left.
+        let mut y = 0.0;
+        g.push(0.0, 30.0, t0);
+        y += g.step(at(20)).1;
+        g.push(0.0, 30.0, at(20));
+        y += g.step(at(60)).1;
+        assert!(g.running());
+        y += g.step(at(200)).1;
+        assert!((y - 60.0).abs() < 1e-3 && !g.running(), "{y}");
+        // One back undoes one forward.
+        let mut y = 0.0;
+        g.push(0.0, 30.0, t0);
+        y += g.step(at(24)).1;
+        g.push(0.0, -30.0, at(24));
+        y += g.step(at(300)).1;
+        assert!(y.abs() < 1e-3, "{y}");
+        // Stopped, it goes no farther, and the next notch starts anew.
+        g.push(0.0, 30.0, t0);
+        g.step(at(10));
+        g.stop();
+        assert_eq!(g.step(at(40)), (0.0, 0.0));
+        g.push(0.0, 30.0, at(40));
+        assert_eq!(g.step(at(400)), (0.0, 30.0));
+    }
+
+    #[test]
+    fn smooth_scrolling_is_asked_for_and_gives_way_to_reduced_motion() {
+        assert!(!smooth_scrolling(""));
+        assert!(!smooth_scrolling("[mouse]\nsmooth-scroll = false\n"));
+        assert!(smooth_scrolling("[mouse]\nsmooth-scroll = true\n"));
+        assert!(!smooth_scrolling("[mouse]\nsmooth-scroll = true\n[appearance]\nreduced-motion = true\n"));
     }
 
     #[test]

@@ -4,17 +4,19 @@
 <style>body { margin: 0; height: 20000px; background: repeating-linear-gradient(#fff 0 40px, #dde 40px 80px); }</style>
 <script>
 // Its title says in how many steps the last turn of the wheel moved the page,
-// and where to. A click goes to the address after the #.
+// and where to (WebKit may move it before it tells it of the wheel, so the
+// steps are counted from the last turn's end). A click goes to the address
+// after the #.
 let last = 0, steps = 0, moving = 0;
 function look() {
     if (scrollY !== last) { last = scrollY; steps++; }
     if (moving && performance.now() - moving > 700) {
         document.title = "wheel " + steps + " to " + Math.round(scrollY);
-        moving = 0;
+        moving = steps = 0;
     }
     requestAnimationFrame(look);
 }
-addEventListener("wheel", () => { if (!moving) { moving = performance.now(); steps = 0; } }, { passive: true });
+addEventListener("wheel", () => { moving ||= performance.now(); }, { passive: true });
 addEventListener("click", () => { if (location.hash.length > 1) location.href = location.hash.slice(1); });
 requestAnimationFrame(look);
 </script>

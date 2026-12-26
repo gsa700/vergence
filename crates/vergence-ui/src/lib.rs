@@ -247,11 +247,14 @@ pub enum Input {
         modifiers: Modifiers,
     },
     /// The wheel or a touchpad: positive `dy` scrolls down, positive `dx` right.
+    /// `wheel`: a mouse's wheel, which comes in notches; a touchpad's
+    /// scrolling follows the fingers, and is never to be smoothed.
     Scroll {
         x: f32,
         y: f32,
         dx: f32,
         dy: f32,
+        wheel: bool,
     },
     /// A key: its symbol ([`sym`], or a character's code), the text it
     /// types if it types any, and whether this is a held key repeating.

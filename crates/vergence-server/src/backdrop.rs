@@ -380,6 +380,7 @@ pub struct Shaded {
     texture: GlesTexture,
     program: GlesTexProgram,
     uniforms: Vec<Uniform<'static>>,
+    solid: Vec<Rectangle<i32, Physical>>,
 }
 
 /// What a window keeps for one Shaded element: its id, its commit, and what
@@ -489,8 +490,31 @@ impl Shaded {
             texture,
             program,
             uniforms,
+            solid: Vec::new(),
         }
     }
+
+    /// Nothing behind it shows through but at its edges (a pixel there may be
+    /// part covered) and in its corners, `corner` pixels round: the renderer
+    /// draws nothing behind the rest.
+    pub fn solid(mut self, corner: i32) -> Shaded {
+        self.solid = solid_parts(self.dst.size, corner);
+        self
+    }
+}
+
+/// The parts of a picture of `size` pixels with corners `corner` round that
+/// cover whatever is behind them ([`Shaded::solid`]), from its own corner.
+fn solid_parts(size: smithay::utils::Size<i32, Physical>, corner: i32) -> Vec<Rectangle<i32, Physical>> {
+    const EDGE: i32 = 2;
+    let c = corner.max(EDGE);
+    let part = |x: i32, y0: i32, y1: i32| {
+        (size.w > 2 * x && y1 > y0).then(|| Rectangle::new((x, y0).into(), (size.w - 2 * x, y1 - y0).into()))
+    };
+    if size.h <= 2 * c {
+        return Vec::new();
+    }
+    [part(c, EDGE, c), part(EDGE, c, size.h - c), part(c, size.h - c, size.h - EDGE)].into_iter().flatten().collect()
 }
 
 impl Element for Shaded {
@@ -537,7 +561,7 @@ impl Element for Shaded {
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        OpaqueRegions::default()
+        OpaqueRegions::from_slice(&self.solid)
     }
 
     fn alpha(&self) -> f32 {
@@ -570,5 +594,24 @@ impl RenderElement<GlesRenderer> for Shaded {
             Some(&self.program),
             &self.uniforms,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_solid_picture_leaves_out_its_edges_and_corners() {
+        let parts = solid_parts((100, 80).into(), 10);
+        let covered = |x: i32, y: i32| parts.iter().filter(|r| r.contains((x, y))).count();
+        for (x, y) in [(0, 40), (1, 40), (98, 40), (50, 1), (50, 78), (9, 9), (90, 9), (9, 70), (90, 70)] {
+            assert_eq!(covered(x, y), 0, "{x} {y}");
+        }
+        for (x, y) in [(2, 10), (97, 69), (10, 2), (89, 77), (50, 40)] {
+            assert_eq!(covered(x, y), 1, "{x} {y}");
+        }
+        assert!(solid_parts((100, 20).into(), 10).is_empty());
+        assert_eq!(solid_parts((10, 10).into(), 0).len(), 1);
     }
 }
