@@ -171,7 +171,7 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
                     let _ = remove_tree(&dest);
                     return Err(e);
                 }
-                Ok(let_go(&path, &dest, &moved))
+                Ok(let_go(&path, &dest, &moved, progress))
             }
             Err(e) => Err(e),
         });
@@ -522,11 +522,14 @@ impl Seen {
     }
 }
 
-/// Whether two files hold the same bytes.
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+/// Whether two files hold the same bytes; an error if told to stop.
+fn same_bytes(a: &Path, b: &Path, progress: &Progress) -> io::Result<bool> {
     let (mut a, mut b) = (vergence_types::open_regular(a)?, vergence_types::open_regular(b)?);
     let (mut x, mut y) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
     loop {
+        if progress.stop.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
         let n = a.read(&mut x)?;
         if n == 0 {
             return Ok(b.read(&mut y)? == 0);
@@ -700,7 +703,7 @@ impl Group {
             let e = match r {
                 Ok(()) => {
                     moved.push((h.from.clone(), h.to.clone()));
-                    let_go(&h.from, &h.to, &h.moved)
+                    let_go(&h.from, &h.to, &h.moved, progress)
                 }
                 Err(e) => Some(e),
             };
@@ -842,7 +845,7 @@ fn open_up(dir: &Path, m: &fs::Metadata) {
 /// copied and is still as it was then. What was put there or saved again
 /// meanwhile stays, and so do the folders it is in; the rest goes, and the
 /// first thing that stayed is said.
-fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
+fn remove_moved(from: &Path, copy: &Path, moved: &Move, progress: &Progress) -> io::Result<()> {
     let m = match from.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         m => m?,
@@ -862,7 +865,10 @@ fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
             }
             Some(then) if *then == now => true,
             Some(then) if then.like(&now) && m.is_symlink() => fs::read_link(from)? == fs::read_link(copy)?,
-            Some(then) if then.like(&now) => same_bytes(from, copy)?,
+            // Written to again while that was read, it is not what was compared.
+            Some(then) if then.like(&now) => {
+                same_bytes(from, copy, progress)? && Seen::of(&from.symlink_metadata()?) == now
+            }
             _ => false,
         }
     };
@@ -876,7 +882,7 @@ fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
     open_up(from, &m);
     let mut stays = None;
     for e in fs::read_dir(from)? {
-        if let Err(e) = e.and_then(|e| remove_moved(&e.path(), &copy.join(e.file_name()), moved)) {
+        if let Err(e) = e.and_then(|e| remove_moved(&e.path(), &copy.join(e.file_name()), moved, progress)) {
             stays.get_or_insert(e);
         }
     }
@@ -889,8 +895,8 @@ fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
 
 /// The original of what was copied to `copy` removed: nothing, or why some of
 /// it is still there. The copy is whole either way.
-fn let_go(from: &Path, copy: &Path, moved: &Move) -> Option<io::Error> {
-    let e = remove_moved(from, copy, moved).err()?;
+fn let_go(from: &Path, copy: &Path, moved: &Move, progress: &Progress) -> Option<io::Error> {
+    let e = remove_moved(from, copy, moved, progress).err()?;
     Some(io::Error::other(format!("all of it was copied, but the original could not all be removed: {e}")))
 }
 
@@ -917,7 +923,7 @@ pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<Opti
             may_leave(from)?;
             let mut moved = Move::default();
             copy_whole(from, to, progress, Some(&mut moved))?;
-            Ok(let_go(from, to, &moved))
+            Ok(let_go(from, to, &moved, progress))
         }
         Err(e) => Err(e),
     }
@@ -1388,6 +1394,11 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         Some(d)
+    }
+
+    fn mode_if_there(p: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o644));
     }
 
     fn names(d: &Path) -> Vec<String> {
@@ -1922,6 +1933,31 @@ pub(crate) mod tests {
         let first = first.join().unwrap();
         assert!(left.is_some());
         assert_eq!((names(&src).len(), names(&first).len()), (1, 2), "both originals stay");
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_file_changed_while_it_is_compared_with_its_copy_stays() {
+        let (d, Some(o)) = (tmp("compared"), other_disk("compared")) else { return };
+        let (f, p) = (d.join("one"), Arc::new(Progress::default()));
+        fs::write(&f, vec![1u8; 200 << 20]).unwrap();
+        // Its change time alone goes on and on, so its bytes are compared.
+        let (g, q) = (f.clone(), p.clone());
+        let touched = std::thread::spawn(move || {
+            while q.done.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            while g.exists() && !q.stop.load(Ordering::Relaxed) {
+                mode_if_there(&g);
+            }
+        });
+        let left = move_item(&f, &o.join("one"), &p).unwrap();
+        p.stop.store(true, Ordering::Relaxed);
+        touched.join().unwrap();
+        assert!(left.is_some() && f.exists() && o.join("one").exists());
+        // Told to stop, the compare ends and the original stays.
+        assert!(same_bytes(&f, &o.join("one"), &p).is_err());
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
     }
