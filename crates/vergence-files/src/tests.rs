@@ -129,6 +129,8 @@ fn a_second_click_and_a_pause_renames_a_double_click_opens() {
     v.update(Msg::Click(0), &mut w);
     std::thread::sleep(v.double_gap() + std::time::Duration::from_millis(50));
     v.update(Msg::Click(0), &mut w);
+    // Close together, however busy the machine is.
+    v.last_click.as_mut().unwrap().0 = std::time::Instant::now() + std::time::Duration::from_secs(60);
     v.update(Msg::Click(0), &mut w);
     assert_eq!(v.front_tab().unwrap().showing, Showing::Folder(sub.clone()), "opened");
     assert!(v.rename_after.is_none());

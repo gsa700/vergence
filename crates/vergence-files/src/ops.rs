@@ -733,7 +733,8 @@ impl Group {
     /// its copy takes, and a stop does not take back much.
     const BYTES: u64 = 256 << 20;
     const FILES: usize = 1000;
-    const TIME: Duration = Duration::from_secs(2);
+    /// (Not in tests, where a busy machine would decide how many groups there are.)
+    const TIME: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 2 });
 
     fn open(dir: &Path) -> io::Result<Group> {
         let disk = to_sync(dir)?;
