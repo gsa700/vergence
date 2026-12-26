@@ -2627,6 +2627,13 @@ impl Service {
             }
             ServerMsg::Window(WinEvent::Repeat { rate, delay }) => self.repeat.set(rate, delay),
             ServerMsg::Outputs { outputs, .. } => tell_screen(&outputs),
+            // The settings were written: the wheel's glide, if that is what changed.
+            ServerMsg::DesktopChanged => {
+                let on = vergence_web::smooth_scrolling();
+                for v in self.views.values() {
+                    v.web.set_smooth(on);
+                }
+            }
             ServerMsg::Window(ev) => {
                 let Some(window) = window_of_event(&ev) else { return };
                 match ev {

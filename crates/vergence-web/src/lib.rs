@@ -45,6 +45,7 @@ use ffi::{GPointer, wpe_enum};
 use platform::lib;
 pub use platform::{
     Frame, GpuFrame, Host, Platform, debug, debugging, on_gpu, prefetch_dns, set_pages_dark, set_screen,
+    smooth_scrolling,
 };
 
 /// One web view and its WPE view.
@@ -143,7 +144,7 @@ pub fn wpe_modifiers(xkb: u32) -> u32 {
 }
 
 /// A wheel's turn as WPE's scroll steps: one notch is one step, exactly, as
-/// everywhere in Vergence (smooth scrolling is off in WebKit's settings);
+/// everywhere in Vergence (WebKit may glide to where it leads: `set_smooth`);
 /// down and right are negative, as WPE's Wayland platform sends them.
 pub fn wheel_steps(v120: i32) -> f64 {
     -(v120 as f64) / 120.0
@@ -733,6 +734,18 @@ impl WebView {
     pub fn stop(&self) {
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_stop_loading)(self.web) }
+    }
+
+    /// Whether a wheel's notch glides (WebKit eases it, over the same
+    /// distance) or moves the page at once. WebKit reads this once, as it
+    /// builds a page's scrolling: a view with a page open keeps what it had
+    /// until it goes to another site, where WebKit begins a new page.
+    pub fn set_smooth(&self, on: bool) {
+        let lib = lib();
+        // SAFETY: our view and its own settings object.
+        unsafe {
+            (lib.webkit_settings_set_enable_smooth_scrolling)((lib.webkit_web_view_get_settings)(self.web), on.into())
+        }
     }
 
     /// Shows `html` as a page whose relative links are read against `base`.
