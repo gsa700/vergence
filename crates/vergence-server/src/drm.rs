@@ -285,6 +285,21 @@ impl Surface {
         if let Some(out) = self.drm() {
             out.reset_buffers();
         }
+        self.relay_again();
+    }
+
+    /// On another GPU: what its screen shows is no longer known to be the
+    /// relay's buffer (a copy or its flip failed, the screen was off or
+    /// another console's), so the next frame is drawn and copied whole.
+    /// Without this a screen where nothing changed since got no frame at all:
+    /// the primary found no damage, and the copy was never reached. Drawn
+    /// again, not copied again: the buffer may hold what must not be seen
+    /// now (the session, on a screen locked since).
+    fn relay_again(&mut self) {
+        if let Some(r) = self.relay.as_mut() {
+            r.turn.again();
+            r.buf.sync = None;
+        }
     }
 }
 
@@ -310,11 +325,7 @@ struct Relay {
             smithay::backend::renderer::gles::GlesTexture,
         >,
     >,
-    /// Calls to the damage tracker so far, drawn or not (its history has one
-    /// entry for each; the buffer's age is counted in them).
-    frame: usize,
-    /// A frame is drawn and not copied yet.
-    pending: bool,
+    turn: RelayTurn,
     /// The area the last draw changed, in pixels (for the log).
     last_damage_px: i64,
     damage: smithay::backend::renderer::damage::OutputDamageTracker,
@@ -322,10 +333,39 @@ struct Relay {
     _plain: Output,
 }
 
+/// Where a relay is: what its buffer holds and whether that is still to be copied.
+#[derive(Default)]
+struct RelayTurn {
+    /// The buffer holds the newest frame, for the next to be drawn over.
+    drawn: bool,
+    /// A frame is drawn and not copied yet.
+    pending: bool,
+}
+
+impl RelayTurn {
+    /// The buffer's age, for the damage tracker. The one buffer always
+    /// holds the newest frame (the last call drew into it, or nothing had
+    /// changed), so its age is 1; 0 draws all of it. (Counting calls since it
+    /// was drawn ran past the few frames the tracker keeps, and every frame
+    /// was drawn and copied whole: 8.3 million pixels, 40 to 65 ms on nouveau.)
+    fn age(&self) -> usize {
+        usize::from(self.drawn)
+    }
+
+    /// The primary drew a frame into the buffer.
+    fn drew(&mut self) {
+        self.drawn = true;
+        self.pending = true;
+    }
+
+    /// The next frame drawn and copied whole, whatever changed.
+    fn again(&mut self) {
+        *self = RelayTurn::default();
+    }
+}
+
 struct RelayBuf {
     dmabuf: smithay::backend::allocator::dmabuf::Dmabuf,
-    /// The call it was last drawn in (0: never).
-    drawn: usize,
     /// Its drawing's fence, until copied.
     sync: Option<smithay::backend::renderer::sync::SyncPoint>,
 }
@@ -665,6 +705,10 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
                     b.paused = false;
                     for d in &mut b.devices {
                         let _ = d.manager.lock().activate(false);
+                    }
+                    // The other console drew on these screens too.
+                    for s in b.surfaces.values_mut() {
+                        s.relay_again();
                     }
                     b.surfaces.keys().copied().collect()
                 })
@@ -1286,7 +1330,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             copier,
             &DrmOutputRenderElements::default(),
         );
-        relay = Some(Relay { buf, shown: None, frame: 0, pending: false, last_damage_px: 0, damage, _plain: plain });
+        relay = Some(Relay { buf, shown: None, turn: RelayTurn::default(), last_damage_px: 0, damage, _plain: plain });
         r
     };
     let drm_output = match initialized {
@@ -1379,7 +1423,7 @@ fn relay_buffer(gbm: &GbmDevice<DrmDeviceFd>, w: u32, h: u32) -> Result<RelayBuf
     let mut alloc = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
     let bo = alloc.create_buffer(w, h, Fourcc::Xrgb8888, &[Modifier::Linear]).map_err(|e| format!("{e:?}"))?;
     let dmabuf = bo.export().map_err(|e| format!("{e:?}"))?;
-    Ok(RelayBuf { dmabuf, drawn: 0, sync: None })
+    Ok(RelayBuf { dmabuf, sync: None })
 }
 
 /// The EDID blob DRM keeps for a connector.
@@ -1637,7 +1681,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
         state.shot_pending.remove(i);
         let size = output.current_mode().map(|m| m.size).unwrap_or_default();
         let shown =
-            s.relay.as_mut().filter(|r| r.buf.drawn > 0).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
+            s.relay.as_mut().filter(|r| r.turn.drawn).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
         match shown
             .unwrap_or_else(|| capture(&mut b.renderer, &elements, size, s.scale, state.background_color(&s.connector)))
         {
@@ -1756,6 +1800,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             }
             if let Err(e) = queued {
                 tracing::warn!("queue frame: {e:?}");
+                s.relay_again();
                 // Refused again and again (EBUSY after a GPU reset, a CRTC
                 // the kernel left in a state of its own): set up from scratch.
                 b.refused += 1;
@@ -1780,6 +1825,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             // Try again shortly: without a frame no VBlank comes, and drawing
             // would stop for good.
             tracing::warn!("render {}: {e}", s.connector);
+            s.relay_again();
             let _ =
                 state.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, st| {
                     render(st, crtc);
@@ -1851,13 +1897,9 @@ fn relay_frame(
     let copier = copier.ok_or("no renderer on the showing GPU")?;
     let relay = s.relay.as_mut().ok_or("no relay buffer")?;
     let t0 = std::time::Instant::now();
-    if !relay.pending {
-        // Draw any change; its damage goes to the copy. The one buffer always
-        // holds the newest frame (the last call drew into it, or nothing had
-        // changed), so its age is 1. (Counting calls since it was drawn ran past
-        // the few frames the tracker keeps, and every frame was drawn and
-        // copied whole: 8.3 million pixels, 40 to 65 ms on nouveau.)
-        let age = if relay.buf.drawn == 0 { 0 } else { 1 };
+    if !relay.turn.pending {
+        // Draw any change; its damage goes to the copy.
+        let age = relay.turn.age();
         let drawn = {
             let mut fb = primary.bind(&mut relay.buf.dmabuf).map_err(|e| format!("bind: {e}"))?;
             let r = relay
@@ -1873,11 +1915,9 @@ fn relay_frame(
                 )
             })
         };
-        relay.frame += 1;
         let Some((rects, sync)) = drawn else { return Ok(Relayed::Nothing) };
-        relay.buf.drawn = relay.frame;
+        relay.turn.drew();
         relay.buf.sync = Some(sync);
-        relay.pending = true;
         relay.last_damage_px = rects.iter().map(|r| r.size.w as i64 * r.size.h as i64).sum();
         if let Some(shown) = relay.shown.as_mut() {
             let _ = shown.render().draw(|_| Ok::<_, ()>(rects));
@@ -1888,7 +1928,7 @@ fn relay_frame(
     }
     // Copy what changed onto the showing GPU's scan-out buffer.
     let t1 = std::time::Instant::now();
-    relay.pending = false;
+    relay.turn.pending = false;
     relay.buf.sync = None;
     if relay.shown.is_none() {
         let tex =
@@ -2106,6 +2146,24 @@ mod tests {
         assert!(ring_choices(&[], &draws, true).is_empty());
         assert_eq!(offer_words(&intel[..2]), "AR24:0x100000000000002, XB24:0x100000000000002");
         assert_eq!(offer_words(&[]), "nothing");
+    }
+
+    #[test]
+    fn a_relay_begun_again_draws_and_copies_all_of_it() {
+        let mut t = RelayTurn::default();
+        assert_eq!(t.age(), 0, "never drawn: all of it");
+        t.drew();
+        assert!(t.pending);
+        t.pending = false;
+        assert_eq!(t.age(), 1, "copied: only what changes");
+        // The copy's flip refused, or the screen off meanwhile: whole.
+        t.again();
+        assert_eq!(t.age(), 0);
+        // With a frame drawn and not copied: that one is let go, not shown.
+        t.drew();
+        t.again();
+        assert!(!t.pending);
+        assert_eq!(t.age(), 0);
     }
 
     #[test]
