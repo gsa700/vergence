@@ -40,6 +40,16 @@ scenario() {
     vctl focus "$w" >/dev/null; sleep 0.3
     vctl type "again-" >/dev/null; sleep 2.5
     check "$(yes_if "grep -aq damaged '$aside'")" "and what was put aside stays"
+    kill -9 $(spgrep -x vergence-edit); wait_for 5 not win_up vergence-edit
+
+    # A copy with no list to say whose it is (ended before the first one).
+    scheme light
+    rm -rf "$state"; mkdir -p "$state"; echo "no list yet" > "$state/text-1-0"
+    vctl spawn "$TARGET/vergence-edit" >/dev/null
+    wait_for 10 win_up vergence-edit; sleep 1.5
+    check "$(yes_if "says vergence-edit 'Unsaved work from last time could not be brought back'")" "a copy no list names is said as well"
+    check "$(yes_if "grep -q 'no list yet' '$state/unread-1-text-1-0'")" "and is there"
+    shot MEM-1 unread-no-list >/dev/null
     kill -9 $(spgrep -x vergence-edit)
     printf '%s\n' "$before" > "$HEADLESS_HOME/.config/vergence/desktop.toml"
 }

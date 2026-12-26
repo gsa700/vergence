@@ -65,6 +65,13 @@ pub(crate) fn unread_words(unread: &[keep::Unread]) -> Option<String> {
             vergence_widgets::files::tilde(at)
         ));
     }
+    // A text alone, no list to say whose it is: ended before there was one.
+    if unread.len() == 1 && !at.to_string_lossy().ends_with("-session") {
+        return Some(format!(
+            "Unsaved work from last time could not be brought back. It was put aside, not removed: {}",
+            vergence_widgets::files::tilde(at)
+        ));
+    }
     // The list alone: it named no unsaved text.
     if unread.len() == 1 {
         return Some(format!(

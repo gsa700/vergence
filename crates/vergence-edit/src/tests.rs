@@ -657,3 +657,15 @@ fn a_start_clears_what_a_write_cut_short_left() {
     assert!(parts.iter().all(|p| !d.join(p).exists()));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn a_text_no_list_names_is_put_aside_and_said() {
+    let d = keep::dir().unwrap();
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("text-1-0"), "whole").unwrap();
+    let words = session::unread_words(&keep::load().unread).expect("said");
+    assert!(words.starts_with("Unsaved work from last time could not be brought back."), "{words}");
+    assert!(words.ends_with("/unread-1-text-1-0"), "{words}");
+    assert_eq!(std::fs::read_to_string(d.join("unread-1-text-1-0")).unwrap(), "whole");
+    std::fs::remove_dir_all(&d).unwrap();
+}
