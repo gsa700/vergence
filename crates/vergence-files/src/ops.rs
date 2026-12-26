@@ -354,6 +354,33 @@ fn synced(r: io::Result<()>) -> io::Result<()> {
     }
 }
 
+/// Everything written so far to the disk `f` is on put there, and whether any
+/// of it could not be since `f` was opened (so: opened before the writing).
+#[cfg(target_os = "linux")]
+fn sync_disk(f: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn syncfs(fd: i32) -> i32;
+    }
+    // SAFETY: syncfs(2) on a descriptor held open here; no memory passed.
+    if unsafe { syncfs(f.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// No such call: each file is synced as it is written ([`Move::each`]).
+#[cfg(not(target_os = "linux"))]
+fn sync_disk(f: &fs::File) -> io::Result<()> {
+    synced(f.sync_all())
+}
+
+/// `p` opened to be synced; None if it may not be read, which is no failure
+/// of the disk.
+fn to_sync(p: &Path) -> io::Result<Option<fs::File>> {
+    match fs::File::open(p) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
+        f => f.map(Some),
+    }
+}
+
 /// Copies a file, a folder with all in it, or a link (as a link), to `to`,
 /// which must not exist. Progress counts bytes; `stop` ends it between
 /// pieces. `to` is there only once it is whole: until then the copy has a
@@ -370,11 +397,14 @@ struct Move {
     keeps: Option<u64>,
     /// What was copied, as it was then, for only that is removed.
     seen: HashMap<PathBuf, Seen>,
+    /// Each file synced as it is written, where the whole disk cannot be at
+    /// the end: a wait for every small file.
+    each: bool,
 }
 
 impl Move {
     fn new(keeps: Option<u64>) -> Move {
-        Move { keeps, seen: HashMap::new() }
+        Move { keeps, seen: HashMap::new(), each: true }
     }
 }
 
@@ -441,8 +471,18 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mu
     if to.starts_with(from) || within(dir, from) {
         return Err(io::Error::other("a folder cannot be copied into itself"));
     }
+    // A move's copy is on the disk, all of it, before it gets its name, and
+    // the name before anything is removed.
+    let mut disk = None;
+    if let Some(moved) = moved.as_deref_mut() {
+        disk = to_sync(dir)?;
+        moved.each = disk.is_none() || !cfg!(target_os = "linux");
+    }
     let part = part_name(dir);
     let made = copy_part(from, &part, progress, moved.as_deref_mut()).and_then(|()| {
+        if let Some(disk) = &disk {
+            sync_disk(disk)?;
+        }
         if to.symlink_metadata().is_ok() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there"));
         }
@@ -452,11 +492,16 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mu
         let _ = remove_tree(&part);
         return made;
     }
-    if moved.is_some()
-        && let Err(e) = synced(fs::File::open(dir).and_then(|d| d.sync_all()))
-    {
-        let _ = remove_tree(to);
-        return Err(e);
+    if moved.is_some() {
+        let named = match &disk {
+            Some(disk) => synced(disk.sync_all()),
+            // A folder that cannot be read: by what is in it.
+            None => to_sync(to).and_then(|f| f.map_or(Ok(()), |f| sync_disk(&f))),
+        };
+        if let Err(e) = named {
+            let _ = remove_tree(to);
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -479,7 +524,7 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
             let e = e?;
             copy_part(&e.path(), &to.join(e.file_name()), progress, moved.as_deref_mut())?;
         }
-        if moved.is_some() {
+        if moved.is_some_and(|m| m.each) {
             synced(fs::File::open(to).and_then(|d| d.sync_all()))?;
         }
         let _ = fs::set_permissions(to, m.permissions());
@@ -536,7 +581,7 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
     }
     // Where it came from goes with it (a download's mark: origin.rs).
     vergence_types::origin::copy(from, to);
-    if moved.is_some() { synced(dst.sync_all()) } else { Ok(()) }
+    if moved.is_some_and(|m| m.each) { synced(dst.sync_all()) } else { Ok(()) }
 }
 
 /// Removes a file, a link, or a folder and all in it, the person's own
@@ -1398,6 +1443,22 @@ pub(crate) mod tests {
         fs::hard_link(src.join("one"), src.join("two")).unwrap();
         assert!(move_item(&src, &o.join("src"), &Progress::default()).unwrap().is_none());
         assert_eq!((names(&o.join("src")).len(), src.exists()), (2, false));
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_can_be_written_but_not_listed_takes_a_move() {
+        let (d, Some(o)) = (tmp("blind"), other_disk("blind")) else { return };
+        let (drop, src) = (o.join("drop"), d.join("src"));
+        fs::create_dir_all(&drop).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("one"), "one").unwrap();
+        mode(&drop, 0o333);
+        let left = move_item(&src, &drop.join("src"), &Progress::default());
+        mode(&drop, 0o755);
+        assert!(left.unwrap().is_none());
+        assert_eq!((names(&drop), src.exists()), (vec!["src".to_string()], false));
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
     }
