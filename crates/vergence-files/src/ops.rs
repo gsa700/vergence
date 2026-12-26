@@ -667,7 +667,7 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<&mut Mo
     if let Some(moved) = moved {
         let mut one = Group::open(dir)?;
         one.hold(from, to, progress)?;
-        return one.place().pop().map_or(Ok(()), |(held, r)| {
+        return one.place(progress).pop().map_or(Ok(()), |(held, r)| {
             *moved = held.moved;
             r
         });
@@ -745,13 +745,15 @@ impl Group {
     /// All of it on the disk, then each its name, and those on the disk too:
     /// only then may an original go. Those that could not be placed are where
     /// they were, and nothing of them here.
-    fn place(self) -> Vec<(Held, io::Result<()>)> {
+    /// Told to stop while the disk was synced, none is placed.
+    fn place(self, progress: &Progress) -> Vec<(Held, io::Result<()>)> {
         // The same for each that it happened to.
         let again = |e: &io::Error| {
             e.raw_os_error().map_or_else(|| io::Error::new(e.kind(), e.to_string()), io::Error::from_raw_os_error)
         };
         let synced_all = self.disk.as_ref().map_or(Ok(()), sync_disk);
-        if let Err(e) = synced_all {
+        let stop = progress.stop.load(Ordering::Relaxed);
+        if let Err(e) = synced_all.and_then(|()| if stop { Err(stopped()) } else { Ok(()) }) {
             return self.held.into_iter().map(|h| (h, Err(again(&e)))).collect();
         }
         let mut placed: Vec<_> = (self.held.into_iter())
@@ -764,7 +766,9 @@ impl Group {
         for (h, r) in placed.iter_mut().filter(|(_, r)| r.is_ok()) {
             let on_disk = match &whole {
                 Some(r) => r.as_ref().map(|_| ()).map_err(again),
-                // A folder that cannot be read: by what is in it.
+                // A folder that cannot be read: by what is in it (a link
+                // leads elsewhere, and has nothing of its own to sync).
+                None if h.to.is_symlink() => Ok(()),
                 None => to_sync(&h.to).and_then(|f| f.map_or(Ok(()), |f| sync_disk(&f))),
             };
             if on_disk.is_err() {
@@ -783,8 +787,9 @@ impl Group {
             return Some("Stopped.".into());
         }
         let mut wrong = Vec::new();
-        for (h, r) in self.place() {
+        for (h, r) in self.place(progress) {
             let e = match r {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Some("Stopped.".into()),
                 Ok(()) => {
                     moved.push((h.from.clone(), h.to.clone()));
                     let_go(&h.from, &h.to, &h.moved, progress)
@@ -2055,6 +2060,36 @@ pub(crate) mod tests {
         assert!(left.is_some() && f.exists() && o.join("one").exists());
         // Told to stop, the compare ends and the original stays.
         assert!(same_bytes(&f, &o.join("one"), &p).is_err());
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_link_goes_into_a_folder_that_cannot_be_listed() {
+        let (d, Some(o)) = (tmp("blindlink"), other_disk("blindlink")) else { return };
+        let to = o.join("drop");
+        fs::create_dir_all(&to).unwrap();
+        std::os::unix::fs::symlink("nowhere", d.join("link")).unwrap();
+        mode(&to, 0o333);
+        let left = move_item(&d.join("link"), &to.join("link"), &Progress::default());
+        mode(&to, 0o755);
+        assert!(left.unwrap().is_none());
+        assert_eq!(names(&to), ["link"]);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_stop_during_the_sync_takes_it_back() {
+        let (d, Some(o)) = (tmp("syncstop"), other_disk("syncstop")) else { return };
+        let (f, p) = (d.join("one"), Progress::default());
+        fs::write(&f, "one").unwrap();
+        let mut g = Group::open(&o).unwrap();
+        g.hold(&f, &o.join("one"), &p).unwrap();
+        p.stop.store(true, Ordering::Relaxed);
+        let (_, r) = g.place(&p).pop().unwrap();
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!((names(&o).len(), f.exists()), (0, true));
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
     }
