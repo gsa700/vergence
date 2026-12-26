@@ -238,26 +238,36 @@ pub fn delete_forever(p: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Empties the Trash: every file and its info. Stopped between items, what
-/// is left keeps its info and can still be put back.
-pub fn empty_trash(progress: &Progress) -> io::Result<()> {
-    let dir = trash_dir().ok_or_else(|| io::Error::other("no Trash folder"))?;
+/// Empties the Trash: every file and its info. One that cannot be deleted
+/// stays and the others still go; returns which stayed and why, in words.
+/// Stopped between items, what is left keeps its info and can still be put back.
+pub fn empty_trash(progress: &Progress) -> Option<String> {
+    let Some(dir) = trash_dir() else { return Some("There is no Trash folder.".into()) };
+    let known = trashed_in(&dir);
+    let mut stay = Vec::new();
     for e in fs::read_dir(dir.join("files")).into_iter().flatten().flatten() {
         if progress.stop.load(Ordering::Relaxed) {
-            return Ok(());
+            break;
         }
-        *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = e.file_name().to_string_lossy().into_owned();
-        delete_forever(&e.path())?;
+        let there = e.file_name().to_string_lossy().into_owned();
+        *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = there.clone();
+        if let Err(e) = delete_forever(&e.path()) {
+            // By the name it had, as the Trash's window lists it.
+            let had = known.iter().find(|t| t.name == there).and_then(|t| t.from.file_name());
+            stay.push((had.map_or(there, |n| n.to_string_lossy().into_owned()), e));
+        }
     }
     // Infos whose file is long gone.
     for e in fs::read_dir(dir.join("info")).into_iter().flatten().flatten() {
         let info = e.file_name().to_string_lossy().into_owned();
         let of = dir.join("files").join(info.strip_suffix(".trashinfo").unwrap_or(&info));
         if of.symlink_metadata().is_err() {
-            remove_tree(&e.path())?;
+            let _ = remove_tree(&e.path());
         }
     }
-    Ok(())
+    let (name, e) = stay.first()?;
+    let why = format!("“{name}” could not be deleted: {}", vergence_widgets::files::plain(e));
+    Some(if stay.len() == 1 { why } else { format!("{} items are still in the Trash. {why}", stay.len()) })
 }
 
 /// How a long job is doing: bytes done of all, the file now, and a flag to stop.
@@ -424,10 +434,28 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Res
     if kept { synced(dst.sync_all()) } else { Ok(()) }
 }
 
-/// Removes a file, a link, or a folder and all in it.
+/// Removes a file, a link, or a folder and all in it, the person's own
+/// read-only folders in it too (a package cache's: nothing can be taken out
+/// of one as it is).
 pub fn remove_tree(p: &Path) -> io::Result<()> {
+    fn open_all(dir: &Path) {
+        let Ok(m) = dir.symlink_metadata() else { return };
+        if m.is_dir() {
+            open_up(dir, &m);
+            fs::read_dir(dir).into_iter().flatten().flatten().for_each(|e| open_all(&e.path()));
+        }
+    }
     let m = p.symlink_metadata()?;
-    if m.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }
+    if !m.is_dir() {
+        return fs::remove_file(p);
+    }
+    match fs::remove_dir_all(p) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            open_all(p);
+            fs::remove_dir_all(p)
+        }
+        r => r,
+    }
 }
 
 /// Whether what is in `from`'s folder may be taken out of it, asked before a
@@ -902,7 +930,7 @@ pub(crate) mod tests {
         fs::rename(&f, d.join("renamed.txt")).unwrap();
         assert_eq!(undone(&Done::Renamed(f.clone(), d.join("renamed.txt"))), None);
         assert!(f.exists());
-        empty_trash(&Progress::default()).unwrap();
+        assert_eq!(emptied(), None);
         assert!(trashed().is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1120,6 +1148,26 @@ pub(crate) mod tests {
             assert_eq!(fs::read_to_string(b.join("y")).unwrap_or_default(), "old");
             assert_eq!(fs::read_to_string(a.join("y")).unwrap(), "new");
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn emptied() -> Option<String> {
+        empty_trash(&Progress::default())
+    }
+
+    #[test]
+    fn emptying_the_trash_takes_read_only_folders_too() {
+        let d = tmp("empty");
+        let _own = own_trash(&d);
+        for n in ["a", "b", "c"] {
+            fs::create_dir_all(d.join(n).join("mod/deep")).unwrap();
+            fs::write(d.join(n).join("mod/deep/file"), n).unwrap();
+            mode(&d.join(n).join("mod/deep"), 0o555);
+            mode(&d.join(n).join("mod"), 0o555);
+            throw(&d.join(n)).unwrap();
+        }
+        assert_eq!(emptied(), None);
+        assert_eq!((names(&d.join("data/Trash/files")).len(), trashed().len()), (0, 0));
         fs::remove_dir_all(&d).unwrap();
     }
 }

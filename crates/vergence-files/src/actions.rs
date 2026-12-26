@@ -249,10 +249,7 @@ impl Viewer {
         // Nothing to undo afterwards.
         let none = ops::Done::nothing;
         match what {
-            Ask::EmptyTrash => self.start_job("Emptying the Trash".into(), move |p| {
-                let error = ops::empty_trash(p).err();
-                (none(), error.map(|e| format!("The Trash could not be emptied: {}", files::plain(&e))))
-            }),
+            Ask::EmptyTrash => self.start_job("Emptying the Trash".into(), move |p| (none(), ops::empty_trash(p))),
             Ask::Forever(paths) => {
                 let all: Vec<(PathBuf, String)> = paths.into_iter().map(|p| (p.clone(), self.shown_name(&p))).collect();
                 let words = format!("Deleting {} item{}", all.len(), if all.len() == 1 { "" } else { "s" });
