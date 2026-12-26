@@ -416,6 +416,20 @@ fn saving_over_a_file_changed_on_disk_asks_first() {
 }
 
 #[test]
+fn nothing_unsaved_is_not_tried_again_and_again() {
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    let place = keep::dir().unwrap();
+    kept(&s);
+    std::fs::remove_dir_all(&place).unwrap();
+    std::fs::write(&place, "").unwrap();
+    w.keep_now();
+    kept(&s);
+    assert!(!s.borrow().keeper.failing());
+    std::fs::remove_file(&place).unwrap();
+}
+
+#[test]
 fn saving_over_a_newer_file_at_an_exit_asks_too() {
     let dir = std::env::temp_dir().join(format!("vergence-edit-over-exit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

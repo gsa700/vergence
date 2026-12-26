@@ -368,9 +368,10 @@ impl Keeper {
         self.work.1.notify_all();
     }
 
-    /// Whether the last try failed: it is to be tried again.
+    /// Whether the last try left unsaved work not kept: it is to be tried
+    /// again. With none, the next change is soon enough.
     pub fn failing(&self) -> bool {
-        lock(&self.work.0).failing.is_some()
+        lock(&self.work.0).failing.as_ref().is_some_and(|f| !f.last.docs.is_empty())
     }
 
     /// Why unsaved work is not being kept and which documents' it is, once
