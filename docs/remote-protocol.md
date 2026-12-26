@@ -48,7 +48,7 @@ fields: shorter or longer is an error, as is an unknown type.
 |---|---|---|
 | 1 | Hello | name str (shown on the host's Dockworker tile), width u32, height u32 (the viewer's pixels), screen str (empty: the host's main screen), scale f32 (the viewer's own, 0.5 to 4: a session the host starts for it, with no monitors, is made at that size and scale) |
 | 2 | Resize | width u32, height u32 |
-| 3 | Ack | seq u32: frame `seq` is shown; the host may send the next |
+| 3 | Ack | seq u32: frame `seq` is applied. Every frame is acknowledged, in order, as soon as it is |
 | 4 | Key | code u32 (Linux evdev key code), pressed u8 |
 | 5 | Pointer | x f32, y f32, in the view's pixels |
 | 6 | Button | code u32 (evdev: 0x110 left, 0x111 right, 0x112 middle), pressed u8 |
@@ -82,9 +82,11 @@ that is not zero.
 A frame is applied whole or not at all: every rectangle must lie inside the
 view and decode to exactly `w * h * 4` bytes, or the frame is refused.
 
-Flow: the host sends a frame, then waits for its Ack before sending the
-next; what changes meanwhile is merged into that next frame. A slow viewer
-gets fewer, larger frames, never a queue.
+Flow: the host may have several frames on their way (8 at the most), as many
+as the link carries without a line forming, which it judges by how long the
+Acks take; so a viewer reads frames as they come and acknowledges each. Until
+there is room for the next frame, what changes is merged into it. A slow
+viewer gets fewer, larger frames, not a queue.
 
 ## Encodings
 

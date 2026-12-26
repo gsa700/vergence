@@ -37,6 +37,9 @@ pub struct Flow {
     /// Frames up to this one were sent under an older count: they say nothing
     /// of the present one.
     settled: Option<u32>,
+    /// Letting the line empty, once a span: while something always waits in it,
+    /// the shortest time holds that wait too, and would pass for distance.
+    drain: bool,
     /// The count that was too many, until when it is not tried, and how long
     /// that is the next time.
     barred: Option<(usize, Instant)>,
@@ -51,6 +54,7 @@ impl Default for Flow {
             best: (None, None),
             span: None,
             settled: None,
+            drain: false,
             barred: None,
             again: AGAIN,
         }
@@ -60,7 +64,8 @@ impl Default for Flow {
 impl Flow {
     /// Whether the viewer may be sent another frame now.
     pub fn room(&self) -> bool {
-        self.out.is_empty() || (self.out.len() < self.most && self.out.iter().map(|o| o.2).sum::<usize>() < HEAVY)
+        self.out.is_empty()
+            || (!self.drain && self.out.len() < self.most && self.out.iter().map(|o| o.2).sum::<usize>() < HEAVY)
     }
 
     pub fn sent(&mut self, seq: u32, bytes: usize, now: Instant) {
@@ -76,8 +81,11 @@ impl Flow {
         let took = now.saturating_duration_since(at);
         if self.span.is_none_or(|s| now.saturating_duration_since(s) >= SPAN) {
             self.best = (self.best.1, None);
+            self.drain = self.span.is_some();
             self.span = Some(now);
         }
+        // Empty: the next one's time is the distance.
+        self.drain &= !self.out.is_empty();
         self.best.1 = Some(self.best.1.map_or(took, |b| b.min(took)));
         if let Some(s) = self.settled {
             // Numbers wrap: behind by less than half of them is before.
@@ -117,18 +125,21 @@ impl Flow {
 mod tests {
     use super::*;
 
+    /// Long enough for a line that grows a little at a time to show.
+    const MINUTES: u64 = 10;
+
     /// A link: `rtt` ms there and back, `each` ms for a frame to go out, a
-    /// change to show every 16 ms. Frames a second over the last 30 of 60 s,
+    /// change to show every 16 ms. Frames a second over the last 30 s of ten minutes,
     /// and how long nine in ten of them took to be acknowledged at the most.
     fn run(flow: &mut Flow, start: Instant, rtt: u64, each: u64) -> (f64, u64) {
         let at = |ms| start + Duration::from_millis(ms);
         let (mut seq, mut free, mut acks) = (0u32, 0u64, VecDeque::<(u64, u32, u64)>::new());
         let mut took = Vec::new();
-        for t in 0..60_000u64 {
+        for t in 0..MINUTES * 60_000 {
             while acks.front().is_some_and(|a| a.0 <= t) {
                 let (_, s, sent) = acks.pop_front().unwrap();
                 flow.acked(s, at(t));
-                if t >= 30_000 {
+                if t >= (MINUTES * 60_000 - 30_000) {
                     took.push(t - sent);
                 }
             }
@@ -157,7 +168,7 @@ mod tests {
         // 46 ms a frame: 21 a second at the most.
         let (fps, longest) = run(&mut Flow::default(), Instant::now(), 60, 46);
         assert!(fps > 17.0, "{fps} a second");
-        assert!(longest <= 60 + 46 + 130, "one took {longest}");
+        assert!(longest <= 60 + 46 + 90, "one took {longest}");
         // Half a second a frame: one at a time.
         let (_, longest) = run(&mut Flow::default(), Instant::now(), 60, 500);
         assert!(longest <= 560 + 16, "one took {longest}");
@@ -168,7 +179,7 @@ mod tests {
         let (mut f, now) = (Flow::default(), Instant::now());
         run(&mut f, now, 100, 2);
         assert!(f.most >= 5, "{}", f.most);
-        let (_, longest) = run(&mut f, now + Duration::from_secs(61), 100, 400);
+        let (_, longest) = run(&mut f, now + Duration::from_secs(MINUTES * 60 + 1), 100, 400);
         assert_eq!(f.most, 1);
         assert!(longest <= 520, "one took {longest}");
     }

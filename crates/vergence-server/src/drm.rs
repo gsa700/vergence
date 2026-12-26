@@ -1956,7 +1956,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             // In memory it is "on the screen" at once; the next frame comes
             // after a frame's time, as a VBlank would.
             let name = s.connector.clone();
-            let interval = s.frame_interval();
+            let (interval, drawn) = (s.frame_interval(), s.renders);
             s.refusals.good();
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
@@ -1965,17 +1965,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let on = state.natives_on(&output);
             state.latency.drawn(&name, &on);
             state.latency.shown(&name, interval);
-            let _ = state.loop_handle.insert_source(Timer::from_duration(interval), move |_, _, st| {
-                render(st, crtc);
-                TimeoutAction::Drop
-            });
+            memory_next(state, crtc, interval, drawn);
         }
-        Ok(Relayed::Held) => {
-            let _ = state.loop_handle.insert_source(Timer::from_duration(s.frame_interval()), move |_, _, st| {
-                render(st, crtc);
-                TimeoutAction::Drop
-            });
-        }
+        Ok(Relayed::Held) => memory_next(state, crtc, s.frame_interval(), s.renders),
         Ok(Relayed::Shown) => {
             let queued = s.drm().map_or(Ok(()), |out| out.queue_frame(()).map_err(|e| format!("{e:?}")));
             if queued.is_ok() {
@@ -2684,6 +2676,17 @@ pub fn wake_idle(state: &mut Server) {
     }
 }
 
+/// A screen in memory drawn again after `wait`, unless something else drew it
+/// meanwhile (`drawn`: its count of draws now): that draw arranged the next.
+fn memory_next(state: &Server, key: Key, wait: Duration, drawn: u64) {
+    let _ = state.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, st| {
+        if st.backend.as_ref().and_then(|b| b.surfaces.get(&key)).is_some_and(|s| s.renders == drawn) {
+            render(st, key);
+        }
+        TimeoutAction::Drop
+    });
+}
+
 /// A screen in memory, one frame: drawn into its texture (what changed).
 fn memory_frame(
     renderer: &mut GlesRenderer,
@@ -3230,12 +3233,17 @@ impl Backend {
 
     /// The session locks: a screen whose frames were refused, and which waits
     /// for its next try, is drawn as soon as an idle one (wake_idle), so what
-    /// it shows of the session goes.
+    /// it shows of the session goes. A screen in memory is drawn in full: one
+    /// that was only viewed since the last lock may still hold that lock's
+    /// picture, and no change would be no frame, which the lock waits for.
     pub fn lock_begins(&mut self) {
         let now = std::time::Instant::now();
         for s in self.surfaces.values_mut() {
             s.idle |= s.refusals.holds(now);
             s.refusals.at_once();
+            if let Present::Memory(m) = &mut s.present {
+                m.damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&s.output);
+            }
         }
     }
 
