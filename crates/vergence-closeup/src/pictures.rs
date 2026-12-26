@@ -115,29 +115,21 @@ pub fn copy_name(file: &Path, ext: &str) -> PathBuf {
     unreachable!()
 }
 
-/// Writes a picture (straight RGBA, as decoded) as PNG: beside the file
-/// and moved into place, so a failure leaves the old one; a file replaced
-/// keeps its permissions, a new one is the user's alone.
+/// Writes a picture (straight RGBA, as decoded) as PNG, made whole in memory
+/// first: written piece by piece, an error in the last piece had nobody to
+/// tell, and a file cut short passed for saved.
 pub fn save_png(img: &Image, to: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mode = std::fs::metadata(to).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
-    let tmp = to.with_extension("png.part");
-    let res = (|| -> std::io::Result<()> {
-        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp)?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().and_then(|mut w| w.write_image_data(&img.rgba)).map_err(std::io::Error::other)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-        std::fs::rename(&tmp, to)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, img.width, img.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(&img.rgba).and_then(|()| w.finish()))
+        .map_err(std::io::Error::other)?;
+    write_file(&bytes, to)
 }
 
-/// Writes a file's bytes (a JPEG made or turned by the helper): beside the
+/// Writes a file's bytes (a PNG, or a JPEG made or turned by the helper): beside the
 /// file and moved into place, so a failure leaves the old one; a file
 /// replaced keeps its permissions, a new one is the user's alone.
 pub fn write_file(bytes: &[u8], to: &Path) -> std::io::Result<()> {
