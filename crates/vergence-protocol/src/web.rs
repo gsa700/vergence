@@ -2912,6 +2912,15 @@ fn service_program() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// How long a service just started has to be there before another is.
+const START_AGAIN: Duration = Duration::from_secs(2);
+
+/// Whether `e` says the other end closed.
+fn hung_up(e: &io::Error) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(e.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof)
+}
+
 /// A program's connection to vergence-web. For a program with an event loop
 /// of its own: poll [`Connection::raw_fd`], call [`Connection::read_ready`]
 /// when it is readable, then take what [`Connection::try_event`] has.
@@ -2926,37 +2935,64 @@ impl Connection {
     /// says hello.
     pub fn open(app_id: &str) -> Result<Connection, WebError> {
         let path = socket_path().ok_or(WebError::NoSocket)?;
-        let stream = match UnixStream::connect(&path) {
-            Ok(s) => s,
-            Err(_) => {
-                let program = service_program().ok_or_else(|| WebError::NoService("vergence-web not found".into()))?;
-                // Its stdout carries pages' console messages when debugging
-                // (VERGENCE_WEB_DEBUG=1); otherwise nowhere.
-                let debugging = std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1");
-                let mut child = std::process::Command::new(&program)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(if debugging { std::process::Stdio::inherit() } else { std::process::Stdio::null() })
-                    .spawn()
-                    .map_err(|e| WebError::NoService(format!("{}: {e}", program.display())))?;
-                // Reaped when it ends, whichever of us goes first.
-                std::thread::spawn(move || child.wait());
-                let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    match UnixStream::connect(&path) {
-                        Ok(s) => break s,
-                        Err(e) if Instant::now() > deadline => return Err(WebError::NoService(e.to_string())),
-                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        Connection::open_at(&path, app_id, || {
+            let program = service_program().ok_or_else(|| WebError::NoService("vergence-web not found".into()))?;
+            // Its stdout carries pages' console messages when debugging
+            // (VERGENCE_WEB_DEBUG=1); otherwise nowhere.
+            let debugging = std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1");
+            let mut child = std::process::Command::new(&program)
+                .stdin(std::process::Stdio::null())
+                .stdout(if debugging { std::process::Stdio::inherit() } else { std::process::Stdio::null() })
+                .spawn()
+                .map_err(|e| WebError::NoService(format!("{}: {e}", program.display())))?;
+            // Reaped when it ends, whichever of us goes first.
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        })
+    }
+
+    /// As [`Connection::open`], at `path`; `start` starts a service. One that
+    /// is ending may still take a connection it will never answer: hung up on
+    /// before its Welcome is no service yet. One started while the last still
+    /// held its lock has given up, so another is started after a while.
+    fn open_at(
+        path: &std::path::Path,
+        app_id: &str,
+        mut start: impl FnMut() -> Result<(), WebError>,
+    ) -> Result<Connection, WebError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut started: Option<Instant> = None;
+        loop {
+            let why = match UnixStream::connect(path) {
+                Ok(stream) => match Connection::greet(stream, app_id) {
+                    Err(WebError::Io(e)) if hung_up(&e) => e,
+                    done => return done,
+                },
+                Err(e) => {
+                    if started.is_none_or(|at| at.elapsed() >= START_AGAIN) {
+                        start()?;
+                        started = Some(Instant::now());
                     }
+                    e
                 }
+            };
+            if Instant::now() > deadline {
+                return Err(WebError::NoService(why.to_string()));
             }
-        };
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Hello, and the service's Welcome.
+    fn greet(stream: UnixStream, app_id: &str) -> Result<Connection, WebError> {
         let mut c = Connection { stream, reader: FrameReader::new(), version: 0 };
         c.send(&WebRequest::Hello { min: OLDEST, max: VERSION, app_id: app_id.into() })?;
         c.stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         match c.read()? {
             Some(WebEvent::Welcome { version }) => c.version = version,
             Some(WebEvent::Refused { .. }) => return Err(WebError::Refused),
-            _ => return Err(WebError::Unexpected),
+            Some(_) => return Err(WebError::Unexpected),
+            None => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
         }
         c.stream.set_read_timeout(None)?;
         Ok(c)
@@ -3032,6 +3068,46 @@ mod tests {
         let mut r = FrameReader::new();
         r.push(bytes);
         r.next_frame().unwrap().unwrap()
+    }
+
+    /// A service that is ending takes a connection and hangs up: the one
+    /// started after it is reached all the same.
+    #[test]
+    fn a_service_that_hangs_up_before_its_welcome_is_none_yet() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("vergence-web-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Hung up on with the Hello unread (a reset), and with it read (an end).
+        for read_first in [false, true] {
+            let path = dir.join(format!("{read_first}.sock"));
+            let ending = UnixListener::bind(&path).unwrap();
+            let end = std::thread::spawn(move || {
+                let (mut s, _) = ending.accept().unwrap();
+                if read_first {
+                    let _ = io::Read::read(&mut s, &mut [0u8; 4096]).unwrap();
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                drop(ending);
+            });
+            let mut starts = 0;
+            let c = Connection::open_at(&path, "test", || {
+                starts += 1;
+                std::fs::remove_file(&path)?;
+                let next = UnixListener::bind(&path)?;
+                std::thread::spawn(move || {
+                    let (s, _) = next.accept().unwrap();
+                    sock::send_all(&s, &WebEvent::Welcome { version: VERSION }.encode().unwrap(), &[]).unwrap();
+                    // Open until the other end goes.
+                    let _ = io::Read::read_to_end(&mut &s, &mut Vec::new());
+                });
+                Ok(())
+            });
+            assert_eq!(c.unwrap().version, VERSION);
+            assert_eq!(starts, 1);
+            end.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn requests() -> Vec<WebRequest> {

@@ -38,6 +38,10 @@ const VIEW: u32 = 1;
 /// another's, but one counter is simplest).
 pub(crate) static NEXT_REGION: AtomicU32 = AtomicU32::new(1);
 
+/// What [`WebView::failed`] says when the service was there and ended (any
+/// other word: it could not be reached at all).
+pub const WENT_AWAY: &str = "the web service went away";
+
 /// What the connection's thread shares with the window.
 #[derive(Default)]
 struct Shared {
@@ -1049,8 +1053,7 @@ impl WebView {
                         waker.wake();
                     }
                     _ => {
-                        *shared.failed.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some("the web service went away".into());
+                        *shared.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(WENT_AWAY.into());
                         *shared.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         waker.wake();
                         return;
