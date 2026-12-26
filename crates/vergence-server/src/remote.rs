@@ -95,6 +95,33 @@ struct Conn {
     buttons_down: Vec<u32>,
 }
 
+impl Conn {
+    /// Whether this input of the viewer's goes on to the session, noting what
+    /// it holds down (to let go of when it goes). While the elevation prompt
+    /// is up (`prompt`) nothing does, for that is answered at the machine,
+    /// but the letting go of what was down before it: a Ctrl whose release
+    /// was dropped would stay down here once the prompt has gone.
+    fn takes(&mut self, msg: &ToHost, prompt: bool) -> bool {
+        let (held, code, pressed) = match *msg {
+            ToHost::Key { code, pressed } => (&mut self.keys_down, code, pressed),
+            ToHost::Button { code, pressed } => (&mut self.buttons_down, code, pressed),
+            _ => return !prompt,
+        };
+        let was = held.contains(&code);
+        if !pressed {
+            held.retain(|h| *h != code);
+            return was || !prompt;
+        }
+        if prompt {
+            return false;
+        }
+        if !was {
+            held.push(code);
+        }
+        true
+    }
+}
+
 /// desktop.toml's `[remote] enabled`: whether Vergence Remote may reach this
 /// computer (Privacy > Remote; off by default). Read at most
 /// once a second.
@@ -438,18 +465,11 @@ impl Server {
             | ToHost::Button { .. }
             | ToHost::Scroll { .. }
             | ToHost::Locks { .. } => {
-                // What it holds down, kept (to let go of when it goes).
+                let prompt = self.elevating();
                 let cn = &mut self.remote.conns[c];
-                match msg {
-                    ToHost::Key { code, pressed: true } if !cn.keys_down.contains(&code) => cn.keys_down.push(code),
-                    ToHost::Key { code, pressed: false } => cn.keys_down.retain(|k| *k != code),
-                    ToHost::Button { code, pressed: true } if !cn.buttons_down.contains(&code) => {
-                        cn.buttons_down.push(code)
-                    }
-                    ToHost::Button { code, pressed: false } => cn.buttons_down.retain(|b| *b != code),
-                    _ => {}
-                }
-                if let Some(v) = self.remote.conns[c].view {
+                if cn.takes(&msg, prompt)
+                    && let Some(v) = cn.view
+                {
                     self.remote_input(v, msg);
                 }
             }
@@ -477,13 +497,9 @@ impl Server {
 
     /// The viewer's keyboard, pointer, buttons and scrolling, as the
     /// machine's own (step 4): the same paths vctl's input takes, so the seat
-    /// decides where each goes. Counts as activity (energy.rs). Not while the
-    /// server's elevation prompt is up: that is answered at the machine.
+    /// decides where each goes. Counts as activity (energy.rs).
     fn remote_input(&mut self, view: u32, msg: ToHost) {
         use smithay::backend::input::InputTime;
-        if self.elevating() {
-            return;
-        }
         self.energy_activity();
         let now = InputTime::now();
         // Behind the curtain the viewer's input passes, one event at a time:
@@ -670,6 +686,37 @@ impl Server {
 mod tests {
     use super::*;
     use vergence_sysinfo::procs::Identity;
+
+    #[test]
+    fn what_was_held_is_let_go_during_the_elevation_prompt() {
+        let mut c = Conn {
+            id: 1,
+            view: None,
+            writer: mpsc::channel().0,
+            ready: true,
+            seq: 0,
+            program: String::new(),
+            ssh: None,
+            allowed: true,
+            waiting: None,
+            keys_down: Vec::new(),
+            buttons_down: Vec::new(),
+        };
+        let key = |code, pressed| ToHost::Key { code, pressed };
+        let button = |code, pressed| ToHost::Button { code, pressed };
+        assert!(
+            c.takes(&key(29, true), false) && c.takes(&key(42, true), false) && c.takes(&button(0x110, true), false)
+        );
+        // The prompt comes up: nothing new passes, nor is it noted as held.
+        assert!(!c.takes(&key(30, true), true) && !c.takes(&button(0x111, true), true));
+        assert!(!c.takes(&ToHost::Pointer { x: 1.0, y: 1.0 }, true));
+        assert!(!c.takes(&key(30, false), true), "the release of a press that did not pass");
+        assert_eq!((c.keys_down.as_slice(), c.buttons_down.as_slice()), (&[29, 42][..], &[0x110][..]));
+        // What was down before it is let go.
+        assert!(c.takes(&key(29, false), true) && c.takes(&button(0x110, false), true));
+        assert_eq!((c.keys_down.as_slice(), c.buttons_down.as_slice()), (&[42][..], &[][..]));
+        assert!(c.takes(&key(42, false), false) && c.takes(&ToHost::Pointer { x: 1.0, y: 1.0 }, false));
+    }
 
     #[test]
     fn only_root_s_sshd_counts() {
