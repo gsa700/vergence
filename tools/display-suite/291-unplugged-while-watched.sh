@@ -3,7 +3,8 @@
 # the screens are off (monitors drop their link in standby). Gone for
 # good, the recording stops by itself and is kept, the share is closed, the
 # remote viewer is told and let go; a view of a screen that stays goes on.
-# Back with other pixels, a recording ends cleanly.
+# Back with other pixels, a recording ends cleanly, and a share; a share goes
+# on, scaled, where the screen stays and only its mode changes.
 CAST=$ROOT/target-check/release/examples/portal-cast
 
 said() { j=0; while ! grep -q "$1" "$2" && [ $j -lt 80 ]; do sleep 0.1; j=$((j + 1)); done; grep -q "$1" "$2"; }
@@ -97,7 +98,6 @@ scenario() {
         said '^closed$' "$OUT/cast.txt"
         check "$(yes_if "grep -q '^closed$' '$OUT/cast.txt'")" "the program sharing it hears the share closed"
         kill $c 2>/dev/null; wait $c 2>/dev/null
-        kill $pw 2>/dev/null; wait $pw 2>/dev/null
     fi
     said 'bye: ' "$OUT/probe.txt"
     grep '^notice\|bye: ' "$OUT/probe.txt" | sed 's/^/  .. /'
@@ -118,6 +118,29 @@ scenario() {
         out=$(vctl record)
         echo "  .. $out"
         check "$(yes_if "printf '%s\n' \"\$out\" | grep -q 'last: saved.*stopped: its screen changed size'")" "back with other pixels: the recording ends, its file kept"
+    fi
+    if [ $cast = 1 ]; then
+        vctl screen remove MEM-2 >/dev/null
+        vctl screen add --fake 1280x800 300x188 --as MEM-2 >/dev/null
+        sleep 1
+        set -- $(screen_geo MEM-2)
+        vctl pointer $(($1 + 100)) $(($2 + 100)) >/dev/null
+        "$CAST" 40 > "$OUT/cast2.txt" 2>&1 &
+        c=$!
+        j=0; while ! vctl portal-answer | grep -q ScreenCast && [ $j -lt 50 ]; do sleep 0.1; j=$((j + 1)); done
+        sleep 1.1
+        vctl portal-answer once >/dev/null
+        said '^remote fds' "$OUT/cast2.txt"
+        vctl screen resize MEM-2 1920x1200 | sed 's/^/  .. /'
+        sleep 1.5
+        check "$(yes_if "! grep -q '^closed$' '$OUT/cast2.txt' && vctl screencast | grep -q 'sharing MEM-2'")" "another mode of the same shape: the share goes on"
+        vctl screen remove MEM-2 >/dev/null
+        sleep 1
+        vctl screen add --fake 1280x800 300x188 --as MEM-2 >/dev/null
+        said '^closed$' "$OUT/cast2.txt"
+        check "$(yes_if "grep -q '^closed$' '$OUT/cast2.txt'")" "gone and back with other pixels: the share ends"
+        kill $c 2>/dev/null; wait $c 2>/dev/null
+        kill $pw 2>/dev/null; wait $pw 2>/dev/null
     fi
     vctl remote end >/dev/null
 }

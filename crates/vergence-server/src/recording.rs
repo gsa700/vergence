@@ -878,9 +878,12 @@ impl Server {
             return;
         }
         let view = rec.view;
+        let resized = crate::drm::screen_resized(self, view);
         match crate::drm::view_size(self, view) {
             None => self.record_stop(Some("its screen went away")),
-            Some(s) if s != (0, 0) && s != rec.view_size => self.record_stop(Some("its screen changed size")),
+            Some(s) if resized || (s != (0, 0) && s != rec.view_size) => {
+                self.record_stop(Some("its screen changed size"))
+            }
             _ => false,
         };
     }
@@ -893,9 +896,9 @@ impl Server {
         if rec.stopping || rec.ready.is_none() || rec.importing || rec.source != connector {
             return;
         }
-        // Its screen came back with other pixels: recording_service ends it,
+        // Its screen has other pixels: recording_service ends it,
         // and none of them go into a file of the size it had.
-        if crate::drm::view_size(self, rec.view) != Some(rec.view_size) {
+        if crate::drm::screen_resized(self, rec.view) || crate::drm::view_size(self, rec.view) != Some(rec.view_size) {
             return;
         }
         let Some(rec) = self.recording.now.as_mut() else { return };

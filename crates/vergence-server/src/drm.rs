@@ -2346,33 +2346,53 @@ mod tests {
 
     #[test]
     fn a_screen_is_unplugged_only_once_gone_ten_seconds_with_the_screens_on() {
+        const A: (u32, u32) = (1280, 800);
         let t = std::time::Instant::now();
         let at = |s: f64| t + Duration::from_secs_f64(s);
         // A link that bounces: every wait is its own.
-        let mut a = Away::default();
-        assert_eq!(a.look(true, false, at(0.0)), Look::Here);
-        assert_eq!(a.look(false, false, at(1.0)), Look::WaitBegins);
-        assert_eq!(a.look(false, false, at(2.2)), Look::Waiting);
-        assert_eq!(a.look(true, false, at(2.3)), Look::Here);
-        assert_eq!(a.look(false, false, at(9.0)), Look::WaitBegins);
-        assert_eq!(a.look(false, false, at(18.9)), Look::Waiting);
-        assert_eq!(a.look(false, false, at(19.0)), Look::Unplugged);
+        let mut a = Away::new(A);
+        assert_eq!(a.look(Some(A), false, at(0.0)), Look::Here);
+        assert_eq!(a.look(None, false, at(1.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(2.2)), Look::Waiting);
+        assert_eq!(a.look(Some(A), false, at(2.3)), Look::Here);
+        assert_eq!(a.look(None, false, at(9.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(18.9)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(19.0)), Look::Unplugged);
         // Dropped off in standby, all night; the screens come on, and it is
         // back a moment later.
-        let mut a = Away::default();
-        assert_eq!(a.look(false, true, at(0.0)), Look::Waiting);
-        assert_eq!(a.look(false, true, at(30_000.0)), Look::Waiting);
-        assert_eq!(a.look(false, false, at(30_001.0)), Look::WaitBegins);
-        assert_eq!(a.look(false, false, at(30_009.0)), Look::Waiting);
-        assert_eq!(a.look(true, false, at(30_010.0)), Look::Here);
+        let mut a = Away::new(A);
+        assert_eq!(a.look(None, true, at(0.0)), Look::Waiting);
+        assert_eq!(a.look(None, true, at(30_000.0)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(30_001.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(30_009.0)), Look::Waiting);
+        assert_eq!(a.look(Some(A), false, at(30_010.0)), Look::Here);
         // Gone just before the screens went off: counted afresh from when they
         // come on, and then really unplugged.
-        let mut a = Away::default();
-        assert_eq!(a.look(false, false, at(0.0)), Look::WaitBegins);
-        assert_eq!(a.look(false, true, at(9.0)), Look::Waiting);
-        assert_eq!(a.look(false, false, at(60.0)), Look::WaitBegins);
-        assert_eq!(a.look(false, false, at(69.9)), Look::Waiting);
-        assert_eq!(a.look(false, false, at(70.0)), Look::Unplugged);
+        let mut a = Away::new(A);
+        assert_eq!(a.look(None, false, at(0.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, true, at(9.0)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(60.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(69.9)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(70.0)), Look::Unplugged);
+    }
+
+    #[test]
+    fn a_share_ends_only_when_the_screen_went_and_came_back_with_other_pixels() {
+        const A: (u32, u32) = (1280, 800);
+        const B: (u32, u32) = (1920, 1200);
+        let t = std::time::Instant::now();
+        let mut a = Away::new(A);
+        // Another mode while it stays, then gone and back in that one.
+        a.look(Some(B), false, t);
+        a.look(None, false, t);
+        a.look(Some(B), false, t);
+        assert!(!a.other);
+        // Back with other pixels, also while the screens were off; it stays so.
+        a.look(None, true, t);
+        a.look(Some(A), false, t);
+        assert!(a.other);
+        a.look(Some(A), false, t);
+        assert!(a.other);
     }
 
     #[test]
@@ -3231,9 +3251,16 @@ struct RemoteView {
 /// wake is back well within it.
 const UNPLUGGED_AFTER: Duration = Duration::from_secs(10);
 
-/// Since when a view's screen is gone, if it is.
-#[derive(Default)]
-struct Away(Option<std::time::Instant>);
+/// Whether a view's screen is there, and what came of it when it was not.
+struct Away {
+    /// Gone since, while that is counted.
+    since: Option<std::time::Instant>,
+    /// It was not there at the last look.
+    missed: bool,
+    /// Its pixels when last there; `other`: it came back with others.
+    px: (u32, u32),
+    other: bool,
+}
 
 #[derive(Debug, PartialEq)]
 enum Look {
@@ -3245,18 +3272,28 @@ enum Look {
 }
 
 impl Away {
-    /// A look at whether the screen is `there`. While the screens are off, or
+    fn new(px: (u32, u32)) -> Away {
+        Away { since: None, missed: false, px, other: false }
+    }
+
+    /// A look at the screen: its pixels if it is `there`. While the screens are off, or
     /// the seat is another console's (`dark`), gone is not unplugged: some
     /// monitors drop their link in standby, and one that comes back is set up
     /// only when the screens come on. The wait begins afresh after.
-    fn look(&mut self, there: bool, dark: bool, now: std::time::Instant) -> Look {
-        if there || dark {
-            self.0 = None;
-            return if there { Look::Here } else { Look::Waiting };
+    fn look(&mut self, there: Option<(u32, u32)>, dark: bool, now: std::time::Instant) -> Look {
+        if let Some(px) = there {
+            self.other |= self.missed && px != self.px;
+            (self.since, self.missed, self.px) = (None, false, px);
+            return Look::Here;
         }
-        match self.0 {
+        self.missed = true;
+        if dark {
+            self.since = None;
+            return Look::Waiting;
+        }
+        match self.since {
             None => {
-                self.0 = Some(now);
+                self.since = Some(now);
                 Look::WaitBegins
             }
             Some(since) if now.saturating_duration_since(since) >= UNPLUGGED_AFTER => Look::Unplugged,
@@ -3471,7 +3508,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         sent: Vec::new(),
         record: false,
         no_pointer: false,
-        away: Away::default(),
+        away: Away::new(screen_px),
         gone: false,
         screen_px,
         reads: Vec::new(),
@@ -3523,7 +3560,7 @@ pub fn record_view_start(
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
-        away: Away::default(),
+        away: Away::new(screen_px),
         gone: false,
         screen_px,
         reads: Vec::new(),
@@ -3877,22 +3914,27 @@ pub fn record_picture(state: &mut Server, id: u32) -> Option<((u32, u32), Vec<u8
 }
 
 /// A view's size in pixels now (0x0 before its first frame); None if it is
-/// gone, or its screen was unplugged (`Away`). A recording's view of a screen
-/// that has other pixels than when it began: those pixels, whatever its last
-/// frame was (one of the same shape would fit the old size, scaled).
+/// gone, or its screen was unplugged (`Away`).
 pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
-    let b = state.backend.as_ref()?;
-    let r = b.remotes.iter().find(|r| r.id == id)?;
-    if r.gone {
-        return None;
-    }
-    if r.record
-        && let Some(s) = b.surfaces.values().find(|s| s.connector == r.source)
-        && s.px != r.screen_px
-    {
-        return Some(s.px);
-    }
-    Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
+    let r = state.backend.as_ref()?.remotes.iter().find(|r| r.id == id)?;
+    (!r.gone).then_some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
+}
+
+/// Whether view `id`'s screen went and came back with other pixels: a share
+/// ends then (its size need not tell: one of the same shape fits it, scaled).
+pub fn screen_replaced(state: &Server, id: u32) -> bool {
+    state.backend.as_ref().is_some_and(|b| b.remotes.iter().any(|r| r.id == id && r.away.other))
+}
+
+/// Whether view `id`'s screen has other pixels than when it began: a
+/// recording ends then (a part of the screen is a part of those pixels).
+pub fn screen_resized(state: &Server, id: u32) -> bool {
+    state.backend.as_ref().is_some_and(|b| {
+        b.remotes
+            .iter()
+            .filter(|r| r.id == id)
+            .any(|r| b.surfaces.values().any(|s| s.connector == r.source && s.px != r.screen_px))
+    })
 }
 
 /// Whether view `id`'s screen is there now (its picture stands still if not).
@@ -3913,7 +3955,8 @@ fn remote_unplugged(state: &mut Server) {
     let now = std::time::Instant::now();
     let (mut away, mut gone) = (Vec::new(), Vec::new());
     for r in &mut b.remotes {
-        let look = r.away.look(b.surfaces.values().any(|s| s.connector == r.source), dark, now);
+        let there = b.surfaces.values().find(|s| s.connector == r.source).map(|s| s.px);
+        let look = r.away.look(there, dark, now);
         r.gone = look == Look::Unplugged;
         match look {
             Look::WaitBegins if !r.record => away.push(r.id),
