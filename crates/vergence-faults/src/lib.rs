@@ -27,10 +27,10 @@
 //! - `slow=MS`: each open, list, read, write and free-space call there waits
 //!   MS milliseconds first;
 //! - `deny`: opening fails with EACCES;
-//! - `syncfail`: fsync and fdatasync fail with EIO.
+//! - `syncfail`: fsync, fdatasync and syncfs fail with EIO.
 //!
 //! Calls taken: open, open64, openat, openat64, opendir, read, pread64,
-//! write, pwrite64, fsync, fdatasync, close, statfs, statfs64, statvfs,
+//! write, pwrite64, fsync, fdatasync, syncfs, close, statfs, statfs64, statvfs,
 //! statvfs64. A file is known by its path when it is opened (absolute, or
 //! relative to the working folder); later calls follow its descriptor. A
 //! descriptor the process was given open (a helper's) is looked up in
@@ -519,6 +519,18 @@ pub unsafe extern "C" fn fsync(fd: c_int) -> c_int {
     }
     {
         let f = next!("fsync", unsafe extern "C" fn(c_int) -> c_int);
+        // SAFETY: the C library's own call, with the caller's arguments.
+        unsafe { f(fd) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn syncfs(fd: c_int) -> c_int {
+    if sync_fails(fd) {
+        return fail(EIO);
+    }
+    {
+        let f = next!("syncfs", unsafe extern "C" fn(c_int) -> c_int);
         // SAFETY: the C library's own call, with the caller's arguments.
         unsafe { f(fd) }
     }
