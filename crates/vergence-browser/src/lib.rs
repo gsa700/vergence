@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod downloads;
+pub mod kept;
 
 /// Where a search goes when the address field holds words, not an address.
 /// DuckDuckGo: Protection's design builds on it (web milestone 1).

@@ -35,6 +35,7 @@ use vergence_widgets::{
     panel, picture, row, space, stack, web_view,
 };
 
+use vergence_browser::kept::Kept;
 use vergence_browser::{
     Hints, Prefs, Zooms, download_path, downloads_dir, parse_session, session_text, thousands, to_uri,
 };
@@ -476,6 +477,11 @@ struct Navigate {
     to_address: bool,
     /// The session file as last written (written again only when it changes).
     kept: String,
+    /// Where they are kept: this window's own place (kept.rs).
+    place: Option<Kept>,
+    /// What other windows of the last session kept, given back in this one:
+    /// theirs until this window has written them as its own.
+    taken_up: Vec<Kept>,
     /// Each tab's kept history as last written, by a mark of its bytes.
     kept_states: Vec<u64>,
     /// Find in Page's bar, while it is open (find_open()).
@@ -594,7 +600,7 @@ struct Navigate {
 }
 
 impl Navigate {
-    fn new(urls: Vec<String>) -> Navigate {
+    fn new(urls: Vec<String>, new_window: bool) -> Navigate {
         let mut n = Navigate {
             tabs: Vec::new(),
             front: 0,
@@ -618,6 +624,9 @@ impl Navigate {
             let_go: false,
             to_address: false,
             kept: String::new(),
+            place: vergence_widgets::session::state_dir()
+                .and_then(|d| Kept::claim(&d, &vergence_widgets::session::id(), new_window)),
+            taken_up: Vec::new(),
             kept_states: Vec::new(),
             closed: Vec::new(),
             finding: None,
@@ -689,31 +698,39 @@ impl Navigate {
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
-        let (urls, front) = if urls.is_empty() && vergence_widgets::session::restore() {
-            session_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or((vec![], 0), |t| parse_session(&t))
-        } else {
-            (urls, usize::MAX)
-        };
+        // A window beside another (New Window, a second start) has a place of
+        // its own and gives nothing back: those tabs are open in the other.
+        // The first one gives back what every window of the last session kept.
+        let (mut urls, mut front, mut states) = (urls, usize::MAX, Vec::new());
+        if urls.is_empty() && n.place.as_ref().is_some_and(Kept::first) && vergence_widgets::session::restore() {
+            front = 0;
+            n.taken_up = vergence_widgets::session::state_dir()
+                .map(|d| Kept::left(&d, &vergence_widgets::session::id()))
+                .unwrap_or_default();
+            for k in n.place.iter().chain(&n.taken_up) {
+                let Ok(text) = std::fs::read_to_string(&k.tabs) else { continue };
+                let (tabs, f) = parse_session(&text);
+                if urls.is_empty() {
+                    front = f;
+                }
+                for (i, u) in tabs.into_iter().enumerate() {
+                    let kept = std::fs::read(k.states.join(i.to_string())).ok();
+                    states.push(kept.and_then(|kept| vergence_browser::kept_state(&kept, &u).map(<[u8]>::to_vec)));
+                    urls.push(u);
+                }
+            }
+        }
+        states.resize(urls.len(), None);
         if urls.is_empty() {
             n.open_tab(None);
         }
         // A tab kept while it showed the start page shows it again; one kept
         // with its history (its place among the tabs names the file) comes
         // back with it: Back and Forward as they were.
-        let given_back = front != usize::MAX;
-        let states: Vec<Option<Vec<u8>>> = urls
-            .iter()
-            .enumerate()
-            .map(|(i, u)| {
-                let kept =
-                    states_path().filter(|_| given_back).and_then(|d| std::fs::read(d.join(i.to_string())).ok())?;
-                vergence_browser::kept_state(&kept, u).map(<[u8]>::to_vec)
-            })
-            .collect();
         // What is there now is of the last session: none of it outlives this
         // start (each tab's is written again as its page says it).
-        if let Some(d) = states_path() {
-            let _ = std::fs::remove_dir_all(d);
+        if let Some(k) = &n.place {
+            k.forget_states();
         }
         for (u, state) in urls.iter().zip(states) {
             match (Some(u.as_str()).filter(|u| *u != "about:blank"), state) {
@@ -735,7 +752,7 @@ impl Navigate {
         if !now && self.kept_at.is_some_and(|at| at.elapsed() < KEEP_EVERY) {
             return false;
         }
-        let Some(path) = session_path() else { return true };
+        let Some(path) = self.place.as_ref().map(|k| k.tabs.clone()) else { return true };
         let tabs: Vec<String> = self
             .tabs
             .iter()
@@ -754,6 +771,10 @@ impl Navigate {
         if text != self.kept && vergence_widgets::session::write_private(&path, &text).is_ok() {
             self.kept = text;
             self.kept_at = Some(std::time::Instant::now());
+            // The other windows' tabs taken up at this start are in it now.
+            for k in self.taken_up.drain(..) {
+                k.forget();
+            }
         }
         self.keep_states(&tabs);
         true
@@ -768,7 +789,7 @@ impl Navigate {
     /// kept with the address it is for (lib.rs kept_state).
     fn keep_states(&mut self, uris: &[String]) {
         use std::hash::{Hash, Hasher};
-        let Some(dir) = states_path() else { return };
+        let Some(dir) = self.place.as_ref().map(|k| k.states.clone()) else { return };
         let marks: Vec<u64> = self
             .tabs
             .iter()
@@ -814,8 +835,16 @@ impl Navigate {
             t.state.clear();
             t.saving.clear();
         }
-        if let Some(dir) = states_path() {
-            let _ = std::fs::remove_dir_all(dir);
+        // What a window no longer open left goes as well (an open one hears
+        // of it and sees to its own).
+        let left = vergence_widgets::session::state_dir()
+            .map(|d| Kept::left(&d, &vergence_widgets::session::id()))
+            .unwrap_or_default();
+        for k in self.place.iter().chain(&self.taken_up) {
+            k.forget_states();
+        }
+        for k in &left {
+            if since == 0 { k.forget() } else { k.forget_states() }
         }
         remove_unfinished();
         self.kept_states.clear();
@@ -3162,25 +3191,20 @@ fn hints_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-hints"))
 }
 
-/// Where Navigate keeps its tabs for the next start.
-fn session_path() -> Option<std::path::PathBuf> {
-    vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs"))
-}
-
 /// What writes cut short left of Navigate's own files (the tabs' addresses,
 /// the sites zoomed) removed; another window's write going on is left alone.
 fn remove_unfinished() {
     if let Some(dir) = vergence_widgets::session::state_dir() {
         vergence_config::remove_unfinished(&dir, |file| file.starts_with("navigate-"));
     }
-    if let Some(dir) = states_path() {
-        vergence_config::remove_unfinished(&dir, |_| true);
+    // The windows' histories' folders (kept.rs).
+    let folders = vergence_widgets::session::state_dir().and_then(|d| std::fs::read_dir(d).ok());
+    for e in folders.into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("navigate-tabs") && name.ends_with(".states") {
+            vergence_config::remove_unfinished(&e.path(), |_| true);
+        }
     }
-}
-
-/// Where each kept tab's history is, beside the session file.
-fn states_path() -> Option<std::path::PathBuf> {
-    vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs.states"))
 }
 
 /// desktop.toml's text (the look the person chose), or nothing.
@@ -4951,12 +4975,9 @@ impl Program for Navigate {
         if self.holds_handoff {
             handoff::give_up();
         }
-        if !vergence_widgets::session::ending(self.ending)
-            && let Some(p) = session_path()
-        {
-            let _ = std::fs::remove_file(p);
-            if let Some(d) = states_path() {
-                let _ = std::fs::remove_dir_all(d);
+        if !vergence_widgets::session::ending(self.ending) {
+            for k in self.place.iter().chain(&self.taken_up) {
+                k.forget();
             }
         }
     }
@@ -5704,7 +5725,7 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     remove_unfinished();
-    let mut navigate = Navigate::new(urls);
+    let mut navigate = Navigate::new(urls, new_window);
     navigate.listener = handoff::claim();
     navigate.holds_handoff = navigate.listener.is_some();
     vergence_widgets::run(navigate, (1100, 800))

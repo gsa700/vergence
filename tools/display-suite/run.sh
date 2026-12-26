@@ -123,7 +123,7 @@ one() { # one <file> <session folder>
     # makes what it comes back to itself.
     st="$2/home/.local/state/vergence"
     rm -rf "$st/terminal-windows" "$st/edit" "$st/closeup-session" "$st/files-session" "$st/reader-session" \
-        "$st/reader-places" "$st/navigate-tabs" "$st/player-session" "$st/settings-windows.toml" \
+        "$st/reader-places" "$st"/navigate-tabs* "$st/player-session" "$st/settings-windows.toml" \
         "$st/settings-page" "$st"/navigate-zoom.*.part
     case $name in
     faults-*)
