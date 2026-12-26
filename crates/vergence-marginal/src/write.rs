@@ -378,7 +378,11 @@ pub fn latest(root: &Path) -> Option<Batch> {
 
 /// A batch folder's manifest, checked line by line.
 pub fn read_batch(dir: &Path) -> Option<Batch> {
-    let manifest = dir.join(MANIFEST);
+    read_manifest(dir, MANIFEST)
+}
+
+fn read_manifest(dir: &Path, name: &str) -> Option<Batch> {
+    let manifest = dir.join(name);
     if is_link(dir) || is_link(&manifest) {
         return None;
     }
@@ -445,10 +449,11 @@ pub fn undo(batch: &Batch) -> Vec<(String, String)> {
 /// and which are gone: trying again changes nothing for those.
 pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>, Vec<PathBuf>) {
     let (mut changed, mut gone) = (Vec::new(), Vec::new());
+    let skipped = skipped_after(&batch.folder);
     let mut problems = Vec::new();
     let mut failed = Vec::new();
     for entry in &batch.files {
-        if let Err(e) = caught(|| undo_one(entry)) {
+        if let Err(e) = caught(|| undo_one(entry, skipped.as_deref())) {
             problems.push((name_of(&entry.original), e.told(&entry.original, &mut changed, &mut gone)));
             failed.push(entry.clone());
         }
@@ -463,7 +468,7 @@ pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>, 
     let marked = if failed.is_empty() && failed_sides.is_empty() {
         fs::rename(batch.folder.join(MANIFEST), batch.folder.join(MANIFEST_UNDONE))
     } else if failed.len() + failed_sides.len() < batch.files.len() + batch.sides.len() {
-        replace_manifest(&batch.folder, &failed, &failed_sides)
+        replace_manifest(&batch.folder, MANIFEST, &failed, &failed_sides)
     } else {
         Ok(())
     };
@@ -474,17 +479,43 @@ pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>, 
 }
 
 /// Gives up undoing `paths` of the write in `folder`: they leave its manifest,
-/// and with nothing left in it the write before it is the next to undo. Only
-/// the manifest changes; the backup stays.
+/// and with nothing left in it the write before it is the next to undo. They
+/// are listed as skipped instead, for the Undo of an older write to know that
+/// this one may still be in them. No file but these lists changes; the backup
+/// stays.
 pub fn skip(folder: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    let Some(mut batch) = read_batch(folder) else { return Err(io::ErrorKind::NotFound.into()) };
-    batch.files.retain(|e| !paths.contains(&e.original));
-    batch.sides.retain(|s| !paths.contains(&s.path));
-    if batch.files.is_empty() && batch.sides.is_empty() {
-        fs::rename(folder.join(MANIFEST), folder.join(MANIFEST_SKIPPED))
+    let Some(batch) = read_batch(folder) else { return Err(io::ErrorKind::NotFound.into()) };
+    let (mut files, mut sides) = match read_manifest(folder, MANIFEST_SKIPPED) {
+        Some(before) => (before.files, before.sides),
+        None if gone(&folder.join(MANIFEST_SKIPPED)) => (Vec::new(), Vec::new()),
+        None => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    let (skipped, left): (Vec<Entry>, Vec<Entry>) = batch.files.into_iter().partition(|e| paths.contains(&e.original));
+    let (skipped_sides, left_sides): (Vec<Side>, Vec<Side>) =
+        batch.sides.into_iter().partition(|s| paths.contains(&s.path));
+    // In both lists after a crash between the two: listed once.
+    files.retain(|e| !skipped.contains(e));
+    sides.retain(|s| !skipped_sides.contains(s));
+    files.extend(skipped);
+    sides.extend(skipped_sides);
+    // Listed as skipped first: cut short here, it is still there to undo.
+    replace_manifest(folder, MANIFEST_SKIPPED, &files, &sides)?;
+    if left.is_empty() && left_sides.is_empty() {
+        fs::remove_file(folder.join(MANIFEST))
     } else {
-        replace_manifest(folder, &batch.files, &batch.sides)
+        replace_manifest(folder, MANIFEST, &left, &left_sides)
     }
+}
+
+/// The music files skipped of the writes made after the one in `folder`, the
+/// oldest write's first; None: a list of them cannot be read.
+fn skipped_after(folder: &Path) -> Option<Vec<Entry>> {
+    let dirs = fs::read_dir(folder.parent()?).ok()?;
+    let mut newer: Vec<PathBuf> = dirs.flatten().map(|e| e.path()).filter(|d| d.as_path() > folder).collect();
+    newer.sort();
+    newer.retain(|d| !gone(&d.join(MANIFEST_SKIPPED)));
+    let lists: Option<Vec<Batch>> = newer.iter().map(|d| read_manifest(d, MANIFEST_SKIPPED)).collect();
+    Some(lists?.into_iter().flat_map(|b| b.files).collect())
 }
 
 /// Whether a write made before the one in `folder` can be undone.
@@ -493,14 +524,17 @@ pub fn older(root: &Path, folder: &Path) -> bool {
         .is_ok_and(|d| d.flatten().any(|e| e.path().as_path() < folder && read_batch(&e.path()).is_some()))
 }
 
-fn replace_manifest(folder: &Path, files: &[Entry], sides: &[Side]) -> io::Result<()> {
+fn replace_manifest(folder: &Path, name: &str, files: &[Entry], sides: &[Side]) -> io::Result<()> {
     let text: String =
         sides.iter().map(|s| side_line(s) + "\n").chain(files.iter().map(|e| entry_line(e) + "\n")).collect();
-    let temp = folder.join(format!("{MANIFEST}.new"));
+    let temp = folder.join(format!("{name}.new"));
     // One a crash left behind.
     let _ = fs::remove_file(&temp);
     put(&temp, text.as_bytes(), 0o600)?;
-    fs::rename(&temp, folder.join(MANIFEST))
+    let list = folder.join(name);
+    fs::rename(&temp, &list)?;
+    sync_dir(&list);
+    Ok(())
 }
 
 /// Why a file was not undone.
@@ -548,7 +582,8 @@ fn gone(path: &Path) -> bool {
         .is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
 }
 
-fn undo_one(entry: &Entry) -> Result<(), Refused> {
+/// `skipped`: the files skipped of newer writes ([`skipped_after`]).
+fn undo_one(entry: &Entry, skipped: Option<&[Entry]>) -> Result<(), Refused> {
     let path = &entry.original;
     if gone(path) {
         return Err(Refused::Gone("the file is gone".into()));
@@ -561,6 +596,12 @@ fn undo_one(entry: &Entry) -> Result<(), Refused> {
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     let kind = format::format_of(path)?;
     let now = fs::read(path).map_err(|e| e.to_string())?;
+    // A newer write was not taken back in it: only as it was before that one is
+    // there nothing of it to lose.
+    let newer = skipped.map(|s| s.iter().find(|e| e.original == *path));
+    if newer.is_none_or(|e| e.is_some_and(|e| hex_sha256(&now) != e.sha256)) {
+        return Err(Refused::Changed("a newer write to it was skipped, so it is left as it is".into()));
+    }
     let audio = format::audio_range(kind, &now).map_err(Refused::Changed)?;
     if hex_sha256(&now[audio.clone()]) != entry.audio_sha256 {
         return Err(Refused::Changed(
