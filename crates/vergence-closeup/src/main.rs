@@ -590,6 +590,23 @@ fn clamp_pan(r: Rect, dw: f32, dh: f32, pan: (f32, f32)) -> (f32, f32) {
     (axis(r.w, dw, pan.0), axis(r.h, dh, pan.1))
 }
 
+/// The strip's thumbnails to ask for, of `n` with the picture shown at `at`:
+/// as many as are kept, the nearest to the middle of what shows of the strip
+/// first. `span`: its scroll's offset, all its content and what shows of it, in
+/// points; unknown before the first layout, when it goes to the picture shown.
+fn strip_order(n: usize, at: usize, span: Option<(f32, f32, f32)>) -> Vec<usize> {
+    let middle = match span {
+        // By its share of the content: the thumbnails are not all one width,
+        // but far more are asked for than show.
+        Some((offset, content, view)) if content > view => ((offset + view / 2.0) / content * n as f32) as usize,
+        _ => at,
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|i| i.abs_diff(middle));
+    order.truncate(vergence_thumbs::KEEP);
+    order
+}
+
 struct Viewer {
     /// Why the last save did not happen, in words, shown under the picture
     /// until the next save or another picture (APP-30: never only stderr).
@@ -617,6 +634,12 @@ struct Viewer {
     thumbs: Option<vergence_thumbs::Thumbnailer>,
     thumbs_made: usize,
     thumb_stamps: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<SystemTime>>>,
+    /// Each thumbnail's width in the strip, once made: its place keeps it
+    /// when the thumbnail is let go, so the strip does not shift.
+    thumb_widths: std::cell::RefCell<std::collections::HashMap<PathBuf, f32>>,
+    /// How far the strip is scrolled, and its size, as last told.
+    strip_at: f32,
+    strip_span: Option<vergence_widgets::ScrollSpan>,
     /// View > Thumbnails turned off: no strip for this window.
     strip_off: bool,
     scale: f32,
@@ -763,6 +786,9 @@ impl Viewer {
             thumbs: None,
             thumbs_made: 0,
             thumb_stamps: Default::default(),
+            thumb_widths: Default::default(),
+            strip_at: 0.0,
+            strip_span: None,
             strip_off: false,
             scale: 1.0,
             area: Rc::new(Cell::new(Rect::new(0.0, 0.0, 1.0, 1.0))),
@@ -1491,17 +1517,21 @@ impl Viewer {
         Some(stack(vec![sides]).width(Length::FILL).height(Length::FILL).opacity(opacity))
     }
 
-    /// A picture's thumbnail for the strip, if made; asked for if not.
+    /// The strip's thumbnails asked for: those about what shows of it, nearest first.
+    fn ask_thumbs(&self) {
+        let Some((thumbs, set)) = self.thumbs.as_ref().zip(self.set.as_ref()) else { return };
+        let span = self.strip_span.map(|s| (self.strip_at, s.content, s.view));
+        let mut stamps = self.thumb_stamps.borrow_mut();
+        thumbs.ask(strip_order(set.len(), set.place(), span).into_iter().map(|i| {
+            let p = &set.files()[i];
+            (p.clone(), *stamps.entry(p.clone()).or_insert_with(|| time_of(p)))
+        }));
+    }
+
+    /// A picture's thumbnail for the strip, if made and still kept.
     fn thumb(&self, p: &Path) -> Option<Arc<Image>> {
-        let thumbs = self.thumbs.as_ref()?;
-        let stamp = *self.thumb_stamps.borrow_mut().entry(p.to_path_buf()).or_insert_with(|| time_of(p));
-        match thumbs.get(p, stamp) {
-            Some(made) => made,
-            None => {
-                thumbs.want(p, stamp);
-                None
-            }
-        }
+        let stamp = *self.thumb_stamps.borrow().get(p)?;
+        self.thumbs.as_ref()?.get(p, stamp).flatten()
     }
 
     /// The strip along the window's foot, for pictures opened as several
@@ -1514,6 +1544,8 @@ impl Viewer {
             return None;
         }
         let at = set.place();
+        self.ask_thumbs();
+        let mut widths = self.thumb_widths.borrow_mut();
         let thumbs = set
             .files()
             .iter()
@@ -1524,9 +1556,13 @@ impl Viewer {
                 let (w, inner): (f32, Element<Msg>) = match self.thumb(p) {
                     Some(img) => {
                         let w = (THUMB * img.width as f32 / img.height.max(1) as f32).clamp(THUMB / 2.0, THUMB * 2.0);
+                        widths.insert(p.clone(), w);
                         (w, picture(img).width(Length::Fixed(w)).height(Length::Fixed(THUMB)))
                     }
-                    None => (THUMB, space().width(Length::Fixed(THUMB)).height(Length::Fixed(THUMB))),
+                    None => {
+                        let w = widths.get(p).copied().unwrap_or(THUMB);
+                        (w, space().width(Length::Fixed(w)).height(Length::Fixed(THUMB)))
+                    }
                 };
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let b = button(inner)
@@ -2137,6 +2173,21 @@ impl Program for Viewer {
         window.redraw();
     }
 
+    fn scroll_span(&mut self, name: &str, span: vergence_widgets::ScrollSpan) {
+        if name == "Thumbnails" {
+            self.strip_span = Some(span);
+        }
+    }
+
+    fn scrolled(&mut self, name: &str, offset: f32) {
+        if name == "Thumbnails" {
+            self.strip_at = offset;
+            // The strip is not built again for a scroll: what it came to is
+            // asked for here, and drawn as each is made.
+            self.ask_thumbs();
+        }
+    }
+
     fn scale(&mut self, scale: f32) -> bool {
         self.scale = scale;
         true
@@ -2325,6 +2376,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strips_thumbnails_are_asked_for_about_what_shows() {
+        assert_eq!(strip_order(5, 2, None), [2, 1, 3, 0, 4]);
+        // Scrolled to its end by hand, the picture shown still the first.
+        assert_eq!(strip_order(5, 0, Some((300.0, 500.0, 200.0)))[..2], [4, 3]);
+        // All of it shows: about the picture shown.
+        assert_eq!(strip_order(3, 0, Some((0.0, 200.0, 600.0))), [0, 1, 2]);
+        // Thousands: as many as are kept, what shows among them.
+        let many = strip_order(10_000, 0, Some((500_000.0, 1_000_000.0, 1_000.0)));
+        assert_eq!(many.len(), vergence_thumbs::KEEP);
+        assert!((4_900..5_100).all(|i| many.contains(&i)) && !many.contains(&0));
+    }
 
     #[test]
     fn a_picture_is_fitted_never_enlarged_and_kept_in_reach() {

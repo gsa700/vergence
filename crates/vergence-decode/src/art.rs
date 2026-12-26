@@ -202,7 +202,9 @@ fn on_white(rgba: image::RgbaImage) -> image::RgbImage {
 
 /// A JPEG without its camera and editor metadata: EXIF and XMP (APP1),
 /// Photoshop's (APP13), the APP12 to APP15 blocks and comments go; the JFIF
-/// header and the color profile (APP2) stay. The picture itself is not
+/// header, the color profile (APP2) and Adobe's block (in APP14: whether the
+/// colors are stored as RGB, YCbCr, CMYK or YCCK, without which they are read
+/// wrong) stay. The picture itself is not
 /// touched: segments are dropped, nothing decoded. A file that is not what
 /// it seems is left as it was.
 pub fn strip_jpeg(jpeg: &[u8]) -> Vec<u8> {
@@ -225,7 +227,8 @@ pub fn strip_jpeg(jpeg: &[u8]) -> Vec<u8> {
         if length < 2 || i + 2 + length > jpeg.len() {
             return jpeg.to_vec();
         }
-        let drop = matches!(marker, 0xE1 | 0xED | 0xEC..=0xEF | 0xFE);
+        let colors = marker == 0xEE && jpeg[i + 4..i + 2 + length].starts_with(b"Adobe");
+        let drop = matches!(marker, 0xE1 | 0xEC..=0xEF | 0xFE) && !colors;
         if !drop {
             out.extend(&jpeg[i..i + 2 + length]);
         }
@@ -345,6 +348,28 @@ mod tests {
         // Something that is not what it seems is left alone.
         let broken = [0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF, 1, 2];
         assert_eq!(strip_jpeg(&broken), broken);
+    }
+
+    #[test]
+    fn stripping_keeps_how_the_colors_are_stored() {
+        // Adobe's segment with transform 0: the three components are red,
+        // green and blue as they are. Without it a reader takes them for YCbCr.
+        let adobe = b"\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00\x00";
+        let plain = picture(64, 64, image::ImageFormat::Jpeg);
+        // The JFIF header says YCbCr: such a file has none.
+        assert_eq!(plain[2..4], [0xFF, 0xE0]);
+        let after = 4 + u16::from_be_bytes([plain[4], plain[5]]) as usize;
+        let rgb = [&plain[..2], adobe, &plain[after..]].concat();
+        let pixels = |b: &[u8]| image::load_from_memory(b).unwrap().to_rgb8().into_raw();
+        assert!(pixels(&rgb) != pixels(&plain), "the segment changes how it is read");
+
+        // Another program's block under the same marker is metadata.
+        let other = b"\xFF\xEE\x00\x08camera";
+        let fat = with_metadata(&[&rgb[..2], other, &rgb[2..]].concat(), 1);
+        let m = make(&fat, &job(Shape::AsPrinted, None, None, true)).unwrap();
+        assert!(!m.reencoded);
+        assert!(pixels(&m.jpeg) == pixels(&rgb), "the same colors");
+        assert!(m.jpeg == rgb, "and the rest of the metadata gone");
     }
 
     #[test]

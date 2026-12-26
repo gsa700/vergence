@@ -294,3 +294,165 @@ fn raw_names_stay_apart_and_nothing_is_writable_by_others() {
     assert_eq!(fs::read(&two).unwrap(), b"two");
     assert_eq!(fs::metadata(&two).unwrap().permissions().mode() & 0o777, 0o755);
 }
+
+/// The desktop starts a runnable .desktop file without asking, so one taken
+/// out of an archive never is: not by its own mode, and not by being a link
+/// to a runnable file of another name.
+#[test]
+fn a_link_named_as_a_launcher_is_not_made() {
+    let d = scratch("launcher-link");
+    let a = d.join("invoice.tar.gz");
+    let runs = |name: &str| Raw {
+        name: name.into(),
+        perm: 0o755,
+        data: b"[Desktop Entry]\nType=Application\nName=Invoice\nExec=true\n".to_vec(),
+        ..Default::default()
+    };
+    make::write_raw(
+        &a,
+        Format::TarGz,
+        &[
+            runs("payload"),
+            runs("own.desktop"),
+            Raw { name: b"hard.desktop".to_vec(), hardlink: Some(b"payload".to_vec()), ..Default::default() },
+            Raw { name: b"HARD.DESKTOP".to_vec(), hardlink: Some(b"payload".to_vec()), ..Default::default() },
+            symlink("soft.desktop", "payload"),
+            symlink("sub/soft.desktop", "../payload"),
+            // Links of other names are made as before.
+            Raw { name: b"hard".to_vec(), hardlink: Some(b"payload".to_vec()), ..Default::default() },
+            symlink("soft", "own.desktop"),
+        ],
+    )
+    .unwrap();
+    let out = run(&a, &d).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode();
+    assert_eq!(mode(&out.made.join("payload")) & 0o111, 0o111, "a program keeps its mode");
+    for p in walk(&out.made) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("desktop")) {
+            assert_eq!(mode(&p) & 0o111, 0, "{} would start without a question", p.display());
+        }
+    }
+    assert!(out.made.join("hard").is_file() && out.made.join("soft").is_file());
+    assert_eq!(out.skipped, 4, "and the ones left out are counted");
+}
+
+#[test]
+fn a_link_to_a_launcher_may_be_named_as_one() {
+    let d = scratch("launcher-to-launcher");
+    let a = d.join("app.tar.gz");
+    let runs =
+        |name: &str| Raw { name: name.into(), perm: 0o755, data: b"[Desktop Entry]\n".to_vec(), ..Default::default() };
+    let hard = |name: &str, to: &str| Raw { name: name.into(), hardlink: Some(to.into()), ..Default::default() };
+    make::write_raw(
+        &a,
+        Format::TarGz,
+        &[
+            // Made: the last name on the way is a launcher's, whose execute bit
+            // was taken away, wherever in the archive it comes.
+            symlink("app.desktop", "usr/share/applications/app.desktop"),
+            symlink("usr/share/applications/other.desktop", "app.desktop"),
+            symlink("chain.desktop", "middle"),
+            symlink("middle", "app.desktop"),
+            runs("usr/share/applications/app.desktop"),
+            hard("hard.desktop", "usr/share/applications/app.desktop"),
+            symlink("to-hard.desktop", "hard.desktop"),
+            // Left out: it is something else, or nothing.
+            runs("payload"),
+            hard("payload-hard", "payload"),
+            symlink("a.desktop", "b.desktop"),
+            symlink("b.desktop", "step"),
+            symlink("step", "payload"),
+            symlink("c.desktop", "payload-hard"),
+            symlink("gone.desktop", "not/here.desktop"),
+            symlink("round.desktop", "round-2.desktop"),
+            symlink("round-2.desktop", "round.desktop"),
+            dir("folder.desktop"),
+            symlink("d.desktop", "folder.desktop"),
+            // A name twice: what counts is the one that is there.
+            symlink("twice", "payload"),
+            symlink("twice", "app.desktop"),
+            symlink("e.desktop", "twice"),
+            runs("file-too"),
+            symlink("file-too", "app.desktop"),
+            symlink("f.desktop", "file-too"),
+        ],
+    )
+    .unwrap();
+    let out = run(&a, &d).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["app", "usr/share/applications/other", "chain", "hard", "to-hard"] {
+        let p = out.made.join(format!("{name}.desktop"));
+        let m = fs::metadata(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(m.permissions().mode() & 0o111, 0, "{name} would start without a question");
+    }
+    for name in ["a", "b", "c", "gone", "round", "round-2", "d", "e", "f"] {
+        assert!(out.made.join(format!("{name}.desktop")).symlink_metadata().is_err(), "{name} is left out");
+    }
+    assert_eq!(fs::metadata(out.made.join("step")).unwrap().permissions().mode() & 0o111, 0o111);
+    // The nine, and the second of each name there twice.
+    assert_eq!(out.skipped, 11);
+}
+
+/// Runs the test `name` again with VERGENCE_FOLDING_DIR naming a folder where the kernel
+/// folds case: one in memory, in a mount namespace of its own, gone after. Says
+/// so where the system makes none.
+fn again_where_case_folds(name: &str, at: &Path) {
+    std::fs::create_dir_all(at).unwrap();
+    let ran = std::process::Command::new("unshare")
+        .args(["-Urm", "sh", "-c"])
+        .arg(
+            "mount -t tmpfs -o casefold none \"$1\" && mkdir \"$1/f\" && chattr +F \"$1/f\" || exit 77
+            VERGENCE_FOLDING_DIR=\"$1/f\" exec \"$2\" --exact \"$3\" --nocapture",
+        )
+        .arg("sh")
+        .arg(at)
+        .arg(std::env::current_exe().unwrap())
+        .arg(name)
+        .status();
+    match ran.map(|s| s.code()) {
+        Ok(Some(0)) => {}
+        // A failed test's own code, or a crash.
+        Ok(Some(101) | None) => panic!("{name} failed where case is folded"),
+        _ => eprintln!("skipped: no folder that folds case can be made here; the links into one were not checked"),
+    }
+}
+
+/// Names that are no launcher's by their bytes, and that a folder folding case
+/// takes for payload.desktop: a zero-width space, the Kelvin sign, a long s.
+#[test]
+fn a_program_reached_by_a_launchers_name_is_not_linked_as_one() {
+    let folds = std::env::var_os("VERGENCE_FOLDING_DIR").map(PathBuf::from);
+    let d = folds.clone().unwrap_or_else(|| scratch("folded"));
+    for (n, name) in
+        ["payload.desk\u{200b}top", "payload.des\u{212a}top", "payload.de\u{17f}ktop"].into_iter().enumerate()
+    {
+        let a = d.join(format!("{n}.tar.gz"));
+        make::write_raw(
+            &a,
+            Format::TarGz,
+            &[
+                Raw { name: name.into(), perm: 0o755, data: b"[Desktop Entry]\n".to_vec(), ..Default::default() },
+                symlink("Invoice.desktop", "payload.desktop"),
+                Raw {
+                    name: b"Hard.desktop".to_vec(),
+                    hardlink: Some(b"payload.desktop".to_vec()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        let out = run(&a, &d).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(out.made.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "a program keeps its mode");
+        assert_eq!(out.made.join("payload.desktop").exists(), folds.is_some(), "one name where case is folded");
+        for link in ["Invoice.desktop", "Hard.desktop"] {
+            assert!(out.made.join(link).symlink_metadata().is_err(), "{link} to {name:?} is left out");
+        }
+        assert_eq!(out.skipped, 2);
+    }
+    if folds.is_none() {
+        again_where_case_folds("a_program_reached_by_a_launchers_name_is_not_linked_as_one", &d.join("folds"));
+    }
+}
