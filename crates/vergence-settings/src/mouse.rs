@@ -118,6 +118,14 @@ impl App {
                 self.lines_row("mouse"),
             ),
             setting(
+                "Smooth scrolling in Navigate",
+                "Web pages glide to where the wheel or a key takes them, instead of jumping. A page already open follows once it goes to another site.",
+                switch(self.pointer_flag("mouse", "smooth-scroll", false), |on| {
+                    Message::PointerFlag("mouse", "smooth-scroll", on)
+                })
+                .name("Smooth scrolling in Navigate"),
+            ),
+            setting(
                 "Natural scrolling",
                 "The content follows the wheel, as on a Mac.",
                 switch(self.pointer_flag("mouse", "natural-scroll", false), |on| {

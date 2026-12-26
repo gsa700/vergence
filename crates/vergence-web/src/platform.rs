@@ -860,7 +860,7 @@ impl Platform {
         }
     }
 
-    /// A web view on our display, smooth scrolling off,
+    /// A web view on our display, its wheel as the person chose,
     /// shown by `host`; its content manager `manager` (Protection's filters
     /// go there), or WebKit's own for it.
     pub fn web_view(&self, host: Box<dyn Host>, manager: Option<&crate::filters::Manager>) -> crate::WebView {
@@ -899,8 +899,6 @@ impl Platform {
                 ),
             }
         };
-        // SAFETY: the view's own settings object.
-        unsafe { (lib.webkit_settings_set_enable_smooth_scrolling)((lib.webkit_web_view_get_settings)(web), 0) };
         // Every frame composited whole: with only the damaged parts redrawn,
         // what WebKit never paints (the band above the document under a
         // program's glass) keeps whatever a reused buffer last held (stale
@@ -938,6 +936,8 @@ impl Platform {
             unsafe { f((lib.webkit_web_view_get_settings)(web), 1) };
         }
         let view = crate::WebView::new(web);
+        // Before it has a page: see set_smooth.
+        view.set_smooth(smooth_scrolling());
         VIEWS.with(|v| {
             v.borrow_mut().insert(
                 view.wpe_view() as usize,
@@ -953,6 +953,13 @@ impl Platform {
         });
         view
     }
+}
+
+/// Whether a wheel's notch glides in pages (WebKit's own smooth scrolling)
+/// or moves them at once, as desktop.toml's `[mouse]` `smooth-scroll` says.
+pub fn smooth_scrolling() -> bool {
+    let desktop = vergence_config::effective();
+    desktop.get("mouse").and_then(|m| m.get("smooth-scroll")).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 /// Turns one of WebKit's features (by its identifier) on or off for `web`;
