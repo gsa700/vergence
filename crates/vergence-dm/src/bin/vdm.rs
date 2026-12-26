@@ -2886,6 +2886,11 @@ fn main() {
                         finish(e.program, Err("declined at the prompt".into()));
                     }
                 }
+                // The server asks whether a Vergence Remote connection came
+                // through the system's sshd (sshd.rs).
+                (Some(ToVdm::IsSshd(q)), Some(uid), _) => {
+                    let _ = proto::send_from_vdm(&mut c, &FromVdm::Sshd(vergence_dm::sshd::answer(&q, uid)));
+                }
                 // Unreadable (a word it doesn't take, or another version): said,
                 // not a closed connection the asker can only report as cut off.
                 (None, Some(_), Some(_)) => refuse_with(c, "vdm could not read the request"),

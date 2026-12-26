@@ -33,6 +33,11 @@
 //!                   Withdrawn { id }                   it ended (answered, timed out)
 //!   server -> vdm   Hello { Elevate }, Answering { id }, then the conversation
 //!                   Hello { Elevate }, Decline { id }  the person said no
+//!
+//! The elevate socket also takes a question of the server's (sshd.rs):
+//!
+//!   server -> vdm   Hello { Elevate }, IsSshd { .. }   is that process the system's sshd?
+//!   vdm -> server   Sshd { yes }                       (an older vdm: Error, Done)
 
 use std::io::{self, Read, Write};
 
@@ -83,6 +88,9 @@ pub enum ToVdm {
     /// (16 lowercase hex digits), for the login screen to start on.
     /// Sent at the start and when it changes.
     MainScreen(String),
+    /// On the elevate socket: whether a process above another is the system's
+    /// sshd (sshd.rs).
+    IsSshd(crate::sshd::Question),
 }
 
 /// A monitor id as vergence_profile makes them: 16 lowercase hex digits.
@@ -115,6 +123,8 @@ pub enum FromVdm {
     /// The power button was pressed where the server cannot see it as a key
     /// (FreeBSD: ACPI, through devd): the session dialog.
     PowerKey,
+    /// The answer to IsSshd.
+    Sshd(bool),
 }
 
 #[derive(Debug)]
@@ -150,6 +160,7 @@ mod kind {
     pub const ANSWERING: u8 = 8;
     pub const DECLINE: u8 = 9;
     pub const MAIN_SCREEN: u8 = 10;
+    pub const IS_SSHD: u8 = 11;
     pub const PROMPT: u8 = 16;
     pub const INFO: u8 = 17;
     pub const ERROR: u8 = 18;
@@ -158,6 +169,7 @@ mod kind {
     pub const ASK: u8 = 21;
     pub const WITHDRAWN: u8 = 22;
     pub const POWER_KEY: u8 = 23;
+    pub const SSHD: u8 = 24;
 }
 
 /// Text from PAM as it may be shown: no control characters, at most
@@ -242,6 +254,13 @@ pub fn send_to_vdm(w: &mut impl Write, m: &ToVdm) -> io::Result<()> {
             header(w, kind::MAIN_SCREEN, id.len())?;
             w.write_all(id.as_bytes())?;
         }
+        ToVdm::IsSshd(q) => {
+            header(w, kind::IS_SSHD, 24)?;
+            for (pid, started) in [(q.pid, q.started), (q.above, q.above_started)] {
+                w.write_all(&pid.to_be_bytes())?;
+                w.write_all(&started.to_be_bytes())?;
+            }
+        }
     }
     w.flush()
 }
@@ -319,6 +338,17 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
             }
             Ok(ToVdm::MainScreen(id.to_string()))
         }
+        kind::IS_SSHD if len == 24 => {
+            let b = read_body(r, len)?;
+            let pid = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+            let started = |i: usize| b[i..i + 8].iter().fold(0, |n, x| n << 8 | *x as u64);
+            Ok(ToVdm::IsSshd(crate::sshd::Question {
+                pid: pid(0),
+                started: started(4),
+                above: pid(12),
+                above_started: started(16),
+            }))
+        }
         kind::CANNOT_LOCK if len <= MAX_TEXT => {
             let b = read_body(r, len)?;
             std::str::from_utf8(&b).map(|t| ToVdm::CannotLock(clean(t))).map_err(|_| ProtoError::Bad("text"))
@@ -345,6 +375,10 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
         }
         FromVdm::LockNow => header(w, kind::LOCK_NOW, 0)?,
         FromVdm::PowerKey => header(w, kind::POWER_KEY, 0)?,
+        FromVdm::Sshd(yes) => {
+            header(w, kind::SSHD, 1)?;
+            w.write_all(&[u8::from(*yes)])?;
+        }
         FromVdm::Ask { id, what, who } => {
             let (what, who) = (clean(what), clean(who));
             header(w, kind::ASK, 18 + what.len() + who.len())?;
@@ -380,6 +414,7 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
         }
         (kind::LOCK_NOW, []) => Ok(FromVdm::LockNow),
         (kind::POWER_KEY, []) => Ok(FromVdm::PowerKey),
+        (kind::SSHD, [yes @ (0 | 1)]) => Ok(FromVdm::Sshd(*yes == 1)),
         (kind::ASK, b) if b.len() >= 18 => {
             let id = u128::from_be_bytes(b[..16].try_into().map_err(|_| ProtoError::Bad("ask"))?);
             let n = u16::from_be_bytes([b[16], b[17]]) as usize;
@@ -418,6 +453,8 @@ mod tests {
             },
             FromVdm::Withdrawn(u128::MAX - 7),
             FromVdm::PowerKey,
+            FromVdm::Sshd(true),
+            FromVdm::Sshd(false),
         ] {
             let mut b = Vec::new();
             send_from_vdm(&mut b, &m).unwrap();
@@ -456,6 +493,10 @@ mod tests {
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Answering(9)));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Decline(9)));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::MainScreen(id) if id == "7955bc13189b466b"));
+        let q = crate::sshd::Question { pid: 70_000, started: 1 << 33, above: 7, above_started: u64::MAX - 1 };
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::IsSshd(q)).unwrap();
+        assert!(matches!(read_to_vdm(&mut &b[..]).unwrap(), ToVdm::IsSshd(a) if a == q));
         // Anything but a monitor id is refused.
         for bad in ["7955BC13189B466B", "7955bc13189b466", "../../etc/passw", "7955bc13189b466g"] {
             let mut b = Vec::new();

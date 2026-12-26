@@ -18,10 +18,18 @@
 //! Who comes in unasked: the installed `vergence-remote` started under the
 //! system's sshd, root's (SSH with the session's own user's key is the
 //! person); the tile always shows, with the address it came from. Anything
-//! else that reaches the socket (any program of the same user, on this machine) is asked
-//! about at the desk before it sees a pixel or sends a key, and refused
-//! where nobody can answer (locked, no monitors). Its name on the tile is
-//! its own word: format characters are taken out of it.
+//! else that reaches the socket (any program of the same user, on this
+//! machine) is asked about at the desk before it sees a pixel or sends a key,
+//! and refused where nobody can answer (locked, no monitors). Its name on the
+//! tile is its own word: format characters are taken out of it.
+//!
+//! What that does not stop. Whether the process called sshd is sshd, only
+//! root can see, so vdm is asked (vergence_dm::sshd). Where vdm does not run,
+//! or is an older one, root's process of that name is taken for it, or a
+//! machine with nobody at it could not be reached without vdm: a program of
+//! the user's that may use sudo can then pose as sshd. And with vdm too, a
+//! program that can write the user's authorized_keys can log in by SSH as the
+//! person does.
 
 use crate::wake::InsertMarked;
 use std::io::Write;
@@ -32,6 +40,7 @@ use std::sync::mpsc;
 
 use smithay::reexports::calloop::channel;
 use vergence_remote::proto::{self, Encoding, Frame, Rect, ToHost, ToViewer};
+use vergence_sysinfo::procs::Identity;
 
 use crate::Server;
 
@@ -217,10 +226,10 @@ pub fn listen(state: &mut Server) {
                 .and_then(vergence_dm::elevate::program_path)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "?".into());
-            let ssh = pid.and_then(through_ssh);
             let (conn, tx) = (next, tx.clone());
             next = next.wrapping_add(1).max(1);
-            std::thread::spawn(move || serve(conn, stream, program, ssh, tx));
+            // On its own thread: vdm may take its time to answer.
+            std::thread::spawn(move || serve(conn, stream, program, pid.and_then(through_ssh), tx));
         }
     });
     tracing::info!("remote {}", path.display());
@@ -238,7 +247,14 @@ fn through_ssh(pid: u32) -> Option<String> {
     if std::fs::canonicalize(&theirs).ok()? != std::fs::canonicalize(&ours).ok()? {
         return None;
     }
-    if !under_sshd(pid, std::process::id(), vergence_sysinfo::procs::identity) {
+    let identity = vergence_sysinfo::procs::identity;
+    let started = identity(pid)?.started;
+    let (above, sshd) = under_sshd(pid, std::process::id(), identity)?;
+    // Whether that is sshd and not something else of root's called so (sudo
+    // through a link), only root can see: vdm, where it runs.
+    let q = vergence_dm::sshd::Question { pid, started, above, above_started: sshd.started };
+    if vergence_dm::sshd::ask(q) == vergence_dm::sshd::Said::No {
+        tracing::warn!("remote: vdm says process {above}, {:?}, is not the system's sshd", sshd.name);
         return None;
     }
     let env = vergence_sysinfo::procs::details(pid).env;
@@ -251,29 +267,29 @@ fn through_ssh(pid: u32) -> Option<String> {
     Some(from.unwrap_or_else(|| "SSH".into()))
 }
 
-/// Whether root's sshd is among the parents of `pid`. Its process that runs
+/// Root's sshd among the parents of `pid`, by its name, if there is one. Its process that runs
 /// as the user who logged in does not count, nor any other of that user's:
 /// a process's name is its file's, so any program can be called sshd. Each
 /// connection has one of root's above that one. A program started in this
 /// session (`ours`, the server, is above it) is no login, whatever is above
 /// the session: one with no monitors was itself started by an SSH login.
-fn under_sshd(pid: u32, ours: u32, identity: impl Fn(u32) -> Option<vergence_sysinfo::procs::Identity>) -> bool {
+fn under_sshd(pid: u32, ours: u32, identity: impl Fn(u32) -> Option<Identity>) -> Option<(u32, Identity)> {
     let mut p = pid;
     for _ in 0..16 {
         if p == ours {
-            return false;
+            return None;
         }
-        let Some(id) = identity(p) else { return false };
+        let id = identity(p)?;
         // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
         if id.uid == 0 && (id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:")) {
-            return true;
+            return Some((p, id));
         }
         if id.ppid <= 1 {
-            return false;
+            return None;
         }
         p = id.ppid;
     }
-    false
+    None
 }
 
 /// Local connections let in unasked: only in a session started without
@@ -690,7 +706,6 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vergence_sysinfo::procs::Identity;
 
     #[test]
     fn what_was_held_is_let_go_during_the_elevation_prompt() {
@@ -736,31 +751,34 @@ mod tests {
                     kernel: false,
                 })
             })
+            .map(|(pid, _)| pid)
         };
         // As OpenSSH runs it: the user's own process, root's above it.
         for name in ["sshd-session", "sshd"] {
-            assert!(under(&[
+            let sshd = under(&[
                 (50, "vergence-remote", 1000, 40),
                 (40, name, 1000, 30),
                 (30, name, 0, 20),
-                (20, "sshd", 0, 1)
-            ]));
+                (20, "sshd", 0, 1),
+            ]);
+            assert_eq!(sshd, Some(30));
         }
         // A shell copied to a file called sshd, started from the desktop.
-        assert!(!under(&[
+        let posing = under(&[
             (50, "vergence-remote", 1000, 40),
             (40, "sshd", 1000, 30),
             (30, "vergence-server", 1000, 20),
-            (20, "vdm", 0, 1)
-        ]));
+            (20, "vdm", 0, 1),
+        ]);
+        assert_eq!(posing, None);
         // The session with no monitors that a login started: the login itself
         // is one, a program in the session (7 is the server) is not.
         let login = [(40, "vergence-remote", 1000, 30), (30, "sshd-session", 1000, 20), (20, "sshd-session", 0, 1)];
-        assert!(under(&login));
+        assert_eq!(under(&login), Some(20));
         let inside = [(60, "vergence-remote", 1000, 7), (7, "vergence-server", 1000, 6), (6, "sh", 1000, 40)];
-        assert!(!under(&[&inside[..], &login[..]].concat()));
+        assert_eq!(under(&[&inside[..], &login[..]].concat()), None);
         // A parent that cannot be read is no sshd.
-        assert!(!under(&[(50, "vergence-remote", 1000, 40), (40, "sshd-session", 1000, 30)]));
+        assert_eq!(under(&[(50, "vergence-remote", 1000, 40), (40, "sshd-session", 1000, 30)]), None);
     }
 
     #[test]
