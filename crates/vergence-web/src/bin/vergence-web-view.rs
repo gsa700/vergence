@@ -56,7 +56,7 @@ fn main() {
     if !url.contains(':')
         && let Ok(p) = std::fs::canonicalize(&url)
     {
-        url = format!("file://{}", p.display());
+        url = vergence_protocol::web::file_address(&p);
     }
 
     let client = match Client::connect("vergence-web-view") {

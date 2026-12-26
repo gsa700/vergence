@@ -22,6 +22,7 @@ scenario() {
     gone() { i=0; while tree | grep -q "$1" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; ! tree | grep -q "$1"; }
     node() { tree | grep -F "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     press() { vctl act "$(w)" "$(node "$1")" press >/dev/null; }
+    view_shows() { vctl windows | grep '"vergence-web-view"' | grep -q "native \"$1\""; }
     open_file() {
         printf 'export VERGENCE_WEB_LINGER=1\nexec "%s" "%s"\n' "$TARGET/vergence-browser" "$files/$1" >"$OUT/open.sh"
         vctl spawn "sh $OUT/open.sh" >/dev/null
@@ -37,4 +38,8 @@ scenario() {
     open_file "Été en août.html"
     check "$(yes_if 'titled "letters — Navigate"')" "one with spaces and accents ($(nav_title))"
     shot MEM-1 file-names >/dev/null
+    # The plain viewer opens them the same way.
+    printf 'exec "%s" "%s"\n' "$TARGET/vergence-web-view" "$files/Report #3.html" >"$OUT/open.sh"
+    vctl spawn "sh $OUT/open.sh" >/dev/null
+    check "$(yes_if 'wait_for 10 view_shows number')" "and one with # in vergence-web-view"
 }

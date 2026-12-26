@@ -126,6 +126,21 @@ pub fn link_items(uri: &str, title: &str) -> Vec<(String, Vec<u8>)> {
     ]
 }
 
+/// The address of the file at `path`: every byte of its name that an address
+/// gives a meaning of its own ('#', '?', '%') or cannot hold as %XX.
+pub fn file_address(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// The newest version this side speaks, and the oldest it still accepts.
 pub const VERSION: u32 = 33;
 pub const OLDEST: u32 = 1;
@@ -3483,6 +3498,17 @@ mod tests {
         e.u32(1).u32(3).bool(false).str("");
         let answer = WebRequest::decode(&frame(&e.finish().unwrap())).unwrap();
         assert_eq!(answer, WebRequest::Answer { view: 1, ask: 3, yes: false, text: String::new(), remember: false });
+    }
+
+    #[test]
+    fn a_files_address_names_that_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let at = |p: &[u8]| file_address(std::path::Path::new(std::ffi::OsStr::from_bytes(p)));
+        assert_eq!(at(b"/home/u/a-b_c.html"), "file:///home/u/a-b_c.html");
+        assert_eq!(at(b"/d/Report #3.html"), "file:///d/Report%20%233.html");
+        assert_eq!(at(b"/d/what?.html"), "file:///d/what%3F.html");
+        assert_eq!(at(b"/d/100%25.html"), "file:///d/100%2525.html");
+        assert_eq!(at(b"/d/\xc3\xa9\xff"), "file:///d/%C3%A9%FF", "bytes, whatever they spell");
     }
 
     #[test]

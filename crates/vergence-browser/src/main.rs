@@ -5769,7 +5769,7 @@ fn main() -> std::io::Result<()> {
         .filter(|a| *a != handoff::NEW_WINDOW)
         .map(|a| (a, a.to_string_lossy()))
         .map(|(a, text)| match std::fs::canonicalize(a) {
-            Ok(p) if !text.contains("://") => vergence_browser::file_address(&p),
+            Ok(p) if !text.contains("://") => vergence_protocol::web::file_address(&p),
             _ => to_uri(&text),
         })
         .collect();
