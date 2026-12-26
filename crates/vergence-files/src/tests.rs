@@ -390,7 +390,35 @@ fn a_window_with_work_going_on_asks_before_it_closes() {
     let tab = v.front;
     v.close_tab(tab, &mut w);
     assert_eq!(v.tabs.len(), 1);
+    // Told to stop, it is given a while to clean up, then not waited for.
+    v.closing.say_go();
+    v.close_when_stopped(&mut w);
+    assert!(stopped(&v));
+    assert!(!v.close_asked(&mut w), "a second close waits for the job");
+    v.closing.long_ago();
+    assert!(v.close_asked(&mut w), "but not for ever");
+    job_done(&mut v);
+    v.close_when_stopped(&mut w);
+    going(&mut v);
+    assert!(!v.close_asked(&mut w), "the next job is asked about again");
     v.job.as_ref().unwrap().progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     job_done(&mut v);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The desktop's own window is never asked to close, so the progress window
+/// speaks for its work: at a logout too.
+#[test]
+fn the_progress_window_asks_before_it_closes() {
+    let p = Arc::new(ops::Progress::default());
+    let mut g = going::Going::new("vergence-desktop", "Copying 1 item", p.clone());
+    let mut w = Window::default();
+    assert!(!g.close_asked(&mut w), "the copy goes on");
+    assert!(!p.stop.load(std::sync::atomic::Ordering::Relaxed));
+    g.closing.say_go();
+    g.woken(&mut w);
+    assert!(p.stop.load(std::sync::atomic::Ordering::Relaxed), "Stop and Close stops it");
+    assert!(!g.close_asked(&mut w), "and waits for it");
+    going::tell(&g.shown(), true);
+    assert!(g.close_asked(&mut w), "over, it closes");
 }

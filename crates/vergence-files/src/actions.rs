@@ -164,43 +164,23 @@ impl Viewer {
     /// Whether the window may close now. A job ends with the window's process
     /// (and its error and its undo with the window), so with one going on it
     /// is asked first; told to stop, the window closes once the job has ended
-    /// (`close_when_stopped`). Asked to close again meanwhile, a job that does
-    /// not end (a disk that no longer answers) is not waited for.
+    /// (`close_when_stopped`).
     pub(crate) fn may_close(&mut self, window: &mut Window) -> bool {
-        let Some(job) = self.job.as_ref().filter(|_| !self.closing) else { return true };
-        if let Some(f) = self.stop_asked.as_ref().filter(|f| f.open()) {
-            f.bring();
-            return false;
-        }
-        let question = crate::asking::stop_and_close(&vergence_widgets::Program::app_id(self), &job.words);
-        self.stop_asked = Some(question.front());
-        let (agreed, waker) = (self.stop_agreed.clone(), self.waker.clone());
-        window.open_window(vergence_widgets::window(question.answer(move |said| {
-            if said == vergence_widgets::ask::Said::Go {
-                agreed.set(true);
-                if let Some(w) = &waker {
-                    w.wake();
-                }
-            }
-        })));
-        false
+        let Some(words) = self.job.as_ref().map(|j| j.words.clone()) else { return true };
+        self.closing.may(&vergence_widgets::Program::app_id(self), &words, &self.waker, window)
     }
 
     /// Stop and Close was the answer: the job stopped, and the window closed
     /// when it has ended, unless it has something to say.
     pub(crate) fn close_when_stopped(&mut self, window: &mut Window) {
-        if self.stop_agreed.take() {
-            self.closing = true;
-            if let Some(j) = &self.job {
-                self.notice = None;
-                j.progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
+        if self.closing.agreed()
+            && let Some(j) = &self.job
+        {
+            self.notice = None;
+            j.progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if self.closing && self.job.is_none() {
-            self.closing = false;
-            if self.notice.as_ref().is_none_or(|n| n == "Stopped.") {
-                window.close();
-            }
+        if self.job.is_none() && self.closing.ended() && self.notice.as_ref().is_none_or(|n| n == "Stopped.") {
+            window.close();
         }
     }
 
