@@ -75,6 +75,8 @@ struct Shared {
     /// What windows made but not open yet keep, until they have a number and
     /// keep it themselves (session.rs `hold`).
     held: Vec<(u32, keep::WindowSnap)>,
+    /// Where all of it is written (keep.rs).
+    store: RefCell<keep::Store>,
 }
 
 /// Timers of the editor's own.
@@ -755,6 +757,7 @@ fn main() {
         snaps: Vec::new(),
         pending: Vec::new(),
         held: Vec::new(),
+        store: RefCell::new(keep::Store::new(keep::dir())),
     }));
     // The windows kept from the last run come back, the first here and the
     // rest once it is open; files named on the command line join the first.

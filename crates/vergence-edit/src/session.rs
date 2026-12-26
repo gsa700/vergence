@@ -2,6 +2,8 @@
 //! what a window keeps, writing it soon after changes, a window put back
 //! as it was. The window itself is in main.rs.
 
+use std::sync::Arc;
+
 use vergence_widgets::{TextDoc, Window};
 
 use crate::{DocTab, EditWindow, KEEP_AFTER, KEEP_TIMER, Shared, SharedRef, keep, stamp};
@@ -14,6 +16,16 @@ pub(crate) struct Leaving {
     tabs: Vec<(u32, Option<keep::TabSnap>)>,
 }
 
+/// A tab's unsaved text as last kept: made again only when the text changed.
+#[derive(Default)]
+pub(crate) struct Keeping {
+    /// The document's revision and line endings that text is of.
+    of: Option<(u64, vergence_widgets::edit::Ending)>,
+    text: Option<Arc<str>>,
+    rev: u64,
+    loaded: Option<keep::Kept>,
+}
+
 /// What is kept of a tab; None: nothing (an untitled document left empty).
 fn tab_snap(t: &DocTab) -> Option<keep::TabSnap> {
     if t.path.is_none() && !t.modified() {
@@ -21,11 +33,22 @@ fn tab_snap(t: &DocTab) -> Option<keep::TabSnap> {
     }
     let d = t.doc.borrow();
     let c = d.caret();
+    let mut k = t.keeping.borrow_mut();
+    if !d.modified() {
+        *k = Keeping { rev: k.rev, ..Keeping::default() };
+    } else if k.of != Some((d.revision(), d.buffer().ending())) {
+        k.of = Some((d.revision(), d.buffer().ending()));
+        k.text = Some(d.text().into());
+        k.rev += 1;
+    }
     Some(keep::TabSnap {
+        id: t.id,
+        rev: k.rev,
+        loaded: k.loaded.clone(),
         path: t.path.clone(),
         untitled: t.untitled,
-        text: t.modified().then(|| d.text()),
-        disk: (t.modified() && t.path.is_some()).then_some(t.disk),
+        text: k.text.clone(),
+        disk: (d.modified() && t.path.is_some()).then_some(t.disk),
         caret: (c.line, c.col),
         encoding: t.encoding.key().to_string(),
         preview: t.preview,
@@ -52,7 +75,7 @@ impl Shared {
             .chain(coming)
             .filter(|w| !w.tabs.is_empty() || !w.token.is_empty())
             .collect();
-        keep::save(&all);
+        let _ = self.store.borrow_mut().save(&all);
     }
 }
 
@@ -95,7 +118,7 @@ impl EditWindow {
         if t.path.is_none() {
             l.tabs.retain(|(i, _)| *i != id);
         } else if let Some(slot) = l.tabs.iter_mut().find(|(i, _)| *i == id) {
-            slot.1 = tab_snap(&t).map(|s| keep::TabSnap { text: None, disk: None, ..s });
+            slot.1 = tab_snap(&t).map(|s| keep::TabSnap { text: None, disk: None, loaded: None, ..s });
         }
     }
 
@@ -153,6 +176,8 @@ impl EditWindow {
                     doc.borrow_mut().mark_unsaved();
                     let spaces = doc.borrow().buffer().uses_tabs().map(|tabs| !tabs);
                     let lang = crate::tab::language_of(path.as_deref(), &doc);
+                    let of = Some((doc.borrow().revision(), doc.borrow().buffer().ending()));
+                    let keeping = Keeping { of, text: Some(text.clone()), rev: t.rev, loaded: t.loaded.clone() };
                     Some(DocTab {
                         id: w.new_tab_id(),
                         doc,
@@ -168,6 +193,7 @@ impl EditWindow {
                         lang_chosen: false,
                         preview: false,
                         rendered: None,
+                        keeping: keeping.into(),
                     })
                 }
                 (None, Some(p)) => w.file_tab(p),

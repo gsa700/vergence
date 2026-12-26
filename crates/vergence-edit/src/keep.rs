@@ -7,10 +7,11 @@
 //! user closes (after the save question) leaves it. Saved files are never
 //! touched: only the copies of unsaved text are here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most windows and tabs read back (a broken file opens no more).
@@ -20,12 +21,29 @@ const MAX_TABS: usize = 128;
 /// A file's time and length (tab.rs `stamp`).
 pub type Stamp = (SystemTime, u64);
 
+/// A document's text as it is kept in a file of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    /// Which of the document's texts (`TabSnap::rev`).
+    pub rev: u64,
+    /// The file's name in the folder.
+    pub name: String,
+    /// The `TabSnap::disk` that text was kept with.
+    pub disk: Option<Option<Stamp>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabSnap {
+    /// The document, the same from one snapshot to the next (0: not said).
+    pub id: u32,
     pub path: Option<PathBuf>,
     pub untitled: u32,
     /// The text, if it has changes not saved.
-    pub text: Option<String>,
+    pub text: Option<Arc<str>>,
+    /// Goes up when the text is another one.
+    pub rev: u64,
+    /// The file its text was read back from, until it is saved.
+    pub loaded: Option<Kept>,
     /// The file those changes were made to (its time and length; inside, None: there was no
     /// file yet), so one changed since is told from it. None: not known (an older Edit's).
     pub disk: Option<Option<Stamp>>,
@@ -65,7 +83,7 @@ pub fn dir() -> Option<PathBuf> {
 /// is shown, and "`disk <ns> <length>`" (or "`disk -`") for the file its
 /// unsaved text was made from; "`preview-width <w>`" after a window's front line (an older
 /// Edit passes these lines over).
-fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String {
+fn render(windows: &[WindowSnap], text_files: &[Vec<Option<Kept>>]) -> String {
     let mut out = String::new();
     for (w, files) in windows.iter().zip(text_files) {
         out += &format!("window {}\nfront {}\n", w.token.replace(['\n', '\t'], ""), w.front);
@@ -79,7 +97,7 @@ fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String 
                 t.untitled,
                 t.caret.0,
                 t.caret.1,
-                f.as_deref().unwrap_or("-"),
+                f.as_ref().map_or("-", |f| f.name.as_str()),
                 path
             );
             if !t.encoding.is_empty() && t.encoding != "utf-8" {
@@ -88,7 +106,7 @@ fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String 
             if t.preview {
                 out += "preview\n";
             }
-            if let Some(disk) = &t.disk {
+            if let Some(disk) = f.as_ref().and_then(|f| f.disk.as_ref()) {
                 out += &format!("disk {}\n", disk_text(disk));
             }
         }
@@ -118,59 +136,138 @@ fn disk_of(text: &str) -> Option<Option<Stamp>> {
     Some(Some((time?, len.parse().ok()?)))
 }
 
-/// Writes what is kept, replacing what was: the texts first, each under a name
-/// no other text has, then the list that names them, and only then are the
-/// texts it no longer names removed. Where any of it cannot be written (a full
-/// disk), what was kept before stays, whole.
-pub fn save(windows: &[WindowSnap]) {
-    let Some(d) = dir() else { return };
-    let mut made = Vec::new();
-    match write_all(&d, windows, &mut made) {
-        Ok(named) => {
+/// What could not be kept at the last try.
+#[derive(Debug)]
+pub struct Failed {
+    pub error: std::io::Error,
+    /// The documents (`TabSnap::id`) whose text as it is now is not kept.
+    pub docs: Vec<u32>,
+}
+
+/// The folder what is kept is in, and what is there.
+pub struct Store {
+    dir: Option<PathBuf>,
+    /// Each document's text the list on the disk names.
+    listed: HashMap<u32, Kept>,
+    /// Those written since, which a list that could not be written would have named.
+    unlisted: HashMap<u32, Kept>,
+    /// The files made since the last list.
+    made: HashSet<String>,
+    /// The list on the disk.
+    list: String,
+    failing: bool,
+}
+
+impl Store {
+    pub fn new(dir: Option<PathBuf>) -> Store {
+        Store {
+            dir,
+            listed: HashMap::new(),
+            unlisted: HashMap::new(),
+            made: HashSet::new(),
+            list: String::new(),
+            failing: false,
+        }
+    }
+
+    /// Writes what is kept, replacing what was: the texts first, each under a
+    /// name no other text has, then the list that names them, and only then are
+    /// the texts it no longer names removed. A text that cannot be written (a
+    /// full disk) stays in the list as it was last kept; where the list cannot
+    /// be, everything stays as it was.
+    pub fn save(&mut self, windows: &[WindowSnap]) -> Result<(), Failed> {
+        let Some(d) = self.dir.clone() else { return Ok(()) };
+        let done = self.write(&d, windows);
+        if let Err(f) = &done
+            && !self.failing
+        {
+            eprintln!("vergence-edit: unsaved work could not be kept ({}); what was kept before stays", f.error);
+        }
+        self.failing = done.is_err();
+        done
+    }
+
+    fn write(&mut self, d: &Path, windows: &[WindowSnap]) -> Result<(), Failed> {
+        let mut failed: Option<Failed> = None;
+        let mut listed = HashMap::new();
+        let mut unlisted = HashMap::new();
+        let mut files: Vec<Vec<Option<Kept>>> = Vec::new();
+        for w in windows {
+            let mut ws = Vec::new();
+            for t in &w.tabs {
+                let Some(text) = &t.text else {
+                    ws.push(None);
+                    continue;
+                };
+                let kept = match self.text_file(d, t, text) {
+                    Ok(name) => {
+                        let kept = Kept { rev: t.rev, name, disk: t.disk };
+                        unlisted.insert(t.id, kept.clone());
+                        Some(kept)
+                    }
+                    Err(error) => {
+                        failed.get_or_insert_with(|| Failed { error, docs: Vec::new() }).docs.push(t.id);
+                        self.last(t).filter(|k| d.join(&k.name).is_file()).cloned()
+                    }
+                };
+                if let Some(kept) = &kept {
+                    listed.insert(t.id, kept.clone());
+                }
+                ws.push(kept);
+            }
+            files.push(ws);
+        }
+        let named: HashSet<String> = files.iter().flatten().flatten().map(|k| k.name.clone()).collect();
+        let list = render(windows, &files);
+        if list != self.list || !d.join("session").is_file() {
+            if let Err(error) = vergence_config::write_private(&d.join("session"), list.as_bytes()) {
+                // What was made waits for the next try, less what it no longer needs.
+                self.made.retain(|name| named.contains(name) || fs::remove_file(d.join(name)).is_err());
+                self.unlisted = unlisted;
+                let docs = windows.iter().flat_map(|w| &w.tabs).filter(|t| t.text.is_some()).map(|t| t.id).collect();
+                return Err(Failed { error, docs });
+            }
+            self.list = list;
             // The list on the disk before what the old one named goes.
-            let _ = fs::File::open(&d).and_then(|f| f.sync_all());
-            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let _ = fs::File::open(d).and_then(|f| f.sync_all());
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with("text-") && !named.contains(&name) {
                     let _ = fs::remove_file(e.path());
                 }
             }
         }
-        Err(e) => {
-            eprintln!("vergence-edit: unsaved work could not be kept ({e}); what was kept before stays");
-            for name in made {
-                let _ = fs::remove_file(d.join(name));
-            }
-        }
+        self.listed = listed;
+        self.unlisted.clear();
+        self.made.clear();
+        failed.map_or(Ok(()), Err)
     }
-}
 
-/// The texts and the list, written; the texts named, and in `made` those that
-/// were not there before.
-fn write_all(d: &Path, windows: &[WindowSnap], made: &mut Vec<String>) -> std::io::Result<HashSet<String>> {
-    let mut names: Vec<Vec<Option<String>>> = Vec::new();
-    for w in windows {
-        let mut ws = Vec::new();
-        for t in &w.tabs {
-            let Some(text) = &t.text else {
-                ws.push(None);
-                continue;
-            };
-            let (name, there) = name_for(d, text);
-            if !there {
-                vergence_config::write_private(&d.join(&name), text.as_bytes())?;
-                made.push(name.clone());
-            }
-            ws.push(Some(name));
-        }
-        names.push(ws);
+    /// The document's text the list on the disk names, if it names one.
+    fn last<'a>(&'a self, t: &'a TabSnap) -> Option<&'a Kept> {
+        self.listed.get(&t.id).filter(|_| t.id != 0).or(t.loaded.as_ref())
     }
-    vergence_config::write_private(&d.join("session"), render(windows, &names).as_bytes())?;
-    Ok(names.into_iter().flatten().flatten().collect())
+
+    /// The file `t`'s text is in, written if it is in none yet: one written
+    /// already is not read again to find out.
+    fn text_file(&mut self, d: &Path, t: &TabSnap, text: &str) -> std::io::Result<String> {
+        let written = self.unlisted.get(&t.id).filter(|_| t.id != 0);
+        if let Some(k) = [written, self.last(t)].into_iter().flatten().find(|k| k.rev == t.rev)
+            && d.join(&k.name).is_file()
+        {
+            return Ok(k.name.clone());
+        }
+        let (name, there) = name_for(d, text);
+        if !there {
+            vergence_config::write_private(&d.join(&name), text.as_bytes())?;
+            self.made.insert(name.clone());
+        }
+        Ok(name)
+    }
 }
 
 /// The file a text is kept in, named by what it holds, and whether it is
-/// there already (a text not changed since the last time is not written again).
+/// there already (another document's, or one left from before).
 fn name_for(d: &Path, text: &str) -> (String, bool) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
@@ -217,6 +314,9 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
         } else if let Some(disk) = line.strip_prefix("disk ") {
             if let Some(t) = out.last_mut().and_then(|w| w.tabs.last_mut()) {
                 t.disk = disk_of(disk);
+                if let Some(k) = &mut t.loaded {
+                    k.disk = t.disk;
+                }
             }
         } else if let Some(key) = line.strip_prefix("encoding ") {
             if let Some(t) = out.last_mut().and_then(|w| w.tabs.last_mut()) {
@@ -236,10 +336,14 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
                 .then(|| fs::read_to_string(d.join(f[3])).ok())
                 .flatten();
             let path = (!f[4].is_empty() && f[4].starts_with('/')).then(|| PathBuf::from(f[4]));
+            let loaded = text.is_some().then(|| Kept { name: f[3].into(), ..Kept::default() });
             w.tabs.push(TabSnap {
+                id: 0,
+                rev: 0,
+                loaded,
                 untitled: f[0].parse().unwrap_or(1),
                 caret: (f[1].parse().unwrap_or(0), f[2].parse().unwrap_or(0)),
-                text,
+                text: text.map(Arc::from),
                 path,
                 disk: None,
                 encoding: String::new(),
@@ -259,21 +363,80 @@ mod tests {
         fs::create_dir(d.join(name_for(d, text).0)).unwrap();
     }
 
+    /// An untitled document's window.
+    fn one(id: u32, rev: u64, text: Option<&str>) -> WindowSnap {
+        let tab = TabSnap { id, rev, untitled: id, text: text.map(Arc::from), ..TabSnap::default() };
+        WindowSnap { token: format!("w{id}"), tabs: vec![tab], ..WindowSnap::default() }
+    }
+
+    /// Every window's texts, read back.
+    fn texts() -> Vec<Option<String>> {
+        load().iter().flat_map(|w| &w.tabs).map(|t| t.text.as_deref().map(String::from)).collect()
+    }
+
+    fn text_files(d: &Path) -> Vec<String> {
+        let names = fs::read_dir(d).unwrap().flatten().filter(|e| e.path().is_file());
+        let mut names: Vec<String> = names.map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.retain(|n| n != "session");
+        names.sort();
+        names
+    }
+
     #[test]
-    fn a_text_that_cannot_be_written_leaves_what_was_kept() {
-        let one = |text: &str| WindowSnap {
-            token: "t".into(),
-            tabs: vec![TabSnap { untitled: 1, text: Some(text.into()), ..TabSnap::default() }],
-            ..WindowSnap::default()
-        };
-        let was = [one("kept before"), one("this too")];
-        save(&was);
-        assert_eq!(load(), was);
+    fn a_text_that_cannot_be_written_stays_as_it_was_and_the_others_go_on() {
         let d = dir().unwrap();
+        let mut s = Store::new(Some(d.clone()));
+        let some = |t: &str| Some(t.to_string());
+        let mut first = one(1, 1, Some("kept before"));
+        let old = Some(Some((UNIX_EPOCH + Duration::new(1_790_000_000, 5), 11)));
+        first.tabs[0].path = Some("/home/x/a.txt".into());
+        first.tabs[0].disk = old;
+        s.save(&[first.clone(), one(2, 1, Some("this too")), one(3, 1, Some("thrown away"))]).unwrap();
         no_room_for(&d, "longer now");
-        save(&[one("longer now"), one("this too")]);
-        assert_eq!(load(), was, "the copies from before are still there");
-        assert_eq!(fs::read_dir(&d).unwrap().flatten().filter(|e| e.path().is_file()).count(), 3, "nothing half made");
+        first.tabs[0].text = Some("longer now".into());
+        first.tabs[0].rev = 2;
+        first.tabs[0].disk = Some(None);
+        let failed = s.save(&[first.clone(), one(2, 2, Some("changed")), one(3, 1, None)]).unwrap_err();
+        assert_eq!(failed.docs, [1]);
+        assert_eq!(texts(), [some("kept before"), some("changed"), None], "an answer given is kept too");
+        assert_eq!(load()[0].tabs[0].disk, old, "with the file it was made from");
+        assert_eq!(text_files(&d).len(), 2, "nothing half made");
+        // Read back by the next start and changed there, still no room.
+        let mut s = Store::new(Some(d.clone()));
+        first.tabs[0].loaded = load()[0].tabs[0].loaded.clone();
+        assert!(s.save(&[first.clone()]).is_err());
+        assert_eq!(texts(), [some("kept before")]);
+        // Room again.
+        fs::remove_dir(d.join(name_for(&d, "longer now").0)).unwrap();
+        s.save(&[first]).unwrap();
+        assert_eq!(texts(), [some("longer now")]);
+        assert_eq!(text_files(&d).len(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_written_leaves_everything_and_writes_no_text_twice() {
+        let d = dir().unwrap();
+        let mut s = Store::new(Some(d.clone()));
+        s.save(&[one(1, 1, Some("kept before"))]).unwrap();
+        let list = fs::read(d.join("session")).unwrap();
+        fs::remove_file(d.join("session")).unwrap();
+        fs::create_dir(d.join("session")).unwrap();
+        let made = |t: &str| {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(d.join(name_for(&d, t).0)).map(|m| m.ino()).ok()
+        };
+        s.save(&[one(1, 2, Some("newer"))]).unwrap_err();
+        let first = made("newer").expect("written");
+        s.save(&[one(1, 2, Some("newer"))]).unwrap_err();
+        assert_eq!(made("newer"), Some(first), "not written again");
+        s.save(&[one(1, 3, Some("newest"))]).unwrap_err();
+        assert_eq!((made("newer"), text_files(&d).len()), (None, 2), "what is not needed any more goes");
+        fs::remove_dir(d.join("session")).unwrap();
+        fs::write(d.join("session"), list).unwrap();
+        assert_eq!(texts(), [Some("kept before".to_string())]);
+        s.save(&[one(1, 3, Some("newest"))]).unwrap();
+        assert_eq!((texts(), text_files(&d).len()), (vec![Some("newest".to_string())], 1));
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -288,6 +451,9 @@ mod tests {
             front: 1,
             tabs: vec![
                 TabSnap {
+                    id: 0,
+                    rev: 0,
+                    loaded: None,
                     path: Some("/home/x/notes.txt".into()),
                     untitled: 0,
                     text: None,
@@ -309,6 +475,9 @@ mod tests {
                     ..TabSnap::default()
                 },
                 TabSnap {
+                    id: 0,
+                    rev: 0,
+                    loaded: None,
                     path: None,
                     untitled: 2,
                     text: Some("unsaved\nwork".into()),
@@ -320,8 +489,15 @@ mod tests {
             ],
             preview_width: Some(520),
         }];
-        let text = render(&windows, &[vec![None, Some("text-1".into()), Some("text-1".into()), Some("text-1".into())]]);
-        assert_eq!(parse(&text, &d), windows);
+        let files = |w: &WindowSnap| -> Vec<Option<Kept>> {
+            let kept = |t: &TabSnap| Kept { rev: 0, name: "text-1".into(), disk: t.disk };
+            w.tabs.iter().map(|t| t.text.is_some().then(|| kept(t))).collect()
+        };
+        let text = render(&windows, &[files(&windows[0])]);
+        let mut back = parse(&text, &d);
+        assert_eq!(back[0].tabs[1].loaded, files(&windows[0])[1], "and the file it came from");
+        back[0].tabs.iter_mut().for_each(|t| t.loaded = None);
+        assert_eq!(back, windows);
         // Junk, and a text file outside the folder, are passed over.
         let bad = "tab 1\t0\t0\t-\t/x\nwindow t\ntab 1\t0\t0\t../../etc/passwd\t\ntab short\nwindow u\nfront 9\n";
         let w = parse(bad, &d);

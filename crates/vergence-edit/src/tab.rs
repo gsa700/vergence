@@ -59,6 +59,8 @@ pub(crate) struct DocTab {
     /// read for it.
     pub(crate) preview: bool,
     pub(crate) rendered: Option<crate::preview::Rendered>,
+    /// Its unsaved text as last kept (session.rs).
+    pub(crate) keeping: std::cell::RefCell<crate::session::Keeping>,
 }
 
 /// A document's language: by its file's extension, else its first line
@@ -108,6 +110,7 @@ impl EditWindow {
             lang_chosen: false,
             preview: false,
             rendered: None,
+            keeping: Default::default(),
         }
     }
 
@@ -138,6 +141,7 @@ impl EditWindow {
                     lang_chosen: false,
                     preview: false,
                     rendered: None,
+                    keeping: Default::default(),
                 })
             }
             Err(e) => {

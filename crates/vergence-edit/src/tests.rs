@@ -25,6 +25,7 @@ fn shared() -> SharedRef {
         snaps: Vec::new(),
         pending: Vec::new(),
         held: Vec::new(),
+        store: RefCell::new(keep::Store::new(keep::dir())),
     }))
 }
 
@@ -152,7 +153,7 @@ fn unsaved_work_put_back_over_a_file_changed_since_says_so() {
     for t in &w.tabs {
         t.doc.borrow_mut().insert("mine ");
     }
-    keep::save(&[w.snap()]);
+    keep::Store::new(keep::dir()).save(&[w.snap()]).unwrap();
     std::fs::write(&p, "newer, from elsewhere\n").unwrap();
     std::fs::write(&made, "made elsewhere\n").unwrap();
     let mut back = EditWindow::from_snap(shared(), &keep::load()[0]);
@@ -207,7 +208,7 @@ fn answers_given_at_an_exit_are_kept() {
     answer(&mut w, Answer::Save);
     // The last question not answered yet: a power cut now loses nothing, and
     // brings back nothing already answered.
-    let texts = |k: &keep::WindowSnap| k.tabs.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let texts = |k: &keep::WindowSnap| k.tabs.iter().map(|t| t.text.as_deref().map(String::from)).collect::<Vec<_>>();
     let now = keep::load();
     assert_eq!(texts(&now[0]), [None, None, None, Some("new old\n".to_string())]);
     answer(&mut w, Answer::Discard);
@@ -271,7 +272,8 @@ fn windows_still_to_come_back_stay_kept() {
         tabs: vec![keep::TabSnap { untitled: 1, text: Some(text.into()), ..Default::default() }],
         ..Default::default()
     };
-    keep::save(&[one("a", "first"), one("b", "second"), one("c", "third")]);
+    let all = [one("a", "first"), one("b", "second"), one("c", "third")];
+    keep::Store::new(keep::dir()).save(&all).unwrap();
     let mut last = keep::load();
     let s = shared();
     let first = last.remove(0);
