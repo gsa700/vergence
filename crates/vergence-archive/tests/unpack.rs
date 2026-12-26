@@ -393,3 +393,66 @@ fn a_link_to_a_launcher_may_be_named_as_one() {
     // The nine, and the second of each name there twice.
     assert_eq!(out.skipped, 11);
 }
+
+/// Runs the test `name` again with VERGENCE_FOLDING_DIR naming a folder where the kernel
+/// folds case: one in memory, in a mount namespace of its own, gone after. Says
+/// so where the system makes none.
+fn again_where_case_folds(name: &str, at: &Path) {
+    std::fs::create_dir_all(at).unwrap();
+    let ran = std::process::Command::new("unshare")
+        .args(["-Urm", "sh", "-c"])
+        .arg(
+            "mount -t tmpfs -o casefold none \"$1\" && mkdir \"$1/f\" && chattr +F \"$1/f\" || exit 77
+            VERGENCE_FOLDING_DIR=\"$1/f\" exec \"$2\" --exact \"$3\" --nocapture",
+        )
+        .arg("sh")
+        .arg(at)
+        .arg(std::env::current_exe().unwrap())
+        .arg(name)
+        .status();
+    match ran.map(|s| s.code()) {
+        Ok(Some(0)) => {}
+        // A failed test's own code, or a crash.
+        Ok(Some(101) | None) => panic!("{name} failed where case is folded"),
+        _ => eprintln!("skipped: no folder that folds case can be made here; the links into one were not checked"),
+    }
+}
+
+/// Names that are no launcher's by their bytes, and that a folder folding case
+/// takes for payload.desktop: a zero-width space, the Kelvin sign, a long s.
+#[test]
+fn a_program_reached_by_a_launchers_name_is_not_linked_as_one() {
+    let folds = std::env::var_os("VERGENCE_FOLDING_DIR").map(PathBuf::from);
+    let d = folds.clone().unwrap_or_else(|| scratch("folded"));
+    for (n, name) in
+        ["payload.desk\u{200b}top", "payload.des\u{212a}top", "payload.de\u{17f}ktop"].into_iter().enumerate()
+    {
+        let a = d.join(format!("{n}.tar.gz"));
+        make::write_raw(
+            &a,
+            Format::TarGz,
+            &[
+                Raw { name: name.into(), perm: 0o755, data: b"[Desktop Entry]\n".to_vec(), ..Default::default() },
+                symlink("Invoice.desktop", "payload.desktop"),
+                Raw {
+                    name: b"Hard.desktop".to_vec(),
+                    hardlink: Some(b"payload.desktop".to_vec()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        let out = run(&a, &d).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(out.made.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "a program keeps its mode");
+        assert_eq!(out.made.join("payload.desktop").exists(), folds.is_some(), "one name where case is folded");
+        for link in ["Invoice.desktop", "Hard.desktop"] {
+            assert!(out.made.join(link).symlink_metadata().is_err(), "{link} to {name:?} is left out");
+        }
+        assert_eq!(out.skipped, 2);
+    }
+    if folds.is_none() {
+        again_where_case_folds("a_program_reached_by_a_launchers_name_is_not_linked_as_one", &d.join("folds"));
+    }
+}

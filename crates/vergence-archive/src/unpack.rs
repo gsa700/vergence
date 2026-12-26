@@ -13,7 +13,8 @@
 //!   the archive's other links (it is resolved once more after placing);
 //!   a hard link only to a file made here. A link named as a launcher
 //!   (.desktop) is kept only when what it leads to in the end is a file
-//!   named as one: it would lend a launcher the execute bit of any other.
+//!   named as one, with no execute bit: it would lend a launcher that of any
+//!   other.
 //! - Names are kept as bytes: two names that are not UTF-8 never become one.
 //! - No more entries, and no more bytes, than the listing said, counted on
 //!   this side too (a compromised helper is not trusted to stop).
@@ -690,13 +691,19 @@ fn write_all(
     }
     // A symbolic link named as a launcher, asked of the files themselves now
     // that every link is made: it may lead through others, and a name the
-    // archive holds twice is whichever was made.
+    // archive holds twice is whichever was made. Its mode is asked too: where
+    // the kernel folds case, a program is reached by a launcher's name that is
+    // not its own.
     let placed = top.as_ref().map_or(root.to_path_buf(), |t| path_of(root, std::slice::from_ref(t)));
     let made: Vec<Parts> = made
         .into_iter()
         .filter(|parts| {
             let path = path_of(&placed, parts);
-            let kept = !is_launcher(&path) || fs::canonicalize(&path).is_ok_and(|p| is_launcher(&p) && p.is_file());
+            let harmless = |p: &Path| {
+                use std::os::unix::fs::PermissionsExt;
+                is_launcher(p) && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
+            };
+            let kept = !is_launcher(&path) || fs::canonicalize(&path).is_ok_and(|p| harmless(&p));
             if !kept {
                 skipped += 1;
                 let _ = fs::remove_file(&path);

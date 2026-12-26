@@ -2032,7 +2032,16 @@ impl Desktop {
 /// file of another kind: that one's execute bit says it is a program, not that
 /// anyone allowed a launcher.
 fn launcher_file(p: &Path) -> Option<PathBuf> {
-    p.canonicalize().ok().filter(|f| f.extension().is_some_and(|e| e == "desktop"))
+    p.canonicalize().ok().filter(|f| f.extension().is_some_and(|e| e == "desktop") && listed(f))
+}
+
+/// Whether `f`'s name, byte for byte, is one its folder lists. Where the kernel
+/// folds case, a file is found by names that are not its own ("ſ" for "s"), and
+/// one that is no launcher by its name would pass for one. A folder that cannot
+/// be listed says nothing for it.
+fn listed(f: &Path) -> bool {
+    let (Some(dir), Some(name)) = (f.parent(), f.file_name()) else { return false };
+    std::fs::read_dir(dir).is_ok_and(|mut all| all.any(|e| e.is_ok_and(|e| e.file_name() == name)))
 }
 
 /// Whether a launcher starts without a question: made runnable here, and not
@@ -2040,11 +2049,15 @@ fn launcher_file(p: &Path) -> Option<PathBuf> {
 /// asks). Asked of the file itself, not of a link to it: the mark is never on
 /// a link.
 fn trusted(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    launcher_file(p).is_some_and(|f| {
-        std::fs::metadata(&f).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
-            && vergence_types::origin::read(&f).is_none()
-    })
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // Asked before the name is looked at, and again at the end: a file put in
+    // its place in between is not the one that was looked at.
+    let Ok(was) = std::fs::metadata(p) else { return false };
+    was.permissions().mode() & 0o100 != 0
+        && launcher_file(p).is_some_and(|f| {
+            vergence_types::origin::read(&f).is_none()
+                && std::fs::metadata(&f).is_ok_and(|m| (m.dev(), m.ino()) == (was.dev(), was.ino()))
+        })
 }
 
 #[cfg(test)]
@@ -2087,6 +2100,80 @@ mod tests {
         } else {
             eprintln!("no user attributes where the tests build; the mark was not checked");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Runs the test `name` again with VERGENCE_FOLDING_DIR naming a folder where the kernel
+    /// folds case: one in memory, in a mount namespace of its own, gone after. Says
+    /// so where the system makes none.
+    fn again_where_case_folds(name: &str, at: &Path) {
+        std::fs::create_dir_all(at).unwrap();
+        let ran = std::process::Command::new("unshare")
+            .args(["-Urm", "sh", "-c"])
+            .arg(
+                "mount -t tmpfs -o casefold none \"$1\" && mkdir \"$1/f\" && chattr +F \"$1/f\" || exit 77
+                VERGENCE_FOLDING_DIR=\"$1/f\" exec \"$2\" --exact \"$3\" --nocapture",
+            )
+            .arg("sh")
+            .arg(at)
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .status();
+        match ran.map(|s| s.code()) {
+            Ok(Some(0)) => {}
+            // A failed test's own code, or a crash.
+            Ok(Some(101) | None) => panic!("{name} failed where case is folded"),
+            _ => eprintln!("skipped: no folder that folds case can be made here; the links into one were not checked"),
+        }
+    }
+
+    /// Names that are no launcher's by their bytes, and that a folder folding
+    /// case takes for payload.desktop: a zero-width space, the Kelvin sign, a
+    /// long s.
+    #[test]
+    fn a_launcher_is_trusted_by_the_name_its_folder_lists() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folds = std::env::var_os("VERGENCE_FOLDING_DIR").map(PathBuf::from);
+        let d = folds
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("vergence-listed-test-{}", std::process::id())));
+        if folds.is_none() {
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        for (n, name) in
+            ["payload.desk\u{200b}top", "payload.des\u{212a}top", "payload.de\u{17f}ktop"].into_iter().enumerate()
+        {
+            let sub = d.join(n.to_string());
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(name), "[Desktop Entry]\nType=Application\nName=x\nExec=true\n").unwrap();
+            mode(&sub.join(name), 0o755);
+            let link = sub.join("Invoice.desktop");
+            symlink("payload.desktop", &link).unwrap();
+            assert_eq!(link.exists(), folds.is_some(), "one name where case is folded");
+            assert!(!trusted(&link), "{name:?} by a link");
+            assert!(!trusted(&sub.join("payload.desktop")), "{name:?} by the other name");
+            assert_eq!(launcher_file(&link), None, "nor is it made one when the question is answered");
+            assert!(listed(&sub.join(name)) && !listed(&sub.join("payload.desktop")));
+        }
+        // By the name its folder lists, a launcher is trusted there as anywhere.
+        let own = d.join("own.desktop");
+        std::fs::write(&own, "[Desktop Entry]\n").unwrap();
+        mode(&own, 0o755);
+        symlink("own.desktop", d.join("short.desktop")).unwrap();
+        assert!(trusted(&own) && trusted(&d.join("short.desktop")));
+        if folds.is_some() {
+            return;
+        }
+        again_where_case_folds("desktop::tests::a_launcher_is_trusted_by_the_name_its_folder_lists", &d.join("folds"));
+        // A folder that does not list what it holds: asked about.
+        mode(&d, 0o311);
+        if std::fs::read_dir(&d).is_err() {
+            assert!(own.is_file() && !trusted(&own));
+        } else {
+            eprintln!("skipped: every folder can be listed here (root)");
+        }
+        mode(&d, 0o755);
         let _ = std::fs::remove_dir_all(&d);
     }
 
