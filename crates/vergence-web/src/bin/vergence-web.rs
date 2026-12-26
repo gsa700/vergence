@@ -435,8 +435,11 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::PermissionRequested { view, ask, kind, origin } => {
             WebEvent::PermissionRequested { view, ask, kind: cut(&kind, 64), origin: cut(&origin, 1024) }
         }
-        WebEvent::Download { view, download, uri, name } => {
-            WebEvent::Download { view, download, uri: cut(&uri, 8192), name: cut(&name, 255) }
+        WebEvent::Download { view, download, uri, name, mark } => {
+            WebEvent::Download { view, download, uri: cut(&uri, 8192), name: cut(&name, 255), mark }
+        }
+        WebEvent::DownloadFailed { view, mark, error } => {
+            WebEvent::DownloadFailed { view, mark, error: cut(&error, 1000) }
         }
         WebEvent::SelectList { view, x, y, width, height, mut items } => {
             let mut used = 0;
@@ -1362,7 +1365,7 @@ impl Service {
             WebRequest::AcceptCertificate { .. } => {}
             // Only a page on the web or a file: never a program's own page
             // (about:, data:) or a scheme WebKit would hand elsewhere.
-            WebRequest::Download { uri, .. } if vergence_web::trails::kept(&uri) => v.web.download(&uri),
+            WebRequest::Download { uri, mark, .. } if vergence_web::trails::kept(&uri) => v.web.download(&uri, mark),
             WebRequest::Download { .. } => {}
             WebRequest::ReloadFrame { uri, .. } => v.web.reload_frame(&uri),
             WebRequest::Stop { .. } => v.web.stop(),
@@ -2945,6 +2948,7 @@ impl Service {
                 | Change::Parsed(id)
                 | Change::LoadEnded(id, _)
                 | Change::LeftOut(id, _)
+                | Change::DownloadFailed(id, ..)
                 | Change::Committed(id)
                 | Change::Painted(id)
                 | Change::Stepped(id) => *id,
@@ -3351,12 +3355,16 @@ impl Service {
                     // this start too): a download's number is its own there.
                     self.next_download = self.next_download.max(self.list.top()).wrapping_add(1).max(1);
                     let number = self.next_download;
-                    // One the program asked for is named as it asked, so it
-                    // knows it from the page's own.
-                    let uri = d.asked.clone().unwrap_or_else(|| d.uri());
-                    out.push((program, WebEvent::Download { view, download: number, uri, name: d.name.clone() }));
+                    // One the program asked for bears its mark, and is named
+                    // as it asked (all an older program knows it by).
+                    let (uri, mark) = d.asked.clone().unwrap_or_else(|| (d.uri(), 0));
+                    let name = d.name.clone();
+                    out.push((program, WebEvent::Download { view, download: number, uri, name, mark }));
                     let (url, page) = (d.uri(), v.web.uri());
                     self.downloads.insert(d.id(), Saving { number, program, listed: false, download: d, url, page });
+                }
+                Change::DownloadFailed(_, mark, error) => {
+                    out.push((program, WebEvent::DownloadFailed { view, mark, error }))
                 }
                 Change::DownloadProgress(..) | Change::DownloadDone(..) | Change::WatchText(..) => {}
             }

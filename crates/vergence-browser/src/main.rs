@@ -330,10 +330,10 @@ struct Tab {
     /// The page it was going to, refused for its certificate: a warning
     /// shows in its place until the person goes back or accepts it.
     refused: Option<Refused>,
-    /// Downloads asked for from the page's menu, by address and when: to
-    /// be saved where the person says (Save As), or read in Edit (a source);
-    /// and the downloads of sources under way.
-    wanted: Vec<(Want, String, std::time::Instant)>,
+    /// Downloads asked for from the page's menu, by their marks: to be saved
+    /// where the person says (Save As), or read in Edit (a source); and the
+    /// downloads of sources under way.
+    wanted: Vec<(Want, u32)>,
     sources: Vec<u32>,
     page_host: String,
     /// It shows the start page: nothing has been opened in it yet (its view
@@ -3144,9 +3144,6 @@ fn zoom_key(facts: &vergence_widgets::Facts) -> String {
     }
 }
 
-/// How long a download asked for from the page's menu is waited for.
-const WANTED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// Where a page's source is kept to be read in Edit: a folder of Navigate's
 /// in the session's runtime directory (owner only, gone at logout), named
 /// for its site, its kind by the address's ending (HTML by default).
@@ -3472,10 +3469,10 @@ impl Navigate {
         if let Some((w, uri)) = want
             && !uri.is_empty()
         {
+            let mark = web.download(&uri);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.wanted.push((w, uri.clone(), std::time::Instant::now()));
+                t.wanted.push((w, mark));
             }
-            web.download(&uri);
         }
     }
 
@@ -5365,14 +5362,13 @@ impl Navigate {
                                 Some((format!("The source could not be read: {error}"), std::time::Instant::now()));
                         }
                     }
-                    // A download asked for from the page's menu: told by the
-                    // address it was asked by. Any other is the page's own.
-                    WebEvent::Download { download, uri, name, .. }
-                        if tab.wanted.iter().any(|(_, u, at)| *u == uri && at.elapsed() < WANTED_FOR) =>
+                    // A download asked for from the page's menu, told by its
+                    // mark. Any other is the page's own.
+                    WebEvent::Download { download, uri, name, mark, .. }
+                        if tab.wanted.iter().any(|(_, m)| *m == mark) =>
                     {
-                        tab.wanted.retain(|(_, _, at)| at.elapsed() < WANTED_FOR);
-                        let Some(i) = tab.wanted.iter().position(|(_, u, _)| *u == uri) else { continue };
-                        let (want, ..) = tab.wanted.remove(i);
+                        let Some(i) = tab.wanted.iter().position(|(_, m)| *m == mark) else { continue };
+                        let (want, _) = tab.wanted.remove(i);
                         match want {
                             Want::SaveAs => save_as.push((tab.id, download, name)),
                             Want::Source => {
@@ -5385,6 +5381,14 @@ impl Navigate {
                                 tab.web.save_unlisted(download, &path);
                             }
                         }
+                    }
+                    WebEvent::DownloadFailed { mark, error, .. } => {
+                        let Some(i) = tab.wanted.iter().position(|(_, m)| *m == mark) else { continue };
+                        let what = match tab.wanted.remove(i).0 {
+                            Want::SaveAs => "The page could not be saved",
+                            Want::Source => "The source could not be read",
+                        };
+                        tab.warning = Some((format!("{what}: {error}"), std::time::Instant::now()));
                     }
                     // History cleared (here or by another window): a start
                     // page shows its trails as they are now.

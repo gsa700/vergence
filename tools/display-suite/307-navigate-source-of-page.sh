@@ -1,8 +1,9 @@
 # Navigate: Page Source is the page's source, whatever the page downloads
 # meanwhile. The page starts a download of its own just before the source
 # comes, and the source comes by way of another address: each still goes where
-# it belongs, the page's file to Downloads and the source to Edit. Skipped
-# where WebKit or python3 is missing.
+# it belongs, the page's file to Downloads and the source to Edit; so too when
+# the page's own is from the very address of the source. A source that never
+# comes is said to have failed. Skipped where WebKit or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -13,16 +14,19 @@ scenario() {
     cat >"$OUT/serve.py" <<'EOF'
 import http.server, os, sys, time
 out = sys.argv[1]
-asked = 0
+asked = lost = 0
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        global asked
+        global asked, lost
         if self.path == '/doc':
             asked += 1
             if asked == 1:
-                return self.answer('<!doctype html><title>Busy page</title><p>words<script>'
+                return self.answer('<!doctype html><title>Busy page</title><p>words'
+                    '<a id=same download="vg-same.bin" href="/doc">same</a><script>'
                     'const t=setInterval(async()=>{if(await(await fetch("/go")).text()==="yes")'
-                    '{clearInterval(t);location="/vg-own.bin"}},100)</script>')
+                    '{clearInterval(t);same.click();setTimeout(()=>{location="/vg-own.bin"},500)}},100)</script>')
+            if asked == 3:
+                return self.answer('the page\'s own of that address', 'vg-same.bin')
             time.sleep(3)
             self.send_response(302)
             self.send_header('Location', '/elsewhere')
@@ -32,6 +36,11 @@ class H(http.server.BaseHTTPRequestHandler):
             self.answer('yes' if asked > 1 else 'no')
         elif self.path == '/elsewhere':
             self.answer('<!doctype html><title>The real source</title>')
+        elif self.path == '/lost':
+            lost += 1
+            if lost == 1:
+                return self.answer('<!doctype html><title>Lost page</title><p>words')
+            self.close_connection = True
         elif self.path == '/vg-own.bin':
             self.answer('the page\'s own file', 'vg-own.bin')
         else:
@@ -76,9 +85,18 @@ EOF
     vctl focus "$(w)" >/dev/null; sleep 0.3
     vctl key ctrl+u >/dev/null
     check "$(yes_if 'wait_for 8 test -s "$dl/vg-own.bin"')" "the page's own download is in Downloads"
+    check "$(yes_if 'wait_for 8 grep -rq "own of that address" "$dl"')" "and its own from the source's address"
     check "$(yes_if 'wait_for 10 win_up vergence-edit')" "Page Source: Edit opens"
     ls -R "$sources" "$dl" >"$OUT/files.txt" 2>&1
     check "$(yes_if 'grep -rq "The real source" "$sources"')" "with the page's source"
     check "$(yes_if '! grep -rq "The real source" "$dl"')" "which is not among the downloads"
+    check "$(yes_if '! grep -rq "own of that address" "$sources"')" "nor the page's own taken for it"
+    vctl spawn "env VERGENCE_WEB_LINGER=1 $TARGET/vergence-browser http://127.0.0.1:$(cat "$OUT/port")/lost" >/dev/null
+    check "$(yes_if 'titled "Lost page — Navigate"')" "another page ($(nav_title))"
+    sleep 1
+    vctl focus "$(w)" >/dev/null; sleep 0.3
+    vctl key ctrl+u >/dev/null
+    check "$(yes_if 'has "source could not be read"')" "Page Source where none comes: said so"
+    shot MEM-1 lost >/dev/null
     kill $srv 2>/dev/null
 }

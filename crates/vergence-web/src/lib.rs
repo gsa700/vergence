@@ -269,6 +269,9 @@ pub enum Change {
     LeftOut(usize, String),
     /// A download waiting for a destination.
     Download(page::Download),
+    /// One the program asked for that failed before it came to that: its
+    /// mark, why.
+    DownloadFailed(usize, u32, String),
     /// A download's progress, by [`page::Download::id`].
     DownloadProgress(usize, f64, Option<(u64, u64)>),
     /// A download ended: where it was saved (empty: not), why not.
@@ -824,8 +827,8 @@ impl WebView {
     }
 
     /// `uri` downloaded as a link's download would be: the program is told
-    /// of it and says where it goes (Save As, a page's source).
-    pub fn download(&self, uri: &str) {
+    /// of it by `mark` and says where it goes (Save As, a page's source).
+    pub fn download(&self, uri: &str, mark: u32) {
         let Ok(u) = CString::new(uri) else { return };
         let lib = lib();
         // SAFETY: our view; WebKit copies the address; the download it hands
@@ -833,7 +836,7 @@ impl WebView {
         unsafe {
             let d = (lib.webkit_web_view_download_uri)(self.web, u.as_ptr());
             if !d.is_null() {
-                page::asked_for(d, uri);
+                page::asked_for(d, uri, mark);
                 (lib.g_object_unref)(d);
             }
         }
