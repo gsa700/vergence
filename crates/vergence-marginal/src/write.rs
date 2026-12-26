@@ -608,7 +608,10 @@ fn undo_one(entry: &Entry, skipped: Option<&[Entry]>) -> Result<(), Refused> {
     let now = fs::read(path).map_err(|e| e.to_string())?;
     // A newer write was not taken back in it: only as it was before that one is
     // there nothing of it to lose.
-    let newer = skipped.map(|s| s.iter().find(|e| e.original == *path));
+    // The library may have been opened by another path then (through a link).
+    let real = fs::canonicalize(path).ok();
+    let same = |p: &Path| p == path || p.file_name() == path.file_name() && fs::canonicalize(p).ok() == real;
+    let newer = skipped.map(|s| s.iter().find(|e| same(&e.original)));
     if newer.is_none_or(|e| e.is_some_and(|e| hex_sha256(&now) != e.sha256)) {
         return Err(Refused::Changed("a newer write to it was skipped, so it is left as it is".into()));
     }

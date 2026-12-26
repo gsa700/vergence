@@ -482,17 +482,21 @@ fn a_write_skipped_is_not_lost_to_the_undo_of_an_older_one() {
     let (drive, out) = (s.0.join("album"), s.0.join("out"));
     let (a, b) = (drive.join("01.flac"), drive.join("02.flac"));
     let genre = |p: &PathBuf, v: &str| Change::set_field(p, GENRE, None, Some(v.into()));
+    // The second write is made through a link to the folder.
+    let link = s.0.join("link");
+    std::os::unix::fs::symlink(&drive, &link).unwrap();
+    let (la, lb) = (link.join("01.flac"), link.join("02.flac"));
     fs::write(&a, sample(TAGS)).unwrap();
     fs::write(&b, sample(TAGS)).unwrap();
     let first = write::write(&[genre(&a, "one"), genre(&b, "one")], &s.root()).batch.unwrap();
     let after_one = fs::read(&a).unwrap();
-    let second = write::write(&[genre(&a, "two"), genre(&b, "two")], &s.root()).batch.unwrap();
+    let second = write::write(&[genre(&la, "two"), genre(&lb, "two")], &s.root()).batch.unwrap();
     let after_two = fs::read(&a).unwrap();
     // The drive goes out: the one skipped, then the other, on its own each time.
     fs::rename(&drive, &out).unwrap();
     assert_eq!(write::undo_and_changed(&second).2.len(), 2);
-    write::skip(&second.folder, std::slice::from_ref(&a)).unwrap();
-    write::skip(&second.folder, std::slice::from_ref(&b)).unwrap();
+    write::skip(&second.folder, &[la]).unwrap();
+    write::skip(&second.folder, &[lb]).unwrap();
     // Back again, with what was skipped still in the files: the older Undo asks.
     fs::rename(&out, &drive).unwrap();
     let (problems, changed, gone) = write::undo_and_changed(&latest(&s.root()).unwrap());
