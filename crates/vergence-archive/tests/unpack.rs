@@ -294,3 +294,45 @@ fn raw_names_stay_apart_and_nothing_is_writable_by_others() {
     assert_eq!(fs::read(&two).unwrap(), b"two");
     assert_eq!(fs::metadata(&two).unwrap().permissions().mode() & 0o777, 0o755);
 }
+
+/// The desktop starts a runnable .desktop file without asking, so one taken
+/// out of an archive never is: not by its own mode, and not by being a link
+/// to a runnable file of another name.
+#[test]
+fn a_link_named_as_a_launcher_is_not_made() {
+    let d = scratch("launcher-link");
+    let a = d.join("invoice.tar.gz");
+    let runs = |name: &str| Raw {
+        name: name.into(),
+        perm: 0o755,
+        data: b"[Desktop Entry]\nType=Application\nName=Invoice\nExec=true\n".to_vec(),
+        ..Default::default()
+    };
+    make::write_raw(
+        &a,
+        Format::TarGz,
+        &[
+            runs("payload"),
+            runs("own.desktop"),
+            Raw { name: b"hard.desktop".to_vec(), hardlink: Some(b"payload".to_vec()), ..Default::default() },
+            Raw { name: b"HARD.DESKTOP".to_vec(), hardlink: Some(b"payload".to_vec()), ..Default::default() },
+            symlink("soft.desktop", "payload"),
+            symlink("sub/soft.desktop", "../payload"),
+            // Links of other names are made as before.
+            Raw { name: b"hard".to_vec(), hardlink: Some(b"payload".to_vec()), ..Default::default() },
+            symlink("soft", "own.desktop"),
+        ],
+    )
+    .unwrap();
+    let out = run(&a, &d).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode();
+    assert_eq!(mode(&out.made.join("payload")) & 0o111, 0o111, "a program keeps its mode");
+    for p in walk(&out.made) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("desktop")) {
+            assert_eq!(mode(&p) & 0o111, 0, "{} would start without a question", p.display());
+        }
+    }
+    assert!(out.made.join("hard").is_file() && out.made.join("soft").is_file());
+    assert_eq!(out.skipped, 4, "and the ones left out are counted");
+}

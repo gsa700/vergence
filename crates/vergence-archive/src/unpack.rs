@@ -11,7 +11,8 @@
 //!   ever written through one. A symbolic link is made only when its target
 //!   stays inside the folder that will be placed and passes through none of
 //!   the archive's other links (it is resolved once more after placing);
-//!   a hard link only to a file made here.
+//!   a hard link only to a file made here. No link is named as a launcher
+//!   (.desktop): it would lend one the execute bit of the file it leads to.
 //! - Names are kept as bytes: two names that are not UTF-8 never become one.
 //! - No more entries, and no more bytes, than the listing said, counted on
 //!   this side too (a compromised helper is not trusted to stop).
@@ -660,6 +661,10 @@ fn write_all(
     for (parts, h) in links {
         let path = path_of(root, &parts);
         let ok = match h.kind {
+            // The desktop runs a .desktop file that can be run without asking,
+            // and through a link that is the mode of the file it leads to,
+            // which a program in the archive keeps.
+            _ if is_launcher(&path) => false,
             Kind::Hardlink => clean(&h.link).filter(|t| files.contains(t)).is_some_and(|t| {
                 real_parents(root, &parts) && real_parents(root, &t) && fs::hard_link(path_of(root, &t), &path).is_ok()
             }),

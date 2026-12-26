@@ -692,12 +692,7 @@ impl Desktop {
             return;
         }
         if Desktop::launcher(&e) {
-            use std::os::unix::fs::PermissionsExt;
-            // Trusted: made runnable here, and not marked as from the web
-            // (a download, or something taken out of one, always asks).
-            let trusted = std::fs::metadata(&e.path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
-                && vergence_types::origin::read(&e.path).is_none();
-            if !trusted {
+            if !trusted(&e.path) {
                 self.ask = Some(Ask::Trust(e.path.clone()));
                 return;
             }
@@ -1063,7 +1058,9 @@ impl Desktop {
                     .as_ref()
                     .and_then(|x| x.exec.first().cloned())
                     .map_or("a program".to_string(), |x| format!("“{x}”"));
-                let from = match vergence_types::origin::read(p) {
+                // The file's own mark, where this is a link to it (a link has none).
+                let mark = p.canonicalize().ok().and_then(|f| vergence_types::origin::read(&f));
+                let from = match mark {
                     Some(m) if !m.host().is_empty() => format!("It was downloaded from {}.", m.host()),
                     Some(_) => "It was downloaded.".to_string(),
                     None => "It came from elsewhere.".to_string(),
@@ -1132,13 +1129,17 @@ impl Desktop {
         match what {
             Ask::Trust(p) => {
                 use std::os::unix::fs::PermissionsExt;
-                // Allowed: not from the web any more, and runnable.
-                let _ = vergence_types::origin::clear(&p);
-                let _ = std::fs::metadata(&p).and_then(|m| {
-                    let mut perm = m.permissions();
-                    perm.set_mode(perm.mode() | 0o100);
-                    std::fs::set_permissions(&p, perm)
-                });
+                // Allowed: not from the web any more, and runnable. A link to a
+                // file that is no launcher starts this once, and that file is
+                // left as it is.
+                if let Some(f) = launcher_file(&p) {
+                    let _ = vergence_types::origin::clear(&f);
+                    let _ = std::fs::metadata(&f).and_then(|m| {
+                        let mut perm = m.permissions();
+                        perm.set_mode(perm.mode() | 0o100);
+                        std::fs::set_permissions(&f, perm)
+                    });
+                }
                 if let Some(e) = self.entries.iter().find(|e| e.path == p).cloned() {
                     self.start_launcher(&e);
                 }
@@ -2027,9 +2028,67 @@ impl Desktop {
     }
 }
 
+/// The launcher file `p` is, or leads to as a link. None where it leads to a
+/// file of another kind: that one's execute bit says it is a program, not that
+/// anyone allowed a launcher.
+fn launcher_file(p: &Path) -> Option<PathBuf> {
+    p.canonicalize().ok().filter(|f| f.extension().is_some_and(|e| e == "desktop"))
+}
+
+/// Whether a launcher starts without a question: made runnable here, and not
+/// marked as from the web (a download, or something taken out of one, always
+/// asks). Asked of the file itself, not of a link to it: the mark is never on
+/// a link.
+fn trusted(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    launcher_file(p).is_some_and(|f| {
+        std::fs::metadata(&f).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
+            && vergence_types::origin::read(&f).is_none()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launcher_is_trusted_by_its_own_file_never_by_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        // In the build's own target directory: /tmp may keep no marks.
+        let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target-check/trust-test")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let make = |name: &str, mode: u32| {
+            let p = d.join(name);
+            std::fs::write(&p, "[Desktop Entry]\nType=Application\nName=x\nExec=true\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p
+        };
+        let link = |to: &str, name: &str| {
+            symlink(to, d.join(name)).unwrap();
+            d.join(name)
+        };
+        assert!(trusted(&make("allowed.desktop", 0o755)));
+        assert!(!trusted(&make("new.desktop", 0o644)));
+        // A program of another name, called a launcher by a link.
+        make("payload", 0o755);
+        assert!(!trusted(&link("payload", "Invoice.desktop")), "a link to a program");
+        assert!(!trusted(&link("nothing", "gone.desktop")));
+        // A link to a launcher allowed already starts it, as before.
+        assert!(trusted(&link("allowed.desktop", "short.desktop")));
+        // Marked as from the web: asked about, by its own name and by a link.
+        let web = make("web.desktop", 0o755);
+        let mark = vergence_types::origin::Mark { url: "https://example.com/a.zip".into(), ..Default::default() };
+        if vergence_types::origin::write(&web, &mark).is_ok() {
+            assert!(!trusted(&web));
+            assert!(!trusted(&link("web.desktop", "web-link.desktop")), "the mark is seen through the link");
+        } else {
+            eprintln!("no user attributes where the tests build; the mark was not checked");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_page_shortcut_is_made_read_and_kept_to_the_web() {
