@@ -4,6 +4,7 @@
 //! where it cannot), and what undo needs to put things back. Plain functions
 //! on paths; the window (main.rs) runs the long ones on a worker.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -135,9 +136,9 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
             Ok(()) => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
                 progress.total.fetch_add(tree_size(&path), Ordering::Relaxed);
-                let how = may_leave(&path)?;
+                let mut moved = may_leave(&path)?;
                 synced(f.sync_all())?;
-                copy_whole(&path, &dest, progress, Some(how))?;
+                copy_whole(&path, &dest, progress, Some(&mut moved))?;
                 // Emptied meanwhile, the Trash has lost the info of a file
                 // that was not there yet; without it nothing is put back.
                 if !info_path.exists()
@@ -146,7 +147,7 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
                     let _ = remove_tree(&dest);
                     return Err(e);
                 }
-                Ok(let_go(&path, &dest))
+                Ok(let_go(&path, &dest, &moved))
             }
             Err(e) => Err(e),
         });
@@ -363,10 +364,68 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
 }
 
 /// A move made by copying: done only when all of it is on the disk, for the
-/// original is to be removed after it. Holds the file system it comes from
-/// if that one keeps modes.
-#[derive(Clone, Copy)]
-struct Move(Option<u64>);
+/// original is to be removed after it.
+struct Move {
+    /// The file system it comes from, if that one keeps modes.
+    keeps: Option<u64>,
+    /// What was copied, as it was then, for only that is removed.
+    seen: HashMap<PathBuf, Seen>,
+}
+
+impl Move {
+    fn new(keeps: Option<u64>) -> Move {
+        Move { keeps, seen: HashMap::new() }
+    }
+}
+
+/// A file as it was when it was copied: any change to it, and another saved
+/// in its place, shows in one of these.
+#[derive(Clone, PartialEq)]
+struct Seen {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Seen {
+    fn of(m: &fs::Metadata) -> Seen {
+        use std::os::unix::fs::MetadataExt;
+        Seen {
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.len(),
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        }
+    }
+
+    /// The bytes may still be the same: a file with two names changes as the
+    /// first is removed, and FAT numbers its files anew as it goes.
+    fn like(&self, now: &Seen) -> bool {
+        (self.dev, self.len, self.modified) == (now.dev, now.len, now.modified)
+    }
+}
+
+/// Whether two files hold the same bytes.
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut a, mut b) = (vergence_types::open_regular(a)?, vergence_types::open_regular(b)?);
+    let (mut x, mut y) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(b.read(&mut y)? == 0);
+        }
+        match b.read_exact(&mut y[..n]) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            r => r?,
+        }
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
 
 /// Whether a file of this name is a launcher, which the desktop starts at a
 /// double click if it may run.
@@ -377,13 +436,13 @@ fn is_launcher(p: &Path) -> bool {
 }
 
 /// [`copy_tree`], or the copy a move is made by.
-fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -> io::Result<()> {
+fn copy_whole(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut Move>) -> io::Result<()> {
     let dir = to.parent().ok_or_else(|| io::Error::other("no folder to copy into"))?;
     if to.starts_with(from) || within(dir, from) {
         return Err(io::Error::other("a folder cannot be copied into itself"));
     }
     let part = part_name(dir);
-    let made = copy_part(from, &part, progress, moved).and_then(|()| {
+    let made = copy_part(from, &part, progress, moved.as_deref_mut()).and_then(|()| {
         if to.symlink_metadata().is_ok() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there"));
         }
@@ -402,12 +461,15 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) 
     Ok(())
 }
 
-fn copy_part(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -> io::Result<()> {
+fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut Move>) -> io::Result<()> {
     if progress.stop.load(Ordering::Relaxed) {
         return Err(stopped());
     }
     let m = from.symlink_metadata()?;
     if m.file_type().is_symlink() {
+        if let Some(moved) = moved {
+            moved.seen.insert(from.to_path_buf(), Seen::of(&m));
+        }
         return std::os::unix::fs::symlink(fs::read_link(from)?, to);
     }
     if m.is_dir() {
@@ -415,7 +477,7 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -
         for e in fs::read_dir(from)? {
             // A folder that cannot be listed to its end is not copied whole.
             let e = e?;
-            copy_part(&e.path(), &to.join(e.file_name()), progress, moved)?;
+            copy_part(&e.path(), &to.join(e.file_name()), progress, moved.as_deref_mut())?;
         }
         if moved.is_some() {
             synced(fs::File::open(to).and_then(|d| d.sync_all()))?;
@@ -430,6 +492,7 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -
         return Err(io::Error::other("only files, folders and links are copied (not a pipe, a device or a socket)"));
     }
     let mut src = vergence_types::open_regular(from)?;
+    let before = src.metadata()?;
     let mut dst = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut copied = 0;
@@ -445,11 +508,12 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -
         copied += n as u64;
         progress.done.fetch_add(n as u64, Ordering::Relaxed);
     }
-    if moved.is_some() {
-        let now = src.metadata()?;
-        if copied < now.len() || now.modified().ok() != m.modified().ok() {
+    if let Some(moved) = moved.as_deref_mut() {
+        let (before, now) = (Seen::of(&before), Seen::of(&src.metadata()?));
+        if copied < now.len || !before.like(&now) {
             return Err(io::Error::other("it was changed while it was copied"));
         }
+        moved.seen.insert(from.to_path_buf(), before);
     }
     // The modes without setuid, setgid or sticky: a copy is the person's own
     // file, and a stick's setuid program must not become one here. Nor may a
@@ -460,8 +524,8 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let asks = is_launcher(from)
-            && match moved {
-                Some(Move(keeps)) => keeps != Some(m.dev()),
+            && match &moved {
+                Some(moved) => moved.keeps != Some(m.dev()),
                 None => dst.metadata()?.dev() != m.dev(),
             };
         let mask = if asks { 0o666 } else { 0o777 };
@@ -505,17 +569,17 @@ pub fn remove_tree(p: &Path) -> io::Result<()> {
 /// not where a mount gives every file one mode (FAT, exFAT, some shares).
 fn may_leave(from: &Path) -> io::Result<Move> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let Some(dir) = from.parent() else { return Ok(Move(None)) };
+    let Some(dir) = from.parent() else { return Ok(Move::new(None)) };
     let probe = part_name(dir);
     match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&probe) {
         Ok(f) => {
             let keeps = f.metadata().ok().filter(|m| m.permissions().mode() & 0o777 == 0o600).map(|m| m.dev());
             fs::remove_file(&probe)?;
-            Ok(Move(keeps))
+            Ok(Move::new(keeps))
         }
         Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => Err(e),
         // Not known: a launcher asks once more rather than never.
-        Err(_) => Ok(Move(None)),
+        Err(_) => Ok(Move::new(None)),
     }
 }
 
@@ -529,15 +593,27 @@ fn open_up(dir: &Path, m: &fs::Metadata) {
     }
 }
 
-/// Removes `from` after it was moved by copying it to `copy`: only what the
-/// copy holds too. What was put there or grew meanwhile stays, and so do the
-/// folders it is in; the rest goes, and the first thing that stayed is said.
-fn remove_moved(from: &Path, copy: &Path) -> io::Result<()> {
+/// Removes `from` after it was moved by copying it to `copy`: only what was
+/// copied and is still as it was then. What was put there or saved again
+/// meanwhile stays, and so do the folders it is in; the rest goes, and the
+/// first thing that stayed is said.
+fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
     let m = match from.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         m => m?,
     };
-    if !copy.symlink_metadata().is_ok_and(|c| !m.is_file() || c.len() == m.len()) {
+    let still = if m.is_dir() {
+        copy.symlink_metadata().is_ok_and(|c| c.is_dir())
+    } else {
+        let now = Seen::of(&m);
+        match moved.seen.get(from) {
+            Some(then) if *then == now => true,
+            Some(then) if then.like(&now) && m.is_symlink() => fs::read_link(from)? == fs::read_link(copy)?,
+            Some(then) if then.like(&now) => same_bytes(from, copy)?,
+            _ => false,
+        }
+    };
+    if !still {
         let name = from.file_name().unwrap_or_default().to_string_lossy();
         return Err(io::Error::other(format!("“{name}” is new or was changed meanwhile")));
     }
@@ -547,7 +623,7 @@ fn remove_moved(from: &Path, copy: &Path) -> io::Result<()> {
     open_up(from, &m);
     let mut stays = None;
     for e in fs::read_dir(from)? {
-        if let Err(e) = e.and_then(|e| remove_moved(&e.path(), &copy.join(e.file_name()))) {
+        if let Err(e) = e.and_then(|e| remove_moved(&e.path(), &copy.join(e.file_name()), moved)) {
             stays.get_or_insert(e);
         }
     }
@@ -560,8 +636,8 @@ fn remove_moved(from: &Path, copy: &Path) -> io::Result<()> {
 
 /// The original of what was copied to `copy` removed: nothing, or why some of
 /// it is still there. The copy is whole either way.
-fn let_go(from: &Path, copy: &Path) -> Option<io::Error> {
-    let e = remove_moved(from, copy).err()?;
+fn let_go(from: &Path, copy: &Path, moved: &Move) -> Option<io::Error> {
+    let e = remove_moved(from, copy, moved).err()?;
     Some(io::Error::other(format!("all of it was copied, but the original could not all be removed: {e}")))
 }
 
@@ -585,9 +661,9 @@ pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<Opti
             Ok(None)
         }
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
-            let how = may_leave(from)?;
-            copy_whole(from, to, progress, Some(how))?;
-            Ok(let_go(from, to))
+            let mut moved = may_leave(from)?;
+            copy_whole(from, to, progress, Some(&mut moved))?;
+            Ok(let_go(from, to, &moved))
         }
         Err(e) => Err(e),
     }
@@ -1036,28 +1112,35 @@ pub(crate) mod tests {
         fs::File::open(p.join("sub/shut")).is_err()
     }
 
-    /// Two folders of one large file each in `p`, and a thread that puts a
-    /// file into the first copied once the second is on its way.
-    fn late_file(p: &Path, progress: &Arc<Progress>) -> std::thread::JoinHandle<PathBuf> {
+    /// Two folders in `p`, a large file and a small one ("note") in each, and
+    /// a thread that does `act` to the folder copied first once the second is
+    /// on its way. Gives that folder.
+    fn meanwhile(
+        p: &Path,
+        progress: &Arc<Progress>,
+        act: impl FnOnce(&Path) + Send + 'static,
+    ) -> std::thread::JoinHandle<PathBuf> {
         for n in ["a", "b"] {
             fs::create_dir_all(p.join(n)).unwrap();
+            fs::write(p.join(n).join("note"), "old").unwrap();
             fs::write(p.join(n).join(format!("big-{n}")), vec![7u8; 96 << 20]).unwrap();
         }
         let (p, progress) = (p.to_path_buf(), progress.clone());
         std::thread::spawn(move || {
-            let mut first = None;
-            loop {
+            let (began, mut first) = (std::time::Instant::now(), None);
+            while began.elapsed() < std::time::Duration::from_secs(60) {
                 let now = progress.now.lock().unwrap().clone();
                 if let Some(n) = now.strip_prefix("big-") {
                     let first = first.get_or_insert_with(|| n.to_string());
                     if *first != n {
-                        let late = p.join(&*first).join("late");
-                        fs::write(&late, "late").unwrap();
-                        return late;
+                        let dir = p.join(&*first);
+                        act(&dir);
+                        return dir;
                     }
                 }
                 std::thread::yield_now();
             }
+            panic!("the copy was over before anything could be done to it");
         })
     }
 
@@ -1082,9 +1165,9 @@ pub(crate) mod tests {
     fn a_file_put_there_during_a_move_is_not_deleted_uncopied() {
         let (d, Some(o)) = (tmp("late"), other_disk("late")) else { return };
         let (src, to, p) = (d.join("src"), o.join("src"), Arc::new(Progress::default()));
-        let late = late_file(&src, &p);
+        let late = meanwhile(&src, &p, |dir| fs::write(dir.join("late"), "late").unwrap());
         let _ = move_item(&src, &to, &p);
-        let late = late.join().unwrap();
+        let late = late.join().unwrap().join("late");
         assert_eq!(fs::read_to_string(&late).unwrap_or_default(), "late");
         assert_eq!(names(&src).len(), 1, "what was copied is gone from the old place");
         assert!(to.join("a/big-a").exists() && to.join("b/big-b").exists());
@@ -1266,12 +1349,55 @@ pub(crate) mod tests {
         assert_eq!(bits(&o.join("mine.desktop")), 0o755);
         // Moved from a disk that keeps modes it stays allowed; from one that
         // does not (as FAT, which a test cannot mount), it asks.
-        copy_whole(&src, &d.join("fat"), &p, Some(Move(None))).unwrap();
+        copy_whole(&src, &d.join("fat"), &p, Some(&mut Move::new(None))).unwrap();
         assert_eq!((bits(&d.join("fat/a.desktop")), bits(&d.join("fat/tool.sh"))), (0o644, 0o755));
-        assert!(may_leave(&src).unwrap().0.is_some());
+        assert!(may_leave(&src).unwrap().keeps.is_some());
         assert_eq!(names(&o), ["mine.desktop", "stick"], "the try leaves nothing");
         move_item(&src, &d.join("moved"), &p).unwrap();
         assert_eq!(bits(&d.join("moved/a.desktop")), 0o755);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_file_saved_again_during_a_move_is_not_deleted_with_the_old_one() {
+        let act: [fn(&Path); 3] = [
+            |dir| fs::write(dir.join("note"), "new").unwrap(),
+            |dir| {
+                fs::write(dir.join(".note.tmp"), "new").unwrap();
+                fs::rename(dir.join(".note.tmp"), dir.join("note")).unwrap();
+            },
+            // By a program that puts the old time back.
+            |dir| {
+                let f = fs::OpenOptions::new().write(true).open(dir.join("note")).unwrap();
+                let t = f.metadata().unwrap().modified().unwrap();
+                (&f).write_all(b"new").unwrap();
+                f.set_modified(t).unwrap();
+            },
+        ];
+        for (i, act) in act.into_iter().enumerate() {
+            let (d, Some(o)) = (tmp("again"), other_disk("again")) else { return };
+            let (src, to, p) = (d.join("src"), o.join("src"), Arc::new(Progress::default()));
+            let first = meanwhile(&src, &p, act);
+            let left = move_item(&src, &to, &p).unwrap();
+            let first = first.join().unwrap();
+            assert_eq!(fs::read_to_string(first.join("note")).unwrap_or_default(), "new", "way {i}");
+            assert!(left.is_some_and(|e| e.to_string().contains("note")), "and it is named");
+            assert_eq!((names(&src).len(), names(&first)), (1, vec!["note".to_string()]), "the rest went");
+            fs::remove_dir_all(&d).unwrap();
+            fs::remove_dir_all(&o).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_of_two_names_is_moved_whole() {
+        let (d, Some(o)) = (tmp("names"), other_disk("names")) else { return };
+        let src = d.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("one"), "same").unwrap();
+        fs::hard_link(src.join("one"), src.join("two")).unwrap();
+        assert!(move_item(&src, &o.join("src"), &Progress::default()).unwrap().is_none());
+        assert_eq!((names(&o.join("src")).len(), src.exists()), (2, false));
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
     }
