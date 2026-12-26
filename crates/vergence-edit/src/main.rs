@@ -702,13 +702,14 @@ impl Program for EditWindow {
             changed = true;
         }
         // A question answered.
+        let mut answered = false;
         if let Some(a) = self.asking.as_ref().and_then(|q| q.answer.take()) {
             self.answered(a, window);
-            changed = true;
+            (answered, changed) = (true, true);
         } else if self.asking.as_ref().is_some_and(|q| Rc::strong_count(&q.answer) == 1) {
             // The question was closed without an answer: as Cancel.
             self.answered(Answer::Cancel, window);
-            changed = true;
+            (answered, changed) = (true, true);
         }
         // Tabs joined to this window.
         let mine: Vec<(u32, DocTab)> = {
@@ -725,8 +726,9 @@ impl Program for EditWindow {
             changed = true;
         }
         // An answer or a tab come changes what is kept. At an exit there may
-        // be no second to wait for; and a tab come is no other window's now.
-        if joined || changed && vergence_widgets::session::ending(self.ending) {
+        // be no second to wait for; an answer is the person's word on their
+        // work, and a tab come is no other window's now.
+        if joined || answered || changed && vergence_widgets::session::ending(self.ending) {
             self.keep_now();
         } else if changed {
             self.keep_soon(window);

@@ -630,3 +630,18 @@ fn with_no_room_at_all_an_answer_is_kept_all_the_same() {
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn a_tab_s_answer_is_kept_at_once() {
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    let t = w.untitled_tab();
+    w.tabs.push(t);
+    w.tabs[0].doc.borrow_mut().insert("unsaved");
+    w.keep_now();
+    assert_eq!(unsaved_kept(&s), 1);
+    w.close_tab(w.tabs[0].id, &mut Window::default());
+    answer(&mut w, Answer::Discard);
+    assert_eq!(unsaved_kept(&s), 0);
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}
