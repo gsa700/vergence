@@ -323,3 +323,45 @@ fn icons_to_a_row_from_the_folder_s_width() {
     assert_eq!(icons_per_row(50.0), 1);
     assert_eq!(icons_per_row(0.0), 1);
 }
+
+/// A job of the window's, waited for.
+fn job_done(v: &mut Viewer) {
+    for _ in 0..1000 {
+        if !v.job_ended() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the job did not end");
+}
+
+#[test]
+fn trash_and_undo_across_disks_are_work_the_window_does_not_wait_for() {
+    use crate::ops::tests::{other_disk, own_trash, tmp};
+    let (d, Some(o)) = (tmp("far-job"), other_disk("far-job")) else { return };
+    let _own = own_trash(&d);
+    let (near, far) = (d.join("near"), o.join("far"));
+    std::fs::write(&near, "near").unwrap();
+    std::fs::write(&far, "far").unwrap();
+    let mut v = Viewer::new(shared());
+    v.open_paths(std::slice::from_ref(&d));
+    let mut w = Window::default();
+    // On the Trash's own disk it is there at once.
+    v.trash_these(std::slice::from_ref(&near));
+    assert!(v.job.is_none() && !near.exists());
+    v.run(cmd::UNDO, &mut w);
+    assert!(v.job.is_none() && near.exists());
+    // From another, both in one: a job, and one undo for the two.
+    v.trash_these(&[near.clone(), far.clone()]);
+    assert!(v.job.is_some(), "copied by a worker");
+    job_done(&mut v);
+    assert_eq!((v.notice.clone(), near.exists(), far.exists()), (None, false, false));
+    v.run(cmd::UNDO, &mut w);
+    assert!(v.job.is_some(), "and back by one");
+    job_done(&mut v);
+    assert_eq!(v.notice, None);
+    assert_eq!(std::fs::read_to_string(&far).unwrap(), "far");
+    assert!(near.exists() && ops::trashed().is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+    std::fs::remove_dir_all(&o).unwrap();
+}

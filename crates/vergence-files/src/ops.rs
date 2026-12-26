@@ -88,8 +88,10 @@ pub struct Trashed {
 
 /// Moves `path` to the Trash: an info file first (made new, so two never
 /// share a name), then the file itself renamed in; across file systems it is
-/// copied in and the original removed. Returns the name it has there.
-pub fn trash(path: &Path) -> io::Result<String> {
+/// copied in and the original removed. Returns the name it has there. An
+/// error: it is where it was, and nothing of it in the Trash. An error beside
+/// the name: all of it is in the Trash, and some of it also where it was.
+pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io::Error>)> {
     let dir = trash_dir().ok_or_else(|| io::Error::other("no Trash folder (no home)"))?;
     let (files, info) = (dir.join("files"), dir.join("info"));
     fs::create_dir_all(&files)?;
@@ -112,23 +114,63 @@ pub fn trash(path: &Path) -> io::Result<String> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
-        f.write_all(text.as_bytes())?;
-        drop(f);
         let dest = files.join(&n);
-        let moved = match fs::rename(&path, &dest) {
-            Ok(()) => Ok(()),
-            Err(e) if e.raw_os_error() == Some(18) => {
-                copy_tree(&path, &dest, &Progress::default()).and_then(|_| remove_tree(&path))
+        let moved = f.write_all(text.as_bytes()).and_then(|()| match fs::rename(&path, &dest) {
+            Ok(()) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
+                progress.total.fetch_add(tree_size(&path), Ordering::Relaxed);
+                may_leave(&path)?;
+                synced(f.sync_all())?;
+                copy_whole(&path, &dest, progress, true)?;
+                // Emptied meanwhile, the Trash has lost the info of a file
+                // that was not there yet; without it nothing is put back.
+                if !info_path.exists()
+                    && let Err(e) = fs::write(&info_path, &text)
+                {
+                    let _ = remove_tree(&dest);
+                    return Err(e);
+                }
+                Ok(let_go(&path, &dest))
             }
             Err(e) => Err(e),
+        });
+        return match moved {
+            Ok(left) => Ok((n, left)),
+            Err(e) => {
+                let _ = fs::remove_file(&info_path);
+                Err(e)
+            }
         };
-        if let Err(e) = moved {
-            let _ = fs::remove_file(&info_path);
-            return Err(e);
-        }
-        return Ok(n);
     }
     Err(io::Error::other("no free name in the Trash"))
+}
+
+/// Moves these to the Trash, after those in `done` that are there already:
+/// one undo for all. Stops at the first error.
+pub fn trash_all(paths: &[PathBuf], mut done: Vec<(PathBuf, String)>, progress: &Progress) -> (Done, Option<String>) {
+    let mut error = None;
+    for p in paths {
+        let e = match trash(p, progress) {
+            Ok((name, left)) => {
+                done.push((p.clone(), name));
+                left
+            }
+            Err(e) => Some(e),
+        };
+        if let Some(e) = e {
+            error = Some(not_trashed(p, &e));
+            break;
+        }
+    }
+    (Done::Trashed(done), error)
+}
+
+/// Why `p` did not go to the Trash, or not all of it, in words.
+pub fn not_trashed(p: &Path, e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::Interrupted {
+        return "Stopped.".into();
+    }
+    format!("“{}” could not be moved to the Trash: {e}", p.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// What is in the Trash, newest first.
@@ -161,7 +203,7 @@ pub fn trashed_in(dir: &Path) -> Vec<Trashed> {
 
 /// Puts a trashed item back where it came from (a free name there if that
 /// one is taken); its info file goes. Returns where it went.
-pub fn restore(name: &str) -> io::Result<PathBuf> {
+pub fn restore(name: &str, progress: &Progress) -> io::Result<PathBuf> {
     let dir = trash_dir().ok_or_else(|| io::Error::other("no Trash folder"))?;
     let item = trashed().into_iter().find(|t| t.name == name).ok_or_else(|| io::Error::other("not in the Trash"))?;
     let parent = item.from.parent().ok_or_else(|| io::Error::other("no folder to go back to"))?.to_path_buf();
@@ -169,7 +211,11 @@ pub fn restore(name: &str) -> io::Result<PathBuf> {
     let want = item.from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
     let to = parent.join(free_name(&want, |n| parent.join(n).symlink_metadata().is_ok()));
     // Some of it still in the Trash: its info stays with it.
-    if let Some(e) = move_item(&dir.join("files").join(name), &to, &Progress::default())? {
+    let at = dir.join("files").join(name);
+    if !progress.rename_only {
+        progress.total.fetch_add(tree_size(&at), Ordering::Relaxed);
+    }
+    if let Some(e) = move_item(&at, &to, progress)? {
         return Err(e);
     }
     let _ = fs::remove_file(dir.join("info").join(format!("{name}.trashinfo")));
@@ -221,6 +267,16 @@ pub struct Progress {
     pub total: AtomicU64,
     pub now: Mutex<String>,
     pub stop: AtomicBool,
+    /// Only what a rename does at once. What another file system holds is
+    /// refused untouched (ErrorKind::CrossesDevices), for a worker to copy.
+    pub rename_only: bool,
+}
+
+impl Progress {
+    /// For the window's own thread, which must not wait for a copy.
+    pub fn at_once() -> Progress {
+        Progress { rename_only: true, ..Default::default() }
+    }
 }
 
 /// The bytes a tree holds (files only; links not followed).
@@ -446,10 +502,12 @@ pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<Opti
     }
     match fs::rename(from, to) {
         Ok(()) => {
-            progress.done.fetch_add(tree_size(to), Ordering::Relaxed);
+            if !progress.rename_only {
+                progress.done.fetch_add(tree_size(to), Ordering::Relaxed);
+            }
             Ok(None)
         }
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
             may_leave(from)?;
             copy_whole(from, to, progress, true)?;
             Ok(let_go(from, to))
@@ -525,6 +583,22 @@ pub enum Done {
     Extracted(Vec<PathBuf>),
 }
 
+impl Done {
+    /// Nothing done: nothing to undo.
+    pub fn nothing() -> Done {
+        Done::Copied(Vec::new())
+    }
+
+    pub fn is_nothing(&self) -> bool {
+        match self {
+            Done::Copied(v) | Done::Extracted(v) => v.is_empty(),
+            Done::Moved(v) => v.is_empty(),
+            Done::Trashed(v) => v.is_empty(),
+            Done::Renamed(..) | Done::NewFolder(_) | Done::Made(_) => false,
+        }
+    }
+}
+
 /// Runs a paste's plan: each copied or moved, a replaced target first put
 /// in the Trash (so Replace can be undone too). Stops at the first error.
 pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress>) -> (Done, Option<String>) {
@@ -534,7 +608,7 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
     let mut error = None;
     for (from, to) in plan {
         if to.symlink_metadata().is_ok()
-            && let Err(e) = trash(to)
+            && let Err(e) = trash(to, progress).and_then(|(_, left)| left.map_or(Ok(()), Err))
         {
             error = Some(format!("“{}” could not be replaced: {e}", to.display()));
             break;
@@ -558,70 +632,91 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
     (if cut { Done::Moved(moved) } else { Done::Copied(copied) }, error)
 }
 
-/// Undoes a job. Returns what is undone in words, or why not.
-pub fn undo(d: &Done) -> Result<String, String> {
-    let p = Progress::default();
+/// Each of `items` undone, on its own: one that cannot be stays as it is and
+/// the others still go. Returns those not come to (stopped, or for a worker:
+/// [`Progress::rename_only`]), and why others could not be.
+fn undo_each<T: Clone>(
+    items: &[T],
+    name: impl Fn(&T) -> &Path,
+    progress: &Progress,
+    mut one: impl FnMut(&T) -> io::Result<()>,
+) -> (Vec<T>, Option<String>) {
+    let (mut rest, mut stay) = (Vec::new(), Vec::new());
+    for i in items {
+        if progress.stop.load(Ordering::Relaxed) {
+            rest.push(i.clone());
+            continue;
+        }
+        let Err(e) = one(i) else { continue };
+        let name = name(i).file_name().unwrap_or_default().to_string_lossy();
+        match e.kind() {
+            io::ErrorKind::CrossesDevices | io::ErrorKind::Interrupted => rest.push(i.clone()),
+            io::ErrorKind::AlreadyExists => stay.push(format!("there is another “{name}” in its old place")),
+            _ => stay.push(format!("“{name}”: {e}")),
+        }
+    }
+    let why = match stay.len() {
+        0 => None,
+        1 => Some(format!("{}.", stay[0])),
+        n => Some(format!("{n} of {} stay as they are: {}.", items.len(), stay[0])),
+    };
+    (rest, why)
+}
+
+/// Undoes a job. Returns what of it is still to be undone (stopped, or for a
+/// worker: [`Progress::rename_only`]), and why some of it could not be.
+pub fn undo(d: &Done, progress: &Progress) -> (Done, Option<String>) {
+    let away = |p: &PathBuf| trash(p, progress).and_then(|(_, left)| left.map_or(Ok(()), Err));
     match d {
-        Done::Copied(made) => {
-            for m in made {
-                trash(m).map_err(|e| e.to_string())?;
-            }
-            Ok(format!("The copies ({}) are in the Trash.", made.len()))
-        }
-        Done::Moved(moves) => {
-            // Each on its own: one that cannot go back (its old name is taken
-            // since) stays where it was moved, and the others still go.
-            let mut stay = Vec::new();
-            for (from, to) in moves.iter().rev() {
-                if let Err(e) | Ok(Some(e)) = move_item(to, from, &p) {
-                    let name = from.file_name().unwrap_or_default().to_string_lossy();
-                    stay.push(match e.kind() {
-                        io::ErrorKind::AlreadyExists => format!("there is another “{name}” in its old place"),
-                        _ => format!("“{name}”: {e}"),
-                    });
-                }
-            }
-            match stay.len() {
-                0 => Ok(format!("Moved back ({}).", moves.len())),
-                1 => Err(format!("{}.", stay[0])),
-                n => Err(format!("{n} of {} stay where they were moved: {}.", moves.len(), stay[0])),
-            }
-        }
-        Done::Trashed(items) => {
-            for (_, name) in items {
-                restore(name).map_err(|e| e.to_string())?;
-            }
-            Ok(format!("Back from the Trash ({}).", items.len()))
-        }
-        Done::Renamed(from, to) => {
-            if from.symlink_metadata().is_ok() {
-                return Err(format!("“{}” is there again.", from.display()));
-            }
-            fs::rename(to, from).map_err(|e| e.to_string())?;
-            Ok("The name is back.".into())
-        }
-        Done::Extracted(made) => {
-            for m in made {
-                trash(m).map_err(|e| e.to_string())?;
-            }
-            Ok(format!("What was extracted ({}) is in the Trash.", made.len()))
+        Done::Copied(made) | Done::Extracted(made) => {
+            let (rest, why) = undo_each(made, |p| p, progress, away);
+            (Done::Copied(rest), why)
         }
         Done::Made(p) => {
-            trash(p).map_err(|e| e.to_string())?;
-            Ok(format!("“{}” is in the Trash.", p.file_name().unwrap_or_default().to_string_lossy()))
+            let (rest, why) = undo_each(std::slice::from_ref(p), |p| p, progress, away);
+            (Done::Copied(rest), why)
+        }
+        Done::Moved(moves) => {
+            // The last moved first, and what is left in the order it was in.
+            let back: Vec<_> = moves.iter().rev().cloned().collect();
+            let (mut rest, why) = undo_each(
+                &back,
+                |(from, _)| from,
+                progress,
+                |(from, to)| {
+                    if !progress.rename_only {
+                        progress.total.fetch_add(tree_size(to), Ordering::Relaxed);
+                    }
+                    move_item(to, from, progress)?.map_or(Ok(()), Err)
+                },
+            );
+            rest.reverse();
+            (Done::Moved(rest), why)
+        }
+        Done::Trashed(items) => {
+            let (rest, why) =
+                undo_each(items, |(from, _)| from, progress, |(_, name)| restore(name, progress).map(|_| ()));
+            (Done::Trashed(rest), why)
+        }
+        Done::Renamed(from, to) => {
+            let why = if from.symlink_metadata().is_ok() {
+                Some(format!("“{}” is there again.", from.display()))
+            } else {
+                fs::rename(to, from).err().map(|e| e.to_string())
+            };
+            (Done::nothing(), why)
         }
         Done::NewFolder(p) => {
-            fs::remove_dir(p).map_err(|_| "The new folder is not empty any more.".to_string())?;
-            Ok("The new folder is gone.".into())
+            (Done::nothing(), fs::remove_dir(p).err().map(|_| "The new folder is not empty any more.".to_string()))
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn tmp(tag: &str) -> PathBuf {
+    pub(crate) fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vergence-ops-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
@@ -673,7 +768,7 @@ mod tests {
         // One of that name was made in the old place since.
         fs::write(a.join("one.txt"), "new").unwrap();
         let moved = Done::Moved(vec![(a.join("one.txt"), b.join("one.txt")), (a.join("two.txt"), b.join("two.txt"))]);
-        let why = undo(&moved).unwrap_err();
+        let why = undone(&moved).unwrap();
         assert!(why.contains("one.txt"), "{why}");
         assert_eq!(fs::read_to_string(a.join("one.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(b.join("one.txt")).unwrap(), "old", "and the old one is where it was");
@@ -713,7 +808,7 @@ mod tests {
         let _own = own_trash(&d);
         let f = d.join("doc.txt");
         fs::write(&f, "keep me").unwrap();
-        let name = trash(&f).unwrap();
+        let name = throw(&f).unwrap();
         assert!(!f.exists());
         let t = trashed();
         assert_eq!(t.len(), 1);
@@ -725,16 +820,15 @@ mod tests {
         );
         // A second file of the same name gets its own name in the Trash.
         fs::write(&f, "second").unwrap();
-        let name2 = trash(&f).unwrap();
+        let name2 = throw(&f).unwrap();
         assert_ne!(name, name2);
-        assert_eq!(restore(&name).unwrap(), f);
+        assert_eq!(back(&name).unwrap(), f);
         assert_eq!(fs::read_to_string(&f).unwrap(), "keep me");
         // Undo of a trashing restores; of a rename renames back.
-        let undone = undo(&Done::Trashed(vec![(f.clone(), name2.clone())]));
-        assert!(undone.is_ok());
+        assert_eq!(undone(&Done::Trashed(vec![(f.clone(), name2.clone())])), None);
         assert!(d.join("doc 2.txt").exists(), "back beside the first, under a free name");
         fs::rename(&f, d.join("renamed.txt")).unwrap();
-        undo(&Done::Renamed(f.clone(), d.join("renamed.txt"))).unwrap();
+        assert_eq!(undone(&Done::Renamed(f.clone(), d.join("renamed.txt"))), None);
         assert!(f.exists());
         empty_trash(&Progress::default()).unwrap();
         assert!(trashed().is_empty());
@@ -743,7 +837,7 @@ mod tests {
 
     /// A Trash of the test's own, one test at a time: the setting is the
     /// process's. Never unset, so no test can reach the person's Trash.
-    fn own_trash(d: &Path) -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn own_trash(d: &Path) -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         let held = ONE.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: the tests' only write to the environment, made under the lock.
@@ -753,7 +847,7 @@ mod tests {
 
     /// A folder on another file system than the temporary one, where the
     /// machine has one to offer (the build's own, else shared memory).
-    fn other_disk(tag: &str) -> Option<PathBuf> {
+    pub(crate) fn other_disk(tag: &str) -> Option<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         let here = std::env::temp_dir().metadata().ok()?.dev();
         let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target-check");
@@ -864,5 +958,43 @@ mod tests {
         copying.join().unwrap().unwrap();
         assert_eq!(names(&d), ["copy", "film"]);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn throw(p: &Path) -> io::Result<String> {
+        trash(p, &Progress::default()).map(|(name, _)| name)
+    }
+    fn back(name: &str) -> io::Result<PathBuf> {
+        restore(name, &Progress::default())
+    }
+    fn undone(d: &Done) -> Option<String> {
+        undo(d, &Progress::default()).1
+    }
+
+    #[test]
+    fn trashing_from_another_disk_keeps_the_whole_of_it_somewhere() {
+        let (d, Some(o)) = (tmp("far"), other_disk("far")) else { return };
+        let _own = own_trash(&d);
+        let trash_of = |n: &str| names(&d.join("data/Trash").join(n));
+        // The copy fails: nothing of it stays in the Trash.
+        let half = o.join("half");
+        if half_readable(&half) {
+            assert!(throw(&half).is_err());
+            assert_eq!((trash_of("files").len(), trash_of("info").len()), (0, 0));
+            assert_eq!(names(&half.join("sub")).len(), 2);
+        }
+        // A read-only folder in it: trashed like any other, and put back.
+        let src = o.join("src");
+        fs::create_dir_all(src.join("ro")).unwrap();
+        fs::write(src.join("ro/one"), "one").unwrap();
+        fs::write(src.join("two"), "two").unwrap();
+        mode(&src.join("ro"), 0o555);
+        let _ = throw(&src);
+        assert_eq!(trashed().len(), 1, "what is in the Trash can be put back");
+        let home = back(&trashed()[0].name).unwrap();
+        assert_eq!(fs::read_to_string(home.join("ro/one")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(home.join("two")).unwrap(), "two");
+        mode(&home.join("ro"), 0o755);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
     }
 }

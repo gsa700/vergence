@@ -284,17 +284,7 @@ impl Viewer {
                     self.ask = Some(Ask::Forever(paths));
                 }
             }
-            cmd::UNDO => {
-                let last = self.shared.borrow_mut().undo.pop();
-                if let Some(d) = last {
-                    // Only what went wrong is said: what was done shows itself,
-                    // and the user already knows what they did.
-                    if let Err(why) = ops::undo(&d) {
-                        self.notice = Some(format!("It could not be undone: {why}"));
-                    }
-                    self.read_all();
-                }
-            }
+            cmd::UNDO => self.undo_last(),
             cmd::RESTORE => {
                 self.notice = None;
                 let names: Vec<(String, String)> = self
@@ -302,13 +292,7 @@ impl Viewer {
                     .iter()
                     .filter_map(|p| p.file_name().map(|n| (n.to_string_lossy().into_owned(), self.shown_name(p))))
                     .collect();
-                // Only what went wrong is said.
-                for (n, shown) in &names {
-                    if let Err(e) = ops::restore(n) {
-                        self.notice = Some(format!("“{shown}” could not be put back: {e}"));
-                    }
-                }
-                self.read_all();
+                self.put_back(names);
             }
             cmd::EMPTY_TRASH => {
                 self.notice = None;
