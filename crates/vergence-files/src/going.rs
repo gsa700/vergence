@@ -99,8 +99,8 @@ impl Program for Going {
         self.app_id.clone()
     }
 
-    /// Named, so that the dock has it (a dialog without is nobody's there),
-    /// with FileView's windows.
+    /// Named, so that the dock has it (a dialog without is nobody's there), as
+    /// the desktop's: with no entry, it has nothing started again at a login.
     fn role(&self) -> String {
         "going".into()
     }

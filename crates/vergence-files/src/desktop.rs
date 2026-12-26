@@ -827,7 +827,7 @@ impl Desktop {
             && self.going.is_none()
             && began.elapsed() >= going::SHOW_AFTER
         {
-            let w = going::Going::new(crate::APP_ID, &words, progress);
+            let w = going::Going::new(APP_ID, &words, progress);
             self.going = Some((began, w.shown()));
             window.open_window(vergence_widgets::window(w));
         }
