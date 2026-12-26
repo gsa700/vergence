@@ -481,7 +481,12 @@ pub struct Unread {
 
 pub fn load() -> Loaded {
     let mut unread = Vec::new();
-    let windows = dir().map(|d| load_from(&d, &mut unread)).unwrap_or_default();
+    let dir = dir();
+    if let Some(d) = &dir {
+        // Copies of the person's work, which nothing else would remove.
+        vergence_config::remove_unfinished(d, |file| file == "session" || file.starts_with("text-"));
+    }
+    let windows = dir.map(|d| load_from(&d, &mut unread)).unwrap_or_default();
     Loaded { windows, unread }
 }
 

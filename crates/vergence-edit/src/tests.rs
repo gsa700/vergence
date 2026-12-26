@@ -645,3 +645,15 @@ fn a_tab_s_answer_is_kept_at_once() {
     assert_eq!(unsaved_kept(&s), 0);
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
+
+#[test]
+fn a_start_clears_what_a_write_cut_short_left() {
+    let d = keep::dir().unwrap();
+    std::fs::create_dir_all(&d).unwrap();
+    let gone = u32::MAX;
+    let parts = [format!("session.{gone}.0.part"), format!("text-1-0.{gone}.4.part")];
+    parts.iter().for_each(|p| std::fs::write(d.join(p), "half").unwrap());
+    assert!(keep::load().unread.is_empty(), "never whole: nothing to say");
+    assert!(parts.iter().all(|p| !d.join(p).exists()));
+    std::fs::remove_dir_all(&d).unwrap();
+}
