@@ -126,8 +126,7 @@ impl EditWindow {
                 let Some(p) = paths.into_iter().next() else {
                     // Cancelled: a close waiting on it stops.
                     if then_close {
-                        self.closing.clear();
-                        self.closing_window = false;
+                        self.stop_closing();
                     }
                     return;
                 };
@@ -142,11 +141,10 @@ impl EditWindow {
                 }
                 if self.save(tab) && then_close {
                     self.closing.retain(|t| *t != tab);
-                    self.remove_tab(tab);
+                    self.let_go(tab);
                     self.go_on_closing(window);
                 } else if then_close {
-                    self.closing.clear();
-                    self.closing_window = false;
+                    self.stop_closing();
                 }
                 self.apply_options();
             }
@@ -200,7 +198,7 @@ impl EditWindow {
                 }
                 _ => {
                     self.closing.remove(0);
-                    self.remove_tab(id);
+                    self.let_go(id);
                 }
             }
         }
@@ -215,8 +213,7 @@ impl EditWindow {
         let Some(asking) = self.asking.take() else { return };
         match a {
             Answer::Cancel => {
-                self.closing.clear();
-                self.closing_window = false;
+                self.stop_closing();
             }
             // Never saved: where to, first; the closing goes on after.
             Answer::Save if self.tabs.iter().any(|t| t.id == asking.tab && t.path.is_none()) => {
@@ -224,12 +221,11 @@ impl EditWindow {
             }
             Answer::Save if !self.save(asking.tab) => {
                 // Not saved: stop, and say why.
-                self.closing.clear();
-                self.closing_window = false;
+                self.stop_closing();
             }
             _ => {
                 self.closing.retain(|t| *t != asking.tab);
-                self.remove_tab(asking.tab);
+                self.let_go(asking.tab);
                 self.go_on_closing(window);
             }
         }

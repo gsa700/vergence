@@ -4,33 +4,100 @@
 
 use vergence_widgets::{TextDoc, Window};
 
-use crate::{DocTab, EditWindow, KEEP_AFTER, KEEP_TIMER, SharedRef, keep, stamp};
+use crate::{DocTab, EditWindow, KEEP_AFTER, KEEP_TIMER, Shared, SharedRef, keep, stamp};
+
+/// What a window closing for an exit keeps: its tabs as they were when it was
+/// asked to close, though each goes from the window as its question is answered.
+pub(crate) struct Leaving {
+    front: u32,
+    /// Each tab's id, and once it is gone what is kept of it (until then: as it is now).
+    tabs: Vec<(u32, Option<keep::TabSnap>)>,
+}
+
+/// What is kept of a tab; None: nothing (an untitled document left empty).
+fn tab_snap(t: &DocTab) -> Option<keep::TabSnap> {
+    if t.path.is_none() && !t.modified() {
+        return None;
+    }
+    let d = t.doc.borrow();
+    let c = d.caret();
+    Some(keep::TabSnap {
+        path: t.path.clone(),
+        untitled: t.untitled,
+        text: t.modified().then(|| d.text()),
+        disk: (t.modified() && t.path.is_some()).then_some(t.disk),
+        caret: (c.line, c.col),
+        encoding: t.encoding.key().to_string(),
+        preview: t.preview,
+    })
+}
+
+impl Shared {
+    /// Writes what every window keeps. A tab on its way to another window is
+    /// that window's already: it is never in neither.
+    pub(crate) fn keep(&self) {
+        let mut all = self.snaps.clone();
+        for (into, _, t) in &self.transfers {
+            let Some(snap) = tab_snap(t) else { continue };
+            match all.iter_mut().find(|(id, _)| id == into) {
+                Some((_, w)) => w.tabs.push(snap),
+                None => all.push((*into, keep::WindowSnap { tabs: vec![snap], ..Default::default() })),
+            }
+        }
+        let all: Vec<keep::WindowSnap> =
+            all.into_iter().map(|(_, w)| w).filter(|w| !w.tabs.is_empty() || !w.token.is_empty()).collect();
+        keep::save(&all);
+    }
+}
 
 impl EditWindow {
     /// What this window keeps for next time (keep.rs).
     pub(crate) fn snap(&self) -> keep::WindowSnap {
-        let tabs = self
-            .tabs
-            .iter()
-            .filter(|t| t.path.is_some() || t.modified())
-            .map(|t| {
-                let d = t.doc.borrow();
-                let c = d.caret();
-                keep::TabSnap {
-                    path: t.path.clone(),
-                    untitled: t.untitled,
-                    text: t.modified().then(|| d.text()),
-                    disk: (t.modified() && t.path.is_some()).then_some(t.disk),
-                    caret: (c.line, c.col),
-                    encoding: t.encoding.key().to_string(),
-                    preview: t.preview,
-                }
-            })
-            .collect::<Vec<_>>();
-        let front =
-            self.tabs.iter().filter(|t| t.path.is_some() || t.modified()).position(|t| t.id == self.front).unwrap_or(0);
+        let now = |t: &DocTab| Some((t.id, tab_snap(t)?));
+        let (front, tabs): (u32, Vec<(u32, keep::TabSnap)>) = match &self.leaving {
+            None => (self.front, self.tabs.iter().filter_map(now).collect()),
+            Some(l) => {
+                let asked = l.tabs.iter().filter_map(|(id, gone)| match gone {
+                    Some(snap) => Some((*id, snap.clone())),
+                    None => self.tabs.iter().find(|t| t.id == *id).and_then(now),
+                });
+                // One come since (a file handed over).
+                let since = self.tabs.iter().filter(|t| !l.tabs.iter().any(|(id, _)| *id == t.id)).filter_map(now);
+                (l.front, asked.chain(since).collect())
+            }
+        };
+        let front = tabs.iter().position(|(id, _)| *id == front).unwrap_or(0);
+        let tabs = tabs.into_iter().map(|(_, t)| t).collect();
         let preview_width = self.preview_w.map(|w| w.round() as u32);
         keep::WindowSnap { token: self.token.clone(), front, tabs, preview_width }
+    }
+
+    /// The window is asked to close for an exit: what it keeps is its tabs as
+    /// they are now, each less its unsaved text once that is answered for.
+    pub(crate) fn leave(&mut self) {
+        self.leaving.get_or_insert_with(|| Leaving {
+            front: self.front,
+            tabs: self.tabs.iter().map(|t| (t.id, None)).collect(),
+        });
+    }
+
+    /// Tab `id` goes from the window, saved or its changes thrown away. At an
+    /// exit its file comes back in the next session, as it is on disk.
+    pub(crate) fn let_go(&mut self, id: u32) {
+        let gone = self.remove_tab(id);
+        let (Some(l), Some(t)) = (self.leaving.as_mut(), gone) else { return };
+        if t.path.is_none() {
+            l.tabs.retain(|(i, _)| *i != id);
+        } else if let Some(slot) = l.tabs.iter_mut().find(|(i, _)| *i == id) {
+            slot.1 = tab_snap(&t).map(|s| keep::TabSnap { text: None, disk: None, ..s });
+        }
+    }
+
+    /// The closing asked for stops: what is still open stays open.
+    pub(crate) fn stop_closing(&mut self) {
+        self.closing.clear();
+        self.closing_window = false;
+        self.leaving = None;
     }
 
     /// Writes what every window keeps, this one's as it is now.
@@ -43,9 +110,7 @@ impl EditWindow {
             Some(slot) => slot.1 = snap,
             None => s.snaps.push((me, snap)),
         }
-        let all: Vec<keep::WindowSnap> =
-            s.snaps.iter().map(|(_, w)| w.clone()).filter(|w| !w.tabs.is_empty() || !w.token.is_empty()).collect();
-        keep::save(&all);
+        s.keep();
     }
 
     /// What is kept is written a second from now (once, however many changes).

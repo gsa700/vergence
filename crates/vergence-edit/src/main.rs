@@ -153,6 +153,8 @@ struct EditWindow {
     /// the window closes after them.
     closing: Vec<u32>,
     closing_window: bool,
+    /// Closing for an exit: what is kept of the tabs as they go (session.rs).
+    leaving: Option<session::Leaving>,
     notice: Option<String>,
     /// A save stopped: the tab's encoding cannot hold some of its text.
     cannot_hold: Option<(u32, encoding::Cannot)>,
@@ -209,6 +211,7 @@ impl EditWindow {
             asking: None,
             closing: Vec::new(),
             closing_window: false,
+            leaving: None,
             notice: None,
             cannot_hold: None,
             choosing_encoding: None,
@@ -579,6 +582,9 @@ impl Program for EditWindow {
         }
         self.closing = self.tabs.iter().map(|t| t.id).collect();
         self.closing_window = true;
+        if vergence_widgets::session::ending(self.ending) {
+            self.leave();
+        }
         self.go_on_closing(window);
         false
     }
@@ -590,18 +596,24 @@ impl Program for EditWindow {
 
     fn session_ending(&mut self) {
         self.ending = Some(std::time::Instant::now());
+        // What was typed in the last second too: the exit does not wait for the timer.
+        self.keep_now();
     }
 
     fn closed(&mut self) {
+        // Closed for an exit: kept for the next session (bus v33), as its
+        // questions were answered.
+        let for_exit = vergence_widgets::session::ending(self.ending);
+        if for_exit {
+            self.keep_now();
+        }
         let mut s = self.shared.borrow_mut();
         s.windows.retain(|(id, _)| Some(*id) != self.me);
         // Closed by the user (its questions answered): it is not kept.
-        // Closed for an exit: kept for the next session (bus v33).
-        if !vergence_widgets::session::ending(self.ending) {
+        if !for_exit {
             s.snaps.retain(|(id, _)| Some(*id) != self.me);
+            s.keep();
         }
-        let all: Vec<keep::WindowSnap> = s.snaps.iter().map(|(_, w)| w.clone()).collect();
-        keep::save(&all);
         // Hand-overs go to another window now.
         let next = s.windows.first().map(|(_, w)| w.clone());
         *s.listener.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
@@ -666,6 +678,13 @@ impl Program for EditWindow {
             self.front = t.id;
             self.tabs.insert((to as usize).min(self.tabs.len()), t);
             changed = true;
+        }
+        // An answer or a tab come changes what is kept. At an exit there may
+        // be no second to wait for.
+        if changed && vergence_widgets::session::ending(self.ending) {
+            self.keep_now();
+        } else if changed {
+            self.keep_soon(window);
         }
         if changed {
             self.apply_options();
