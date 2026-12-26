@@ -132,6 +132,9 @@ pub(crate) fn key_of(name: &str) -> Option<(u32, Option<String>, Modifiers)> {
     }
 }
 
+/// Why an agent may not type while earlier typing waits.
+const NOT_READING: &str = "the program in this pane is not reading what was typed before";
+
 /// Why an agent may not type in a pane now, if it may not: what only the
 /// terminal sees at the moment of typing (the tree it last sent may be old).
 pub(crate) fn refusal(state: &crate::session::PaneState, person_typed: Option<Instant>) -> Option<&'static str> {
@@ -250,6 +253,11 @@ impl Terminal {
         if let Some(why) = refusal(&state, self.agents.person.get(&(tab_id, pane)).copied()) {
             return Err(why.into());
         }
+        // Behind typing nobody has read, the text would go in later, to whatever
+        // asks then (a password prompt), unlooked at. The interrupt key goes ahead.
+        if session.pty.behind() && !matches!(action, Action::Key(k) if k == "ctrl+c") {
+            return Err(NOT_READING.into());
+        }
         let (bracketed, app_cursor) = {
             let s = lock(&session.screen);
             (s.grid.bracketed_paste, s.grid.app_cursor)
@@ -342,7 +350,8 @@ impl Terminal {
                 None => Some("the pane closed".to_string()),
                 Some(session) => {
                     let st = session.state_between_steps(&own);
-                    refusal(&st, None).map(|w| format!("stopped typing: {w}; the rest was not typed"))
+                    let held = session.pty.behind().then_some(NOT_READING);
+                    refusal(&st, None).or(held).map(|w| format!("stopped typing: {w}; the rest was not typed"))
                 }
             };
             if let Some(why) = why {
