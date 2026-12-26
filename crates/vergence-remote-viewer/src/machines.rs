@@ -279,6 +279,7 @@ impl Program for Machines {
             Msg::Remove(host) => {
                 self.list.retain(|h| *h != host);
                 self.save();
+                self.desktops = desktops();
                 if self.desktops.iter().any(|(h, _)| *h == host) {
                     self.desktops.retain(|(h, _)| *h != host);
                     self.save_desktops();
@@ -293,6 +294,8 @@ impl Program for Machines {
             Msg::Offer(h) => self.add(&h),
             Msg::Desktop(host, i) => {
                 let size = i.checked_sub(1).and_then(|i| self.sizes(&host).0.get(i).copied());
+                // From the file: another list's window may have changed it.
+                self.desktops = desktops();
                 self.desktops.retain(|(h, _)| *h != host);
                 self.desktops.extend(size.map(|s| (host.clone(), s)));
                 self.notice = Some(format!("The size applies the next time you open {host}."));

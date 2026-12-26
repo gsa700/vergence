@@ -62,6 +62,65 @@ scenario() {
     size=99999x1
     probe --size 1280x800 --frames 1 --seconds 10 > "$OUT/bad.txt" 2>&1
     check "$(yes_if "grep -q 'probe: 1 frame(s), 1280x800' '$OUT/bad.txt'")" "a size that is none is passed over"
+    # Two at once: one that comes while another looks changes nothing under it,
+    # and has its own size when that one goes; and the other way about.
+    now() { VCTL_SOCKET=$mrun/vergence-control vctl screen | sed -nE 's/^MEM-1 .* ([0-9]+x[0-9]+ pt) at .* scale ([0-9.]+).*/\1 \2/p'; }
+    end() { VCTL_SOCKET=$mrun/vergence-control vctl "$@"; }
+    size=
+    probe --size 1600x900 --frames 100000 --seconds 60 --script "wait 6000" > "$OUT/two-a.txt" 2>&1 & a=$!
+    sleep 2
+    size=1280x720
+    probe --size 1600x900 --frames 100000 --seconds 60 --script "wait 14000" > "$OUT/two-b.txt" 2>&1 & b=$!
+    sleep 1.5
+    check "$(yes_if "[ '$(now)' != '1280x720 pt 1.0000' ]")" "a second viewer with a size changes nothing under the first ($(now))"
+    # The first one's own programs, by their parent: never by name.
+    gone() { for q in $(pgrep -P "$1"); do gone "$q"; done; kill "$1" 2>/dev/null; }
+    gone $a; sleep 1.5
+    check "$(yes_if "[ '$(now)' = '1280x720 pt 1.0000' ]")" "the first gone, it has its size ($(now))"
+    size=
+    probe --size 1600x900 --scale 2 --frames 100000 --seconds 60 --script "wait 14000" > "$OUT/two-c.txt" 2>&1 & c=$!
+    sleep 1.5
+    check "$(yes_if "[ '$(now)' = '1280x720 pt 1.0000' ]")" "one that fits its window changes nothing under it either ($(now))"
+    gone $b; sleep 1.5
+    check "$(yes_if "[ '$(now)' = '800x450 pt 2.0000' ]")" "and has its window's, at its scale, when that one goes ($(now))"
+    gone $c; sleep 0.5
+    # The session's server started again within it: the size was still a choice.
+    end restart >/dev/null; sleep 3
+    i=0; while ! end screen >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+    was=$(now)
+    probe --size 1600x900 --scale 2 --frames 2 --seconds 20 --script "wait 1000" > "$OUT/restarted.txt" 2>&1
+    check "$(yes_if "[ '$was' = '1280x720 pt 1.0000' ] && [ '$(now)' = '800x450 pt 2.0000' ]")" "after a restart too the window's size comes back whole (was $was, now $(now))"
     cp "$log" "$OUT/monitorless-server.log" 2>/dev/null
     stop_it
+    # A session from before the size could be said hangs up at it: reached all
+    # the same (a stand-in, that knows only what version 4 first had).
+    rm -rf "$mrun"; mkdir -m 700 "$mrun"
+    python3 - "$mrun/vergence-remote-1" > "$OUT/older.txt" 2>&1 <<'PY' &
+import socket, struct, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8); s.settimeout(20)
+def take(c, n):
+    b = b""
+    while len(b) < n:
+        d = c.recv(n - len(b))
+        if not d: raise EOFError
+        b += d
+    return b
+while True:
+    c, _ = s.accept()
+    try:
+        c.sendall(b"VRMT" + struct.pack(">I", 4)); take(c, 8)
+        kind, n = struct.unpack(">BI", take(c, 5)); take(c, n)
+        print("message", kind, flush=True)
+        if kind == 1:
+            why = b"the older session answers"
+            c.sendall(struct.pack(">BIH", 4, len(why) + 2, len(why)) + why); c.close(); break
+    except (EOFError, OSError):
+        pass
+    c.close()
+PY
+    old=$!
+    sleep 1; size=1280x720
+    probe --size 1600x900 --frames 1 --seconds 10 > "$OUT/older-probe.txt" 2>&1
+    kill $old 2>/dev/null
+    check "$(yes_if "grep -q 'message 11' '$OUT/older.txt' && grep -q 'bye: the older session answers' '$OUT/older-probe.txt'")" "a session too old to know the size is reached without it"
 }

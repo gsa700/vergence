@@ -3594,8 +3594,15 @@ pub struct RemoteFrame {
 pub type RemoteRect = (u32, u32, u32, u32, Vec<u8>);
 
 /// A remote view of the screen `source` for a viewer of `want` pixels, for
-/// `who` (named on the Dockworker's tile); its id.
-pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &str) -> Result<u32, String> {
+/// `who` (named on the Dockworker's tile), drawn at most at the screen's own
+/// size if `no_larger`; its id.
+pub fn remote_start(
+    state: &mut Server,
+    source: &str,
+    want: (u32, u32),
+    who: &str,
+    no_larger: bool,
+) -> Result<u32, String> {
     // A whole picture must fit one message uncompressed on the local leg
     // (vergence-remote's protocol caps messages at 128 MiB): 25 megapixels,
     // a 6K screen; larger viewers get a view that fits.
@@ -3632,7 +3639,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         hold: false,
         stale: false,
         drawn: None,
-        no_larger: false,
+        no_larger,
         sent: Vec::new(),
         record: false,
         no_pointer: false,
@@ -4170,13 +4177,6 @@ fn remote_alone(state: &mut Server, key: Key) {
         }
     }
     state.backend = Some(b);
-}
-
-/// View `id` never drawn larger than its screen.
-pub fn remote_no_larger(state: &mut Server, id: u32) {
-    if let Some(r) = state.backend.as_mut().and_then(|b| b.remotes.iter_mut().find(|r| r.id == id)) {
-        r.no_larger = true;
-    }
 }
 
 /// Whether view `id`'s viewer can take no frame now (remote.rs). Let go, what
