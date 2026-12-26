@@ -71,13 +71,18 @@ pub(crate) fn language_of(path: Option<&Path>, doc: &TextDoc) -> Option<vergence
     vergence_syntax::detect(path, first)
 }
 
+/// A document's name as shown: its file's, or its number while it has none.
+pub(crate) fn name_of(path: Option<&Path>, untitled: u32) -> String {
+    match path {
+        Some(p) => files::name(p),
+        None if untitled <= 1 => "Untitled".into(),
+        None => format!("Untitled {untitled}"),
+    }
+}
+
 impl DocTab {
     pub(crate) fn name(&self) -> String {
-        match &self.path {
-            Some(p) => files::name(p),
-            None if self.untitled <= 1 => "Untitled".into(),
-            None => format!("Untitled {}", self.untitled),
-        }
+        name_of(self.path.as_deref(), self.untitled)
     }
 
     pub(crate) fn modified(&self) -> bool {

@@ -414,46 +414,69 @@ fn name_for(d: &Path, text: &str) -> (String, bool) {
 }
 
 /// What was kept, read back.
-pub fn load() -> Vec<WindowSnap> {
-    let Some(d) = dir() else { return Vec::new() };
-    let Some(text) = read_kept(&d, "session") else {
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub windows: Vec<WindowSnap>,
+    /// What could not be read, and is put aside.
+    pub unread: Vec<Unread>,
+}
+
+/// A file of what was kept that could not be read.
+#[derive(Debug)]
+pub struct Unread {
+    /// The document whose text it is (its path, its number while untitled);
+    /// None: the list of them all, or a text no list names.
+    pub of: Option<(Option<PathBuf>, u32)>,
+    /// Where it is now.
+    pub at: PathBuf,
+}
+
+pub fn load() -> Loaded {
+    let mut unread = Vec::new();
+    let windows = dir().map(|d| load_from(&d, &mut unread)).unwrap_or_default();
+    Loaded { windows, unread }
+}
+
+fn load_from(d: &Path, unread: &mut Vec<Unread>) -> Vec<WindowSnap> {
+    let Some(text) = read_kept(d, "session", None, unread) else {
         // The texts it named are no one's now: with a list there, or none at all.
         if !d.join("session").exists() {
-            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with("text-") && !name.ends_with(".part") {
-                    put_aside(&d, &name);
+                    put_aside(d, &name, None, unread);
                 }
             }
         }
         return Vec::new();
     };
-    parse(&text, &d)
+    parse(&text, d, unread)
 }
 
 /// A file of what is kept. One that is there but cannot be read (the disk
 /// failed, it is damaged) is put aside, for the person to look at: it may be
 /// the only copy of their work, and the next list would have it removed.
-fn read_kept(d: &Path, name: &str) -> Option<String> {
+fn read_kept(d: &Path, name: &str, of: Option<(Option<PathBuf>, u32)>, unread: &mut Vec<Unread>) -> Option<String> {
     match fs::read_to_string(d.join(name)) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            if let Some(to) = put_aside(d, name) {
-                eprintln!("vergence-edit: unsaved work could not be read ({e}); it is in {}", to.display());
-            }
+            put_aside(d, name, of, unread);
+            eprintln!("vergence-edit: unsaved work could not be read ({e}): {name}");
             None
         }
     }
 }
 
-/// Moves a file of what is kept to a name nothing here reads or removes.
-fn put_aside(d: &Path, name: &str) -> Option<PathBuf> {
-    let to = (1..1000).map(|n| d.join(format!("unread-{n}-{name}"))).find(|p| fs::symlink_metadata(p).is_err())?;
-    fs::rename(d.join(name), &to).ok().map(|()| to)
+/// Moves a file of what is kept to a name nothing here reads or removes. Where
+/// it cannot be moved it cannot be removed either, and stays.
+fn put_aside(d: &Path, name: &str, of: Option<(Option<PathBuf>, u32)>, unread: &mut Vec<Unread>) {
+    let free = (1..1000).map(|n| d.join(format!("unread-{n}-{name}"))).find(|p| fs::symlink_metadata(p).is_err());
+    let moved = free.filter(|to| fs::rename(d.join(name), to).is_ok());
+    unread.push(Unread { of, at: moved.unwrap_or_else(|| d.join(name)) });
 }
 
-pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
+fn parse(text: &str, d: &Path, unread: &mut Vec<Unread>) -> Vec<WindowSnap> {
     let mut out: Vec<WindowSnap> = Vec::new();
     for line in text.lines() {
         if let Some(token) = line.strip_prefix("window ") {
@@ -493,16 +516,18 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
             if f.len() < 5 {
                 continue;
             }
-            // Only a text file of our own naming, in our own folder.
-            let text =
-                (f[3] != "-" && f[3].starts_with("text-") && !f[3].contains('/')).then(|| read_kept(d, f[3])).flatten();
             let path = (!f[4].is_empty() && f[4].starts_with('/')).then(|| PathBuf::from(f[4]));
+            let untitled = f[0].parse().unwrap_or(1);
+            // Only a text file of our own naming, in our own folder.
+            let text = (f[3] != "-" && f[3].starts_with("text-") && !f[3].contains('/'))
+                .then(|| read_kept(d, f[3], Some((path.clone(), untitled)), unread))
+                .flatten();
             let loaded = text.is_some().then(|| Kept { name: f[3].into(), ..Kept::default() });
             w.tabs.push(TabSnap {
                 id: 0,
                 rev: 0,
                 loaded,
-                untitled: f[0].parse().unwrap_or(1),
+                untitled,
                 caret: (f[1].parse().unwrap_or(0), f[2].parse().unwrap_or(0)),
                 text: text.map(Arc::from),
                 path,
@@ -532,7 +557,7 @@ mod tests {
 
     /// Every window's texts, read back.
     fn texts() -> Vec<Option<String>> {
-        load().iter().flat_map(|w| &w.tabs).map(|t| t.text.as_deref().map(String::from)).collect()
+        load().windows.iter().flat_map(|w| &w.tabs).map(|t| t.text.as_deref().map(String::from)).collect()
     }
 
     fn text_files(d: &Path) -> Vec<String> {
@@ -560,11 +585,11 @@ mod tests {
         let failed = s.save(&[first.clone(), one(2, 2, Some("changed")), one(3, 1, None)]).unwrap_err();
         assert_eq!(failed.docs, [1]);
         assert_eq!(texts(), [some("kept before"), some("changed"), None], "an answer given is kept too");
-        assert_eq!(load()[0].tabs[0].disk, old, "with the file it was made from");
+        assert_eq!(load().windows[0].tabs[0].disk, old, "with the file it was made from");
         assert_eq!(text_files(&d).len(), 2, "nothing half made");
         // Read back by the next start and changed there, still no room.
         let mut s = Store::new(Some(d.clone()));
-        first.tabs[0].loaded = load()[0].tabs[0].loaded.clone();
+        first.tabs[0].loaded = load().windows[0].tabs[0].loaded.clone();
         assert!(s.save(&[first.clone()]).is_err());
         assert_eq!(texts(), [some("kept before")]);
         // Room again.
@@ -608,19 +633,21 @@ mod tests {
         s.save(&[one(1, 1, Some("whole")), one(2, 1, Some("damaged"))]).unwrap();
         let bad = name_for(&d, "damaged").0;
         fs::write(d.join(&bad), b"dam\xffged").unwrap();
-        let back = load();
+        let Loaded { windows: back, unread } = load();
+        assert_eq!(unread[0].of, Some((None, 2)));
+        assert_eq!(unread[0].at, d.join(format!("unread-1-{bad}")));
         assert_eq!((back.len(), back[1].tabs[0].text.is_none()), (2, true));
         Store::new(Some(d.clone())).save(&back).unwrap();
         assert_eq!(fs::read(d.join(format!("unread-1-{bad}"))).unwrap(), b"dam\xffged");
         // The list itself: the texts it named go aside with it.
         let whole = name_for(&d, "whole").0;
         fs::write(d.join("session"), b"window \xff\n").unwrap();
-        assert!(load().is_empty());
+        assert!(load().windows.is_empty());
         let mut s = Store::new(Some(d.clone()));
         s.save(&[one(1, 1, Some("new"))]).unwrap();
         // Nothing to keep any more, said by a store that wrote no list yet.
         Store::new(Some(d.clone())).save(&[]).unwrap();
-        assert!(load().is_empty());
+        assert!(load().windows.is_empty());
         assert_eq!(fs::read(d.join("unread-1-session")).unwrap(), b"window \xff\n");
         assert_eq!(fs::read(d.join(format!("unread-1-{whole}"))).unwrap(), b"whole");
         fs::remove_dir_all(&d).unwrap();
@@ -706,13 +733,13 @@ mod tests {
             w.tabs.iter().map(|t| t.text.is_some().then(|| kept(t))).collect()
         };
         let text = render(&windows, &[files(&windows[0])]);
-        let mut back = parse(&text, &d);
+        let mut back = parse(&text, &d, &mut Vec::new());
         assert_eq!(back[0].tabs[1].loaded, files(&windows[0])[1], "and the file it came from");
         back[0].tabs.iter_mut().for_each(|t| t.loaded = None);
         assert_eq!(back, windows);
         // Junk, and a text file outside the folder, are passed over.
         let bad = "tab 1\t0\t0\t-\t/x\nwindow t\ntab 1\t0\t0\t../../etc/passwd\t\ntab short\nwindow u\nfront 9\n";
-        let w = parse(bad, &d);
+        let w = parse(bad, &d, &mut Vec::new());
         assert_eq!(w.len(), 2);
         assert_eq!(w[0].tabs.len(), 1);
         assert_eq!(w[0].tabs[0].text, None);

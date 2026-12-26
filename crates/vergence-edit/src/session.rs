@@ -55,6 +55,30 @@ fn tab_snap(t: &DocTab) -> Option<keep::TabSnap> {
     })
 }
 
+/// What a window says of unsaved work that could not be read at the start.
+pub(crate) fn unread_words(unread: &[keep::Unread]) -> Option<String> {
+    let at = &unread.first()?.at;
+    if let [keep::Unread { of: Some((path, untitled)), .. }] = unread {
+        let name = crate::tab::name_of(path.as_deref(), *untitled);
+        return Some(format!(
+            "The unsaved changes in “{name}” could not be read back. They were put aside, not removed: {}",
+            vergence_widgets::files::tilde(at)
+        ));
+    }
+    // The list alone: it named no unsaved text.
+    if unread.len() == 1 {
+        return Some(format!(
+            "What Edit had open last time could not be read back. The list was put aside, not removed: {}",
+            vergence_widgets::files::tilde(at)
+        ));
+    }
+    Some(format!(
+        "Unsaved work from last time could not be read back. \
+         It was put aside, not removed: the files named “unread-…” in {}",
+        vergence_widgets::files::tilde(at.parent()?)
+    ))
+}
+
 impl Shared {
     /// Writes what every window keeps: those open, those made but not open
     /// yet, and those of the last run still to come. A tab on its way to

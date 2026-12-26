@@ -99,6 +99,7 @@ type SharedRef = Rc<RefCell<Shared>>;
 enum Msg {
     Changed,
     DismissNotice,
+    DismissUnread,
     /// The status line's indentation menu (view.rs INDENT_CHOICES's order).
     Indent(usize),
     ToggleEnding,
@@ -163,6 +164,8 @@ struct EditWindow {
     /// Closing for an exit: what is kept of the tabs as they go (session.rs).
     leaving: Option<session::Leaving>,
     notice: Option<String>,
+    /// Unsaved work could not be read at the start: where it is.
+    unread: Option<String>,
     /// A save stopped: the tab's encoding cannot hold some of its text.
     cannot_hold: Option<(u32, encoding::Cannot)>,
     /// An encoding chosen in the status line, waiting on Reopen or Convert.
@@ -225,6 +228,7 @@ impl EditWindow {
             closing_window: false,
             leaving: None,
             notice: None,
+            unread: None,
             cannot_hold: None,
             choosing_encoding: None,
             picking: None,
@@ -458,6 +462,7 @@ impl Program for EditWindow {
                 self.refind();
             }
             Msg::DismissNotice => self.notice = None,
+            Msg::DismissUnread => self.unread = None,
             Msg::Indent(k) => self.indent_choice(k),
             Msg::Language(i) => self.set_language(i.checked_sub(1).map(|k| vergence_syntax::LangId(k as u16))),
             Msg::Encoding(i) => {
@@ -779,7 +784,7 @@ fn main() {
     }));
     // The windows kept from the last run come back, the first here and the
     // rest once it is open; files named on the command line join the first.
-    let mut kept = keep::load();
+    let keep::Loaded { windows: mut kept, unread } = keep::load();
     let mut w = if kept.is_empty() {
         EditWindow::new(shared.clone(), Vec::new())
     } else {
@@ -787,6 +792,7 @@ fn main() {
         shared.borrow_mut().pending = kept;
         EditWindow::from_snap(shared.clone(), &first)
     };
+    w.unread = session::unread_words(&unread);
     w.open_files(&paths);
     w.hold();
     let ended = vergence_widgets::run(w, (760, 560));

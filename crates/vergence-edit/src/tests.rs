@@ -156,7 +156,7 @@ fn unsaved_work_put_back_over_a_file_changed_since_says_so() {
     keep::Store::new(keep::dir()).save(&[w.snap()]).unwrap();
     std::fs::write(&p, "newer, from elsewhere\n").unwrap();
     std::fs::write(&made, "made elsewhere\n").unwrap();
-    let mut back = EditWindow::from_snap(shared(), &keep::load()[0]);
+    let mut back = EditWindow::from_snap(shared(), &keep::load().windows[0]);
     assert_eq!(back.tabs[0].doc.borrow().text(), "mine first\n");
     assert!(back.tabs[0].changed_on_disk, "the newer file is asked about");
     assert!(!back.tabs[1].changed_on_disk, "a file as it was is not");
@@ -175,7 +175,7 @@ fn unsaved_work_put_back_over_a_file_changed_since_says_so() {
 /// What is kept on disk, once it is written.
 fn kept(s: &SharedRef) -> Vec<keep::WindowSnap> {
     s.borrow().keeper.wait(std::time::Duration::from_secs(20));
-    keep::load()
+    keep::load().windows
 }
 
 /// A window with a number, as the toolkit gives it, and what it keeps written.
@@ -523,4 +523,36 @@ fn unsaved_work_that_cannot_be_kept_is_said_until_it_can() {
     assert_eq!(w.not_kept_words(), None);
     assert_eq!(now[0].tabs[0].text.as_deref(), Some("unsaved more"));
     std::fs::remove_dir_all(&place).unwrap();
+}
+
+#[test]
+fn unsaved_work_put_aside_is_said_with_where_it_is() {
+    let unread = |path: Option<&str>, name: &str| keep::Unread {
+        of: Some((path.map(PathBuf::from), 1)),
+        at: PathBuf::from("/state/edit").join(name),
+    };
+    assert_eq!(session::unread_words(&[]), None);
+    let one = session::unread_words(&[unread(Some("/home/x/notes.txt"), "unread-1-text-a")]).unwrap();
+    assert_eq!(
+        one,
+        "The unsaved changes in “notes.txt” could not be read back. \
+         They were put aside, not removed: /state/edit/unread-1-text-a"
+    );
+    let two = session::unread_words(&[unread(None, "unread-1-text-a"), unread(None, "unread-1-text-b")]).unwrap();
+    assert_eq!(
+        two,
+        "Unsaved work from last time could not be read back. \
+         It was put aside, not removed: the files named “unread-…” in /state/edit"
+    );
+    let list = keep::Unread { of: None, at: "/state/edit/unread-1-session".into() };
+    assert_eq!(
+        session::unread_words(&[list]).unwrap(),
+        "What Edit had open last time could not be read back. \
+         The list was put aside, not removed: /state/edit/unread-1-session"
+    );
+    let mut w = EditWindow::new(shared(), Vec::new());
+    w.unread = Some(one);
+    w.notice = Some("another".into());
+    w.update(Msg::DismissUnread, &mut Window::default());
+    assert!(w.unread.is_none() && w.notice.is_some(), "each strip has its own OK");
 }
