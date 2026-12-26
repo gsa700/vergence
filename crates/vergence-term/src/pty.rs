@@ -33,8 +33,6 @@ unsafe extern "C" {
     fn tcgetattr(fd: i32, termios: *mut u8) -> i32;
     #[cfg(target_os = "linux")]
     fn tcflush(fd: i32, queue: i32) -> i32;
-    #[cfg(target_os = "linux")]
-    fn tcflow(fd: i32, action: i32) -> i32;
     fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
 }
 
@@ -89,7 +87,11 @@ const HELD_UP_AFTER: Duration = Duration::from_millis(250);
 /// What is typed into the pty, written by a thread of its own: once the system
 /// holds some 64 KB the program has not read, a write waits until it reads, and
 /// the window's thread (every window's) must not. The thread starts with the
-/// first thing typed and sleeps while there is nothing to write.
+/// first thing typed, and sleeps while there is nothing to write or no room for
+/// it. It waits for room before it writes, never in the write, so that it can
+/// be told to stop: a thread asleep in a write keeps the pty open for as long as
+/// the program reads nothing. (The pty can't be made not to wait: that would be
+/// so for the keeper's copy too.)
 #[derive(Clone)]
 pub struct Typing(Arc<TypingShared>);
 
@@ -101,17 +103,84 @@ struct TypingShared {
 #[derive(Default)]
 struct Queue {
     bytes: VecDeque<u8>,
-    /// When what waits, or is being written, began to.
+    /// When what waits began to.
     since: Option<Instant>,
-    started: bool,
+    /// Wakes the thread while it waits for room; None until it is started.
+    wake: Option<UnixStream>,
     /// The terminal let the pty go: the thread ends once all is written.
     closed: bool,
 }
+
+/// The most written at once: what a pty said to have room takes without
+/// waiting. Linux gives a write this small a buffer of its own while it is under
+/// its limit; FreeBSD promises one byte.
+const PIECE: usize = if cfg!(target_os = "linux") { 256 } else { 1 };
+
+/// The largest empty queue kept: a larger one was a paste's.
+const QUEUE_KEPT: usize = 64 * 1024;
 
 impl Queue {
     fn held_up(&self) -> bool {
         self.since.is_some_and(|t| t.elapsed() > HELD_UP_AFTER)
     }
+
+    /// Nothing waits any more, and a paste's memory is given back.
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.since = None;
+        if self.bytes.capacity() > QUEUE_KEPT {
+            self.bytes = VecDeque::new();
+        }
+    }
+
+    /// Wakes the thread from its wait for room, to look at the queue again.
+    fn wake(&self) {
+        if let Some(mut w) = self.wake.as_ref() {
+            // Full: it is woken already.
+            let _ = w.write(&[0]);
+        }
+    }
+}
+
+/// What the writing thread's wait ended with.
+enum Ready {
+    Room,
+    /// Nothing holds the program's side any more.
+    Gone,
+    Woken,
+}
+
+/// Waits until pty `master` has room for a piece, or a byte comes on `wake`.
+fn wait_for_room(master: &File, mut wake: &UnixStream) -> Ready {
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, count: std::ffi::c_ulong, timeout_ms: i32) -> i32;
+    }
+    // The same on Linux and FreeBSD.
+    const POLLIN: i16 = 0x1;
+    const POLLOUT: i16 = 0x4;
+    let mut fds = [
+        PollFd { fd: master.as_raw_fd(), events: POLLOUT, revents: 0 },
+        PollFd { fd: wake.as_raw_fd(), events: POLLIN, revents: 0 },
+    ];
+    // SAFETY: two descriptors that outlive the call, in an array of two.
+    if unsafe { poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+        return match std::io::Error::last_os_error().kind() {
+            std::io::ErrorKind::Interrupted => Ready::Woken,
+            _ => Ready::Gone,
+        };
+    }
+    if fds[1].revents != 0 {
+        let mut seen = [0u8; 64];
+        let _ = wake.read(&mut seen);
+        return Ready::Woken;
+    }
+    if fds[0].revents == POLLOUT { Ready::Room } else { Ready::Gone }
 }
 
 impl TypingShared {
@@ -120,27 +189,33 @@ impl TypingShared {
     }
 
     /// Writes what comes until the pty is let go.
-    fn run(&self, mut master: File) {
-        let mut q = self.queue();
+    fn run(&self, master: File, wake: UnixStream) {
         loop {
-            if q.bytes.is_empty() {
-                q.since = None;
-                self.more.notify_all();
-                if q.closed {
-                    return;
+            {
+                let mut q = self.queue();
+                while q.bytes.is_empty() {
+                    q.clear();
+                    if q.closed {
+                        return;
+                    }
+                    q = self.more.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
-                q = self.more.wait(q).unwrap_or_else(|e| e.into_inner());
-                continue;
             }
-            // A piece at a time, so that the interrupt key can drop the rest.
-            let n = q.bytes.len().min(4096);
-            let piece: Vec<u8> = q.bytes.drain(..n).collect();
-            drop(q);
-            let written = master.write_all(&piece);
-            q = self.queue();
-            if written.is_err() {
-                // The program is gone: nothing reads the rest either.
-                q.bytes.clear();
+            let ready = wait_for_room(&master, &wake);
+            // The queue is held for the write, which does not wait: what is
+            // cleared from it is never on its way to the program.
+            let mut q = self.queue();
+            match ready {
+                Ready::Woken => {}
+                Ready::Gone => q.clear(),
+                Ready::Room => {
+                    let front = q.bytes.as_slices().0;
+                    match (&master).write(&front[..front.len().min(PIECE)]) {
+                        Ok(n) => drop(q.bytes.drain(..n)),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => q.clear(),
+                    }
+                }
             }
         }
     }
@@ -156,21 +231,42 @@ impl Typing {
         if bytes.is_empty() || q.closed || q.bytes.len() + bytes.len() > MOST_WAITING {
             return;
         }
-        if !q.started {
-            let shared = self.0.clone();
-            let started = master
-                .try_clone()
-                .and_then(|copy| std::thread::Builder::new().name("typing".into()).spawn(move || shared.run(copy)));
-            if started.is_err() {
-                // No thread to be had: written from here, waiting if it must.
-                drop(q);
-                let _ = (&*master).write_all(bytes);
-                return;
+        if q.wake.is_none() {
+            match self.start(master) {
+                Ok(wake) => q.wake = Some(wake),
+                Err(_) => {
+                    // No thread to be had: written from here, waiting if it must.
+                    drop(q);
+                    let _ = (&*master).write_all(bytes);
+                    return;
+                }
             }
-            q.started = true;
         }
         q.bytes.extend(bytes);
         q.since.get_or_insert_with(Instant::now);
+        self.0.more.notify_all();
+    }
+
+    /// Starts the writing thread; what wakes it.
+    fn start(&self, master: &File) -> std::io::Result<UnixStream> {
+        let (ours, its) = UnixStream::pair()?;
+        ours.set_nonblocking(true)?;
+        its.set_nonblocking(true)?;
+        let (shared, copy) = (self.0.clone(), master.try_clone()?);
+        std::thread::Builder::new().name("typing".into()).spawn(move || shared.run(copy, its))?;
+        Ok(ours)
+    }
+
+    /// No more is typed. With `drop_waiting` (the program is being ended) what
+    /// waits is dropped, and if any did, what the system holds before it.
+    fn end(&self, master: i32, drop_waiting: bool) {
+        let mut q = self.0.queue();
+        q.closed = true;
+        if drop_waiting && !q.bytes.is_empty() {
+            q.clear();
+            drop_unread(master);
+            q.wake();
+        }
         self.0.more.notify_all();
     }
 }
@@ -319,6 +415,7 @@ impl Pty {
         if let Kind::Kept { conn, .. } = &self.kind
             && !self.closed.swap(true, Ordering::SeqCst)
         {
+            self.typing.end(self.master.as_raw_fd(), true);
             let _ = (&*conn).write_all(&[keeper::HANG_UP]);
         }
     }
@@ -441,13 +538,10 @@ impl Pty {
             return false;
         }
         let fd = self.master.as_raw_fd();
-        q.bytes.clear();
         // Before the signal: a shell that goes on at it would run what is left.
-        // The first time lets the piece being written in, the second drops it.
+        q.clear();
         drop_unread(fd);
-        let wait = self.typing.0.more.wait_timeout_while(q, Duration::from_millis(50), |q| q.since.is_some());
-        drop(wait);
-        drop_unread(fd);
+        q.wake();
         // SAFETY: our own descriptor, and a number for its argument.
         unsafe { ioctl(fd, TIOCSIG, SIGINT) == 0 }
     }
@@ -465,7 +559,7 @@ impl Pty {
 }
 
 /// Drops what the system holds for the program on pty master `fd` and it has
-/// not read, and wakes a write that waits for room.
+/// not read. This wakes no wait for room.
 #[cfg(target_os = "linux")]
 fn drop_unread(fd: i32) {
     #[cfg(not(any(target_arch = "powerpc", target_arch = "powerpc64")))]
@@ -475,8 +569,6 @@ fn drop_unread(fd: i32) {
     const O_RDWR_NOCTTY_CLOEXEC: i32 = 0o2 | 0o400 | 0o2000000;
     const TCIFLUSH: i32 = 0;
     const TCOFLUSH: i32 = 1;
-    const TCOOFF: i32 = 0;
-    const TCOON: i32 = 1;
     // SAFETY: our own descriptor, numbers for arguments, and a new descriptor
     // that is this function's to close.
     unsafe {
@@ -487,22 +579,18 @@ fn drop_unread(fd: i32) {
             let program_side = OwnedFd::from_raw_fd(program_side);
             tcflush(program_side.as_raw_fd(), TCIFLUSH);
         }
-        // Neither wakes a write; output stopped and started again does.
-        tcflow(fd, TCOOFF);
-        tcflow(fd, TCOON);
     }
 }
 
-/// The signal alone: how FreeBSD's pts drops unread typing is not known here.
+/// Nothing: how FreeBSD's pts drops unread typing is not known here.
 #[cfg(not(target_os = "linux"))]
 fn drop_unread(_: i32) {}
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        self.typing.0.queue().closed = true;
-        self.typing.0.more.notify_all();
         match &mut self.kind {
             Kind::Own(child) => {
+                self.typing.end(self.master.as_raw_fd(), true);
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -513,14 +601,19 @@ impl Drop for Pty {
             // as soon as the toolkit returns with the server gone, and then
             // it is never sent (the process ends first).
             Kind::Kept { conn, .. } => {
+                // A shell that goes on without this window still gets what was typed.
+                self.typing.end(self.master.as_raw_fd(), false);
                 if self.closed.load(Ordering::SeqCst) {
                     return;
                 }
-                let Ok(conn) = conn.try_clone() else { return };
+                let (Ok(conn), Ok(master)) = (conn.try_clone(), self.master.try_clone()) else { return };
+                let typing = self.typing.clone();
                 PENDING.fetch_add(1, Ordering::SeqCst);
                 let sent = std::thread::Builder::new().name("hang-up".into()).spawn(move || {
                     std::thread::sleep(HANG_UP_AFTER);
                     if !LEAVING.load(Ordering::SeqCst) {
+                        typing.end(master.as_raw_fd(), true);
+                        drop(master);
                         let _ = (&conn).write_all(&[keeper::HANG_UP]);
                     }
                     PENDING.fetch_sub(1, Ordering::SeqCst);
@@ -653,6 +746,88 @@ mod tests {
         let (after, ran) = wait_for("after-42");
         assert!(after, "the shell took no more: {ran} pasted lines ran");
         assert_eq!(ran, 0, "pasted lines ran after the interrupt");
+    }
+
+    /// This process's threads and open descriptors.
+    #[cfg(target_os = "linux")]
+    fn held() -> (usize, usize) {
+        let count = |dir: &str| std::fs::read_dir(dir).unwrap().count();
+        (count("/proc/self/task"), count("/proc/self/fd"))
+    }
+
+    /// Closing a terminal while a paste is held up leaves no thread and no
+    /// descriptor behind, whoever holds its shell and though that lives on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_while_a_paste_waits_leaves_nothing() {
+        // Counted in a process of its own, where no other test runs.
+        const ALONE: &str = "VERGENCE_TERM_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let me = std::env::current_exe().unwrap();
+            let name = "pty::tests::closing_while_a_paste_waits_leaves_nothing";
+            let out = std::process::Command::new(me).args(["--exact", name]).env(ALONE, "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            return;
+        }
+        let paste = "a line\n".repeat(150_000);
+        let before = held();
+        let mut keepers = Vec::new();
+        for n in 0..10 {
+            let mut p = super::Pty::spawn("/bin/sleep", &["60".into()], 80, 24, None).unwrap();
+            if n % 2 == 1 {
+                // As if the keeper held it: its program is not ended from here.
+                let (conn, keeper) = std::os::unix::net::UnixStream::pair().unwrap();
+                let kept = super::Kind::Kept { id: 1, pid: p.pid(), conn, replay: 0 };
+                let super::Kind::Own(child) = std::mem::replace(&mut p.kind, kept) else { unreachable!() };
+                keepers.push((child, keeper));
+            }
+            p.write(paste.as_bytes());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            p.close();
+            drop(p);
+        }
+        let mut now = held();
+        // Each stand-in for the keeper has one descriptor of its own.
+        let expected = (before.0, before.1 + keepers.len());
+        for _ in 0..60 {
+            if now == expected {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            now = held();
+        }
+        for (child, _) in &mut keepers {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(now, expected, "threads and descriptors");
+    }
+
+    /// A shell the keeper goes on holding gets what was typed before the window
+    /// went, held up or not.
+    #[test]
+    fn a_shell_left_to_the_keeper_gets_what_was_typed() {
+        for lines in [1000, 20_000] {
+            let script = format!("stty -echo; echo ready; sleep 1; head -n {lines} | cksum");
+            let mut p = super::Pty::spawn("/bin/sh", &["-c".into(), script], 80, 24, None).unwrap();
+            let mut r = p.reader().unwrap();
+            let (conn, _keeper) = std::os::unix::net::UnixStream::pair().unwrap();
+            let kept = super::Kind::Kept { id: 1, pid: p.pid(), conn, replay: 0 };
+            let super::Kind::Own(mut child) = std::mem::replace(&mut p.kind, kept) else { unreachable!() };
+            let mut buf = [0u8; 4096];
+            let n = std::io::Read::read(&mut r, &mut buf).unwrap();
+            assert!(buf[..n].starts_with(b"ready"));
+            p.write("a line\n".repeat(lines).as_bytes());
+            p.leave_to_keeper();
+            drop(p);
+            let mut text = String::new();
+            super::read_loop(r, |b| {
+                text.push_str(&String::from_utf8_lossy(&b));
+                true
+            });
+            let _ = child.wait();
+            assert!(text.contains(&format!(" {}", lines * 7)), "{lines} lines: {text:?}");
+        }
     }
 
     /// A long paste into a program that reads late arrives whole and in order,
