@@ -415,6 +415,11 @@ fn the_progress_window_asks_before_it_closes() {
     let mut w = Window::default();
     assert!(!g.close_asked(&mut w), "the copy goes on");
     assert!(!p.stop.load(std::sync::atomic::Ordering::Relaxed));
+    // Put away, it goes on, and is asked about again.
+    g.closing.say(vergence_widgets::ask::Said::Other(1));
+    g.woken(&mut w);
+    assert!(!p.stop.load(std::sync::atomic::Ordering::Relaxed), "hidden, the copy goes on");
+    assert!(!g.close_asked(&mut w), "and the next close asks");
     g.closing.say_go();
     g.woken(&mut w);
     assert!(p.stop.load(std::sync::atomic::Ordering::Relaxed), "Stop and Close stops it");

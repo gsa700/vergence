@@ -28,26 +28,40 @@ pub fn empty_trash(app_id: &str) -> Option<Ask> {
 }
 
 /// The window closed while `words` ("Copying 3 items") is going on, which
-/// would end with it.
-pub fn stop_and_close(app_id: &str, words: &str) -> Ask {
+/// would end with it. `hide`: a window that shows only that, and may be put
+/// away meanwhile.
+pub fn stop_and_close(app_id: &str, words: &str, hide: bool) -> Ask {
     let detail = format!("{words} is not done yet. What is done stays done, and the rest stays as it was.");
-    Ask::new(app_id, "Stop and close?", &detail, "Stop and Close", "Keep Going")
+    let (ask, stop, stay) = ("Stop and close?", "Stop and Close", "Keep Going");
+    if !hide {
+        return Ask::new(app_id, ask, &detail, stop, stay);
+    }
+    let detail = format!("{detail} Hidden, this window waits in the dock while it goes on.");
+    // In front by itself: the window it is about may be put away already.
+    Ask::choices(app_id, ask, &detail, &[stop, "Hide"], stay).apart()
 }
 
 /// How long a job told to stop is waited for when its window is asked to
 /// close once more: it may be removing what it had copied so far.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// A window closing while a job runs in it: the question, whether its answer
-/// was to stop, and since when the job is then waited for.
+/// A window closing while a job runs in it: the question, its answer until
+/// that is acted on, and since when a job told to stop is waited for.
 #[derive(Default)]
 pub(crate) struct Closing {
+    /// Hide is an answer too.
+    hide: bool,
     asked: Option<Front>,
-    agreed: Rc<Cell<bool>>,
+    said: Rc<Cell<Option<Said>>>,
     since: Option<Instant>,
 }
 
 impl Closing {
+    /// For a window that may be put away instead.
+    pub(crate) fn or_hide() -> Closing {
+        Closing { hide: true, ..Default::default() }
+    }
+
     /// Whether the window may close with `words` going on in it: asked first,
     /// and then once the job has ended. One that does not end (a disk that no
     /// longer answers) is not waited for past PATIENCE, if asked again.
@@ -59,11 +73,11 @@ impl Closing {
             f.bring();
             return false;
         }
-        let question = stop_and_close(app_id, words);
+        let question = stop_and_close(app_id, words, self.hide);
         self.asked = Some(question.front());
-        let (agreed, waker) = (self.agreed.clone(), waker.clone());
+        let (answer, waker) = (self.said.clone(), waker.clone());
         window.open_window(vergence_widgets::window(question.answer(move |said| {
-            agreed.set(said == Said::Go);
+            answer.set(Some(said));
             if let Some(w) = &waker {
                 w.wake();
             }
@@ -73,9 +87,19 @@ impl Closing {
 
     /// Stop and Close was answered since last asked: the job is to be stopped.
     pub(crate) fn agreed(&mut self) -> bool {
-        let yes = self.agreed.take();
+        let yes = matches!(self.said.get(), Some(Said::Go | Said::Other(0)));
         if yes {
+            self.said.take();
             self.since = Some(Instant::now());
+        }
+        yes
+    }
+
+    /// Hide was answered since last asked.
+    pub(crate) fn hidden(&mut self) -> bool {
+        let yes = self.said.get() == Some(Said::Other(1));
+        if yes {
+            self.said.take();
         }
         yes
     }
@@ -91,8 +115,13 @@ impl Closing {
     }
 
     #[cfg(test)]
+    pub(crate) fn say(&self, said: Said) {
+        self.said.set(Some(said));
+    }
+
+    #[cfg(test)]
     pub(crate) fn say_go(&self) {
-        self.agreed.set(true);
+        self.say(Said::Go);
     }
 
     #[cfg(test)]

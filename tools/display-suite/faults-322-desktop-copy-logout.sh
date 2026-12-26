@@ -1,5 +1,6 @@
 # A copy going on on the desktop (from a slow disk: vergence-faults) when the
 # session is asked to end: its progress window asks, and the session waits.
+# Hidden, it goes on and is asked about as before.
 # Kept going, the copy goes on; stopped, it leaves nothing half done.
 scenario() {
     cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
@@ -17,7 +18,7 @@ scenario() {
     key() { vctl key "$1" >/dev/null; sleep "${2:-0.6}"; }
     asked() { vctl tree | grep -qF "$1"; }
     all() { ls -A "$desk" 2>/dev/null | tr '\n' ' '; }
-    parts() { ls -A "$desk" | grep -c '^\.vergence-part-'; }
+    parts() { ls -A "$desk" | grep -c '^\.vergence-part-.*-.*-.*-.*-'; }
     none() { [ "$(parts)" = 0 ]; }
     up() { vctl windows >/dev/null 2>&1; }
     press_button() { # press_button <name>: in the window in front
@@ -33,6 +34,13 @@ scenario() {
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.6
     key ctrl+v 1.5
     check "$(yes_if "wait_for 5 asked 'Copying' && [ $(parts) = 1 ]")" "the copy is going on ($(all))"
+
+    # Put away, it goes on in the dock, and is asked about all the same.
+    vctl focus "$(vctl windows | grep 'Copying' | head -1 | cut -d' ' -f1)" >/dev/null 2>&1; key alt+F4 1
+    shot MEM-1 hide >/dev/null
+    press_button Hide; sleep 1
+    shot MEM-1 hidden >/dev/null
+    check "$(yes_if "vctl shelf | grep -q '1 minimized' && ! asked 'Stop and close?' && [ $(parts) = 1 ]")" "hidden, the copy goes on ($(vctl shelf | grep files))"
 
     logout
     shot MEM-1 asked >/dev/null
