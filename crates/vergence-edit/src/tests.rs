@@ -25,7 +25,7 @@ fn shared() -> SharedRef {
         snaps: Vec::new(),
         pending: Vec::new(),
         held: Vec::new(),
-        store: RefCell::new(keep::Store::new(keep::dir())),
+        keeper: keep::Keeper::new(keep::dir()),
     }))
 }
 
@@ -172,6 +172,12 @@ fn unsaved_work_put_back_over_a_file_changed_since_says_so() {
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
 
+/// What is kept on disk, once it is written.
+fn kept(s: &SharedRef) -> Vec<keep::WindowSnap> {
+    s.borrow().keeper.wait(std::time::Duration::from_secs(20));
+    keep::load()
+}
+
 /// A window with a number, as the toolkit gives it, and what it keeps written.
 fn opened(shared: &SharedRef, id: u32, token: &str) -> EditWindow {
     let mut w = EditWindow::new(shared.clone(), Vec::new());
@@ -202,18 +208,18 @@ fn answers_given_at_an_exit_are_kept() {
     }
     // Typed just before the exit: kept without waiting for the timer.
     w.session_ending();
-    assert_eq!(keep::load()[0].tabs[0].text.as_deref(), Some("new old\n"));
+    assert_eq!(kept(&s)[0].tabs[0].text.as_deref(), Some("new old\n"));
     assert!(!w.close_asked(&mut Window::default()), "asked about");
     answer(&mut w, Answer::Discard);
     answer(&mut w, Answer::Save);
     // The last question not answered yet: a power cut now loses nothing, and
     // brings back nothing already answered.
     let texts = |k: &keep::WindowSnap| k.tabs.iter().map(|t| t.text.as_deref().map(String::from)).collect::<Vec<_>>();
-    let now = keep::load();
+    let now = kept(&s);
     assert_eq!(texts(&now[0]), [None, None, None, Some("new old\n".to_string())]);
     answer(&mut w, Answer::Discard);
     w.closed();
-    let kept = keep::load();
+    let kept = kept(&s);
     assert_eq!(kept.len(), 1, "closed for the exit: the window is kept");
     assert_eq!(kept[0].token, "tok");
     assert_eq!(kept[0].tabs.iter().filter_map(|t| t.path.clone()).collect::<Vec<_>>(), paths, "every file comes back");
@@ -236,7 +242,7 @@ fn an_exit_called_off_keeps_what_is_still_open() {
     assert!(!w.close_asked(&mut Window::default()));
     answer(&mut w, Answer::Discard);
     answer(&mut w, Answer::Cancel);
-    let kept = keep::load();
+    let kept = kept(&s);
     assert_eq!(kept[0].tabs.len(), 1, "{kept:?}");
     assert_eq!(kept[0].tabs[0].text.as_deref(), Some("two"));
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
@@ -248,7 +254,7 @@ fn a_tab_on_its_way_to_another_window_is_kept_all_the_way() {
     let (mut from, mut into) = (opened(&s, 1, "from"), opened(&s, 2, "into"));
     from.tabs[0].doc.borrow_mut().insert("unsaved");
     from.keep_now();
-    let held = || keep::load().iter().flat_map(|w| &w.tabs).filter(|t| t.text.as_deref() == Some("unsaved")).count();
+    let held = || kept(&s).iter().flat_map(|w| &w.tabs).filter(|t| t.text.as_deref() == Some("unsaved")).count();
     assert_eq!(held(), 1);
     // Its only tab: the window it leaves closes before the other has it.
     from.on_tab(TabEvent::Join { tab: from.tabs[0].id, into: 2, to: 0 }, &mut Window::default());
@@ -256,13 +262,13 @@ fn a_tab_on_its_way_to_another_window_is_kept_all_the_way() {
     assert_eq!(held(), 1, "between the windows");
     into.woken(&mut Window::default());
     assert_eq!(held(), 1, "taken by the other");
-    assert_eq!(keep::load().len(), 1);
+    assert_eq!(kept(&s).len(), 1);
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
 
 /// How many tabs with the text "unsaved" are kept on disk now.
-fn unsaved_kept() -> usize {
-    keep::load().iter().flat_map(|w| &w.tabs).filter(|t| t.text.as_deref() == Some("unsaved")).count()
+fn unsaved_kept(s: &SharedRef) -> usize {
+    kept(s).iter().flat_map(|w| &w.tabs).filter(|t| t.text.as_deref() == Some("unsaved")).count()
 }
 
 #[test]
@@ -274,13 +280,13 @@ fn windows_still_to_come_back_stay_kept() {
     };
     let all = [one("a", "first"), one("b", "second"), one("c", "third")];
     keep::Store::new(keep::dir()).save(&all).unwrap();
-    let mut last = keep::load();
     let s = shared();
+    let mut last = kept(&s);
     let first = last.remove(0);
     s.borrow_mut().pending = last;
     let texts = || {
         let mut t: Vec<String> =
-            keep::load().iter().flat_map(|w| &w.tabs).filter_map(|t| t.text.as_deref().map(String::from)).collect();
+            kept(&s).iter().flat_map(|w| &w.tabs).filter_map(|t| t.text.as_deref().map(String::from)).collect();
         t.sort();
         t
     };
@@ -305,11 +311,11 @@ fn a_tab_taken_by_another_window_is_kept_at_once() {
     from.tabs[0].doc.borrow_mut().insert("unsaved");
     from.keep_now();
     from.on_tab(TabEvent::Join { tab: from.tabs[0].id, into: 2, to: 0 }, &mut Window::default());
-    assert_eq!(unsaved_kept(), 1, "in one of them, not both");
+    assert_eq!(unsaved_kept(&s), 1, "in one of them, not both");
     into.woken(&mut Window::default());
     // The window it left writes before the other's second is over.
     from.keep_now();
-    assert_eq!(unsaved_kept(), 1);
+    assert_eq!(unsaved_kept(&s), 1);
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
 
@@ -324,13 +330,13 @@ fn a_tab_pulled_out_is_kept_before_its_window_opens() {
     let out = TabEvent::Out { tab: from.tabs[0].id, place: vergence_ui::BarPlace::Anywhere };
     from.on_tab(out, &mut Window::default());
     from.keep_now();
-    assert_eq!(unsaved_kept(), 1);
+    assert_eq!(unsaved_kept(&s), 1);
     // Its window has its number and keeps it itself: once, not twice.
     let mut w = EditWindow::new(s.clone(), Vec::new());
     w.tabs[0].doc.borrow_mut().insert("unsaved");
     w.held = s.borrow().held.first().map(|(k, _)| *k);
     w.opened(2);
     w.token_given("out");
-    assert_eq!(unsaved_kept(), 1);
+    assert_eq!(unsaved_kept(&s), 1);
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }

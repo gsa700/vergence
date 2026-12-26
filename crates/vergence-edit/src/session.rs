@@ -75,7 +75,7 @@ impl Shared {
             .chain(coming)
             .filter(|w| !w.tabs.is_empty() || !w.token.is_empty())
             .collect();
-        let _ = self.store.borrow_mut().save(&all);
+        self.keeper.save(all);
     }
 }
 

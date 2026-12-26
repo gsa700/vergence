@@ -76,7 +76,7 @@ struct Shared {
     /// keep it themselves (session.rs `hold`).
     held: Vec<(u32, keep::WindowSnap)>,
     /// Where all of it is written (keep.rs).
-    store: RefCell<keep::Store>,
+    keeper: keep::Keeper,
 }
 
 /// Timers of the editor's own.
@@ -606,6 +606,7 @@ impl Program for EditWindow {
         self.ending = Some(std::time::Instant::now());
         // What was typed in the last second too: the exit does not wait for the timer.
         self.keep_now();
+        self.shared.borrow().keeper.wait(keep::WAIT);
     }
 
     fn closed(&mut self) {
@@ -623,6 +624,8 @@ impl Program for EditWindow {
             s.held.retain(|(k, _)| Some(*k) != self.held);
             s.keep();
         }
+        // The program may end with this window.
+        s.keeper.wait(keep::WAIT);
         // Hand-overs go to another window now.
         let next = s.windows.first().map(|(_, w)| w.clone());
         *s.listener.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
@@ -757,7 +760,7 @@ fn main() {
         snaps: Vec::new(),
         pending: Vec::new(),
         held: Vec::new(),
-        store: RefCell::new(keep::Store::new(keep::dir())),
+        keeper: keep::Keeper::new(keep::dir()),
     }));
     // The windows kept from the last run come back, the first here and the
     // rest once it is open; files named on the command line join the first.
@@ -771,7 +774,9 @@ fn main() {
     };
     w.open_files(&paths);
     w.hold();
-    if let Err(e) = vergence_widgets::run(w, (760, 560)) {
+    let ended = vergence_widgets::run(w, (760, 560));
+    shared.borrow().keeper.wait(keep::WAIT);
+    if let Err(e) = ended {
         eprintln!("vergence-edit: {e}");
         std::process::exit(1);
     }

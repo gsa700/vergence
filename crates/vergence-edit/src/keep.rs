@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most windows and tabs read back (a broken file opens no more).
@@ -266,6 +266,89 @@ impl Store {
     }
 }
 
+/// How long a window waits for what is kept to be written before it goes: a
+/// disk that never answers does not hold up a logout.
+pub const WAIT: Duration = Duration::from_secs(2);
+
+/// Writes what is kept on a thread of its own: waiting for the disk to have it
+/// is felt in the typing. The newest snapshot is the one written; the thread
+/// sleeps until there is one.
+pub struct Keeper {
+    dir: Option<PathBuf>,
+    work: Arc<(Mutex<Work>, Condvar)>,
+}
+
+#[derive(Default)]
+struct Work {
+    next: Option<Vec<WindowSnap>>,
+    /// The thread is there, and it is writing.
+    started: bool,
+    writing: bool,
+    /// Waited for in vain: not again before it has written something.
+    stuck: bool,
+    stop: bool,
+}
+
+fn lock(work: &Mutex<Work>) -> MutexGuard<'_, Work> {
+    work.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Keeper {
+    pub fn new(dir: Option<PathBuf>) -> Keeper {
+        Keeper { dir, work: Arc::default() }
+    }
+
+    /// Has `windows` written, in place of any given before and not begun.
+    pub fn save(&self, windows: Vec<WindowSnap>) {
+        let mut w = lock(&self.work.0);
+        w.next = Some(windows);
+        if !w.started {
+            let (work, store) = (self.work.clone(), Store::new(self.dir.clone()));
+            let made = std::thread::Builder::new().name("keep".into()).spawn(move || write_on(&work, store));
+            w.started = made.is_ok();
+        }
+        self.work.1.notify_all();
+    }
+
+    /// Waits until all of it is written, `limit` at most.
+    pub fn wait(&self, limit: Duration) {
+        let w = lock(&self.work.0);
+        if w.stuck {
+            return;
+        }
+        let unwritten = |w: &mut Work| w.next.is_some() || w.writing;
+        let (mut w, waited) = self.work.1.wait_timeout_while(w, limit, unwritten).unwrap_or_else(|e| e.into_inner());
+        w.stuck = waited.timed_out();
+    }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        lock(&self.work.0).stop = true;
+        self.work.1.notify_all();
+    }
+}
+
+/// The keeper's thread, until it is dropped.
+fn write_on((work, told): &(Mutex<Work>, Condvar), mut store: Store) {
+    let mut w = lock(work);
+    loop {
+        if let Some(windows) = w.next.take() {
+            w.writing = true;
+            drop(w);
+            let _ = store.save(&windows);
+            drop(windows);
+            w = lock(work);
+            (w.writing, w.stuck) = (false, false);
+            told.notify_all();
+        } else if w.stop {
+            return;
+        } else {
+            w = told.wait(w).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
 /// The file a text is kept in, named by what it holds, and whether it is
 /// there already (another document's, or one left from before).
 fn name_for(d: &Path, text: &str) -> (String, bool) {
@@ -494,6 +577,32 @@ mod tests {
         assert!(load().is_empty());
         assert_eq!(fs::read(d.join("unread-1-session")).unwrap(), b"window \xff\n");
         assert_eq!(fs::read(d.join(format!("unread-1-{whole}"))).unwrap(), b"whole");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_never_answers_holds_up_nothing_for_long() {
+        let d = dir().unwrap();
+        fs::create_dir_all(&d).unwrap();
+        // Reading a pipe no one writes to waits as a dead disk does.
+        let pipe = d.join(name_for(&d, "stuck").0);
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let keeper = Keeper::new(Some(d.clone()));
+        let start = std::time::Instant::now();
+        keeper.save(vec![one(1, 1, Some("stuck"))]);
+        keeper.wait(Duration::from_millis(100));
+        assert!(start.elapsed() >= Duration::from_millis(100), "waited for");
+        keeper.save(vec![one(1, 2, Some("typed since"))]);
+        keeper.save(vec![one(1, 3, Some("and more"))]);
+        keeper.wait(Duration::from_secs(60));
+        assert!(start.elapsed() < Duration::from_secs(20), "not a second time");
+        // It answers: the newest is written, and waited for again.
+        drop(fs::OpenOptions::new().write(true).open(&pipe).unwrap());
+        while lock(&keeper.work.0).stuck {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        keeper.wait(Duration::from_secs(20));
+        assert_eq!(texts(), [Some("and more".to_string())]);
         fs::remove_dir_all(&d).unwrap();
     }
 
