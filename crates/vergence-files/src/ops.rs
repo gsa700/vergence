@@ -168,7 +168,10 @@ pub fn restore(name: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(&parent)?;
     let want = item.from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
     let to = parent.join(free_name(&want, |n| parent.join(n).symlink_metadata().is_ok()));
-    move_item(&dir.join("files").join(name), &to, &Progress::default())?;
+    // Some of it still in the Trash: its info stays with it.
+    if let Some(e) = move_item(&dir.join("files").join(name), &to, &Progress::default())? {
+        return Err(e);
+    }
     let _ = fs::remove_file(dir.join("info").join(format!("{name}.trashinfo")));
     Ok(to)
 }
@@ -234,10 +237,75 @@ fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "stopped")
 }
 
+/// Which file or folder `p` is, whatever path leads to it (a link: the link).
+fn id(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    p.symlink_metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Whether the folder `dir` is `of` or below it, links followed.
+fn within(dir: &Path, of: &Path) -> bool {
+    let Some(of) = id(of) else { return false };
+    dir.canonicalize().is_ok_and(|d| d.ancestors().any(|a| id(a) == Some(of)))
+}
+
+/// A name in `dir` for what is not whole yet: hidden, and never one there
+/// already (an earlier program's, ended before it could clean up).
+fn part_name(dir: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let p = dir.join(format!(".vergence-part-{}-{n}-{now}", std::process::id()));
+        if p.symlink_metadata().is_err() {
+            return p;
+        }
+    }
+}
+
+/// A sync's answer, where the file system can do one at all.
+fn synced(r: io::Result<()>) -> io::Result<()> {
+    match r {
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(()),
+        r => r,
+    }
+}
+
 /// Copies a file, a folder with all in it, or a link (as a link), to `to`,
 /// which must not exist. Progress counts bytes; `stop` ends it between
-/// pieces (what was copied so far stays, to be removed by the caller).
+/// pieces. `to` is there only once it is whole: until then the copy has a
+/// hidden name beside it, so one cut short, even by the program ending, never
+/// passes for the real thing. One that fails or is stopped is removed.
 pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
+    copy_whole(from, to, progress, false)
+}
+
+/// [`copy_tree`]; with `kept`, done only when all of it is on the disk: the
+/// original is to be removed after it.
+fn copy_whole(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Result<()> {
+    let dir = to.parent().ok_or_else(|| io::Error::other("no folder to copy into"))?;
+    if to.starts_with(from) || within(dir, from) {
+        return Err(io::Error::other("a folder cannot be copied into itself"));
+    }
+    let part = part_name(dir);
+    let made = copy_part(from, &part, progress, kept).and_then(|()| {
+        if to.symlink_metadata().is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there"));
+        }
+        fs::rename(&part, to)
+    });
+    if made.is_err() {
+        let _ = remove_tree(&part);
+        return made;
+    }
+    if kept && let Err(e) = synced(fs::File::open(dir).and_then(|d| d.sync_all())) {
+        let _ = remove_tree(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn copy_part(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Result<()> {
     if progress.stop.load(Ordering::Relaxed) {
         return Err(stopped());
     }
@@ -246,12 +314,14 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
         return std::os::unix::fs::symlink(fs::read_link(from)?, to);
     }
     if m.is_dir() {
-        if to.starts_with(from) {
-            return Err(io::Error::other("a folder cannot be copied into itself"));
-        }
         fs::create_dir(to)?;
-        for e in fs::read_dir(from)?.flatten() {
-            copy_tree(&e.path(), &to.join(e.file_name()), progress)?;
+        for e in fs::read_dir(from)? {
+            // A folder that cannot be listed to its end is not copied whole.
+            let e = e?;
+            copy_part(&e.path(), &to.join(e.file_name()), progress, kept)?;
+        }
+        if kept {
+            synced(fs::File::open(to).and_then(|d| d.sync_all()))?;
         }
         let _ = fs::set_permissions(to, m.permissions());
         return Ok(());
@@ -265,10 +335,9 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
     let mut src = vergence_types::open_regular(from)?;
     let mut dst = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     let mut buf = vec![0u8; 1 << 20];
+    let mut copied = 0;
     loop {
         if progress.stop.load(Ordering::Relaxed) {
-            drop(dst);
-            let _ = fs::remove_file(to);
             return Err(stopped());
         }
         let n = src.read(&mut buf)?;
@@ -276,7 +345,14 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
             break;
         }
         dst.write_all(&buf[..n])?;
+        copied += n as u64;
         progress.done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    if kept {
+        let now = src.metadata()?;
+        if copied < now.len() || now.modified().ok() != m.modified().ok() {
+            return Err(io::Error::other("it was changed while it was copied"));
+        }
     }
     // The modes without setuid, setgid or sticky: a copy is the person's own
     // file, and a stick's setuid program must not become one here.
@@ -288,9 +364,8 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
         let _ = dst.set_modified(t);
     }
     // Where it came from goes with it (a download's mark: origin.rs).
-    drop(dst);
     vergence_types::origin::copy(from, to);
-    Ok(())
+    if kept { synced(dst.sync_all()) } else { Ok(()) }
 }
 
 /// Removes a file, a link, or a folder and all in it.
@@ -299,9 +374,69 @@ pub fn remove_tree(p: &Path) -> io::Result<()> {
     if m.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }
 }
 
+/// Whether what is in `from`'s folder may be taken out of it, asked before a
+/// long copy that would end in a refusal. A full disk still gives things up.
+fn may_leave(from: &Path) -> io::Result<()> {
+    let Some(dir) = from.parent() else { return Ok(()) };
+    let probe = part_name(dir);
+    match fs::create_dir(&probe) {
+        Ok(()) => fs::remove_dir(&probe),
+        Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => Err(e),
+        Err(_) => Ok(()),
+    }
+}
+
+/// A folder of the person's own made one they can take things out of.
+/// Refused for someone else's: what follows then says why.
+fn open_up(dir: &Path, m: &fs::Metadata) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = m.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    }
+}
+
+/// Removes `from` after it was moved by copying it to `copy`: only what the
+/// copy holds too. What was put there or grew meanwhile stays, and so do the
+/// folders it is in; the rest goes, and the first thing that stayed is said.
+fn remove_moved(from: &Path, copy: &Path) -> io::Result<()> {
+    let m = match from.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        m => m?,
+    };
+    if !copy.symlink_metadata().is_ok_and(|c| !m.is_file() || c.len() == m.len()) {
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
+        return Err(io::Error::other(format!("“{name}” is new or was changed meanwhile")));
+    }
+    if !m.is_dir() {
+        return fs::remove_file(from);
+    }
+    open_up(from, &m);
+    let mut stays = None;
+    for e in fs::read_dir(from)? {
+        if let Err(e) = e.and_then(|e| remove_moved(&e.path(), &copy.join(e.file_name()))) {
+            stays.get_or_insert(e);
+        }
+    }
+    let gone = stays.map_or_else(|| fs::remove_dir(from), Err);
+    if gone.is_err() {
+        let _ = fs::set_permissions(from, m.permissions());
+    }
+    gone
+}
+
+/// The original of what was copied to `copy` removed: nothing, or why some of
+/// it is still there. The copy is whole either way.
+fn let_go(from: &Path, copy: &Path) -> Option<io::Error> {
+    let e = remove_moved(from, copy).err()?;
+    Some(io::Error::other(format!("all of it was copied, but the original could not all be removed: {e}")))
+}
+
 /// Moves `from` to `to` (which must not exist): renamed if both are on one
-/// file system, else copied and the original removed.
-pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
+/// file system, else copied and the original removed. An error: nothing
+/// changed. An error inside Ok: it is at `to`, and some of the original also
+/// where it was.
+pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<Option<io::Error>> {
     if to.starts_with(from) && from != to {
         return Err(io::Error::other("a folder cannot be moved into itself"));
     }
@@ -312,11 +447,12 @@ pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
     match fs::rename(from, to) {
         Ok(()) => {
             progress.done.fetch_add(tree_size(to), Ordering::Relaxed);
-            Ok(())
+            Ok(None)
         }
-        Err(e) if e.raw_os_error() == Some(18) => {
-            copy_tree(from, to, progress)?;
-            remove_tree(from)
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            may_leave(from)?;
+            copy_whole(from, to, progress, true)?;
+            Ok(let_go(from, to))
         }
         Err(e) => Err(e),
     }
@@ -403,15 +539,13 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
             error = Some(format!("“{}” could not be replaced: {e}", to.display()));
             break;
         }
-        let r = if cut { move_item(from, to, progress) } else { copy_tree(from, to, progress) };
+        let r = if cut { move_item(from, to, progress) } else { copy_tree(from, to, progress).map(|()| None) };
+        if r.is_ok() {
+            if cut { moved.push((from.clone(), to.clone())) } else { copied.push(to.clone()) }
+        }
         match r {
-            Ok(()) if cut => moved.push((from.clone(), to.clone())),
-            Ok(()) => copied.push(to.clone()),
-            Err(e) => {
-                // A copy stopped or failed halfway: what it made goes.
-                if !cut && to.symlink_metadata().is_ok() {
-                    let _ = remove_tree(to);
-                }
+            Ok(None) => {}
+            Ok(Some(e)) | Err(e) => {
                 error = Some(if e.kind() == io::ErrorKind::Interrupted {
                     "Stopped.".into()
                 } else {
@@ -439,7 +573,7 @@ pub fn undo(d: &Done) -> Result<String, String> {
             // since) stays where it was moved, and the others still go.
             let mut stay = Vec::new();
             for (from, to) in moves.iter().rev() {
-                if let Err(e) = move_item(to, from, &p) {
+                if let Err(e) | Ok(Some(e)) = move_item(to, from, &p) {
                     let name = from.file_name().unwrap_or_default().to_string_lossy();
                     stay.push(match e.kind() {
                         io::ErrorKind::AlreadyExists => format!("there is another “{name}” in its old place"),
@@ -576,8 +710,7 @@ mod tests {
     fn the_trash_takes_gives_back_and_undoes() {
         let d = tmp("trash");
         let data = d.join("data");
-        // SAFETY: the tests that touch XDG_DATA_HOME run in this one test only.
-        unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
+        let _own = own_trash(&d);
         let f = d.join("doc.txt");
         fs::write(&f, "keep me").unwrap();
         let name = trash(&f).unwrap();
@@ -605,7 +738,131 @@ mod tests {
         assert!(f.exists());
         empty_trash(&Progress::default()).unwrap();
         assert!(trashed().is_empty());
-        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A Trash of the test's own, one test at a time: the setting is the
+    /// process's. Never unset, so no test can reach the person's Trash.
+    fn own_trash(d: &Path) -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let held = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the tests' only write to the environment, made under the lock.
+        unsafe { std::env::set_var("XDG_DATA_HOME", d.join("data")) };
+        held
+    }
+
+    /// A folder on another file system than the temporary one, where the
+    /// machine has one to offer (the build's own, else shared memory).
+    fn other_disk(tag: &str) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let here = std::env::temp_dir().metadata().ok()?.dev();
+        let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target-check");
+        let at = [build, "/dev/shm".into()].into_iter().find(|p| p.metadata().is_ok_and(|m| m.dev() != here));
+        let Some(at) = at else {
+            eprintln!("one file system only; skipped");
+            return None;
+        };
+        let d = at.join(format!("vergence-ops-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Some(d)
+    }
+
+    fn names(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(d)
+            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    fn mode(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A folder whose copy fails partway: one file in it cannot be read.
+    /// False for root, who reads it all the same.
+    fn half_readable(p: &Path) -> bool {
+        fs::create_dir_all(p.join("sub")).unwrap();
+        for n in ["1", "2", "sub/3"] {
+            fs::write(p.join(n), n).unwrap();
+        }
+        fs::write(p.join("sub/shut"), "shut").unwrap();
+        mode(&p.join("sub/shut"), 0o000);
+        fs::File::open(p.join("sub/shut")).is_err()
+    }
+
+    /// Two folders of one large file each in `p`, and a thread that puts a
+    /// file into the first copied once the second is on its way.
+    fn late_file(p: &Path, progress: &Arc<Progress>) -> std::thread::JoinHandle<PathBuf> {
+        for n in ["a", "b"] {
+            fs::create_dir_all(p.join(n)).unwrap();
+            fs::write(p.join(n).join(format!("big-{n}")), vec![7u8; 96 << 20]).unwrap();
+        }
+        let (p, progress) = (p.to_path_buf(), progress.clone());
+        std::thread::spawn(move || {
+            let mut first = None;
+            loop {
+                let now = progress.now.lock().unwrap().clone();
+                if let Some(n) = now.strip_prefix("big-") {
+                    let first = first.get_or_insert_with(|| n.to_string());
+                    if *first != n {
+                        let late = p.join(&*first).join("late");
+                        fs::write(&late, "late").unwrap();
+                        return late;
+                    }
+                }
+                std::thread::yield_now();
+            }
+        })
+    }
+
+    #[test]
+    fn a_failed_copy_or_move_to_another_disk_leaves_nothing_there() {
+        let (d, Some(o)) = (tmp("half"), other_disk("half")) else { return };
+        let src = d.join("src");
+        if half_readable(&src) {
+            for cut in [true, false] {
+                let (done, error) = run_paste(&[(src.clone(), o.join("src"))], cut, &Arc::default());
+                assert!(error.is_some_and(|e| e.contains("src")), "it is said");
+                assert_eq!(names(&o), [] as [&str; 0], "cut: {cut}");
+                assert!(matches!(done, Done::Moved(v) if v.is_empty()) || !cut);
+                assert_eq!((names(&src).len(), names(&src.join("sub")).len()), (3, 2), "the original is whole");
+            }
+        }
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_file_put_there_during_a_move_is_not_deleted_uncopied() {
+        let (d, Some(o)) = (tmp("late"), other_disk("late")) else { return };
+        let (src, to, p) = (d.join("src"), o.join("src"), Arc::new(Progress::default()));
+        let late = late_file(&src, &p);
+        let _ = move_item(&src, &to, &p);
+        let late = late.join().unwrap();
+        assert_eq!(fs::read_to_string(&late).unwrap_or_default(), "late");
+        assert_eq!(names(&src).len(), 1, "what was copied is gone from the old place");
+        assert!(to.join("a/big-a").exists() && to.join("b/big-b").exists());
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn a_copy_has_its_name_only_once_it_is_whole() {
+        let d = tmp("whole");
+        let (from, to) = (d.join("film"), d.join("copy"));
+        fs::write(&from, vec![7u8; 96 << 20]).unwrap();
+        let p = Arc::new(Progress::default());
+        let (f, t, q) = (from.clone(), to.clone(), p.clone());
+        let copying = std::thread::spawn(move || copy_tree(&f, &t, &q));
+        while !copying.is_finished() {
+            let named = to.exists();
+            assert!(!named || p.done.load(Ordering::Relaxed) == 96 << 20, "a cut-off copy under the real name");
+        }
+        copying.join().unwrap().unwrap();
+        assert_eq!(names(&d), ["copy", "film"]);
         fs::remove_dir_all(&d).unwrap();
     }
 }
