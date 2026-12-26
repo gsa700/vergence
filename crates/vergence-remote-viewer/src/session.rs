@@ -224,6 +224,19 @@ impl App for Viewer {
         "vergence-remote-viewer".into()
     }
 
+    /// Each computer's window keeps a size and place of its own, and the list
+    /// of computers its own.
+    fn role(&self) -> String {
+        format!("session {}", self.host)
+    }
+
+    /// Not the list's window, though opened from it: a window with an opener
+    /// is not put back at its last size (it may be a dialog), and the far
+    /// session's screen is made at the size this one opens at.
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style { alone: true, ..Default::default() }
+    }
+
     fn background(&self) -> Color {
         GROUND
     }
