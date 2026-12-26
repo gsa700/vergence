@@ -254,8 +254,8 @@ impl Terminal {
             return Err(why.into());
         }
         // Behind typing nobody has read, the text would go in later, to whatever
-        // asks then (a password prompt), unlooked at. The interrupt key goes ahead.
-        if session.pty.behind() && !matches!(action, Action::Key(k) if k == "ctrl+c") {
+        // asks then (a password prompt), unlooked at. The keys that get past it go.
+        if session.pty.behind() && !matches!(action, Action::Key(k) if k == "ctrl+c" || k == "ctrl+z") {
             return Err(NOT_READING.into());
         }
         let (bracketed, app_cursor) = {

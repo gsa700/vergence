@@ -51,19 +51,24 @@ const ICANON: u32 = 0x100;
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 compile_error!("vergence-term: struct termios's layout is not known for this system (pty.rs)");
 
-/// c_lflag's ISIG bit (the interrupt key is a signal) and where the interrupt
-/// character is in the struct (c_cc's VINTR; Linux's common layout has c_line
-/// before c_cc, its powerpc after).
+/// c_lflag's ISIG bit (keys are signals), where the control characters start in
+/// the struct (c_cc; Linux's common layout has c_line before it, its powerpc
+/// after), and the interrupt, quit and suspend keys' places in them.
 #[cfg(all(target_os = "linux", not(any(target_arch = "powerpc", target_arch = "powerpc64"))))]
 const ISIG: u32 = 0o1;
 #[cfg(any(target_os = "freebsd", all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64"))))]
 const ISIG: u32 = 0x80;
 #[cfg(all(target_os = "linux", not(any(target_arch = "powerpc", target_arch = "powerpc64"))))]
-const VINTR_AT: usize = 17;
+const CC_AT: usize = 17;
+#[cfg(any(target_os = "freebsd", all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64"))))]
+const CC_AT: usize = 16;
+/// Each with the signal it sends.
+#[cfg(all(target_os = "linux", not(any(target_arch = "powerpc", target_arch = "powerpc64"))))]
+const SIGNAL_KEYS: [(usize, i32); 3] = [(0, 2), (1, 3), (10, 20)];
 #[cfg(all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64")))]
-const VINTR_AT: usize = 16;
+const SIGNAL_KEYS: [(usize, i32); 3] = [(0, 2), (1, 3), (12, 20)];
 #[cfg(target_os = "freebsd")]
-const VINTR_AT: usize = 16 + 8;
+const SIGNAL_KEYS: [(usize, i32); 3] = [(8, 2), (9, 3), (10, 18)];
 
 /// ioctl on a pty's master: the signal goes to its foreground programs.
 #[cfg(target_os = "freebsd")]
@@ -72,11 +77,6 @@ const TIOCSIG: std::ffi::c_ulong = 0x2004_745f;
 const TIOCSIG: std::ffi::c_ulong = 0x4004_5436;
 #[cfg(all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64")))]
 const TIOCSIG: std::ffi::c_ulong = 0x8004_5436;
-const SIGINT: i32 = 2;
-
-/// The interrupt key's byte.
-const INTERRUPT: u8 = 3;
-
 /// The most that waits for a program that is not reading (several of the
 /// largest pastes); a write that would go past it is dropped whole.
 const MOST_WAITING: usize = 64 * 1024 * 1024;
@@ -105,6 +105,8 @@ struct Queue {
     bytes: VecDeque<u8>,
     /// When what waits began to.
     since: Option<Instant>,
+    /// When the system took the first of what the program may not have read yet.
+    taken_since: Option<Instant>,
     /// Wakes the thread while it waits for room; None until it is started.
     wake: Option<UnixStream>,
     /// The terminal let the pty go: the thread ends once all is written.
@@ -115,6 +117,10 @@ struct Queue {
 /// waiting. Linux gives a write this small a buffer of its own while it is under
 /// its limit; FreeBSD promises one byte.
 const PIECE: usize = if cfg!(target_os = "linux") { 256 } else { 1 };
+
+/// More than this waiting is a paste, not keys on their way. Well under the
+/// 4 KB the system takes before it stops looking at keys.
+const A_PASTE: usize = 1024;
 
 /// The largest empty queue kept: a larger one was a paste's.
 const QUEUE_KEPT: usize = 64 * 1024;
@@ -209,6 +215,9 @@ impl TypingShared {
                 Ready::Woken => {}
                 Ready::Gone => q.clear(),
                 Ready::Room => {
+                    if unread(master.as_raw_fd()) == 0 {
+                        q.taken_since = Some(Instant::now());
+                    }
                     let front = q.bytes.as_slices().0;
                     match (&master).write(&front[..front.len().min(PIECE)]) {
                         Ok(n) => drop(q.bytes.drain(..n)),
@@ -487,20 +496,19 @@ impl Pty {
     /// slave (tty_mode_ioctl uses the linked tty), and FreeBSD's pts takes it
     /// on either side. None: not known.
     pub fn asks_password(&self) -> Option<bool> {
-        let (lflag, _) = self.modes()?;
+        let lflag = lflag(&self.modes()?);
         Some(lflag & ECHO == 0 && lflag & ICANON != 0)
     }
 
-    /// The terminal's c_lflag and its interrupt character.
-    fn modes(&self) -> Option<(u32, u8)> {
+    /// The terminal's modes, a struct termios.
+    fn modes(&self) -> Option<[u8; 128]> {
         // Larger than either system's struct termios (Linux 60 bytes, FreeBSD 44).
         let mut t = [0u8; 128];
         // SAFETY: a buffer larger than the struct, and our own descriptor.
         if unsafe { tcgetattr(self.master.as_raw_fd(), t.as_mut_ptr()) } != 0 {
             return None;
         }
-        let lflag = u32::from_ne_bytes([t[LFLAG_AT], t[LFLAG_AT + 1], t[LFLAG_AT + 2], t[LFLAG_AT + 3]]);
-        Some((lflag, t[VINTR_AT]))
+        Some(t)
     }
 
     /// A handle for reading the program's output on another thread: the
@@ -520,35 +528,52 @@ impl Pty {
 
     /// Types `bytes` to the program, without waiting for it to read them.
     pub fn write(&mut self, bytes: &[u8]) {
-        if bytes == [INTERRUPT] && self.interrupt() {
+        if let [key] = bytes
+            && self.signal_key(*key)
+        {
             return;
         }
         self.typing.write(&self.master, bytes);
     }
 
-    /// The interrupt key while earlier typing waits to be read: behind it the
-    /// key would reach nobody, as the system looks at it only when the program
-    /// reads. What waits is dropped (the system drops unread typing at an
-    /// interrupt too) and the signal sent as the key sends it. False if nothing
-    /// is held up, or if the key is no signal to this program: then it goes in its
-    /// turn, and nothing is dropped, so a paste keeps its end marker.
-    fn interrupt(&self) -> bool {
+    /// The interrupt key (or quit, or suspend) while earlier typing waits to be
+    /// read: behind it the key would reach nobody, as the system looks at it only
+    /// when it has room for more. What waits is dropped (the system drops unread
+    /// typing at these keys too) and the signal sent as the key sends it. False if
+    /// nothing waits, or if the key is no signal to this program: then it goes in
+    /// its turn, and nothing is dropped, so a paste keeps its end marker.
+    fn signal_key(&self, key: u8) -> bool {
+        let Some(signal) = self.signal_of(key) else { return false };
         let mut q = self.typing.0.queue();
-        if !q.held_up() || !self.modes().is_some_and(|(l, key)| l & ISIG != 0 && key == INTERRUPT) {
+        let fd = self.master.as_raw_fd();
+        // A paste just made counts at once: the program may take none of it.
+        if !q.held_up() && q.bytes.len() <= A_PASTE && unread(fd) == 0 {
             return false;
         }
-        let fd = self.master.as_raw_fd();
         // Before the signal: a shell that goes on at it would run what is left.
         q.clear();
         drop_unread(fd);
         q.wake();
         // SAFETY: our own descriptor, and a number for its argument.
-        unsafe { ioctl(fd, TIOCSIG, SIGINT) == 0 }
+        unsafe { ioctl(fd, TIOCSIG, signal) == 0 }
     }
 
-    /// Whether what was typed is held up: the program is not reading.
+    /// The signal the system makes of `key` for the program now, if it does.
+    fn signal_of(&self, key: u8) -> Option<i32> {
+        // Not a key anyone turned off (0 on Linux, 0xff on FreeBSD), nor a letter.
+        if !(1..0x20).contains(&key) {
+            return None;
+        }
+        let modes = self.modes()?;
+        SIGNAL_KEYS.iter().find(|(at, _)| lflag(&modes) & ISIG != 0 && modes[CC_AT + at] == key).map(|(_, s)| *s)
+    }
+
+    /// Whether what was typed is held up: the program is not reading. What the
+    /// system took for it counts, once it has lain there a moment: a shell
+    /// between two commands leaves typing unread too.
     pub fn behind(&self) -> bool {
-        self.typing.0.queue().held_up()
+        let q = self.typing.0.queue();
+        q.held_up() || q.taken_since.is_none_or(|t| t.elapsed() > HELD_UP_AFTER) && unread(self.master.as_raw_fd()) > 0
     }
 
     /// The size the program is told: cells, and the text area in pixels
@@ -558,26 +583,60 @@ impl Pty {
     }
 }
 
-/// Drops what the system holds for the program on pty master `fd` and it has
-/// not read. This wakes no wait for room.
+/// A struct termios's c_lflag.
+fn lflag(t: &[u8; 128]) -> u32 {
+    u32::from_ne_bytes([t[LFLAG_AT], t[LFLAG_AT + 1], t[LFLAG_AT + 2], t[LFLAG_AT + 3]])
+}
+
+/// The program's side of pty master `fd`, opened to ask or tell it something.
 #[cfg(target_os = "linux")]
-fn drop_unread(fd: i32) {
+fn program_side(fd: i32) -> Option<OwnedFd> {
     #[cfg(not(any(target_arch = "powerpc", target_arch = "powerpc64")))]
     const TIOCGPTPEER: std::ffi::c_ulong = 0x5441;
     #[cfg(any(target_arch = "powerpc", target_arch = "powerpc64"))]
     const TIOCGPTPEER: std::ffi::c_ulong = 0x2000_5441;
     const O_RDWR_NOCTTY_CLOEXEC: i32 = 0o2 | 0o400 | 0o2000000;
+    // SAFETY: a number for its argument; a new descriptor, owned from here on.
+    unsafe {
+        let side = ioctl(fd, TIOCGPTPEER, O_RDWR_NOCTTY_CLOEXEC);
+        (side >= 0).then(|| OwnedFd::from_raw_fd(side))
+    }
+}
+
+/// How many bytes the system has taken for the program on pty master `fd` and
+/// it has not read (of a line not ended yet, none: no program could).
+#[cfg(target_os = "linux")]
+fn unread(fd: i32) -> usize {
+    #[cfg(not(any(target_arch = "powerpc", target_arch = "powerpc64")))]
+    const FIONREAD: std::ffi::c_ulong = 0x541b;
+    #[cfg(any(target_arch = "powerpc", target_arch = "powerpc64"))]
+    const FIONREAD: std::ffi::c_ulong = 0x4004_667f;
+    let mut n = 0i32;
+    if let Some(side) = program_side(fd) {
+        // SAFETY: our own descriptor, and an int for the answer.
+        unsafe { ioctl(side.as_raw_fd(), FIONREAD, &mut n as *mut i32) };
+    }
+    n.max(0) as usize
+}
+
+/// Not known: FreeBSD's pts tells its master nothing of it.
+#[cfg(not(target_os = "linux"))]
+fn unread(_: i32) -> usize {
+    0
+}
+
+/// Drops what the system holds for the program on pty master `fd` and it has
+/// not read. This wakes no wait for room.
+#[cfg(target_os = "linux")]
+fn drop_unread(fd: i32) {
     const TCIFLUSH: i32 = 0;
     const TCOFLUSH: i32 = 1;
-    // SAFETY: our own descriptor, numbers for arguments, and a new descriptor
-    // that is this function's to close.
+    // SAFETY: our own descriptors, and numbers for arguments.
     unsafe {
         // On its way to the program's side, then what has come there.
         tcflush(fd, TCOFLUSH);
-        let program_side = ioctl(fd, TIOCGPTPEER, O_RDWR_NOCTTY_CLOEXEC);
-        if program_side >= 0 {
-            let program_side = OwnedFd::from_raw_fd(program_side);
-            tcflush(program_side.as_raw_fd(), TCIFLUSH);
+        if let Some(side) = program_side(fd) {
+            tcflush(side.as_raw_fd(), TCIFLUSH);
         }
     }
 }
@@ -718,10 +777,10 @@ mod tests {
         panic!("the interrupt key did not reach the program");
     }
 
-    /// The same under a shell, which goes on: the interrupt key ends what it
-    /// runs, what is typed next runs, and the rest of the paste does not.
-    #[test]
-    fn a_shell_goes_on_after_an_interrupted_paste() {
+    /// A shell runs `sleep`, `bytes` or a little more of lines are pasted, and
+    /// `after` that `key` is typed, then a command: whether that ran, and how
+    /// many of the pasted lines did.
+    fn paste_then_key(bytes: usize, after: std::time::Duration, key: &[u8]) -> (bool, usize) {
         let mut p = super::Pty::spawn("/bin/sh", &[], 80, 24, None).unwrap();
         let r = p.reader().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -729,8 +788,8 @@ mod tests {
         let mut seen = String::new();
         let mut wait_for = |word: &str| {
             let started = std::time::Instant::now();
-            while !seen.contains(word) && started.elapsed() < std::time::Duration::from_secs(8) {
-                if let Ok(b) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            while !seen.contains(word) && started.elapsed() < std::time::Duration::from_secs(5) {
+                if let Ok(b) = rx.recv_timeout(std::time::Duration::from_millis(100)) {
                     seen.push_str(&String::from_utf8_lossy(&b));
                 }
             }
@@ -739,13 +798,52 @@ mod tests {
         p.write(b"echo up-$((40+2)); sleep 60\n");
         assert!(wait_for("up-42").0);
         std::thread::sleep(std::time::Duration::from_millis(300));
-        p.write("echo pasted-$((40+2))\n".repeat(20_000).as_bytes());
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        p.write(b"\x03");
+        let line = "echo pasted-$((40+2))\n";
+        p.write(line.repeat(bytes.div_ceil(line.len())).as_bytes());
+        std::thread::sleep(after);
+        p.write(key);
         p.write(b"echo after-$((40+2))\n");
-        let (after, ran) = wait_for("after-42");
-        assert!(after, "the shell took no more: {ran} pasted lines ran");
-        assert_eq!(ran, 0, "pasted lines ran after the interrupt");
+        wait_for("after-42")
+    }
+
+    /// Under a shell, which goes on: the interrupt key ends what it runs, what
+    /// is typed next runs, and the paste does not, whether the system took all
+    /// of it, a part, or had no time to.
+    #[test]
+    fn a_shell_goes_on_after_an_interrupted_paste() {
+        for after in [500, 0] {
+            for bytes in [4000, 4090, 4200, 6000, 8000, 11_000, 16_000, 70_000, 1_000_000] {
+                let got = paste_then_key(bytes, std::time::Duration::from_millis(after), b"\x03");
+                assert_eq!(got, (true, 0), "{bytes} bytes, the key after {after} ms");
+            }
+        }
+    }
+
+    /// The other keys the system makes signals of: quit, and suspend.
+    #[test]
+    fn quit_and_suspend_get_past_a_paste() {
+        for key in [b"\x1c", b"\x1a"] {
+            for bytes in [8000, 200_000] {
+                let got = paste_then_key(bytes, std::time::Duration::from_millis(500), key);
+                assert_eq!(got, (true, 0), "{key:?} after {bytes} bytes");
+            }
+        }
+    }
+
+    /// Text the system took but the program has not read counts as unread.
+    #[test]
+    fn a_short_paste_nobody_reads_is_known() {
+        let mut p = super::Pty::spawn("/bin/sleep", &["60".into()], 80, 24, None).unwrap();
+        assert!(!p.behind());
+        p.write("a line\n".repeat(1000).as_bytes());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(p.behind());
+        let mut p = super::Pty::spawn("/bin/cat", &[], 80, 24, None).unwrap();
+        let r = p.reader().unwrap();
+        std::thread::spawn(move || super::read_loop(r, |_| true));
+        p.write("a line\n".repeat(1000).as_bytes());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!p.behind(), "all of it was read");
     }
 
     /// This process's threads and open descriptors.
