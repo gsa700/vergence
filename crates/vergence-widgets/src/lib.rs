@@ -74,7 +74,7 @@ pub use marks::{Chip, chip, key_cap};
 pub use region::Region;
 pub use textarea::{AreaOptions, CODE_SPACING, Case, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
-pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
+pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, scrolled};
 pub use ui::{ScrollSpan, draw_box};
 pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};

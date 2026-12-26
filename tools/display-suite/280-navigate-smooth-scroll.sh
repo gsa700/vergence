@@ -1,7 +1,8 @@
 # Settings > Mouse > Smooth scrolling, in Navigate: off, a notch of the wheel
-# moves a page at once; turned on with the switch, a page opened then glides
-# as far in several steps, and one already open does once it goes to another
-# site; off again, the next page jumps. Skipped where WebKit is not installed.
+# moves a page at once, 60 points as in every app; turned on with the switch,
+# a page opened then glides as far in several steps, and one already open does
+# once it goes to another site; off again, the next page jumps. Skipped where
+# WebKit is not installed.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -35,6 +36,7 @@ scenario() {
         middle; was=$(nav_title)
         vctl wheel 1 >/dev/null
         i=0; while [ "$(nav_title)" = "$was" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+        echo "notch: was '$was', now '$(nav_title)' after $i" >>"$OUT/notches.txt"
         nav_title | sed -nE 's/^wheel ([0-9]+) to ([0-9]+).*/\1 \2/p'
     }
     set_win() { vctl windows | grep '"vergence-settings"' | head -1 | cut -d' ' -f1; }
@@ -47,7 +49,7 @@ scenario() {
 
     open "$here#$there" || { check 0 "Navigate opens the page ($(nav_title))"; done_with; return; }
     set -- $(notch) 0 0; off=$1 far=$2
-    check "$(yes_if "[ '$off' = 1 ] && [ '$far' -gt 20 ]")" "off: a notch moves the page at once ($off step, to $far)"
+    check "$(yes_if "[ '$off' = 1 ] && [ '$far' -ge 59 ] && [ '$far' -le 61 ]")" "off: a notch moves the page at once, 60 points ($off step, to $far)"
 
     vctl spawn "$TARGET/vergence-settings --page mouse" >/dev/null
     i=0; while [ -z "$(set_win)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done

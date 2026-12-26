@@ -46,6 +46,11 @@ impl Rgb {
 /// allows, and a window's own corners when the server rounds them.
 pub const RADIUS: f32 = 5.0;
 
+/// How far one notch of a mouse wheel moves what is under it, in points, at
+/// the three lines a notch that Settings > Mouse starts from: about three
+/// lines of text. The toolkit's scroll areas and Navigate's pages both.
+pub const WHEEL_NOTCH: f32 = 60.0;
+
 /// A text size on a screen with text factor `factor` (the server's
 /// `Configure::text`): larger or smaller by it, to half a unit.
 pub fn text_size(size: f32, factor: f32) -> f32 {

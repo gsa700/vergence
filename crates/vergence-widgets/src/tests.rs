@@ -926,7 +926,7 @@ fn a_named_scroll_goes_to_a_kept_place() {
     assert_eq!(ui.scroll_places(), vec![("Page".to_string(), 240.0)]);
     ui.input(&Input::Scroll { x: 20.0, y: 50.0, dx: 0.0, dy: -15.0, wheel: true });
     ui.layout(named(), 200.0, 100.0, &mut Fixed, 10.0);
-    assert_eq!(ui.scroll_offset(), 210.0, "taken once, not again");
+    assert_eq!(ui.scroll_offset(), 180.0, "taken once, not again");
     ui.set_scroll_place("Page", 9000.0);
     ui.layout(named(), 200.0, 100.0, &mut Fixed, 10.0);
     assert_eq!(ui.scroll_offset(), 700.0, "held at the end");
@@ -939,7 +939,10 @@ fn a_page_scrolls() {
     // 40 rows of 20: 800 tall in 100.
     let mut ui = laid(long_page(), 200.0, 100.0);
     ui.input(&Input::Scroll { x: 20.0, y: 50.0, dx: 0.0, dy: 15.0, wheel: true });
-    assert_eq!(ui.scroll_offset(), 30.0);
+    assert_eq!(ui.scroll_offset(), vergence_look::WHEEL_NOTCH, "a notch");
+    // Two fingers on a touchpad: twice their own way, whatever a notch is.
+    ui.input(&Input::Scroll { x: 20.0, y: 50.0, dx: 0.0, dy: 15.0, wheel: false });
+    assert_eq!(ui.scroll_offset(), vergence_look::WHEEL_NOTCH + 30.0);
     ui.input(&Input::Scroll { x: 20.0, y: 50.0, dx: 0.0, dy: 15000.0, wheel: true });
     assert_eq!(ui.scroll_offset(), 700.0, "held at the end");
     // What is under a click is what is shown there.
@@ -1718,12 +1721,12 @@ fn a_wheel_moves_a_sideways_place_sideways() {
     let mut ui = laid(strip(20, None), 300.0, 200.0);
     // A plain wheel's turn: it has no other way to go.
     ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: 15.0, wheel: true });
-    assert_eq!(ui.scroll_offset(), 30.0);
+    assert_eq!(ui.scroll_offset(), 60.0);
     let t0 = bounds(&ui, "t0");
-    assert_eq!((t0.x, t0.y), (-30.0, 0.0), "moved left, not up");
+    assert_eq!((t0.x, t0.y), (-60.0, 0.0), "moved left, not up");
     // A touchpad's sideways swipe.
-    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 10.0, dy: 0.0, wheel: true });
-    assert_eq!(ui.scroll_offset(), 50.0);
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 10.0, dy: 0.0, wheel: false });
+    assert_eq!(ui.scroll_offset(), 80.0);
     ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: 15000.0, wheel: true });
     assert_eq!(ui.scroll_offset(), 900.0, "held at the end");
     // What is under a click is what is shown there.
@@ -2061,7 +2064,7 @@ fn a_box_chooses_what_it_touches() {
     assert_eq!(to(&mut ui, 110.0, 50.0).messages, [M::Box(Boxing::Begin), M::Box(Boxing::Over(vec![1, 2]))]);
     assert!(to(&mut ui, 100.0, 51.0).messages.is_empty(), "nothing new");
     // The wheel turned meanwhile: it stays by the row it began at.
-    let r = ui.input(&Input::Scroll { x: 100.0, y: 51.0, dx: 0.0, dy: 20.0, wheel: true });
+    let r = ui.input(&Input::Scroll { x: 100.0, y: 51.0, dx: 0.0, dy: 10.0, wheel: true });
     assert_eq!(r.messages, [M::Box(Boxing::Over(vec![1, 2, 3, 4]))]);
     assert_eq!(button(&mut ui, 100.0, 51.0, false), [M::Box(Boxing::Done(Some(4)))]);
     // Past the foot it scrolls to the end, one repeated move at a time.

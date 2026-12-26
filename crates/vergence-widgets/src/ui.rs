@@ -317,10 +317,13 @@ const BLINK: Duration = Duration::from_millis(530);
 const SLIDE: Duration = Duration::from_millis(120);
 /// A finger moves this far before a press becomes a scroll.
 const SLOP: f32 = 8.0;
-/// Points scrolled for each unit of the wheel's value (15 a notch): the
-/// same in every scroll area, and in a view an app scrolls itself (Reader's
-/// pages), so one notch goes as far everywhere.
-pub const WHEEL: f32 = 2.0;
+/// Points scrolled for a scroll of `amount` (Input::Scroll's): the same in
+/// every scroll area, and in a view an app scrolls itself (Reader's pages),
+/// so one notch goes as far everywhere. A `wheel` counts 15 a notch; a
+/// touchpad's amount is the fingers' own way, doubled.
+pub fn scrolled(amount: f32, wheel: bool) -> f32 {
+    amount * if wheel { vergence_look::WHEEL_NOTCH / 15.0 } else { 2.0 }
+}
 use crate::scrollbar::Press;
 
 /// The scroll bar's widths and timing are the part's ([`crate::scrollbar`]).
@@ -2890,12 +2893,12 @@ impl<M: Clone> Ui<M> {
                     r.used = true;
                 }
             }
-            Input::Scroll { x, y, dx, dy, .. } => {
+            Input::Scroll { x, y, dx, dy, wheel } => {
                 let area = self.target(x, y).and_then(|id| self.area_doc(id));
                 if self.open.is_none()
                     && let Some(doc) = area
                 {
-                    doc.borrow_mut().wheel(dx * WHEEL, dy * WHEEL);
+                    doc.borrow_mut().wheel(scrolled(dx, wheel), scrolled(dy, wheel));
                     r.redraw = true;
                     r.used = true;
                 } else if self.open.is_some() {
@@ -2903,7 +2906,7 @@ impl<M: Clone> Ui<M> {
                         && let Some(o) = self.open.as_mut()
                     {
                         let max = (n as f32 * item + 8.0 - lr.h).max(0.0);
-                        o.offset = (o.offset + dy * WHEEL).clamp(0.0, max);
+                        o.offset = (o.offset + scrolled(dy, wheel)).clamp(0.0, max);
                     }
                     r.redraw = true;
                     r.used = true;
@@ -2913,7 +2916,7 @@ impl<M: Clone> Ui<M> {
                     }
                     // Sideways, a plain wheel's turn moves it too: it has no other way to go.
                     let d = if self.across(s) && dx != 0.0 { dx } else { dy };
-                    r.redraw = self.scroll_by(s, d * WHEEL);
+                    r.redraw = self.scroll_by(s, scrolled(d, wheel));
                     r.used = true;
                     if self.boxing() {
                         self.box_tell(&mut r);

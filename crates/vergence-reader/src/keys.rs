@@ -20,8 +20,8 @@ impl Viewer {
         match input {
             Input::Scroll { x, y, dx, dy, wheel } => {
                 let smooth = *wheel && !ctrl && motion::smooth_scrolling(&self.desktop);
-                // As far a notch as every scroll area (the toolkit's WHEEL).
-                let (over, down) = (*dx * vergence_widgets::WHEEL, *dy * vergence_widgets::WHEEL);
+                // As far as in every scroll area.
+                let (over, down) = (vergence_widgets::scrolled(*dx, *wheel), vergence_widgets::scrolled(*dy, *wheel));
                 let tr = self.thumb_area.get();
                 if self.sidebar
                     && self.side == Side::Pages
