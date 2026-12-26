@@ -27,9 +27,10 @@
 //!   their own in front: this window is under every other, where a question
 //!   could wait unseen.
 //! - **Launchers**: a desktop entry that is executable (the dock's "Add to
-//!   desktop" makes them so) starts at once; any other (a download, a copy
-//!   from another disk, whose modes may mean nothing: ops.rs) asks first, once ("Allow this launcher to start a program?"), as GNOME
-//!   does: a file from the web must not start a program by a double click.
+//!   desktop" makes them so) starts at once; any other (a download, or one
+//!   copied or moved here from another disk: ops.rs) asks first, once ("Allow
+//!   this launcher to start a program?"), as GNOME does: a file from the web
+//!   must not start a program by a double click.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
