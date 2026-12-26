@@ -258,9 +258,9 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
 /// changed since is nowhere else.
 fn undo_side(side: &Side) -> Result<(), Refused> {
     if let Some(folder) = side.path.parent()
-        && gone(folder)
+        && drive_out(folder)
     {
-        return Err(Refused::Gone("its folder is gone".into()));
+        return Err(Refused::Gone("its folder is gone or empty".into()));
     }
     if let Ok(m) = fs::symlink_metadata(&side.path)
         && (m.file_type().is_symlink() || !m.is_file())
@@ -580,6 +580,16 @@ impl From<&str> for Refused {
 fn gone(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+}
+
+/// Whether `folder` is as one on a drive that is not connected: not there, a
+/// link that leads nowhere, or empty (where the drive goes). What is missing in
+/// it was not removed then, and nothing is to be put there.
+fn drive_out(folder: &Path) -> bool {
+    match fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) => matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    }
 }
 
 /// `skipped`: the files skipped of newer writes ([`skipped_after`]).

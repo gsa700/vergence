@@ -507,6 +507,29 @@ fn a_write_skipped_is_not_lost_to_the_undo_of_an_older_one() {
 }
 
 #[test]
+fn a_new_picture_s_undo_waits_for_its_drive() {
+    let s = Scratch::new("drive-out");
+    let (drive, out, album) = (s.0.join("drive"), s.0.join("out"), s.0.join("linked"));
+    fs::create_dir_all(&drive).unwrap();
+    std::os::unix::fs::symlink(&drive, &album).unwrap();
+    let cover = album.join("cover.jpg");
+    write::write(&[Change::write_file(&cover, jpeg(1, 400), None, "x".into())], &s.root()).batch.unwrap();
+    fs::rename(&drive, &out).unwrap();
+    let waits = || {
+        let (problems, changed, gone) = write::undo_and_changed(&latest(&s.root()).expect("not marked done"));
+        assert_eq!((problems.len(), changed.len(), &gone), (1, 0, &vec![cover.clone()]));
+    };
+    waits();
+    // The folder it is mounted on, empty.
+    fs::create_dir(&drive).unwrap();
+    waits();
+    fs::remove_dir(&drive).unwrap();
+    fs::rename(&out, &drive).unwrap();
+    assert!(undo(&latest(&s.root()).unwrap()).is_empty());
+    assert!(!cover.exists() && latest(&s.root()).is_none());
+}
+
+#[test]
 fn only_pictures_by_their_names_are_saved_beside_the_tracks() {
     let s = Scratch::new("side-refused");
     let dir = s.0.join("album");
