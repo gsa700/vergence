@@ -153,8 +153,8 @@ pub struct Store {
     unlisted: HashMap<u32, Kept>,
     /// The files made since the last list.
     made: HashSet<String>,
-    /// The list on the disk.
-    list: String,
+    /// The list on the disk, once this has written it.
+    list: Option<String>,
     failing: bool,
 }
 
@@ -165,7 +165,7 @@ impl Store {
             listed: HashMap::new(),
             unlisted: HashMap::new(),
             made: HashSet::new(),
-            list: String::new(),
+            list: None,
             failing: false,
         }
     }
@@ -219,7 +219,7 @@ impl Store {
         }
         let named: HashSet<String> = files.iter().flatten().flatten().map(|k| k.name.clone()).collect();
         let list = render(windows, &files);
-        if list != self.list || !d.join("session").is_file() {
+        if self.list.as_ref() != Some(&list) || !d.join("session").is_file() {
             if let Err(error) = vergence_config::write_private(&d.join("session"), list.as_bytes()) {
                 // What was made waits for the next try, less what it no longer needs.
                 self.made.retain(|name| named.contains(name) || fs::remove_file(d.join(name)).is_err());
@@ -227,7 +227,7 @@ impl Store {
                 let docs = windows.iter().flat_map(|w| &w.tabs).filter(|t| t.text.is_some()).map(|t| t.id).collect();
                 return Err(Failed { error, docs });
             }
-            self.list = list;
+            self.list = Some(list);
             // The list on the disk before what the old one named goes.
             let _ = fs::File::open(d).and_then(|f| f.sync_all());
             for e in fs::read_dir(d).into_iter().flatten().flatten() {
@@ -287,8 +287,41 @@ fn name_for(d: &Path, text: &str) -> (String, bool) {
 /// What was kept, read back.
 pub fn load() -> Vec<WindowSnap> {
     let Some(d) = dir() else { return Vec::new() };
-    let Ok(text) = fs::read_to_string(d.join("session")) else { return Vec::new() };
+    let Some(text) = read_kept(&d, "session") else {
+        // The texts it named are no one's now: with a list there, or none at all.
+        if !d.join("session").exists() {
+            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with("text-") && !name.ends_with(".part") {
+                    put_aside(&d, &name);
+                }
+            }
+        }
+        return Vec::new();
+    };
     parse(&text, &d)
+}
+
+/// A file of what is kept. One that is there but cannot be read (the disk
+/// failed, it is damaged) is put aside, for the person to look at: it may be
+/// the only copy of their work, and the next list would have it removed.
+fn read_kept(d: &Path, name: &str) -> Option<String> {
+    match fs::read_to_string(d.join(name)) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            if let Some(to) = put_aside(d, name) {
+                eprintln!("vergence-edit: unsaved work could not be read ({e}); it is in {}", to.display());
+            }
+            None
+        }
+    }
+}
+
+/// Moves a file of what is kept to a name nothing here reads or removes.
+fn put_aside(d: &Path, name: &str) -> Option<PathBuf> {
+    let to = (1..1000).map(|n| d.join(format!("unread-{n}-{name}"))).find(|p| fs::symlink_metadata(p).is_err())?;
+    fs::rename(d.join(name), &to).ok().map(|()| to)
 }
 
 pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
@@ -332,9 +365,8 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
                 continue;
             }
             // Only a text file of our own naming, in our own folder.
-            let text = (f[3] != "-" && f[3].starts_with("text-") && !f[3].contains('/'))
-                .then(|| fs::read_to_string(d.join(f[3])).ok())
-                .flatten();
+            let text =
+                (f[3] != "-" && f[3].starts_with("text-") && !f[3].contains('/')).then(|| read_kept(d, f[3])).flatten();
             let path = (!f[4].is_empty() && f[4].starts_with('/')).then(|| PathBuf::from(f[4]));
             let loaded = text.is_some().then(|| Kept { name: f[3].into(), ..Kept::default() });
             w.tabs.push(TabSnap {
@@ -437,6 +469,31 @@ mod tests {
         assert_eq!(texts(), [Some("kept before".to_string())]);
         s.save(&[one(1, 3, Some("newest"))]).unwrap();
         assert_eq!((texts(), text_files(&d).len()), (vec![Some("newest".to_string())], 1));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_put_aside_not_removed() {
+        let d = dir().unwrap();
+        let mut s = Store::new(Some(d.clone()));
+        s.save(&[one(1, 1, Some("whole")), one(2, 1, Some("damaged"))]).unwrap();
+        let bad = name_for(&d, "damaged").0;
+        fs::write(d.join(&bad), b"dam\xffged").unwrap();
+        let back = load();
+        assert_eq!((back.len(), back[1].tabs[0].text.is_none()), (2, true));
+        Store::new(Some(d.clone())).save(&back).unwrap();
+        assert_eq!(fs::read(d.join(format!("unread-1-{bad}"))).unwrap(), b"dam\xffged");
+        // The list itself: the texts it named go aside with it.
+        let whole = name_for(&d, "whole").0;
+        fs::write(d.join("session"), b"window \xff\n").unwrap();
+        assert!(load().is_empty());
+        let mut s = Store::new(Some(d.clone()));
+        s.save(&[one(1, 1, Some("new"))]).unwrap();
+        // Nothing to keep any more, said by a store that wrote no list yet.
+        Store::new(Some(d.clone())).save(&[]).unwrap();
+        assert!(load().is_empty());
+        assert_eq!(fs::read(d.join("unread-1-session")).unwrap(), b"window \xff\n");
+        assert_eq!(fs::read(d.join(format!("unread-1-{whole}"))).unwrap(), b"whole");
         fs::remove_dir_all(&d).unwrap();
     }
 
