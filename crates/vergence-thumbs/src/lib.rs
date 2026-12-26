@@ -222,24 +222,74 @@ pub fn has_thumbnail(mime: Option<&str>) -> bool {
     mime.is_some_and(|m| m.starts_with("image/") || m == "application/pdf")
 }
 
+/// Why a file got no thumbnail.
+#[derive(Debug, PartialEq)]
+enum Why {
+    /// The file itself: it will have none until it changes.
+    File,
+    /// Something passing (the time ran out on a busy machine, the helper did
+    /// not start, the file could not be read just then): worth another try.
+    Passing,
+}
+
+impl From<vergence_decode::Error> for Why {
+    fn from(e: vergence_decode::Error) -> Why {
+        use vergence_decode::Error as E;
+        match e {
+            E::Refused(_) | E::Crashed(_) => Why::File,
+            E::Io(_) | E::NoHelper | E::TimedOut => Why::Passing,
+        }
+    }
+}
+
+impl From<vergence_pdf::helper::Error> for Why {
+    fn from(e: vergence_pdf::helper::Error) -> Why {
+        use vergence_pdf::helper::Error as E;
+        match e {
+            // Its time running out counts as a crash: at half a minute for one
+            // page that is the file's doing, not a busy machine's.
+            E::Refused(_) | E::Crashed(_) | E::TooLarge => Why::File,
+            E::Io(_) | E::NoHelper => Why::Passing,
+        }
+    }
+}
+
 /// A PDF's first page drawn to fit `size` x `size` pixels, by vergence-pdf's
 /// confined helper (never in this process). None for a PDF that needs a
 /// password, has no pages, or will not draw.
 pub fn pdf_page(path: &Path, size: u32) -> Option<Image> {
-    let mut v = vergence_pdf::helper::Viewer::open(path).ok()?;
+    first_page(path, size).ok()
+}
+
+fn first_page(path: &Path, size: u32) -> Result<Image, Why> {
+    let mut v = vergence_pdf::helper::Viewer::open(path)?;
     if v.info.needs_password {
-        return None;
+        return Err(Why::File);
     }
-    let (w, h) = *v.info.pages.first()?;
+    let (w, h) = *v.info.pages.first().ok_or(Why::File)?;
     let scale = (size as f32 / w.max(h).max(1.0)).clamp(0.01, 8.0);
-    let t = v.render(0, scale, None).ok()?;
-    Some(Image { width: t.width, height: t.height, rgba: t.rgba })
+    let t = v.render(0, scale, None)?;
+    Ok(Image { width: t.width, height: t.height, rgba: t.rgba })
+}
+
+/// The file's thumbnail made anew, decoded apart and shrunk.
+fn make(path: &Path) -> Result<Image, Why> {
+    let m = std::fs::metadata(path).map_err(|_| Why::Passing)?;
+    if !m.is_file() || m.len() > MAX_FILE {
+        return Err(Why::File);
+    }
+    let img = if vergence_types::of_file(path) == "application/pdf" {
+        first_page(path, SIZE)?
+    } else {
+        decoded(vergence_decode::decode_file(path, Some((SIZE, SIZE)))?).ok_or(Why::File)?
+    };
+    Ok(shrink(&img, SIZE))
 }
 
 /// The file's thumbnail: the cache's if fresh, else made (decoded apart,
 /// shrunk, written to the cache). None for a file that is not a picture
-/// the helper can read (marked failed until it changes), or that is in the
-/// thumbnail cache itself.
+/// the helper can read (marked failed until it changes), that could not be
+/// tried properly just now (not marked), or that is in the thumbnail cache itself.
 pub fn get(path: &Path) -> Option<Image> {
     let (large, fail) = places(path)?;
     if cache_dir().is_some_and(|c| path.starts_with(&c)) {
@@ -255,26 +305,15 @@ pub fn get(path: &Path) -> Option<Image> {
     if vergence_types::read_regular(&fail, MAX_CACHED).is_ok_and(|b| fresh(&b, &link, time)) {
         return None;
     }
-    let pdf = vergence_types::of_file(path) == "application/pdf";
-    let made = std::fs::metadata(path)
-        .ok()
-        .filter(|m| m.is_file() && m.len() <= MAX_FILE)
-        .and_then(|_| {
-            if pdf {
-                pdf_page(path, SIZE)
-            } else {
-                vergence_decode::decode_file(path, Some((SIZE, SIZE))).ok().and_then(decoded)
-            }
-        })
-        .map(|img| shrink(&img, SIZE));
-    match made {
-        Some(img) => {
+    match make(path) {
+        Ok(img) => {
             if let Some(bytes) = encode(&img, &link, time) {
                 let _ = write_private(&large, &bytes);
             }
             Some(img)
         }
-        None => {
+        Err(Why::Passing) => None,
+        Err(Why::File) => {
             // The spec's failure mark: a 1x1 PNG with the same text.
             let dot = Image { width: 1, height: 1, rgba: vec![0; 4] };
             if let Some(bytes) = encode(&dot, &link, time) {
