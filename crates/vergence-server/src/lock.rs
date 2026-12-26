@@ -609,6 +609,13 @@ impl Server {
         self.lock.on && !(self.lock.curtain && self.remote.passing)
     }
 
+    /// Whether what is being drawn now is the lock and nothing of the session.
+    /// Behind Vergence Remote's curtain, a remote view draws the session
+    /// (`remote.drawing`); the desk's monitors draw the lock.
+    pub fn lock_drawn(&self) -> bool {
+        self.lock.on && !(self.lock.curtain && self.remote.drawing)
+    }
+
     /// Whether the session is locked for its own features (screenshots, the
     /// session dialog, apps' screenshot requests): not behind the curtain,
     /// where the remote person is using it.
@@ -651,6 +658,7 @@ impl Server {
         self.card_close();
         self.drawer_close();
         self.shelf_cancel();
+        self.capture_let_go();
         // No window keeps the keyboard; no program's own cursor is drawn.
         // Behind the curtain the window keeps it: only the remote viewer's
         // keys reach it (the seat sends the desk's to the lock).

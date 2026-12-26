@@ -100,11 +100,14 @@ fn screen_elements(
         }
     }
     // Super+Shift+4's picker, over everything but the pointer, and the last
-    // screenshot's thumbnail (capture.rs).
-    elements.extend(state.capture_camera_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
-    elements.extend(state.capture_pick_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
-    elements.extend(state.shot_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
-    elements.extend(state.bar_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+    // screenshot's thumbnail (capture.rs). Never over the lock: a thumbnail is
+    // a picture of the session.
+    if !state.lock_drawn() {
+        elements.extend(state.capture_camera_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+        elements.extend(state.capture_pick_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+        elements.extend(state.shot_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+        elements.extend(state.bar_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+    }
     elements.extend(state.scene(renderer, output, scale).into_iter().map(crate::zoom::Inner::Scene));
     elements
 }
