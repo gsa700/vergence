@@ -135,9 +135,9 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
             Ok(()) => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
                 progress.total.fetch_add(tree_size(&path), Ordering::Relaxed);
-                may_leave(&path)?;
+                let how = may_leave(&path)?;
                 synced(f.sync_all())?;
-                copy_whole(&path, &dest, progress, true)?;
+                copy_whole(&path, &dest, progress, Some(how))?;
                 // Emptied meanwhile, the Trash has lost the info of a file
                 // that was not there yet; without it nothing is put back.
                 if !info_path.exists()
@@ -359,18 +359,31 @@ fn synced(r: io::Result<()>) -> io::Result<()> {
 /// hidden name beside it, so one cut short, even by the program ending, never
 /// passes for the real thing. One that fails or is stopped is removed.
 pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
-    copy_whole(from, to, progress, false)
+    copy_whole(from, to, progress, None)
 }
 
-/// [`copy_tree`]; with `kept`, done only when all of it is on the disk: the
-/// original is to be removed after it.
-fn copy_whole(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Result<()> {
+/// A move made by copying: done only when all of it is on the disk, for the
+/// original is to be removed after it. Holds the file system it comes from
+/// if that one keeps modes.
+#[derive(Clone, Copy)]
+struct Move(Option<u64>);
+
+/// Whether a file of this name is a launcher, which the desktop starts at a
+/// double click if it may run.
+fn is_launcher(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    const END: &[u8] = b".desktop";
+    p.file_name().is_some_and(|n| n.len() >= END.len() && n.as_bytes()[n.len() - END.len()..].eq_ignore_ascii_case(END))
+}
+
+/// [`copy_tree`], or the copy a move is made by.
+fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -> io::Result<()> {
     let dir = to.parent().ok_or_else(|| io::Error::other("no folder to copy into"))?;
     if to.starts_with(from) || within(dir, from) {
         return Err(io::Error::other("a folder cannot be copied into itself"));
     }
     let part = part_name(dir);
-    let made = copy_part(from, &part, progress, kept).and_then(|()| {
+    let made = copy_part(from, &part, progress, moved).and_then(|()| {
         if to.symlink_metadata().is_ok() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there"));
         }
@@ -380,14 +393,16 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Re
         let _ = remove_tree(&part);
         return made;
     }
-    if kept && let Err(e) = synced(fs::File::open(dir).and_then(|d| d.sync_all())) {
+    if moved.is_some()
+        && let Err(e) = synced(fs::File::open(dir).and_then(|d| d.sync_all()))
+    {
         let _ = remove_tree(to);
         return Err(e);
     }
     Ok(())
 }
 
-fn copy_part(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Result<()> {
+fn copy_part(from: &Path, to: &Path, progress: &Progress, moved: Option<Move>) -> io::Result<()> {
     if progress.stop.load(Ordering::Relaxed) {
         return Err(stopped());
     }
@@ -400,9 +415,9 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Res
         for e in fs::read_dir(from)? {
             // A folder that cannot be listed to its end is not copied whole.
             let e = e?;
-            copy_part(&e.path(), &to.join(e.file_name()), progress, kept)?;
+            copy_part(&e.path(), &to.join(e.file_name()), progress, moved)?;
         }
-        if kept {
+        if moved.is_some() {
             synced(fs::File::open(to).and_then(|d| d.sync_all()))?;
         }
         let _ = fs::set_permissions(to, m.permissions());
@@ -430,24 +445,34 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, kept: bool) -> io::Res
         copied += n as u64;
         progress.done.fetch_add(n as u64, Ordering::Relaxed);
     }
-    if kept {
+    if moved.is_some() {
         let now = src.metadata()?;
         if copied < now.len() || now.modified().ok() != m.modified().ok() {
             return Err(io::Error::other("it was changed while it was copied"));
         }
     }
     // The modes without setuid, setgid or sticky: a copy is the person's own
-    // file, and a stick's setuid program must not become one here.
+    // file, and a stick's setuid program must not become one here. Nor may a
+    // launcher from another disk start without asking: on a drive that keeps
+    // no modes every file looks runnable. A copy on one disk keeps the bit
+    // (whoever allowed the launcher there need not again), and so does a move
+    // from a file system whose modes mean something.
     {
-        use std::os::unix::fs::PermissionsExt;
-        dst.set_permissions(fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let asks = is_launcher(from)
+            && match moved {
+                Some(Move(keeps)) => keeps != Some(m.dev()),
+                None => dst.metadata()?.dev() != m.dev(),
+            };
+        let mask = if asks { 0o666 } else { 0o777 };
+        dst.set_permissions(fs::Permissions::from_mode(m.permissions().mode() & mask))?;
     }
     if let Ok(t) = m.modified() {
         let _ = dst.set_modified(t);
     }
     // Where it came from goes with it (a download's mark: origin.rs).
     vergence_types::origin::copy(from, to);
-    if kept { synced(dst.sync_all()) } else { Ok(()) }
+    if moved.is_some() { synced(dst.sync_all()) } else { Ok(()) }
 }
 
 /// Removes a file, a link, or a folder and all in it, the person's own
@@ -476,13 +501,21 @@ pub fn remove_tree(p: &Path) -> io::Result<()> {
 
 /// Whether what is in `from`'s folder may be taken out of it, asked before a
 /// long copy that would end in a refusal. A full disk still gives things up.
-fn may_leave(from: &Path) -> io::Result<()> {
-    let Some(dir) = from.parent() else { return Ok(()) };
+/// The same try tells whether modes are kept there: a file made private is
+/// not where a mount gives every file one mode (FAT, exFAT, some shares).
+fn may_leave(from: &Path) -> io::Result<Move> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let Some(dir) = from.parent() else { return Ok(Move(None)) };
     let probe = part_name(dir);
-    match fs::create_dir(&probe) {
-        Ok(()) => fs::remove_dir(&probe),
+    match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&probe) {
+        Ok(f) => {
+            let keeps = f.metadata().ok().filter(|m| m.permissions().mode() & 0o777 == 0o600).map(|m| m.dev());
+            fs::remove_file(&probe)?;
+            Ok(Move(keeps))
+        }
         Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => Err(e),
-        Err(_) => Ok(()),
+        // Not known: a launcher asks once more rather than never.
+        Err(_) => Ok(Move(None)),
     }
 }
 
@@ -552,8 +585,8 @@ pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<Opti
             Ok(None)
         }
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
-            may_leave(from)?;
-            copy_whole(from, to, progress, true)?;
+            let how = may_leave(from)?;
+            copy_whole(from, to, progress, Some(how))?;
             Ok(let_go(from, to))
         }
         Err(e) => Err(e),
@@ -1207,5 +1240,39 @@ pub(crate) mod tests {
             }
         }
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_launcher_from_another_disk_is_not_runnable_until_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, Some(o)) = (tmp("launch"), other_disk("launch")) else { return };
+        let bits = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        let src = o.join("stick");
+        fs::create_dir_all(&src).unwrap();
+        for n in ["a.desktop", "b.DeskTop", ".desktop", "tool.sh"] {
+            fs::write(src.join(n), n).unwrap();
+            mode(&src.join(n), 0o755);
+        }
+        let p = Progress::default();
+        // A copy to another disk, alone or in its folder.
+        copy_tree(&src, &d.join("copy"), &p).unwrap();
+        copy_tree(&src.join("a.desktop"), &d.join("a 2.desktop"), &p).unwrap();
+        for n in ["copy/a.desktop", "copy/b.DeskTop", "copy/.desktop", "a 2.desktop"] {
+            assert_eq!(bits(&d.join(n)), 0o644, "{n}");
+        }
+        assert_eq!(bits(&d.join("copy/tool.sh")), 0o755, "a program stays one");
+        // On one disk the person's own answer goes with it.
+        copy_tree(&src.join("a.desktop"), &o.join("mine.desktop"), &p).unwrap();
+        assert_eq!(bits(&o.join("mine.desktop")), 0o755);
+        // Moved from a disk that keeps modes it stays allowed; from one that
+        // does not (as FAT, which a test cannot mount), it asks.
+        copy_whole(&src, &d.join("fat"), &p, Some(Move(None))).unwrap();
+        assert_eq!((bits(&d.join("fat/a.desktop")), bits(&d.join("fat/tool.sh"))), (0o644, 0o755));
+        assert!(may_leave(&src).unwrap().0.is_some());
+        assert_eq!(names(&o), ["mine.desktop", "stick"], "the try leaves nothing");
+        move_item(&src, &d.join("moved"), &p).unwrap();
+        assert_eq!(bits(&d.join("moved/a.desktop")), 0o755);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
     }
 }
