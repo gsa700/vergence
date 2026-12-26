@@ -61,6 +61,7 @@ check() {
 }
 
 for packages in vergence-core "vergence-core vergence-term" "vergence vergence-core" vergence; do
+    case $packages in *vergence-core*) owner=vergence-core ;; *) owner=vergence ;; esac
     machine
     installer "$packages" --browser
     check "[$packages] an install is refused" 'case $out in *"installed here"*) true ;; *) false ;; esac'
@@ -68,7 +69,9 @@ for packages in vergence-core "vergence-core vergence-term" "vergence vergence-c
     check "[$packages] --uninstall ran" 'case $out in *"removed Vergence from"*) true ;; *) false ;; esac'
     check "[$packages] --uninstall leaves the PAM files" '[ "$(ls "$tmp/etc/pam.d" | wc -l)" -eq 5 ]'
     check "[$packages] --uninstall leaves the login screen setting" '[ -e "$tmp/var/lib/vdm/login-screen" ]'
-    check "[$packages] --uninstall says how to get the service back" 'case $out in *"xbps-install -f vergence"*) true ;; *) false ;; esac'
+    # Twice -f: once keeps the configuration files, which the PAM files and the sleep hook are.
+    check "[$packages] --uninstall says how to get the package's files back" 'case $out in *"xbps-install -ff $owner "*) true ;; *) false ;; esac'
+    check "[$packages] --uninstall says that resets the configuration" 'case $out in *"configuration files"*reset*) true ;; *) false ;; esac'
 done
 machine
 installer "" --browser

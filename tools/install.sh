@@ -175,7 +175,7 @@ if [ -n "$uninstall" ]; then
     rmdir "$docs" 2>/dev/null || true
     echo "removed Vergence from $destdir$prefix (user settings and logs kept)"
     if [ -n "$package" ]; then
-        echo "the $package package is installed here: put back any of its files this install wrote over with sudo xbps-install -f $package"
+        echo "the $package package is installed here: put back its files that this install wrote over with sudo xbps-install -ff $package (its configuration files, /etc/pam.d/vdm* among them, are reset to the package's own)"
     fi
     exit 0
 fi
