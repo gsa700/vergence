@@ -18,6 +18,11 @@ const FRONT: u32 = 2;
 const COMMENT: u32 = 3;
 const FENCE: u32 = 4;
 
+/// Markdown fences highlighted inside each other; one opened deeper is plain
+/// code. Each keeps a state inside the one around it, so without a limit a file
+/// that opens one a line costs the cube of its length.
+const MAX_FENCES: usize = 4;
+
 /// Up to three spaces of indentation, as block markers allow: the rest, or
 /// None if indented more (or with a tab).
 fn block_start(line: &str) -> Option<usize> {
@@ -57,6 +62,12 @@ fn fence_close(line: &str, c: u8, len: usize) -> bool {
 fn info_language(info: &str) -> Option<LangId> {
     let word = info.split_whitespace().next()?.trim_matches(|c| c == '{' || c == '}' || c == '.');
     by_name(word.split(',').next().unwrap_or(word))
+}
+
+/// Whether `lang` is this highlighter (a language file named Markdown takes its
+/// place everywhere, and then none of this runs).
+fn is_markdown(lang: LangId) -> bool {
+    language(lang).name == "Markdown"
 }
 
 /// The ground a line stands on: a list item's by its status mark (✅ or a
@@ -102,6 +113,13 @@ fn is_rule(line: &str) -> bool {
 
 impl Highlight for Markdown {
     fn line(&self, state: &mut State, line: &str, out: &mut Vec<Span>) {
+        self.line_inside(state, line, out, 0);
+    }
+}
+
+impl Markdown {
+    /// A line of Markdown that is itself inside `fences` Markdown fences.
+    fn line_inside(&self, state: &mut State, line: &str, out: &mut Vec<Span>, fences: usize) {
         let at_start = state.0.is_empty();
         match state.0.first().copied() {
             Some(FRONT) => {
@@ -136,7 +154,12 @@ impl Highlight for Markdown {
                         let mut inner = State(state.0[4..].to_vec());
                         let first = out.len();
                         if line.len() <= crate::MAX_LINE {
-                            language(LangId(l as u16)).highlight.line(&mut inner, line, out);
+                            let lang = LangId(l as u16);
+                            if is_markdown(lang) {
+                                self.line_inside(&mut inner, line, out, fences + 1);
+                            } else {
+                                language(lang).highlight.line(&mut inner, line, out);
+                            }
                         }
                         // Its plain words are code too, not the document's prose.
                         crate::fill_source(out, first, 0, line.len());
@@ -161,7 +184,8 @@ impl Highlight for Markdown {
         }
         if let Some((c, len, info)) = fence_open(line) {
             push(out, 0, line.len(), Kind::Meta);
-            let lang = info_language(info).map_or(0, |l| l.0 as u32 + 1);
+            let lang = info_language(info).filter(|l| fences < MAX_FENCES || !is_markdown(*l));
+            let lang = lang.map_or(0, |l| l.0 as u32 + 1);
             *state = State(vec![FENCE, c as u32, len as u32, lang]);
             return;
         }
@@ -507,6 +531,30 @@ mod tests {
 
     fn has(v: &[(String, Kind)], text: &str, kind: Kind) -> bool {
         v.iter().any(|(t, k)| t == text && *k == kind)
+    }
+
+    /// Markdown fences opened inside each other, one a line: the state stays
+    /// small however many there are, and Markdown shown inside Markdown (a
+    /// guide's examples) is still colored.
+    #[test]
+    fn fences_inside_fences_stop_nesting() {
+        let mut state = State(vec![super::NORMAL]);
+        for n in 0..100_000 {
+            spans(&mut state, "```md");
+            assert!(state.0.len() <= 32, "line {n}: a state of {} words", state.0.len());
+        }
+        let mut state = State(vec![super::NORMAL]);
+        spans(&mut state, "~~~~~md");
+        assert!(has(&spans(&mut state, "# Title"), "# Title", Kind::Heading));
+        spans(&mut state, "~~~~md");
+        assert!(has(&spans(&mut state, "# Title"), "# Title", Kind::Heading), "an example inside an example");
+        spans(&mut state, "```python");
+        assert!(has(&spans(&mut state, "def f():"), "def", Kind::Keyword));
+        for close in ["```", "~~~~", "~~~~~"] {
+            assert!(has(&spans(&mut state, close), close, Kind::Meta), "{close}");
+        }
+        assert!(has(&spans(&mut state, "# Title"), "# Title", Kind::Heading));
+        assert_eq!(state.0.first(), Some(&super::NORMAL), "each fence closed its own");
     }
 
     /// Items by their status mark, their indented notes with them (a wish list).

@@ -2,7 +2,6 @@
 //! share, the session that starts the program and reads it on a thread of
 //! its own, and a tab's terminals. The window itself is in main.rs.
 
-use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -288,7 +287,7 @@ impl Session {
             )?,
         };
         let reader = pty.reader()?;
-        let mut replies = pty.writer()?;
+        let replies = pty.writer()?;
         // Output from before this terminal attached comes first: drawn, but
         // its queries were answered when they came, and its bell and
         // clipboard writes happened then.
@@ -318,7 +317,7 @@ impl Session {
         let sync_timer = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Named, so that a look at the threads says which is parsing.
         std::thread::Builder::new().name("parse".into()).spawn(move || {
-            let mut feed = |bytes: &[u8], replaying: bool| {
+            let feed = |bytes: &[u8], replaying: bool| {
                 let (out, bits) = {
                     let mut guard = lock(&shared);
                     let s = &mut *guard;
@@ -378,7 +377,7 @@ impl Session {
                     (std::mem::take(&mut s.grid.out), bits)
                 };
                 if !out.is_empty() && !replaying {
-                    let _ = replies.write_all(&out);
+                    replies.write(&out);
                 }
                 // The window is woken for news it has not been told already: "draw"
                 // stays up until a frame has been drawn, so a flood wakes it once a

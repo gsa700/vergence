@@ -200,7 +200,7 @@ impl EditWindow {
                     markdown::view(&r.doc, Look { follow: Some(caret), ..Look::default() }, handlers).max_width(760.0);
                 if r.doc.limited {
                     column(vec![
-                        label("Some of this file is nested too deeply to show as written: the deepest parts are shown flatter.")
+                        label("Some of this file is nested too deeply, or has tables too wide, to show as written: those parts are shown flatter.")
                             .size(12.0)
                             .dim()
                             .wrap()

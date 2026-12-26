@@ -197,6 +197,15 @@ fn wanting<'a>(ctx: &'a Context, opts: &'a Options) -> Option<(&'a vergence_opti
 /// The rows for what's typed, from the command's options. `folder` is the
 /// shell's, for file names.
 pub fn items(ctx: &Context, opts: &Options, folder: Option<&std::path::Path>) -> Vec<Item> {
+    let mut rows = all_items(ctx, opts, folder);
+    // Taken, a row's word goes to the shell as typed keys, and a control
+    // character in it (a file's name may hold any) would be one: Ctrl+U and
+    // Ctrl+O in a name clear the line and run another.
+    rows.retain(|i| !i.word.contains(char::is_control));
+    rows
+}
+
+fn all_items(ctx: &Context, opts: &Options, folder: Option<&std::path::Path>) -> Vec<Item> {
     // An option's argument: values of its kind.
     if let Some((arg, prefix, typed)) = wanting(ctx, opts) {
         let rows: Vec<Item> = vergence_options::values::values(arg.kind, typed, folder)
@@ -509,6 +518,26 @@ mod tests {
         let dir =
             Item { word: "my dir/".into(), label: String::new(), arg: String::new(), about: String::new(), more: true };
         assert_eq!(dir.rest("my"), "\\ dir/", "escaped, and no space after a folder");
+    }
+
+    /// A file's name may hold control characters, which a shell's line editor
+    /// takes as keys: such a file is not offered.
+    #[test]
+    fn names_with_control_characters_are_not_offered() {
+        let dir = std::env::temp_dir().join(format!("vergence-term-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a\u{15}reboot\u{f}", "a\nb", "a\u{7f}", "a\u{9b}A", "a b", "aé"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let mut o = opts();
+        o.opts.push(Opt {
+            names: vec!["-f".into()],
+            arg: Some(Arg { name: "FILE".into(), kind: Kind::File, optional: false }),
+            about: String::new(),
+        });
+        let words: Vec<String> = items(&ctx("cat -f a").unwrap(), &o, Some(&dir)).into_iter().map(|i| i.word).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(words, ["a b", "aé"]);
     }
 
     #[test]
