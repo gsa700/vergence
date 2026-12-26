@@ -27,7 +27,8 @@
 //! - `slow=MS`: each open, list, read, write and free-space call there waits
 //!   MS milliseconds first;
 //! - `deny`: opening fails with EACCES;
-//! - `syncfail`: fsync, fdatasync and syncfs fail with EIO.
+//! - `syncfail`: fsync, fdatasync and syncfs fail with EIO;
+//! - `diskfail`: syncfs alone does, as where only a file's bytes were lost.
 //!
 //! Calls taken: open, open64, openat, openat64, opendir, read, pread64,
 //! write, pwrite64, fsync, fdatasync, syncfs, close, statfs, statfs64, statvfs,
@@ -61,6 +62,7 @@ pub struct Effects {
     pub slow_ms: u64,
     pub deny: bool,
     pub syncfail: bool,
+    pub diskfail: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +93,7 @@ pub fn parse(text: &str) -> Vec<Rule> {
                 "hang" => e.hang = true,
                 "deny" => e.deny = true,
                 "syncfail" => e.syncfail = true,
+                "diskfail" => e.diskfail = true,
                 _ if effect.starts_with("full@") => e.full_at = num(&effect[5..]).or_else(|| bad(effect, &mut ok)),
                 _ if effect.starts_with("eio@") => e.eio_at = num(&effect[4..]).or_else(|| bad(effect, &mut ok)),
                 _ if effect.starts_with("slow=") => {
@@ -526,7 +529,7 @@ pub unsafe extern "C" fn fsync(fd: c_int) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn syncfs(fd: c_int) -> c_int {
-    if sync_fails(fd) {
+    if sync_fails(fd) || rule_of_fd(fd).is_some_and(|r| rules()[r].effects.diskfail) {
         return fail(EIO);
     }
     {

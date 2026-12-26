@@ -1,5 +1,5 @@
 # FileView moving a folder to a disk that takes every write and then says it
-# could not put them there (vergence-faults' syncfail): said in the window,
+# could not put them there (vergence-faults' diskfail): said in the window,
 # the original whole, and nothing left on that disk.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -7,7 +7,7 @@ scenario() {
     usb=$FAULTS/full
     rm -rf "$src"; mkdir -p "$src/deck/sub"
     echo one > "$src/deck/one.txt"; echo two > "$src/deck/sub/two.txt"
-    show() { vctl spawn "env LD_PRELOAD=$FAULTLIB VERGENCE_FAULTS=$usb=syncfail $TARGET/vergence-files $1" >/dev/null; wait_for 10 win_up vergence-files; sleep 1.5; vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4; }
+    show() { vctl spawn "env LD_PRELOAD=$FAULTLIB VERGENCE_FAULTS=$usb=diskfail $TARGET/vergence-files $1" >/dev/null; wait_for 10 win_up vergence-files; sleep 1.5; vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4; }
     show "$src"; vctl key ctrl+a >/dev/null; sleep 0.4; vctl key ctrl+x >/dev/null; sleep 0.6
     show "$usb"; vctl key ctrl+v >/dev/null
     check "$(yes_if "wait_for 5 says vergence-files 'deck.*error'")" "the failure is said"

@@ -1542,7 +1542,7 @@ pub(crate) mod tests {
 
     #[test]
     fn any_name_comes_back_from_the_trash_and_goes_where_it_is_pasted() {
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::ffi::OsStringExt;
         let d = tmp("anyname");
         let _own = own_trash(&d);
         let (a, b) = (d.join("a"), d.join("b"));
