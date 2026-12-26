@@ -241,12 +241,41 @@ fn pathological_inputs_are_linear() {
         ("entities", "&amp".repeat(n)),
         ("tildes", "~a ~~b ".repeat(n)),
         ("autolinks", "www.a.b_c".repeat(n)),
+        ("refused autolinks", "www.a_".repeat(n)),
+        ("autolinks with empty parts", "www..a_".repeat(n)),
+        ("an autolink's closing parentheses", "http://a.b/".to_string() + &")".repeat(n)),
+        ("many autolinks", "*a* www.a.b ".repeat(n * 2)),
+        ("delimiter rows of other widths", "a\n".to_string() + &"-|-\n-|-|-\n".repeat(n * 4)),
+        ("many tables", "a|b\n-|-\n\n".repeat(n * 4)),
+        ("many references", "[a]: b\n".repeat(n * 8)),
     ];
     for (name, input) in cases {
         let t = std::time::Instant::now();
         let _ = parse(&input);
         let took = t.elapsed();
         assert!(took.as_secs_f64() < 2.0, "{name}: {took:?} for {} bytes", input.len());
+    }
+}
+
+/// Where a refused address says none starts before, none does: what is skipped
+/// for speed changes no link.
+#[test]
+fn a_refused_address_skips_no_other() {
+    use crate::autolink::domain;
+    let mut rng = vergence_fuzz::Rng::new(0x646f_6d61);
+    for _ in 0..vergence_fuzz::iters(20_000) {
+        let run: Vec<u8> = (0..rng.below(14)).map(|_| b"ab._.-"[rng.below(6)]).collect();
+        for start in 0..run.len() {
+            if let Err(none_before) = domain(&run[start..]) {
+                for later in start..start + none_before {
+                    assert!(
+                        domain(&run[later..]).is_err(),
+                        "{:?} from {start}: {later}",
+                        String::from_utf8_lossy(&run)
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -8,15 +8,14 @@ use crate::scan::normalize_uri;
 /// Text runs made links where they hold an address, in place; not inside
 /// links, images or code.
 pub fn linkify(inlines: &mut Vec<Inline>, depth: usize) {
-    let mut i = 0;
-    while i < inlines.len() {
-        match &mut inlines[i] {
+    // Into a new list: links put into the old one would move all after them, each time.
+    let mut out = Vec::with_capacity(inlines.len());
+    for mut inline in inlines.drain(..) {
+        match &mut inline {
             Inline::Text(t) => {
                 let found = split(t);
                 if found.len() > 1 || matches!(found.first(), Some(Inline::Link { .. })) {
-                    let n = found.len();
-                    inlines.splice(i..i + 1, found);
-                    i += n;
+                    out.extend(found);
                     continue;
                 }
             }
@@ -25,8 +24,9 @@ pub fn linkify(inlines: &mut Vec<Inline>, depth: usize) {
             }
             _ => {}
         }
-        i += 1;
+        out.push(inline);
     }
+    *inlines = out;
 }
 
 fn boundary(prev: Option<char>) -> bool {
@@ -38,26 +38,34 @@ fn boundary(prev: Option<char>) -> bool {
 
 /// A run of domain characters at the start of `s`: its length, if it is a
 /// valid domain (a period between segments; no underscore in the last two).
-fn domain(s: &[u8]) -> Option<usize> {
+/// If not, how far into the run no valid domain starts either: a long run is
+/// refused at once, not again from each `www.` in it.
+pub(crate) fn domain(s: &[u8]) -> Result<usize, usize> {
     let n = s.iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')).count();
-    let d = &s[..n];
-    let segs: Vec<&[u8]> = d.split(|b| *b == b'.').collect();
     // A period at the end belongs to the sentence.
-    let segs: Vec<&[u8]> =
-        if segs.last().is_some_and(|l| l.is_empty()) { segs[..segs.len() - 1].to_vec() } else { segs };
-    if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
-        return None;
+    let d = s[..n].strip_suffix(b".").unwrap_or(&s[..n]);
+    // What is wrong with the run's end is wrong from any start before it.
+    let Some(dot) = d.iter().rposition(|b| *b == b'.').filter(|dot| dot + 1 < d.len()) else { return Err(n) };
+    let last_two = d[..dot].iter().rposition(|b| *b == b'.').map_or(0, |k| k + 1);
+    if let Some(k) = d[last_two..].iter().rposition(|b| *b == b'_') {
+        return Err(last_two + k + 1);
     }
-    if segs[segs.len() - 2..].iter().any(|s| s.contains(&b'_')) {
-        return None;
+    // An empty segment: two periods together, or one at the start.
+    if let Some(k) = d.windows(2).rposition(|w| w == b"..") {
+        return Err(k + 2);
     }
-    Some(n)
+    if d[0] == b'.' {
+        return Err(1);
+    }
+    Ok(n)
 }
 
 /// The end of an address's path, after trailing punctuation, unmatched
 /// closing parentheses and a final entity-like run are left out.
 fn trim_end(s: &str, mut end: usize) -> usize {
     let b = s.as_bytes();
+    // The parentheses before `end`, opening and closing: counted once.
+    let mut parens: Option<(usize, usize)> = None;
     loop {
         if end == 0 {
             return 0;
@@ -66,9 +74,12 @@ fn trim_end(s: &str, mut end: usize) -> usize {
         if matches!(c, b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' | b'\'' | b'"') {
             end -= 1;
         } else if c == b')' {
-            let open = b[..end].iter().filter(|b| **b == b'(').count();
-            let close = b[..end].iter().filter(|b| **b == b')').count();
+            let (open, close) = parens.get_or_insert_with(|| {
+                let count = |p: u8| b[..end].iter().filter(|b| **b == p).count();
+                (count(b'('), count(b')'))
+            });
             if close > open {
+                *close -= 1;
                 end -= 1;
             } else {
                 return end;
@@ -89,8 +100,9 @@ fn trim_end(s: &str, mut end: usize) -> usize {
     }
 }
 
-/// A web address at `at`: its end and the address a link goes to.
-fn web(s: &str, at: usize) -> Option<(usize, String)> {
+/// A web address at `at`: its end and the address a link goes to. No domain
+/// starts before `refused`, which moves on with each one refused.
+fn web(s: &str, at: usize, refused: &mut usize) -> Option<(usize, String)> {
     let rest = &s[at..];
     let (skip, prefix) = if rest.starts_with("www.") {
         (0, "http://")
@@ -104,7 +116,16 @@ fn web(s: &str, at: usize) -> Option<(usize, String)> {
         return None;
     };
     let b = rest.as_bytes();
-    let d = domain(&b[skip..])?;
+    if at + skip < *refused {
+        return None;
+    }
+    let d = match domain(&b[skip..]) {
+        Ok(d) => d,
+        Err(none_before) => {
+            *refused = at + skip + none_before;
+            return None;
+        }
+    };
     let mut end = skip + d;
     while end < b.len() && !b[end].is_ascii_whitespace() && b[end] != b'<' {
         end += 1;
@@ -154,12 +175,13 @@ fn split(t: &str) -> Vec<Inline> {
     let mut out = Vec::new();
     let mut plain = 0;
     let mut i = 0;
+    let mut refused = 0;
     let b = t.as_bytes();
     while i < b.len() {
         let prev = t[..i].chars().next_back();
         if matches!(b[i], b'w' | b'h' | b'f')
             && boundary(prev)
-            && let Some((end, dest)) = web(t, i)
+            && let Some((end, dest)) = web(t, i, &mut refused)
         {
             if i > plain {
                 out.push(Inline::Text(t[plain..i].to_string()));

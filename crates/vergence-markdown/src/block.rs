@@ -309,6 +309,15 @@ impl Parser {
         id
     }
 
+    /// Takes `child` out of `parent`: looked for from the end, where it
+    /// nearly always is, so that many taken out cost no walk each.
+    fn remove_child(&mut self, parent: usize, child: usize) {
+        let children = &mut self.nodes[parent].children;
+        if let Some(at) = children.iter().rposition(|c| *c == child) {
+            children.remove(at);
+        }
+    }
+
     fn close_unmatched(&mut self) {
         if !self.all_closed {
             while self.oldtip != self.last_matched {
@@ -328,18 +337,11 @@ impl Parser {
         match self.nodes[b].k {
             K::Paragraph => {
                 let mut content = std::mem::take(&mut self.nodes[b].content);
-                while content.starts_with('[') {
-                    match reference(&content, &mut self.refs) {
-                        Some(n) => {
-                            content.drain(..n);
-                        }
-                        None => break,
-                    }
-                }
+                take_references(&mut content, &mut self.refs);
                 if content.is_empty() {
                     // Only definitions: the paragraph is gone (and is no
                     // sibling for a list's looseness).
-                    self.nodes[above].children.retain(|c| *c != b);
+                    self.remove_child(above, b);
                 }
                 self.nodes[b].content = content;
             }
@@ -653,14 +655,7 @@ impl Parser {
             if rest[run..].iter().all(|b| *b == b' ' || *b == b'\t') {
                 self.close_unmatched();
                 let mut content = std::mem::take(&mut self.nodes[container].content);
-                while content.starts_with('[') {
-                    match reference(&content, &mut self.refs) {
-                        Some(n) => {
-                            content.drain(..n);
-                        }
-                        None => break,
-                    }
-                }
+                take_references(&mut content, &mut self.refs);
                 if !content.is_empty() {
                     let n = &mut self.nodes[container];
                     n.k = K::Heading;
@@ -734,21 +729,18 @@ impl Parser {
             && container == self.tip
             && let Some(align) = delimiter_row(&rest)
         {
-            let content = self.nodes[container].content.clone();
-            let body = content.strip_suffix('\n').unwrap_or(&content);
-            let (before, head) = match body.rfind('\n') {
-                Some(n) => (&body[..n + 1], &body[n + 1..]),
-                None => ("", body),
-            };
-            let head = split_row(head);
+            let content = &self.nodes[container].content;
+            let body = content.strip_suffix('\n').unwrap_or(content);
+            let before = body.rfind('\n').map_or(0, |n| n + 1);
+            let head = split_row(&body[before..]);
             if head.len() == align.len() {
                 let parent = self.nodes[container].parent;
-                if before.is_empty() {
-                    self.nodes[parent].children.retain(|c| *c != container);
+                if before == 0 {
+                    self.remove_child(parent, container);
                     self.nodes[container].open = false;
                     self.tip = parent;
                 } else {
-                    self.nodes[container].content = before.to_string();
+                    self.nodes[container].content.truncate(before);
                     let line = self.line_no - 2;
                     self.finalize(container, line);
                 }
@@ -941,6 +933,18 @@ fn atx_text(s: &str) -> &str {
         return without.trim_end_matches([' ', '\t']);
     }
     t
+}
+
+/// The link definitions at a paragraph's start, read into `refs` and taken off
+/// it: all at once, as each taken off alone would move the rest of the text.
+fn take_references(content: &mut String, refs: &mut Refs) {
+    let mut read = 0;
+    while content[read..].starts_with('[')
+        && let Some(n) = reference(&content[read..], refs)
+    {
+        read += n;
+    }
+    content.drain(..read);
 }
 
 /// A link reference definition at the start of `s`: kept in `refs` (the
