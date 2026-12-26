@@ -70,6 +70,12 @@ const SIGNAL_KEYS: [(usize, i32); 3] = [(0, 2), (1, 3), (12, 20)];
 #[cfg(target_os = "freebsd")]
 const SIGNAL_KEYS: [(usize, i32); 3] = [(8, 2), (9, 3), (10, 18)];
 
+/// c_lflag's NOFLSH bit: the keys that are signals drop no typing.
+#[cfg(all(target_os = "linux", not(any(target_arch = "powerpc", target_arch = "powerpc64"))))]
+const NOFLSH: u32 = 0x80;
+#[cfg(any(target_os = "freebsd", all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64"))))]
+const NOFLSH: u32 = 0x8000_0000;
+
 /// ioctl on a pty's master: the signal goes to its foreground programs.
 #[cfg(target_os = "freebsd")]
 const TIOCSIG: std::ffi::c_ulong = 0x2004_745f;
@@ -87,10 +93,10 @@ const MOST_PASTED: usize = 48 * 1024 * 1024;
 const HELD_UP_AFTER: Duration = Duration::from_millis(250);
 
 /// What is typed into the pty, written by a thread of its own: once the system
-/// holds some 64 KB the program has not read, a write waits until it reads, and
-/// the window's thread (every window's) must not. The thread starts with the
-/// first thing typed, and sleeps while there is nothing to write or no room for
-/// it. It waits for room before it writes, never in the write, so that it can
+/// holds all it takes that the program has not read (about 12 KB of short lines
+/// on Linux), a write waits until it reads, and the window's thread (every
+/// window's) must not. The thread starts with the first thing typed, and sleeps
+/// while there is nothing to write or no room for it. It waits for room before it writes, never in the write, so that it can
 /// be told to stop: a thread asleep in a write keeps the pty open for as long as
 /// the program reads nothing. (The pty can't be made not to wait: that would be
 /// so for the keeper's copy too.)
@@ -117,7 +123,8 @@ struct Queue {
 
 /// The most written at once: what a pty said to have room takes without
 /// waiting. Linux gives a write this small a buffer of its own while it is under
-/// its limit; FreeBSD promises one byte.
+/// its limit. FreeBSD promises one byte, and a wait for each makes a large paste
+/// slow there.
 const PIECE: usize = if cfg!(target_os = "linux") { 256 } else { 1 };
 
 /// More than this waiting is a paste, not keys on their way. Well under the
@@ -553,11 +560,12 @@ impl Pty {
     /// The interrupt key (or quit, or suspend) while earlier typing waits to be
     /// read: behind it the key would reach nobody, as the system looks at it only
     /// when it has room for more. What waits is dropped (the system drops unread
-    /// typing at these keys too) and the signal sent as the key sends it. False if
-    /// nothing waits, or if the key is no signal to this program: then it goes in
-    /// its turn, and nothing is dropped, so a paste keeps its end marker.
+    /// typing at these keys too, unless `stty noflsh` tells it not to) and the
+    /// signal sent as the key sends it. False if nothing waits, or if the key is no
+    /// signal to this program: then it goes in its turn, and nothing is dropped, so
+    /// a paste keeps its end marker.
     fn signal_key(&self, key: u8) -> bool {
-        let Some(signal) = self.signal_of(key) else { return false };
+        let Some((signal, drops)) = self.signal_of(key) else { return false };
         let mut q = self.typing.0.queue();
         let fd = self.master.as_raw_fd();
         // A paste just made counts at once: the program may take none of it.
@@ -565,21 +573,26 @@ impl Pty {
             return false;
         }
         // Before the signal: a shell that goes on at it would run what is left.
-        q.clear();
-        drop_unread(fd);
-        q.wake();
+        if drops {
+            q.clear();
+            drop_unread(fd);
+            q.wake();
+        }
         // SAFETY: our own descriptor, and a number for its argument.
         unsafe { ioctl(fd, TIOCSIG, signal) == 0 }
     }
 
-    /// The signal the system makes of `key` for the program now, if it does.
-    fn signal_of(&self, key: u8) -> Option<i32> {
+    /// The signal the system makes of `key` for the program now, if it does, and
+    /// whether it drops unread typing with it.
+    fn signal_of(&self, key: u8) -> Option<(i32, bool)> {
         // Not a key anyone turned off (0 on Linux, 0xff on FreeBSD), nor a letter.
         if !(1..0x20).contains(&key) {
             return None;
         }
         let modes = self.modes()?;
-        SIGNAL_KEYS.iter().find(|(at, _)| lflag(&modes) & ISIG != 0 && modes[CC_AT + at] == key).map(|(_, s)| *s)
+        let lflag = lflag(&modes);
+        let (_, signal) = SIGNAL_KEYS.iter().find(|(at, _)| lflag & ISIG != 0 && modes[CC_AT + at] == key)?;
+        Some((*signal, lflag & NOFLSH == 0))
     }
 
     /// Whether what was typed is held up: the program is not reading. What the
@@ -795,6 +808,11 @@ mod tests {
     /// `after` that `key` is typed, then a command: whether that ran, and how
     /// many of the pasted lines did.
     fn paste_then_key(bytes: usize, after: std::time::Duration, key: &[u8]) -> (bool, usize) {
+        paste_then_key_in("", bytes, after, key)
+    }
+
+    /// The same, the command `first` run before.
+    fn paste_then_key_in(first: &str, bytes: usize, after: std::time::Duration, key: &[u8]) -> (bool, usize) {
         let mut p = super::Pty::spawn("/bin/sh", &[], 80, 24, None).unwrap();
         let r = p.reader().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -809,7 +827,7 @@ mod tests {
             }
             (seen.contains(word), seen.matches("pasted-42").count())
         };
-        p.write(b"echo up-$((40+2)); sleep 60\n");
+        p.write(format!("{first}\necho up-$((40+2)); sleep 60\n").as_bytes());
         assert!(wait_for("up-42").0);
         std::thread::sleep(std::time::Duration::from_millis(300));
         let line = "echo pasted-$((40+2))\n";
@@ -844,6 +862,16 @@ mod tests {
         }
     }
 
+    /// With `stty noflsh` these keys drop nothing: the program ends, and all that
+    /// was typed ahead of the key is still read.
+    #[test]
+    fn noflsh_keeps_what_was_typed() {
+        for bytes in [8000usize, 200_000] {
+            let got = paste_then_key_in("stty noflsh", bytes, std::time::Duration::from_millis(500), b"\x03");
+            assert_eq!(got, (true, bytes.div_ceil("echo pasted-$((40+2))\n".len())), "{bytes} bytes");
+        }
+    }
+
     /// Text the system took but the program has not read counts as unread.
     #[test]
     fn a_short_paste_nobody_reads_is_known() {
@@ -869,7 +897,12 @@ mod tests {
         let took: Vec<bool> = (0..4).map(|_| p.paste(paste.as_bytes())).collect();
         assert_eq!(took, [true, true, true, false]);
         let waits = |p: &super::Pty| p.typing.0.queue().bytes.len();
-        let before = waits(&p);
+        // Once the system has taken what it does.
+        let mut before = 0;
+        while before != waits(&p) {
+            before = waits(&p);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
         p.write(b"x");
         assert_eq!(waits(&p), before + 1);
         p.write(b"\x03");
