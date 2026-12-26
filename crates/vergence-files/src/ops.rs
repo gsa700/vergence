@@ -371,7 +371,8 @@ fn within(dir: &Path, of: &Path) -> bool {
 }
 
 /// How the name of what is not whole yet begins; then the machine, the
-/// program's pid, and two numbers that make it one of a kind.
+/// program's pid, and two numbers that make it one of a kind. That is the name
+/// of a lock file ([`Parts`]); what is copied under it has a number more.
 const PART: &str = ".vergence-part-";
 
 /// This machine, as the names of parts have it (a share may be used by two),
@@ -405,8 +406,78 @@ fn part_name(dir: &Path) -> PathBuf {
     }
 }
 
-/// Whether `name` is a part whose program is gone: one of this machine, for
-/// the pids of another say nothing here.
+/// Hidden names in a folder for what is not whole yet, and a lock file held
+/// as long as one of them is in use: what another program finds there is left
+/// over only if it can have the lock. Whatever is still under such a name
+/// when this is dropped goes, and the lock after it.
+struct Parts {
+    dir: PathBuf,
+    /// The lock file's name.
+    name: String,
+    /// None where the file system has no locks: nobody then takes them away.
+    lock: Option<fs::File>,
+    given: usize,
+}
+
+impl Parts {
+    fn new(dir: &Path) -> io::Result<Parts> {
+        for _ in 0..50 {
+            let p = part_name(dir);
+            let f = match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                f => f?,
+            };
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let lock = match lock(&f) {
+                // Another may have found it before it was locked.
+                Ok(true) if same_file(&f, &p) => Some(f),
+                Ok(_) => continue,
+                Err(_) => {
+                    let _ = fs::remove_file(&p);
+                    None
+                }
+            };
+            return Ok(Parts { dir: dir.to_path_buf(), name, lock, given: 0 });
+        }
+        Err(io::Error::other("no name for the copy while it is made"))
+    }
+
+    fn next(&mut self) -> PathBuf {
+        self.given += 1;
+        self.dir.join(format!("{}-{}", self.name, self.given - 1))
+    }
+}
+
+impl Drop for Parts {
+    fn drop(&mut self) {
+        let parts = (0..self.given).map(|i| self.dir.join(format!("{}-{i}", self.name)));
+        let stay = parts.filter(|p| p.symlink_metadata().is_ok() && remove_tree(p).is_err()).count();
+        // One that could not be removed is for a later job to find.
+        if self.lock.is_some() && stay == 0 {
+            let _ = fs::remove_file(self.dir.join(&self.name));
+        }
+    }
+}
+
+/// Takes the lock on `f`, without waiting: false if another has it, an error
+/// if the file system has none. It goes with `f`, however the program ends.
+fn lock(f: &fs::File) -> io::Result<bool> {
+    match f.try_lock() {
+        Ok(()) => Ok(true),
+        Err(fs::TryLockError::WouldBlock) => Ok(false),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Whether `f` is what is at `p`.
+fn same_file(f: &fs::File, p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let of = |m: fs::Metadata| (m.dev(), m.ino());
+    f.metadata().is_ok_and(|a| p.symlink_metadata().is_ok_and(|b| of(a) == of(b)))
+}
+
+/// Whether `name` is the lock of a program that is gone: one of this machine,
+/// for the pids of another say nothing here.
 fn left_over(name: &str) -> bool {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
@@ -430,9 +501,24 @@ fn clear_parts(dir: &Path, progress: &Progress) {
     if !progress.cleared.lock().unwrap_or_else(|e| e.into_inner()).insert(dir.to_path_buf()) {
         return;
     }
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        if left_over(&e.file_name().to_string_lossy()) {
-            let _ = remove_tree(&e.path());
+    let there: Vec<String> = (fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(PART))
+        .collect();
+    for name in there.iter().filter(|n| left_over(n)) {
+        // The pid is not enough: a container may have the machine's id and
+        // pids of its own, and a share the same from two machines.
+        let at = dir.join(name);
+        let Ok(f) = vergence_types::open_regular(&at) else { continue };
+        if !matches!(lock(&f), Ok(true)) || !same_file(&f, &at) {
+            continue;
+        }
+        let of = |n: &&String| {
+            let n = n.strip_prefix(name.as_str()).and_then(|n| n.strip_prefix('-'));
+            n.is_some_and(|n| n.parse::<usize>().is_ok())
+        };
+        if there.iter().filter(of).all(|n| remove_tree(&dir.join(n)).is_ok()) {
+            let _ = fs::remove_file(&at);
         }
     }
 }
@@ -587,11 +673,10 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<&mut Mo
         });
     }
     ready(from, to, progress)?;
-    let part = part_name(dir);
-    if let Err(e) = copy_part(from, &part, progress, None) {
-        let _ = remove_tree(&part);
-        return Err(e);
-    }
+    // Whatever of it is not named goes with `parts`.
+    let mut parts = Parts::new(dir)?;
+    let part = parts.next();
+    copy_part(from, &part, progress, None)?;
     named(&part, to)
 }
 
@@ -599,7 +684,7 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<&mut Mo
 /// names: the disk is synced once for all of them, for that takes as long for
 /// a small file as for a thousand.
 struct Group {
-    dir: PathBuf,
+    parts: Parts,
     /// The folder, opened before anything is written to it, so that every
     /// error since is told. None where it may not be read.
     disk: Option<fs::File>,
@@ -625,7 +710,7 @@ impl Group {
 
     fn open(dir: &Path) -> io::Result<Group> {
         let disk = to_sync(dir)?;
-        Ok(Group { dir: dir.to_path_buf(), disk, began: Instant::now(), bytes: 0, files: 0, held: Vec::new() })
+        Ok(Group { parts: Parts::new(dir)?, disk, began: Instant::now(), bytes: 0, files: 0, held: Vec::new() })
     }
 
     /// Copies one more, under a hidden name. One that fails leaves nothing,
@@ -637,7 +722,7 @@ impl Group {
         }
         let each = self.disk.is_none() || !cfg!(target_os = "linux");
         let mut moved = Move { each, ..Default::default() };
-        let part = part_name(&self.dir);
+        let part = self.parts.next();
         let before = progress.done.load(Ordering::Relaxed);
         if let Err(e) = copy_part(from, &part, progress, Some(&mut moved)) {
             let _ = remove_tree(&part);
@@ -665,8 +750,8 @@ impl Group {
         let again = |e: &io::Error| {
             e.raw_os_error().map_or_else(|| io::Error::new(e.kind(), e.to_string()), io::Error::from_raw_os_error)
         };
-        if let Some(Err(e)) = self.disk.as_ref().map(sync_disk) {
-            self.held.iter().for_each(|h| drop(remove_tree(&h.part)));
+        let synced_all = self.disk.as_ref().map_or(Ok(()), sync_disk);
+        if let Err(e) = synced_all {
             return self.held.into_iter().map(|h| (h, Err(again(&e)))).collect();
         }
         let mut placed: Vec<_> = (self.held.into_iter())
@@ -695,7 +780,6 @@ impl Group {
     /// wrong, in words.
     fn finish(self, moved: &mut Vec<(PathBuf, PathBuf)>, progress: &Progress) -> Option<String> {
         if progress.stop.load(Ordering::Relaxed) {
-            self.held.iter().for_each(|h| drop(remove_tree(&h.part)));
             return Some("Stopped.".into());
         }
         let mut wrong = Vec::new();
@@ -1073,7 +1157,7 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
                     // A large one is a group of its own.
                     let size = tree_size(from);
-                    if let Some(g) = group.take_if(|g| g.full(size) || to.parent() != Some(&g.dir)) {
+                    if let Some(g) = group.take_if(|g| g.full(size) || to.parent() != Some(&g.parts.dir)) {
                         error = g.finish(&mut moved, progress);
                         if error.is_some() {
                             break;
@@ -1791,23 +1875,35 @@ pub(crate) mod tests {
         let mut ended = std::process::Command::new("true").spawn().unwrap();
         ended.wait().unwrap();
         let here = machine().unwrap();
+        // The lock of a killed job, and what it had made.
         let dead = format!("{PART}{here}-{}-0-5", ended.id());
         // Of a program that runs (this one's parent, and one of another user),
-        // of this program, of another machine, and no part at all.
+        // of this program, of another machine, one whose lock is gone and so
+        // not known to be left over, and no part at all. And one held, though
+        // its pid is no one's here (a container's, of the same machine id).
         let kept = [
             format!("{PART}{here}-{}-0-5", std::os::unix::process::parent_id()),
             format!("{PART}{here}-1-0-5"),
             format!("{PART}{here}-{}-999-5", std::process::id()),
             format!("{PART}0123456789abcdef-{}-0-5", ended.id()),
+            format!("{PART}{here}-{}-7-5-0", ended.id()),
             format!("{PART}mine"),
+            format!("{PART}{here}-{}-8-5", ended.id()),
+            format!("{PART}{here}-{}-8-5-0", ended.id()),
         ];
         let fill = |dir: &Path| {
-            fs::create_dir_all(dir.join(&dead).join("sub")).unwrap();
-            fs::write(dir.join(&dead).join("sub/x"), "x").unwrap();
+            fs::write(dir.join(&dead), "").unwrap();
+            fs::create_dir_all(dir.join(format!("{dead}-0/sub"))).unwrap();
+            fs::write(dir.join(format!("{dead}-0/sub/x")), "x").unwrap();
+            fs::write(dir.join(format!("{dead}-12")), "x").unwrap();
             kept.iter().for_each(|n| fs::write(dir.join(n), "x").unwrap());
+            let held = fs::File::open(dir.join(&kept[6])).unwrap();
+            assert!(lock(&held).unwrap());
+            held
         };
         let to = d.join("to");
-        fill(&to);
+        fs::create_dir_all(&to).unwrap();
+        let _held = fill(&to);
         fs::write(d.join("a.txt"), "a").unwrap();
         let plan = [(d.join("a.txt"), to.join("a.txt"))];
         assert_eq!(run_paste(&plan, false, &Arc::default()).1, None);
@@ -1823,7 +1919,8 @@ pub(crate) mod tests {
         let files = trash_dir().unwrap().join("files");
         fs::remove_file(files.join("a.txt")).unwrap();
         fs::write(files.join("a.txt"), "a").unwrap();
-        fs::create_dir_all(files.join(&dead)).unwrap();
+        fs::write(files.join(&dead), "").unwrap();
+        fs::create_dir_all(files.join(format!("{dead}-0"))).unwrap();
         fs::write(files.join(&kept[0]), "x").unwrap();
         assert_eq!(trash_count(), 2);
         assert_eq!(empty_trash(&Progress::default()), None);
