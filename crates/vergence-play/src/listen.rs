@@ -240,7 +240,13 @@ fn work(
             let samples = match sound.read((info.rate / 10).max(256)) {
                 Ok(s) => s,
                 Err(e) => {
-                    state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e.to_string());
+                    // Paused there: a damaged frame, or a helper that is gone,
+                    // fails again at once, and tried again without end it
+                    // would open one output after another.
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    s.error = Some(e.to_string());
+                    s.playing = false;
+                    drop(s);
                     out = None;
                     wake();
                     continue;
