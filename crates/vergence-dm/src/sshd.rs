@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use vergence_sysinfo::procs::Identity;
 
-use crate::proto::{self, FromVdm, ProtoError, Service, ToVdm};
+use crate::proto::{self, FromVdm, Service, ToVdm};
 
 /// The question: is `above`, a process above `pid`, the system's sshd? Each
 /// with its start (procs::Identity's), so that a number used again since is
@@ -41,38 +41,90 @@ pub enum Said {
     Unknown,
 }
 
-/// How long vdm may take: longer than it waits for the sessions to lock
-/// before sleep, when it does nothing else.
+/// How long all of it may take: longer than vdm waits for the sessions to
+/// lock before sleep, when it does nothing else.
 const LIMIT: Duration = Duration::from_secs(8);
+/// How long a vdm that is starting again has to be there.
+const RESTART: Duration = Duration::from_secs(2);
 
 /// Asks vdm.
+///
+/// Unknown gives the caller's older, weaker rule back, so only what a program
+/// without root cannot bring about is Unknown, and only when it is so twice:
+///
+/// - An older vdm's exact words. One that knows the question says something
+///   else of a request cut short, which any program of the person's can bring
+///   about by stopping their server halfway.
+/// - No vdm: its socket is not there, or nothing listens on it. The folder is
+///   root's, and only root ends vdm. Asked again after a moment, for a vdm
+///   that is starting again.
+///
+/// The rest is No: no answer in time or no room in vdm's queue (any account
+/// can keep it busy), a connection closed with no answer, and whatever this
+/// process runs out of (descriptors, threads).
 pub fn ask(q: Question) -> Said {
-    match UnixStream::connect(crate::paths::ELEVATE_SOCKET) {
-        Ok(s) => ask_on(&s, q, LIMIT),
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Said::Unknown,
-        Err(_) => Said::No,
+    ask_at(Path::new(crate::paths::ELEVATE_SOCKET), q, LIMIT, RESTART)
+}
+
+fn ask_at(socket: &Path, q: Question, limit: Duration, restart: Duration) -> Said {
+    let until = Instant::now() + limit;
+    let heard = match ask_once(socket, q, until) {
+        Heard::None if !socket.parent().is_some_and(Path::exists) => return Said::Unknown,
+        Heard::None => {
+            std::thread::sleep(restart);
+            ask_once(socket, q, until)
+        }
+        Heard::Older => ask_once(socket, q, until),
+        said => said,
+    };
+    match heard {
+        Heard::Yes => Said::Yes,
+        Heard::No => Said::No,
+        Heard::Older | Heard::None => Said::Unknown,
     }
 }
 
-/// A vdm that is there but does not answer in time says No, not Unknown: any
-/// account can keep it busy.
-fn ask_on(s: &UnixStream, q: Question, limit: Duration) -> Said {
+/// What came of asking once.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    Yes,
+    No,
+    /// An older vdm: it does not know the question.
+    Older,
+    /// No vdm listens.
+    None,
+}
+
+fn ask_once(socket: &Path, q: Question, until: Instant) -> Heard {
+    match connect(socket, until) {
+        Ok(s) => ask_on(&s, q, until),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Heard::None,
+        Err(_) => Heard::No,
+    }
+}
+
+/// A connection by `until`. While the queue is full connect waits, with no
+/// limit of its own: on a thread, which ends once there is room.
+fn connect(socket: &Path, until: Instant) -> io::Result<UnixStream> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let socket = socket.to_path_buf();
+    std::thread::Builder::new().name("ask-vdm".into()).spawn(move || tx.send(UnixStream::connect(socket)))?;
+    rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+}
+
+fn ask_on(s: &UnixStream, q: Question, until: Instant) -> Heard {
     // In one write: vdm reads both within a second of the connection.
     let mut b = Vec::new();
     let _ = proto::send_to_vdm(&mut b, &ToVdm::Hello { version: proto::VERSION, service: Service::Elevate });
     let _ = proto::send_to_vdm(&mut b, &ToVdm::IsSshd(q));
-    let gone = |e: &io::Error| {
-        matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe)
-    };
-    if let Err(e) = (&*s).write_all(&b) {
-        return if gone(&e) { Said::Unknown } else { Said::No };
+    if (&*s).write_all(&b).is_err() {
+        return Heard::No;
     }
-    match proto::read_from_vdm(&mut crate::sys::Deadline { stream: s, until: Instant::now() + limit }) {
-        Ok(FromVdm::Sshd(true)) => Said::Yes,
-        // An older vdm: it could not read the request, or just closed.
-        Ok(FromVdm::Error(_)) => Said::Unknown,
-        Err(ProtoError::Io(e)) if gone(&e) => Said::Unknown,
-        _ => Said::No,
+    match proto::read_from_vdm(&mut crate::sys::Deadline { stream: s, until }) {
+        Ok(FromVdm::Sshd(true)) => Heard::Yes,
+        Ok(FromVdm::Error(why)) if why == proto::NOT_READ => Heard::Older,
+        _ => Heard::No,
     }
 }
 
@@ -200,22 +252,26 @@ mod tests {
 
     /// The question over a socket pair, vdm's end played by `vdm`, which has
     /// read the request.
-    fn over_a_pair(vdm: impl FnOnce(UnixStream) + Send + 'static) -> Said {
+    fn over_a_pair(vdm: impl FnOnce(UnixStream) + Send + 'static) -> Heard {
         let (server, theirs) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || {
             let mut r = crate::sys::Deadline { stream: &theirs, until: Instant::now() + Duration::from_secs(5) };
-            assert!(matches!(proto::read_to_vdm(&mut r).unwrap(), ToVdm::Hello { service: Service::Elevate, .. }));
-            assert!(matches!(proto::read_to_vdm(&mut r).unwrap(), ToVdm::IsSshd(a) if a == q(50, 30)));
+            assert!(matches!(proto::read_request(&mut r).unwrap(), ToVdm::IsSshd(a) if a == q(50, 30)));
             vdm(theirs);
         });
-        let said = ask_on(&server, q(50, 30), Duration::from_millis(300));
+        let heard = ask_on(&server, q(50, 30), Instant::now() + Duration::from_millis(300));
         t.join().unwrap();
-        said
+        heard
+    }
+
+    fn refuse(mut s: UnixStream, why: &str) {
+        proto::send_from_vdm(&mut s, &FromVdm::Error(why.into())).unwrap();
+        let _ = proto::send_from_vdm(&mut s, &FromVdm::Done { ok: false, wait: 0 });
     }
 
     #[test]
     fn what_vdm_says() {
-        for (sshd, said) in [("/usr/bin/sshd", Said::Yes), ("/usr/bin/sudo", Said::No)] {
+        for (sshd, said) in [("/usr/bin/sshd", Heard::Yes), ("/usr/bin/sudo", Heard::No)] {
             let vdm = move |mut s: UnixStream| {
                 let yes = asked(&login("sshd", sshd), q(50, 30), 1000);
                 proto::send_from_vdm(&mut s, &FromVdm::Sshd(yes)).unwrap();
@@ -225,19 +281,99 @@ mod tests {
     }
 
     #[test]
-    fn an_older_vdm_is_unknown_and_a_silent_one_is_no() {
-        let could_not_read = |mut s: UnixStream| {
-            proto::send_from_vdm(&mut s, &FromVdm::Error("vdm could not read the request".into())).unwrap();
-            proto::send_from_vdm(&mut s, &FromVdm::Done { ok: false, wait: 0 }).unwrap();
+    fn only_an_older_vdm_s_own_words_are_an_older_vdm() {
+        assert_eq!(over_a_pair(|s| refuse(s, "vdm could not read the request")), Heard::Older);
+        assert_eq!(over_a_pair(|s| refuse(s, proto::CUT_SHORT)), Heard::No);
+        assert_eq!(over_a_pair(drop), Heard::No, "closed with no answer");
+        let silent = |s| {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(s)
         };
-        assert_eq!(over_a_pair(could_not_read), Said::Unknown);
-        assert_eq!(over_a_pair(drop), Said::Unknown, "one that just closes");
+        assert_eq!(over_a_pair(silent), Heard::No);
+    }
+
+    /// A folder for a stand-in vdm's socket, gone when dropped.
+    struct Place(PathBuf);
+    impl Place {
+        fn new(name: &str) -> Place {
+            let dir = std::env::temp_dir().join(format!("vergence-sshd-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Place(dir)
+        }
+        fn socket(&self) -> PathBuf {
+            self.0.join("elevate")
+        }
+    }
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const SHORT: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn an_older_vdm_is_believed_the_second_time() {
+        let place = Place::new("older");
+        let listener = std::os::unix::net::UnixListener::bind(place.socket()).unwrap();
+        // Each answer in turn: None for an older vdm's.
+        let answers = [None, None, None, Some(false), None, Some(true)];
+        let t = std::thread::spawn(move || {
+            for a in answers {
+                let (mut s, _) = listener.accept().unwrap();
+                proto::read_request(&mut &s).unwrap();
+                match a {
+                    None => refuse(s, proto::NOT_READ),
+                    Some(yes) => proto::send_from_vdm(&mut s, &FromVdm::Sshd(yes)).unwrap(),
+                }
+            }
+        });
+        for said in [Said::Unknown, Said::No, Said::Yes] {
+            assert_eq!(ask_at(&place.socket(), q(50, 30), SHORT * 10, Duration::ZERO), said);
+        }
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_vdm_that_starts_again_is_waited_for() {
+        let place = Place::new("again");
+        let ask = |restart| ask_at(&place.socket(), q(50, 30), SHORT * 10, restart);
+        assert_eq!(ask(Duration::ZERO), Said::Unknown, "none");
         assert_eq!(
-            over_a_pair(|s| {
-                std::thread::sleep(Duration::from_millis(600));
-                drop(s)
-            }),
-            Said::No
+            ask_at(&place.0.join("no/elevate"), q(50, 30), SHORT, SHORT * 100),
+            Said::Unknown,
+            "not even a folder"
         );
+        // One that ended leaves a socket nothing listens on; then it is back.
+        drop(std::os::unix::net::UnixListener::bind(place.socket()).unwrap());
+        assert_eq!(ask(Duration::ZERO), Said::Unknown, "ended");
+        let socket = place.socket();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::remove_file(&socket).unwrap();
+            let (mut s, _) = std::os::unix::net::UnixListener::bind(&socket).unwrap().accept().unwrap();
+            proto::read_request(&mut &s).unwrap();
+            proto::send_from_vdm(&mut s, &FromVdm::Sshd(false)).unwrap();
+        });
+        assert_eq!(ask(SHORT), Said::No);
+        t.join().unwrap();
+    }
+
+    /// Connections nobody takes fill the queue: a no within the limit.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_full_queue_is_no_in_time() {
+        unsafe extern "C" {
+            fn listen(fd: i32, backlog: i32) -> i32;
+        }
+        let place = Place::new("full");
+        let listener = std::os::unix::net::UnixListener::bind(place.socket()).unwrap();
+        // SAFETY: our own listening socket; its queue made one long.
+        assert_eq!(unsafe { listen(std::os::fd::AsRawFd::as_raw_fd(&listener), 0) }, 0);
+        let _first = UnixStream::connect(place.socket()).unwrap();
+        let since = Instant::now();
+        assert_eq!(ask_at(&place.socket(), q(50, 30), SHORT, Duration::ZERO), Said::No);
+        assert!(since.elapsed() < SHORT * 4, "{:?}", since.elapsed());
     }
 }

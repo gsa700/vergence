@@ -37,7 +37,7 @@
 //! The elevate socket also takes a question of the server's (sshd.rs):
 //!
 //!   server -> vdm   Hello { Elevate }, IsSshd { .. }   is that process the system's sshd?
-//!   vdm -> server   Sshd { yes }                       (an older vdm: Error, Done)
+//!   vdm -> server   Sshd { yes }                       (an older vdm: Error { NOT_READ }, Done)
 
 use std::io::{self, Read, Write};
 
@@ -357,6 +357,26 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
     }
 }
 
+/// vdm's words on the elevate socket for a request it does not know. The
+/// server takes them for an older vdm's (sshd.rs), so they are said for
+/// nothing else, and never change.
+pub const NOT_READ: &str = "vdm could not read the request";
+/// Its words for a request that did not come whole in time.
+pub const CUT_SHORT: &str = "the request did not come in time";
+
+/// vdm's side of the elevate socket: Hello, then the request; or what to say
+/// of one that cannot be taken.
+pub fn read_request(r: &mut impl Read) -> Result<ToVdm, &'static str> {
+    let why = |e| match e {
+        ProtoError::Io(_) => CUT_SHORT,
+        ProtoError::Bad(_) => NOT_READ,
+    };
+    match read_to_vdm(r).map_err(why)? {
+        ToVdm::Hello { version: VERSION, service: Service::Elevate } => read_to_vdm(r).map_err(why),
+        _ => Err(NOT_READ),
+    }
+}
+
 pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
     let text = |w: &mut dyn Write, k: u8, prefix: &[u8], t: &str| -> io::Result<()> {
         let t = clean(t);
@@ -548,6 +568,26 @@ mod tests {
             send_to_vdm(&mut b, &ToVdm::Login { user: bad.into(), session: 0 }).unwrap();
             assert!(read_to_vdm(&mut Cursor::new(b)).is_err(), "{bad:?}");
         }
+    }
+
+    /// A request cut short is never said to be one vdm does not know: any
+    /// program of the person's can stop their server halfway through asking.
+    #[test]
+    fn a_request_cut_short_is_not_an_unknown_one() {
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::Hello { version: VERSION, service: Service::Elevate }).unwrap();
+        let hello = b.len();
+        send_to_vdm(&mut b, &ToVdm::Decline(9)).unwrap();
+        assert!(matches!(read_request(&mut &b[..]), Ok(ToVdm::Decline(9))));
+        for n in 0..b.len() {
+            assert_eq!(read_request(&mut &b[..n]).err(), Some(CUT_SHORT), "{n} bytes");
+        }
+        b[hello + 2] = 200; // a kind no vdm knows
+        assert_eq!(read_request(&mut &b[..]).err(), Some(NOT_READ));
+        // The same over a socket whose other end says nothing.
+        let (vdm, _silent) = std::os::unix::net::UnixStream::pair().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        assert_eq!(read_request(&mut crate::sys::Deadline { stream: &vdm, until }).err(), Some(CUT_SHORT));
     }
 
     #[test]
