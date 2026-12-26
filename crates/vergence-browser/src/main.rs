@@ -3039,8 +3039,8 @@ fn unload_every() -> std::time::Duration {
     (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
 
-/// How long a page asked whether it may be let go of has to answer (the web
-/// service passes no answer on after this).
+/// How long a page asked whether it may be let go of has to answer before the
+/// next in line is asked (a later answer still counts).
 const UNLOAD_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long a page's picture stays under it while it comes again: past the

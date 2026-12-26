@@ -524,6 +524,11 @@ fn read_export(path: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// How long a page's answer whether it may be let go of is passed on. The
+/// program goes on to its next page long before; one busy for a while is let
+/// go of when it says so all the same.
+const UNLOAD_ANSWER: Duration = Duration::from_secs(60);
+
 /// Seconds since 1970.
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -1382,7 +1387,7 @@ impl Service {
                 } else {
                     let id = v.web.id();
                     v.web.run_isolated(&vergence_web::watches::typed_script(vergence_web::scriptlets::WATCH_HANDLER));
-                    self.unloading.retain(|u| u.3.elapsed() < Duration::from_secs(10) && u.0 != id);
+                    self.unloading.retain(|u| u.3.elapsed() < UNLOAD_ANSWER && u.0 != id);
                     self.unloading.push((id, program, view, Instant::now()));
                 }
             }
@@ -1987,7 +1992,7 @@ impl Service {
             return;
         }
         if kind == "typed" {
-            if let Some(i) = self.unloading.iter().position(|u| u.0 == id && u.3.elapsed() < Duration::from_secs(10)) {
+            if let Some(i) = self.unloading.iter().position(|u| u.0 == id && u.3.elapsed() < UNLOAD_ANSWER) {
                 let (_, program, view, _) = self.unloading.remove(i);
                 if a == "0" {
                     for e in self.picture(id, view).into_iter().chain(self.saved_state(id, view)) {
