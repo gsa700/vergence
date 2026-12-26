@@ -141,7 +141,7 @@ fn unlisten(state: &mut Server) {
         state.remote_left(c);
     }
     if state.lock.curtain {
-        state.lock.curtain = false;
+        state.curtain_to_lock();
     }
     tracing::info!("remote: off (Privacy > Remote)");
 }
@@ -378,6 +378,11 @@ impl Server {
                     Some(from) => format!("{} ({from})", clean_name(&name)),
                     None => format!("{} (a program here)", clean_name(&name)),
                 };
+                // No screen there, but one waiting for the screens to come on:
+                // with nobody at the desk, only this viewer can wake them.
+                if crate::drm::screen_waits(self, &screen) {
+                    self.energy_activity();
+                }
                 let screens: Vec<(String, u32, u32)> = self
                     .space
                     .outputs()
@@ -431,6 +436,9 @@ impl Server {
             | ToHost::Button { .. }
             | ToHost::Scroll { .. }
             | ToHost::Locks { .. } => {
+                if self.remote_blind(c, &msg) {
+                    return;
+                }
                 // What it holds down, kept (to let go of when it goes).
                 let cn = &mut self.remote.conns[c];
                 match msg {
@@ -466,6 +474,19 @@ impl Server {
             }
             ToHost::Bye => self.remote_close(conn),
         }
+    }
+
+    /// While the screen a viewer looks at is away, its picture stands still:
+    /// what it does then goes nowhere. It still wakes the screens, which may
+    /// bring that one back.
+    fn remote_blind(&mut self, conn: usize, msg: &ToHost) -> bool {
+        let Some(view) = self.remote.conns[conn].view else { return false };
+        if !crate::drm::view_live(self, view) && !self.elevating() {
+            self.energy_activity();
+        }
+        let live = crate::drm::view_live(self, view);
+        let c = &self.remote.conns[conn];
+        !input_counts(msg, live, &c.keys_down, &c.buttons_down)
     }
 
     /// The viewer's keyboard, pointer, buttons and scrolling, as the
@@ -564,6 +585,28 @@ impl Server {
         self.remote_left(c);
     }
 
+    /// The screen view `view` shows went: its viewer is told, and the view goes
+    /// on if it comes back in time (drm.rs, UNPLUGGED_AFTER).
+    pub fn remote_screen_away(&mut self, view: u32) {
+        if let Some(c) = self.remote.conns.iter().find(|c| c.view == Some(view)) {
+            send(&c.writer, &ToViewer::Notice { text: "The screen went away; waiting for it".into() });
+        }
+    }
+
+    /// The screen view `view` showed was unplugged: its viewer is told so and
+    /// let go (connecting again, it gets a screen that is there).
+    pub fn remote_screen_gone(&mut self, view: u32) {
+        let Some(c) = self.remote.conns.iter().find(|c| c.view == Some(view)) else {
+            // No viewer's (the control socket's).
+            crate::drm::remote_stop(self, view);
+            return;
+        };
+        let (conn, writer) = (c.id, c.writer.clone());
+        send(&writer, &ToViewer::Notice { text: "The screen was unplugged".into() });
+        send(&writer, &ToViewer::Bye { reason: "the screen was unplugged".into() });
+        self.remote_close(conn);
+    }
+
     /// What every end of a connection needs, whoever ended it (`c` is out of
     /// the list already).
     fn remote_left(&mut self, c: Conn) {
@@ -590,7 +633,7 @@ impl Server {
         // any lock (whoever comes back needs the password; no later viewer
         // passes it).
         if self.remote.conns.is_empty() && self.lock.curtain {
-            self.lock.curtain = false;
+            self.curtain_to_lock();
             tracing::info!("remote: the curtain stays as a lock (its viewer left)");
         }
     }
@@ -659,9 +702,43 @@ impl Server {
     }
 }
 
+/// Whether a viewer's input counts, its screen there (`live`) or not. A key or
+/// button is let go of only if it is held: its press may not have counted.
+fn input_counts(msg: &ToHost, live: bool, keys: &[u32], buttons: &[u32]) -> bool {
+    match msg {
+        ToHost::Key { code, pressed: false } => keys.contains(code),
+        ToHost::Button { code, pressed: false } => buttons.contains(code),
+        // The state of its keyboard, not something done to what it sees.
+        ToHost::Locks { .. } => true,
+        _ => live,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clean_name;
+    use super::{ToHost, clean_name, input_counts};
+
+    #[test]
+    fn a_viewer_whose_screen_is_away_only_lets_go() {
+        let counts = |m: ToHost, live| input_counts(&m, live, &[42], &[0x110]);
+        let done = [
+            ToHost::Key { code: 30, pressed: true },
+            ToHost::Button { code: 0x111, pressed: true },
+            ToHost::Pointer { x: 1.0, y: 1.0 },
+            ToHost::Scroll { dx: 0.0, dy: 1.0 },
+        ];
+        for m in done {
+            assert!(counts(m.clone(), true) && !counts(m, false));
+        }
+        for live in [true, false] {
+            assert!(counts(ToHost::Key { code: 42, pressed: false }, live));
+            assert!(counts(ToHost::Button { code: 0x110, pressed: false }, live));
+            // Pressed while the screen was away: nothing is held.
+            assert!(!counts(ToHost::Key { code: 30, pressed: false }, live));
+            assert!(!counts(ToHost::Button { code: 0x111, pressed: false }, live));
+            assert!(counts(ToHost::Locks { caps: true, num: false }, live));
+        }
+    }
 
     #[test]
     fn a_viewers_name_cannot_pose() {

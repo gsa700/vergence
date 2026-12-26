@@ -100,11 +100,14 @@ fn screen_elements(
         }
     }
     // Super+Shift+4's picker, over everything but the pointer, and the last
-    // screenshot's thumbnail (capture.rs).
-    elements.extend(state.capture_camera_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
-    elements.extend(state.capture_pick_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
-    elements.extend(state.shot_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
-    elements.extend(state.bar_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+    // screenshot's thumbnail (capture.rs). Never over the lock: a thumbnail is
+    // a picture of the session.
+    if !state.lock_drawn() {
+        elements.extend(state.capture_camera_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+        elements.extend(state.capture_pick_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+        elements.extend(state.shot_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+        elements.extend(state.bar_element(renderer, geo, scale).map(crate::zoom::Inner::Scene));
+    }
     elements.extend(state.scene(renderer, output, scale).into_iter().map(crate::zoom::Inner::Scene));
     elements
 }
@@ -178,6 +181,8 @@ struct Surface {
     /// when such a look last found a change no event announced (logged).
     by_watchdog: bool,
     unannounced_logged: Option<std::time::Instant>,
+    /// Its frames refused in a row, and when the next is tried.
+    refusals: Refusals,
 }
 
 /// How a screen's frames get out (headless milestone 1, step 1).
@@ -285,6 +290,21 @@ impl Surface {
         if let Some(out) = self.drm() {
             out.reset_buffers();
         }
+        self.relay_again();
+    }
+
+    /// On another GPU: what its screen shows is no longer known to be the
+    /// relay's buffer (a copy or its flip failed, the screen was off or
+    /// another console's), so the next frame is drawn and copied whole.
+    /// Without this a screen where nothing changed since got no frame at all:
+    /// the primary found no damage, and the copy was never reached. Drawn
+    /// again, not copied again: the buffer may hold what must not be seen
+    /// now (the session, on a screen locked since).
+    fn relay_again(&mut self) {
+        if let Some(r) = self.relay.as_mut() {
+            r.turn.again();
+            r.buf.sync = None;
+        }
     }
 }
 
@@ -310,11 +330,7 @@ struct Relay {
             smithay::backend::renderer::gles::GlesTexture,
         >,
     >,
-    /// Calls to the damage tracker so far, drawn or not (its history has one
-    /// entry for each; the buffer's age is counted in them).
-    frame: usize,
-    /// A frame is drawn and not copied yet.
-    pending: bool,
+    turn: RelayTurn,
     /// The area the last draw changed, in pixels (for the log).
     last_damage_px: i64,
     damage: smithay::backend::renderer::damage::OutputDamageTracker,
@@ -322,10 +338,51 @@ struct Relay {
     _plain: Output,
 }
 
+/// Where a relay is: what its buffer holds and whether that is still to be copied.
+#[derive(Default)]
+struct RelayTurn {
+    /// The buffer holds the newest frame, for the next to be drawn over.
+    drawn: bool,
+    /// A frame is drawn and not copied yet.
+    pending: bool,
+    /// How often the session had locked when it was drawn (lock.rs `times`).
+    locks: u64,
+}
+
+impl RelayTurn {
+    /// The buffer's age, for the damage tracker. The one buffer always
+    /// holds the newest frame (the last call drew into it, or nothing had
+    /// changed), so its age is 1; 0 draws all of it. (Counting calls since it
+    /// was drawn ran past the few frames the tracker keeps, and every frame
+    /// was drawn and copied whole: 8.3 million pixels, 40 to 65 ms on nouveau.)
+    fn age(&self) -> usize {
+        usize::from(self.drawn)
+    }
+
+    /// A turn begins, the session having locked `locks` times: a frame drawn
+    /// before the last lock is never copied after it (it shows the session,
+    /// and would count as the lock's own frame).
+    fn begin(&mut self, locks: u64) {
+        if self.locks != locks {
+            self.again();
+            self.locks = locks;
+        }
+    }
+
+    /// The primary drew a frame into the buffer.
+    fn drew(&mut self) {
+        self.drawn = true;
+        self.pending = true;
+    }
+
+    /// The next frame drawn and copied whole, whatever changed.
+    fn again(&mut self) {
+        (self.drawn, self.pending) = (false, false);
+    }
+}
+
 struct RelayBuf {
     dmabuf: smithay::backend::allocator::dmabuf::Dmabuf,
-    /// The call it was last drawn in (0: never).
-    drawn: usize,
     /// Its drawing's fence, until copied.
     sync: Option<smithay::backend::renderer::sync::SyncPoint>,
 }
@@ -370,9 +427,6 @@ pub struct Backend {
     /// Remote views (remote milestone 1, step 1): screens drawn again at a
     /// viewer's size and scale, for Vergence Remote.
     remotes: Vec<RemoteView>,
-    /// Page flips refused in a row (any screen): past FLIPS_REFUSED, the
-    /// displays are set up again (reset_displays).
-    refused: u32,
 }
 
 /// A report every 2 s per screen of where its frames' time goes (building
@@ -483,8 +537,91 @@ impl FrameTimes {
     }
 }
 
-/// Page flips refused in a row before the displays are set up again.
+/// A screen's frames refused in a row before its GPU's displays are set up
+/// again; tried that often every RETRY_FIRST, then less and less often, down
+/// to every RETRY_LAST.
 const FLIPS_REFUSED: u32 = 5;
+const RETRY_FIRST: Duration = Duration::from_millis(100);
+const RETRY_LAST: Duration = Duration::from_secs(3);
+/// Set up again, and its frames still refused: once more after this.
+const RESET_AGAIN: Duration = Duration::from_secs(30);
+/// But no more than this often in a run while another screen of the GPU takes
+/// its frames: it goes dark each time, and this one is not helped.
+const RESETS_SPARING: u32 = 3;
+
+/// A screen's run of refused frames (its drawing, copy or page flip failed);
+/// a good frame ends the run. Each try costs a whole frame on a second GPU,
+/// and setting the displays up again turns every monitor of the GPU dark, so
+/// a screen that keeps failing is tried seldom and that is done at long
+/// intervals. Where setting them up failed too (a GPU still resetting), it is
+/// done again at every try: nothing else brings the screens back.
+#[derive(Default)]
+struct Refusals {
+    run: u32,
+    until: Option<std::time::Instant>,
+    /// How setting the displays up went last in this run, and when it may be
+    /// done again after it worked.
+    reset: Option<bool>,
+    reset_after: Option<std::time::Instant>,
+    /// How often it worked in this run, and did not help.
+    resets: u32,
+}
+
+/// What to do about a refused frame.
+#[derive(Debug, PartialEq)]
+struct Refused {
+    /// The first of its run: logged.
+    first: bool,
+    /// Set the GPU's displays up again.
+    reset: bool,
+    /// Try again after this.
+    wait: Duration,
+}
+
+impl Refusals {
+    /// `may_reset`: a failure that setting the displays up again may mend
+    /// (any may, once that failed: the GPU was left switched off).
+    /// `others`: another screen of its GPU takes its frames.
+    fn refused(&mut self, may_reset: bool, others: bool, now: std::time::Instant) -> Refused {
+        self.run = self.run.saturating_add(1);
+        let failed = self.reset == Some(false);
+        let reset = (may_reset || failed)
+            && (failed || !others || self.resets < RESETS_SPARING)
+            && self.run >= FLIPS_REFUSED
+            && self.reset_after.is_none_or(|t| now >= t);
+        let wait = (RETRY_FIRST * (1 << self.run.saturating_sub(FLIPS_REFUSED).min(5))).min(RETRY_LAST);
+        self.until = Some(now + wait);
+        Refused { first: self.run == 1, reset, wait }
+    }
+
+    /// Its GPU's displays were set up again, or could not be. True when that
+    /// is news in this run: logged.
+    fn was_reset(&mut self, worked: bool, now: std::time::Instant) -> bool {
+        if worked {
+            self.resets += 1;
+            self.reset_after = Some(now + RESET_AGAIN);
+            // Dark until its next frame, which may well be taken now.
+            self.until = Some(now + RETRY_FIRST);
+        }
+        self.reset.replace(worked) != Some(worked)
+    }
+
+    fn good(&mut self) {
+        *self = Refusals::default();
+    }
+
+    /// Not to be drawn yet, whatever asks: the try arranged is the next.
+    fn holds(&self, now: std::time::Instant) -> bool {
+        self.until.is_some_and(|t| now < t)
+    }
+
+    /// A new start: drawn when asked, and a new run if that is refused (the
+    /// screens or the session came back, or the session locks). That the GPU was
+    /// left switched off is kept: only setting its displays up mends it.
+    fn at_once(&mut self) {
+        *self = Refusals { reset: self.reset.filter(|worked| !worked), ..Refusals::default() };
+    }
+}
 
 pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(), Box<dyn std::error::Error>> {
     let (session, notifier) = LibSeatSession::new()?;
@@ -613,7 +750,6 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         probed,
         remotes: Vec::new(),
         retired: None,
-        refused: 0,
     });
     state.session = Some(session.clone());
 
@@ -665,6 +801,11 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
                     b.paused = false;
                     for d in &mut b.devices {
                         let _ = d.manager.lock().activate(false);
+                    }
+                    // The other console drew on these screens too.
+                    for s in b.surfaces.values_mut() {
+                        s.relay_again();
+                        s.refusals.at_once();
                     }
                     b.surfaces.keys().copied().collect()
                 })
@@ -1042,8 +1183,13 @@ mod spec_tests {
 }
 
 /// The monitor at `crtc` is gone: its output leaves the desktop and the clients.
-/// Set up a monitor the scanner reported, if it is still connected.
+/// Set up a monitor the scanner reported, if it is still connected and not
+/// set up already: a link that bounces is reported again while the first
+/// report still waits its second, as are modes that come late.
 fn connect_if_there(state: &mut Server, gpu: usize, handle: connector::Handle, crtc: crtc::Handle) -> bool {
+    if state.backend.as_ref().is_some_and(|b| b.surfaces.contains_key(&(gpu, crtc))) {
+        return false;
+    }
     let info =
         state.backend.as_ref().and_then(|b| b.devices.get(gpu)?.manager.device().get_connector(handle, true).ok());
     match info.filter(|i| i.state() == connector::State::Connected) {
@@ -1237,7 +1383,6 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             serial_number: String::new(),
         },
     );
-    let global = output.create_global::<Server>(&dh);
     output.user_data().insert_if_missing(|| crate::memory::MonitorId(vergence_profile::monitor_id(&identity)));
     output.set_preferred(wl_mode);
     output.change_current_state(Some(wl_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
@@ -1286,7 +1431,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             copier,
             &DrmOutputRenderElements::default(),
         );
-        relay = Some(Relay { buf, shown: None, frame: 0, pending: false, last_damage_px: 0, damage, _plain: plain });
+        relay = Some(Relay { buf, shown: None, turn: RelayTurn::default(), last_damage_px: 0, damage, _plain: plain });
         r
     };
     let drm_output = match initialized {
@@ -1306,6 +1451,9 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
         tracing::info!("{name}: variable refresh available");
     }
     let vrr = crate::displays::load().vrr_for(&id);
+    // Told to the clients only now that it is up: a setup that failed above
+    // left them a monitor nothing would ever take away.
+    let global = output.create_global::<Server>(&dh);
     b.surfaces.insert(
         (gpu, crtc),
         Surface {
@@ -1331,6 +1479,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             renders: 0,
             times: FrameTimes::default(),
             by_watchdog: false,
+            refusals: Refusals::default(),
             unannounced_logged: None,
         },
     );
@@ -1379,7 +1528,7 @@ fn relay_buffer(gbm: &GbmDevice<DrmDeviceFd>, w: u32, h: u32) -> Result<RelayBuf
     let mut alloc = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
     let bo = alloc.create_buffer(w, h, Fourcc::Xrgb8888, &[Modifier::Linear]).map_err(|e| format!("{e:?}"))?;
     let dmabuf = bo.export().map_err(|e| format!("{e:?}"))?;
-    Ok(RelayBuf { dmabuf, drawn: 0, sync: None })
+    Ok(RelayBuf { dmabuf, sync: None })
 }
 
 /// The EDID blob DRM keeps for a connector.
@@ -1437,7 +1586,9 @@ fn lay_out(state: &mut Server) {
 fn render(state: &mut Server, crtc: Key) {
     // The backend is taken out of the state for the frame, so the scene can be
     // built from the state with the backend's renderer.
-    if state.backend.as_ref().is_some_and(|b| b.paused) {
+    let now = std::time::Instant::now();
+    if state.backend.as_ref().is_some_and(|b| b.paused || b.surfaces.get(&crtc).is_some_and(|s| s.refusals.holds(now)))
+    {
         return;
     }
     let Some(mut backend) = state.backend.take() else { return };
@@ -1515,14 +1666,73 @@ impl Server {
 /// monitor left showing an old frame after a GPU reset. The screens go dark
 /// for a moment.
 fn reset_displays(b: &mut Backend) {
-    for d in &mut b.devices {
-        d.manager.pause();
-        if let Err(e) = d.manager.lock().activate(true) {
-            tracing::error!("displays: {} could not be set up again: {e:?}", d.path);
+    for gpu in 0..b.devices.len() {
+        let done = reset_gpu(b, gpu);
+        let now = std::time::Instant::now();
+        for (_, s) in b.surfaces.iter_mut().filter(|(k, _)| k.0 == gpu) {
+            s.refusals.was_reset(done.is_ok(), now);
+        }
+        if let Err(e) = done {
+            tracing::error!("displays: {e}");
         }
     }
     b.reset_buffers();
     tracing::warn!("displays: set up again from scratch (modeset)");
+}
+
+/// `reset_displays` for one GPU's displays; why not, if they could not be.
+fn reset_gpu(b: &mut Backend, gpu: usize) -> Result<(), String> {
+    let Some(d) = b.devices.get_mut(gpu) else { return Err(format!("no GPU {gpu}")) };
+    d.manager.pause();
+    let done = d.manager.lock().activate(true).map_err(|e| format!("{} could not be set up again: {e:?}", d.path));
+    for (_, s) in b.surfaces.iter_mut().filter(|(k, _)| k.0 == gpu) {
+        s.reset_buffers();
+    }
+    done
+}
+
+/// Screen `key`'s frame was refused: tried again, for no VBlank comes without
+/// a frame and drawing would stop for good; and past FLIPS_REFUSED its GPU's
+/// displays set up again (EBUSY after a GPU reset, a CRTC the kernel left in a
+/// state of its own; how often: Refusals). The GPU's other screens are drawn
+/// with it then: they went dark too.
+fn frame_refused(state: &mut Server, b: &mut Backend, key: Key, why: &str, may_reset: bool) {
+    let others = b.surfaces.iter().any(|(k, s)| k.0 == key.0 && *k != key && s.refusals.run == 0);
+    let Some(s) = b.surfaces.get_mut(&key) else { return };
+    s.relay_again();
+    let next = s.refusals.refused(may_reset, others, std::time::Instant::now());
+    if next.first {
+        tracing::warn!("{}: {why}; tried again until it is taken", s.connector);
+    } else {
+        tracing::debug!("{}: {why}", s.connector);
+    }
+    let (mut again, mut wait) = (vec![key], next.wait);
+    if next.reset {
+        let done = reset_gpu(b, key.0);
+        let now = std::time::Instant::now();
+        // Counted for each of the GPU's screens: two that fail do not take
+        // turns at it.
+        for (k, s) in b.surfaces.iter_mut().filter(|(k, _)| k.0 == key.0) {
+            let news = s.refusals.was_reset(done.is_ok(), now);
+            if *k != key {
+                again.push(*k);
+            } else if news {
+                match &done {
+                    Ok(()) => tracing::warn!("{}: frames refused; its GPU's displays set up again", s.connector),
+                    Err(e) => tracing::error!("{}: frames refused, and {e}; tried again", s.connector),
+                }
+            }
+        }
+        if done.is_ok() {
+            wait = RETRY_FIRST;
+        }
+    }
+    let _ = state.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, st| {
+        for k in &again {
+            render(st, *k);
+        }
+        TimeoutAction::Drop
+    });
 }
 
 /// Replace the renderer with one on a new EGL context, and draw every monitor in full.
@@ -1637,7 +1847,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
         state.shot_pending.remove(i);
         let size = output.current_mode().map(|m| m.size).unwrap_or_default();
         let shown =
-            s.relay.as_mut().filter(|r| r.buf.drawn > 0).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
+            s.relay.as_mut().filter(|r| r.turn.drawn).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
         match shown
             .unwrap_or_else(|| capture(&mut b.renderer, &elements, size, s.scale, state.background_color(&s.connector)))
         {
@@ -1700,7 +1910,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             None => Err("not a monitor".to_string()),
         }
     } else {
-        relay_frame(&mut b.renderer, b.devices[crtc.0].renderer.as_mut(), s, &elements, clear)
+        relay_frame(&mut b.renderer, b.devices[crtc.0].renderer.as_mut(), s, &elements, clear, state.lock.times)
     };
     if frame_times_on() {
         s.times.add(built, t_render.elapsed(), elements.len(), on_cursor_plane, matches!(outcome, Ok(Relayed::Shown)));
@@ -1732,6 +1942,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             // after a frame's time, as a VBlank would.
             let name = s.connector.clone();
             let interval = s.frame_interval();
+            s.refusals.good();
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
             state.lock_frame_shown(&name, screens);
@@ -1752,24 +1963,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
                 let on = state.natives_on(&output);
                 state.latency.drawn(&name, &on);
                 state.lock_frame_queued(name);
-                b.refused = 0;
+                s.refusals.good();
             }
             if let Err(e) = queued {
-                tracing::warn!("queue frame: {e:?}");
-                // Refused again and again (EBUSY after a GPU reset, a CRTC
-                // the kernel left in a state of its own): set up from scratch.
-                b.refused += 1;
-                if b.refused >= FLIPS_REFUSED {
-                    b.refused = 0;
-                    reset_displays(b);
-                }
-                let _ = state.loop_handle.insert_source(
-                    Timer::from_duration(Duration::from_millis(100)),
-                    move |_, _, st| {
-                        render(st, crtc);
-                        TimeoutAction::Drop
-                    },
-                );
+                frame_refused(state, b, crtc, &format!("queue frame: {e}"), true);
             }
         }
         Ok(Relayed::Nothing) => {
@@ -1777,14 +1974,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             s.idle = true;
         }
         Err(e) => {
-            // Try again shortly: without a frame no VBlank comes, and drawing
-            // would stop for good.
-            tracing::warn!("render {}: {e}", s.connector);
-            let _ =
-                state.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, st| {
-                    render(st, crtc);
-                    TimeoutAction::Drop
-                });
+            // On the primary the drawing failed, not the display: no modeset
+            // mends that.
+            frame_refused(state, b, crtc, &format!("render: {e}"), crtc.0 != 0 && crtc.0 != MEMORY);
         }
     }
 
@@ -1839,6 +2031,7 @@ fn relay_frame(
     s: &mut Surface,
     elements: &[OutputElements],
     clear: [f32; 4],
+    locks: u64,
 ) -> Result<Relayed, String> {
     use smithay::backend::renderer::{
         Bind, ImportDma,
@@ -1851,13 +2044,10 @@ fn relay_frame(
     let copier = copier.ok_or("no renderer on the showing GPU")?;
     let relay = s.relay.as_mut().ok_or("no relay buffer")?;
     let t0 = std::time::Instant::now();
-    if !relay.pending {
-        // Draw any change; its damage goes to the copy. The one buffer always
-        // holds the newest frame (the last call drew into it, or nothing had
-        // changed), so its age is 1. (Counting calls since it was drawn ran past
-        // the few frames the tracker keeps, and every frame was drawn and
-        // copied whole: 8.3 million pixels, 40 to 65 ms on nouveau.)
-        let age = if relay.buf.drawn == 0 { 0 } else { 1 };
+    relay.turn.begin(locks);
+    if !relay.turn.pending {
+        // Draw any change; its damage goes to the copy.
+        let age = relay.turn.age();
         let drawn = {
             let mut fb = primary.bind(&mut relay.buf.dmabuf).map_err(|e| format!("bind: {e}"))?;
             let r = relay
@@ -1873,11 +2063,9 @@ fn relay_frame(
                 )
             })
         };
-        relay.frame += 1;
         let Some((rects, sync)) = drawn else { return Ok(Relayed::Nothing) };
-        relay.buf.drawn = relay.frame;
+        relay.turn.drew();
         relay.buf.sync = Some(sync);
-        relay.pending = true;
         relay.last_damage_px = rects.iter().map(|r| r.size.w as i64 * r.size.h as i64).sum();
         if let Some(shown) = relay.shown.as_mut() {
             let _ = shown.render().draw(|_| Ok::<_, ()>(rects));
@@ -1888,7 +2076,7 @@ fn relay_frame(
     }
     // Copy what changed onto the showing GPU's scan-out buffer.
     let t1 = std::time::Instant::now();
-    relay.pending = false;
+    relay.turn.pending = false;
     relay.buf.sync = None;
     if relay.shown.is_none() {
         let tex =
@@ -2008,7 +2196,6 @@ pub fn run_headless(
         probed,
         remotes: Vec::new(),
         retired: None,
-        refused: 0,
     });
     state.session = None;
     watchdog(event_loop)?;
@@ -2026,7 +2213,7 @@ pub fn run_headless(
             let next = MEMORY_SCREENS.load(std::sync::atomic::Ordering::Relaxed);
             state.scale_test.insert(format!("MEM-{next}"), s);
         }
-        add_memory_screen(state, edid, px, hz)?;
+        add_memory_screen(state, edid, px, hz, None)?;
     }
     Ok(())
 }
@@ -2078,6 +2265,198 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_relay_frame_drawn_before_the_lock_is_never_copied_after_it() {
+        let mut t = RelayTurn::default();
+        t.begin(3);
+        t.drew();
+        // Still waiting for its fence, nothing locked: it goes on.
+        t.begin(3);
+        assert!(t.pending && t.drawn);
+        // The session locks: drawn again, whole.
+        t.begin(4);
+        assert!(!t.pending);
+        assert_eq!(t.age(), 0);
+        // The lock's own frame is copied, and the next drawn over it.
+        t.drew();
+        t.begin(4);
+        assert!(t.pending);
+        t.pending = false;
+        t.begin(4);
+        assert_eq!(t.age(), 1);
+    }
+
+    /// Refused `n` times, each when the last one's wait has passed; resets go
+    /// as `works` says. When each came, in ms from `t`, and the time after.
+    fn refuse(
+        r: &mut Refusals,
+        t: std::time::Instant,
+        mut at: Duration,
+        n: usize,
+        works: bool,
+    ) -> (Vec<u128>, Vec<u128>, Duration) {
+        let (mut tries, mut resets) = (Vec::new(), Vec::new());
+        for _ in 0..n {
+            assert!(!r.holds(t + at));
+            tries.push(at.as_millis());
+            let next = r.refused(true, false, t + at);
+            let mut wait = next.wait;
+            if next.reset {
+                resets.push(at.as_millis());
+                r.was_reset(works, t + at);
+                if works {
+                    wait = RETRY_FIRST;
+                }
+            }
+            assert!(r.holds(t + at + wait - Duration::from_millis(1)));
+            at += wait;
+        }
+        (tries, resets, at)
+    }
+
+    #[test]
+    fn a_screen_that_keeps_refusing_frames_is_tried_seldom_and_reset_at_long_intervals() {
+        let t = std::time::Instant::now();
+        let mut r = Refusals::default();
+        let (tries, resets, _) = refuse(&mut r, t, Duration::ZERO, 32, true);
+        assert_eq!(tries[..11], [0, 100, 200, 300, 400, 500, 700, 1100, 1900, 3500, 6500]);
+        // Set up after five, and not again for 30 s.
+        assert_eq!(resets[0], 400);
+        assert_eq!(resets.len(), 3);
+        assert!(resets.windows(2).all(|w| (30_000..=33_000).contains(&(w[1] - w[0]))), "{resets:?}");
+        // A good frame ends the run: the next starts from the beginning.
+        r.good();
+        assert_eq!(r.refused(true, false, t), Refused { first: true, reset: false, wait: RETRY_FIRST });
+        // A failure no modeset mends asks for none, however long.
+        let mut r = Refusals::default();
+        assert!((0..40).all(|_| !r.refused(false, false, t).reset));
+    }
+
+    #[test]
+    fn displays_that_could_not_be_set_up_are_tried_again_with_every_frame() {
+        let t = std::time::Instant::now();
+        let mut r = Refusals::default();
+        let (_, resets, at) = refuse(&mut r, t, Duration::ZERO, 11, false);
+        assert_eq!(resets, [400, 500, 700, 1100, 1900, 3500, 6500]);
+        // The GPU was left off: a drawing that fails for it asks too.
+        assert!(r.refused(false, false, t + at).reset);
+        // Then it works: news, and the next only after a long time.
+        assert!(!r.was_reset(false, t + at));
+        assert!(r.was_reset(true, t + at));
+        let (_, resets, _) = refuse(&mut r, t, at + RETRY_FIRST, 9, true);
+        assert!(resets.is_empty(), "{resets:?}");
+    }
+
+    #[test]
+    fn resets_that_do_not_help_stop_after_three_while_another_screen_works() {
+        let t = std::time::Instant::now();
+        // Tried every 3 s for ten minutes; each reset works, none helps.
+        let resets = |r: &mut Refusals, others: bool| {
+            (0..200)
+                .map(|i| t + RETRY_LAST * i)
+                .filter(|at| {
+                    let reset = r.refused(true, others, *at).reset;
+                    if reset {
+                        r.was_reset(true, *at);
+                    }
+                    reset
+                })
+                .count()
+        };
+        let mut r = Refusals::default();
+        assert_eq!(resets(&mut r, true), 3);
+        // The other screen is refused too now: they go on.
+        assert!(r.refused(true, false, t + RETRY_LAST * 200).reset);
+        assert!(resets(&mut Refusals::default(), false) > 15);
+        // One that failed is always made again.
+        r.was_reset(false, t);
+        assert!(r.refused(true, true, t + RETRY_LAST * 300).reset);
+        // A good frame ends the count.
+        r.good();
+        assert_eq!(resets(&mut r, true), 3);
+    }
+
+    #[test]
+    fn a_lock_does_not_forget_that_the_gpu_was_left_switched_off() {
+        let t = std::time::Instant::now();
+        let mut r = Refusals::default();
+        r.was_reset(false, t);
+        r.at_once();
+        r.at_once();
+        // Even for a failed drawing, which no modeset mends otherwise.
+        let asked: Vec<bool> = (0..6).map(|_| r.refused(false, true, t).reset).collect();
+        assert_eq!(asked, [false, false, false, false, true, true]);
+        // Once it worked there is nothing to remember.
+        r.was_reset(true, t);
+        r.at_once();
+        assert!((0..40).all(|_| !r.refused(false, true, t).reset));
+    }
+
+    #[test]
+    fn a_console_switch_or_a_lock_starts_the_tries_from_the_beginning() {
+        let t = std::time::Instant::now();
+        let mut r = Refusals::default();
+        let (_, _, at) = refuse(&mut r, t, Duration::ZERO, 12, true);
+        r.refused(true, false, t + at);
+        assert!(r.holds(t + at));
+        r.at_once();
+        assert!(!r.holds(t + at));
+        let (tries, resets, _) = refuse(&mut r, t + at, Duration::ZERO, 6, true);
+        assert_eq!(tries, [0, 100, 200, 300, 400, 500]);
+        assert_eq!(resets, [400]);
+    }
+
+    #[test]
+    fn a_screen_is_unplugged_only_once_gone_ten_seconds_with_the_screens_on() {
+        const A: (u32, u32) = (1280, 800);
+        let t = std::time::Instant::now();
+        let at = |s: f64| t + Duration::from_secs_f64(s);
+        // A link that bounces: every wait is its own.
+        let mut a = Away::new(A);
+        assert_eq!(a.look(Some(A), false, at(0.0)), Look::Here);
+        assert_eq!(a.look(None, false, at(1.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(2.2)), Look::Waiting);
+        assert_eq!(a.look(Some(A), false, at(2.3)), Look::Here);
+        assert_eq!(a.look(None, false, at(9.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(18.9)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(19.0)), Look::Unplugged);
+        // Dropped off in standby, all night; the screens come on, and it is
+        // back a moment later.
+        let mut a = Away::new(A);
+        assert_eq!(a.look(None, true, at(0.0)), Look::Waiting);
+        assert_eq!(a.look(None, true, at(30_000.0)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(30_001.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(30_009.0)), Look::Waiting);
+        assert_eq!(a.look(Some(A), false, at(30_010.0)), Look::Here);
+        // Gone just before the screens went off: counted afresh from when they
+        // come on, and then really unplugged.
+        let mut a = Away::new(A);
+        assert_eq!(a.look(None, false, at(0.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, true, at(9.0)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(60.0)), Look::WaitBegins);
+        assert_eq!(a.look(None, false, at(69.9)), Look::Waiting);
+        assert_eq!(a.look(None, false, at(70.0)), Look::Unplugged);
+    }
+
+    #[test]
+    fn a_share_ends_only_when_the_screen_went_and_came_back_with_other_pixels() {
+        const A: (u32, u32) = (1280, 800);
+        const B: (u32, u32) = (1920, 1200);
+        let t = std::time::Instant::now();
+        let mut a = Away::new(A);
+        // Another mode while it stays, then gone and back in that one.
+        a.look(Some(B), false, t);
+        a.look(None, false, t);
+        a.look(Some(B), false, t);
+        assert!(!a.other);
+        // Back with other pixels, also while the screens were off; it stays so.
+        a.look(None, true, t);
+        a.look(Some(A), false, t);
+        assert!(a.other);
+        a.look(Some(A), false, t);
+        assert!(a.other);
+    }
+
+    #[test]
     fn a_ring_is_made_in_the_first_layout_of_the_offer_this_chip_draws() {
         use smithay::backend::allocator::Modifier;
         const Y: u64 = 0x0100_0000_0000_0002;
@@ -2109,6 +2488,24 @@ mod tests {
     }
 
     #[test]
+    fn a_relay_begun_again_draws_and_copies_all_of_it() {
+        let mut t = RelayTurn::default();
+        assert_eq!(t.age(), 0, "never drawn: all of it");
+        t.drew();
+        assert!(t.pending);
+        t.pending = false;
+        assert_eq!(t.age(), 1, "copied: only what changes");
+        // The copy's flip refused, or the screen off meanwhile: whole.
+        t.again();
+        assert_eq!(t.age(), 0);
+        // With a frame drawn and not copied: that one is let go, not shown.
+        t.drew();
+        t.again();
+        assert!(!t.pending);
+        assert_eq!(t.age(), 0);
+    }
+
+    #[test]
     fn screen_specs() {
         assert_eq!(parse_screen_spec("2560x1440 597x336"), Some(((2560, 1440), (597, 336), 60_000)));
         assert_eq!(parse_screen_spec("3840x2160@30 310x174"), Some(((3840, 2160), (310, 174), 30_000)));
@@ -2134,6 +2531,8 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
                 b.surfaces
                     .iter()
                     .filter(|(_, s)| !s.idle && s.last.elapsed() > Duration::from_secs(2))
+                    // Its frames are refused, and the next try is arranged.
+                    .filter(|(_, s)| s.refusals.until.is_none_or(|t| t.elapsed() > Duration::from_secs(1)))
                     .map(|(c, s)| (*c, s.connector.clone(), s.last.elapsed().as_millis()))
                     .collect()
             })
@@ -2282,19 +2681,32 @@ fn memory_frame(
 /// A screen in memory beside the monitors (`vctl screen add`): `edid` its
 /// identity (a fake's, vergence_edid::fake), `px` its mode, `refresh_mhz` its
 /// rate. Laid out, scaled and remembered like a monitor, except that its
-/// setups are never saved (memory.rs). Its name, `MEM-<n>`.
+/// setups are never saved (memory.rs). Its name, `MEM-<n>`: the next, or
+/// `again`, one that was taken away (a monitor plugged in again keeps its
+/// connector's name).
 pub fn add_memory_screen(
     state: &mut Server,
     edid: Vec<u8>,
     px: (u32, u32),
     refresh_mhz: u32,
+    again: Option<&str>,
 ) -> Result<String, String> {
     use smithay::backend::renderer::Offscreen;
     if !(1..=8192).contains(&px.0) || !(1..=8192).contains(&px.1) || !(1_000..=500_000).contains(&refresh_mhz) {
         return Err("a screen from 1x1 to 8192x8192 pixels, 1 to 500 Hz".into());
     }
-    let n = MEMORY_SCREENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let next = MEMORY_SCREENS.load(std::sync::atomic::Ordering::Relaxed);
+    let n = match again {
+        Some(name) => {
+            let had = name.strip_prefix("MEM-").and_then(|n| n.parse().ok()).filter(|n| (1..next).contains(n));
+            had.ok_or_else(|| format!("no screen was ever named {name}"))?
+        }
+        None => MEMORY_SCREENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    };
     let name = format!("MEM-{n}");
+    if memory_screens(state).contains(&name) {
+        return Err(format!("{name} is there already"));
+    }
     let crtc: crtc::Handle = smithay::reexports::drm::control::from_u32(n).ok_or("no number for it")?;
     let dh = state.display_handle.clone();
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
@@ -2367,6 +2779,7 @@ pub fn add_memory_screen(
             renders: 0,
             times: FrameTimes::default(),
             by_watchdog: false,
+            refusals: Refusals::default(),
             unannounced_logged: None,
         },
     );
@@ -2794,10 +3207,22 @@ impl Backend {
         }
     }
 
+    /// The session locks: a screen whose frames were refused, and which waits
+    /// for its next try, is drawn as soon as an idle one (wake_idle), so what
+    /// it shows of the session goes.
+    pub fn lock_begins(&mut self) {
+        let now = std::time::Instant::now();
+        for s in self.surfaces.values_mut() {
+            s.idle |= s.refusals.holds(now);
+            s.refusals.at_once();
+        }
+    }
+
     /// Every monitor's scan-out buffers let go (Surface::reset_buffers).
     fn reset_buffers(&mut self) {
         for s in self.surfaces.values_mut() {
             s.reset_buffers();
+            s.refusals.at_once();
         }
     }
 
@@ -2862,6 +3287,12 @@ struct RemoteView {
     /// The pointer left out of it (a recording's choice; viewers' views
     /// draw it).
     no_pointer: bool,
+    /// Whether its screen is there, and how long it has not been; `gone`: it
+    /// was unplugged, and what shows it ends.
+    away: Away,
+    gone: bool,
+    /// The screen's pixels when it began.
+    screen_px: (u32, u32),
     /// A recording's readbacks issued and not yet taken (record_issue,
     /// record_take): the GPU copies into memory of its own while the next
     /// frames draw, and nothing waits for it.
@@ -2874,6 +3305,62 @@ struct RemoteView {
     /// helper's encoder reads itself; the view is copied into one on the
     /// GPU instead of read back. Empty: read back (shared memory).
     ring: Vec<smithay::backend::allocator::dmabuf::Dmabuf>,
+}
+
+/// How long a screen is gone, without a break, before what shows it (a remote
+/// view, a recording, a share) ends: a link that bounces or a monitor slow to
+/// wake is back well within it.
+const UNPLUGGED_AFTER: Duration = Duration::from_secs(10);
+
+/// Whether a view's screen is there, and what came of it when it was not.
+struct Away {
+    /// Gone since, while that is counted.
+    since: Option<std::time::Instant>,
+    /// It was not there at the last look.
+    missed: bool,
+    /// Its pixels when last there; `other`: it came back with others.
+    px: (u32, u32),
+    other: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Look {
+    Here,
+    /// Gone, and the wait for it begins with this look.
+    WaitBegins,
+    Waiting,
+    Unplugged,
+}
+
+impl Away {
+    fn new(px: (u32, u32)) -> Away {
+        Away { since: None, missed: false, px, other: false }
+    }
+
+    /// A look at the screen: its pixels if it is `there`. While the screens are off, or
+    /// the seat is another console's (`dark`), gone is not unplugged: some
+    /// monitors drop their link in standby, and one that comes back is set up
+    /// only when the screens come on. The wait begins afresh after.
+    fn look(&mut self, there: Option<(u32, u32)>, dark: bool, now: std::time::Instant) -> Look {
+        if let Some(px) = there {
+            self.other |= self.missed && px != self.px;
+            (self.since, self.missed, self.px) = (None, false, px);
+            return Look::Here;
+        }
+        self.missed = true;
+        if dark {
+            self.since = None;
+            return Look::Waiting;
+        }
+        match self.since {
+            None => {
+                self.since = Some(now);
+                Look::WaitBegins
+            }
+            Some(since) if now.saturating_duration_since(since) >= UNPLUGGED_AFTER => Look::Unplugged,
+            Some(_) => Look::Waiting,
+        }
+    }
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -3059,10 +3546,10 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         want
     };
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
-    let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
+    let Some((key, s)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));
     };
-    let key = *key;
+    let (key, screen_px) = (*key, s.px);
     let id = REMOTE_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let who: String = who.chars().filter(|c| !c.is_control()).take(40).collect();
     let who = if who.trim().is_empty() { "A remote viewer".to_string() } else { who.trim().to_string() };
@@ -3082,6 +3569,9 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         sent: Vec::new(),
         record: false,
         no_pointer: false,
+        away: Away::new(screen_px),
+        gone: false,
+        screen_px,
         reads: Vec::new(),
         ring: Vec::new(),
     });
@@ -3110,10 +3600,10 @@ pub fn record_view_start(
     let scale = output.current_scale().fractional_scale();
     let (want, _) = record_px_whole(geo.size, scale, whole);
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
-    let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
+    let Some((key, s)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));
     };
-    let key = *key;
+    let (key, screen_px) = (*key, s.px);
     let id = REMOTE_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     b.remotes.push(RemoteView {
         id,
@@ -3131,6 +3621,9 @@ pub fn record_view_start(
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
+        away: Away::new(screen_px),
+        gone: false,
+        screen_px,
         reads: Vec::new(),
         ring: Vec::new(),
     });
@@ -3466,24 +3959,87 @@ pub fn record_blit(
 
 /// The recording's view as it is now, read back whole (XRGB8888 in memory
 /// order BGRA, as the helper's pictures): the thumbnail of a recording that
-/// went through the ring. Waits for the GPU: once, at the end.
-pub fn record_picture(state: &mut Server, id: u32) -> Option<Vec<u8>> {
+/// went through the ring, and its size (view_size has none once the screen
+/// is unplugged). Waits for the GPU: once, at the end.
+pub fn record_picture(state: &mut Server, id: u32) -> Option<((u32, u32), Vec<u8>)> {
     use smithay::backend::renderer::{Bind, ExportMem};
     let b = state.backend.as_mut()?;
     let r = b.remotes.iter_mut().find(|r| r.id == id)?;
     let buf = smithay::utils::Size::<i32, smithay::utils::Buffer>::from((r.px.w, r.px.h));
+    let size = (r.px.w.max(0) as u32, r.px.h.max(0) as u32);
     let tex = r.tex.as_mut()?;
     let fb = b.renderer.bind(tex).ok()?;
     let mapping = b.renderer.copy_framebuffer(&fb, smithay::utils::Rectangle::from_size(buf), Fourcc::Argb8888).ok()?;
     drop(fb);
-    b.renderer.map_texture(&mapping).ok().map(<[u8]>::to_vec)
+    b.renderer.map_texture(&mapping).ok().map(|px| (size, px.to_vec()))
 }
 
-/// A view's size in pixels now (0x0 before its first frame); None if gone.
+/// A view's size in pixels now (0x0 before its first frame); None if it is
+/// gone, or its screen was unplugged (`Away`).
 pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
-    let b = state.backend.as_ref()?;
-    let r = b.remotes.iter().find(|r| r.id == id)?;
-    Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
+    let r = state.backend.as_ref()?.remotes.iter().find(|r| r.id == id)?;
+    (!r.gone).then_some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
+}
+
+/// Whether view `id`'s screen went and came back with other pixels: a share
+/// ends then (its size need not tell: one of the same shape fits it, scaled).
+pub fn screen_replaced(state: &Server, id: u32) -> bool {
+    state.backend.as_ref().is_some_and(|b| b.remotes.iter().any(|r| r.id == id && r.away.other))
+}
+
+/// Whether view `id`'s screen has other pixels than when it began: a
+/// recording ends then (a part of the screen is a part of those pixels).
+pub fn screen_resized(state: &Server, id: u32) -> bool {
+    state.backend.as_ref().is_some_and(|b| {
+        b.remotes
+            .iter()
+            .filter(|r| r.id == id)
+            .any(|r| b.surfaces.values().any(|s| s.connector == r.source && s.px != r.screen_px))
+    })
+}
+
+/// Whether view `id`'s screen is there now (its picture stands still if not).
+pub fn view_live(state: &Server, id: u32) -> bool {
+    state
+        .backend
+        .as_ref()
+        .is_some_and(|b| b.remotes.iter().any(|r| r.id == id && b.surfaces.values().any(|s| s.connector == r.source)))
+}
+
+/// Each view's screen looked for: a viewer is told when the wait for one that
+/// went begins, and let go when it was unplugged; recordings and shares see it
+/// in `view_size`.
+fn remote_unplugged(state: &mut Server) {
+    let off = state.energy.screens_off;
+    let Some(b) = state.backend.as_mut() else { return };
+    let dark = off || b.paused;
+    let now = std::time::Instant::now();
+    let (mut away, mut gone) = (Vec::new(), Vec::new());
+    for r in &mut b.remotes {
+        let there = b.surfaces.values().find(|s| s.connector == r.source).map(|s| s.px);
+        let look = r.away.look(there, dark, now);
+        r.gone = look == Look::Unplugged;
+        match look {
+            Look::WaitBegins if !r.record => away.push(r.id),
+            Look::Unplugged if !r.record => gone.push(r.id),
+            _ => {}
+        }
+    }
+    for id in away {
+        state.remote_screen_away(id);
+    }
+    for id in gone {
+        state.remote_screen_gone(id);
+    }
+}
+
+/// Whether the screen a new viewer asks for (`name`; empty: any) is not there,
+/// and one that came back while the screens were off waits for them to come on.
+pub fn screen_waits(state: &Server, name: &str) -> bool {
+    state.energy.screens_off
+        && state.backend.as_ref().is_some_and(|b| {
+            !b.waiting.is_empty() && !b.surfaces.values().any(|s| name.is_empty() || s.connector == name)
+        })
 }
 
 /// While there are remote views, every 16 ms: a view whose screen is not
@@ -3497,7 +4053,9 @@ fn remote_clock(state: &mut Server) {
         if b.remotes.is_empty() {
             return TimeoutAction::Drop;
         }
-        if !b.paused {
+        if b.paused {
+            remote_unplugged(st);
+        } else {
             let off = st.energy.screens_off;
             let idle: Vec<Key> = b
                 .surfaces
@@ -3513,6 +4071,7 @@ fn remote_clock(state: &mut Server) {
             // once the window has kept a size for a moment (not at every step
             // of a drag).
             st.remote_follow_window();
+            remote_unplugged(st);
             // Frames to the viewers that may take one (remote.rs).
             st.remote_service();
             // And to a recording's helper, when it has a slot free (recording.rs).

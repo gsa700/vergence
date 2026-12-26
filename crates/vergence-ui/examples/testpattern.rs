@@ -11,6 +11,8 @@
 //! colors, all fixed, so a window drawn on the GPU and one drawn by the CPU
 //! renderer (VERGENCE_RENDER=cpu) can be compared pixel for pixel (headless
 //! milestone 1, step 4). `--title T` names the window (to tell two apart).
+//! `--clips` adds a shape in the corners of three rounded clips, which the
+//! GPU renderer refuses.
 //!
 //!     cargo build --release -p vergence-ui --example testpattern
 //!     vctl spawn ~/src/vergence/target/release/examples/testpattern --size 580 420
@@ -28,6 +30,7 @@ pub const RIGHT: Color = Color::rgb(0, 255, 255);
 
 struct Pattern {
     rich: bool,
+    clips: bool,
     title: String,
 }
 
@@ -52,6 +55,16 @@ impl App for Pattern {
         s.fill(Rect::new(0.0, h - p, w, p), BOTTOM);
         if self.rich {
             rich(&mut s, fonts, w, h);
+        }
+        if self.clips {
+            // Each clip's corner cuts the shape somewhere the others do not.
+            for (x, y) in [(40.0, 40.0), (46.0, 42.0), (42.0, 47.0)] {
+                s.push_clip(Rect::new(x, y, 120.0, 120.0), 30.0);
+            }
+            s.fill(Rect::new(40.0, 40.0, 130.0, 130.0), Color::rgb(40, 200, 120));
+            for _ in 0..3 {
+                s.pop_clip();
+            }
         }
         s
     }
@@ -95,13 +108,14 @@ fn main() {
         .and_then(|i| Some((args.get(i + 1)?.parse().ok()?, args.get(i + 2)?.parse().ok()?)))
         .unwrap_or((580, 420));
     let rich = args.iter().any(|a| a == "--rich");
+    let clips = args.iter().any(|a| a == "--clips");
     let title = args
         .iter()
         .position(|a| a == "--title")
         .and_then(|i| args.get(i + 1))
         .cloned()
         .unwrap_or_else(|| "Test pattern".into());
-    if let Err(e) = vergence_ui::run(&mut Pattern { rich, title }, size) {
+    if let Err(e) = vergence_ui::run(&mut Pattern { rich, clips, title }, size) {
         eprintln!("testpattern: {e}");
         std::process::exit(1);
     }

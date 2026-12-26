@@ -1069,6 +1069,10 @@ impl Server {
         if !config().thumbnail {
             return;
         }
+        // Locked while it was being made (a recording the lock stopped).
+        if self.session_locked() {
+            return;
+        }
         let Some((geo, _)) = self.shot_screen() else { return };
         let area = self.work_area(geo);
         let (pw, ph) = ((w as f64 / scale).round() as i32, (h as f64 / scale).round() as i32);
@@ -1707,6 +1711,14 @@ impl Server {
 
     pub fn bar_is_open(&self) -> bool {
         self.capture_bar.as_ref().is_some_and(|b| b.countdown.is_none())
+    }
+
+    /// The screen locks: the thumbnail, the picker and the bar go, and a
+    /// program waiting for a pick hears it was cancelled.
+    pub fn capture_let_go(&mut self) {
+        self.capture_shot = None;
+        self.capture_pick = None;
+        self.bar_close();
     }
 
     fn bar_close(&mut self) {

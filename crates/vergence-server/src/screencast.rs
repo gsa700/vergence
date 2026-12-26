@@ -450,12 +450,13 @@ impl Server {
                 continue;
             }
             let view = l.view;
+            let replaced = crate::drm::screen_replaced(self, view);
             match crate::drm::view_size(self, view) {
                 None => {
                     self.cast_end(i, "its screen went away");
                     return;
                 }
-                Some(s) if s != (0, 0) && s != l.size => {
+                Some(s) if replaced || (s != (0, 0) && s != l.size) => {
                     self.cast_end(i, "its screen changed size");
                     return;
                 }
