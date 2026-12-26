@@ -3861,11 +3861,18 @@ impl Navigate {
                 }
             }
             Msg::CertBack => {
+                // The refused page never came: the page it was to replace is
+                // still there, as it was left (its address says so; none in
+                // a tab that has had no page, which goes to its start page).
                 let front = self.front;
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    t.refused = None;
+                let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
+                t.refused = None;
+                let uri = t.web.facts().uri;
+                if uri.is_empty() || uri == "about:blank" {
+                    self.go_back();
+                } else {
+                    t.web.take_keys(true);
                 }
-                self.go_back();
                 self.show_front_address();
             }
             Msg::MarkFolder(id) => self.mark_menu(id, window),
