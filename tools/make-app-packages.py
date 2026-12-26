@@ -34,8 +34,9 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # Navigate 0.6.18: the web service's protocol 32 (its history and drags).
-    "vergence-browser": "0.7.2pre2",
+    # Navigate: the web service's protocol 33 (a download carries the number
+    # of what asked for it).
+    "vergence-browser": "0.7.2pre21",
     # Edit 0.9.0: Open Recent keeps a history, and its off switch is the
     # core's (Settings > Privacy).
     "vergence-edit": "0.6.1pre23",
@@ -88,20 +89,20 @@ OWN_COMMITS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.7.2pre20: every app built from the core's commit.
-    "vergence-term": 16,
-    "vergence-browser": 16,
-    "vergence-edit": 28,
-    "vergence-calc": 28,
-    "vergence-closeup": 20,
-    "vergence-reader": 18,
-    "vergence-disks": 28,
-    "vergence-hw": 27,
-    "vergence-albumwall": 12,
-    "vergence-remote-viewer": 36,
-    "vergence-player": 28,
-    "vergence-marginal": 12,
-    "vergence-deadwax": 11,
+    # Core 0.7.2pre21: every app built from the core's commit.
+    "vergence-term": 17,
+    "vergence-browser": 17,
+    "vergence-edit": 29,
+    "vergence-calc": 29,
+    "vergence-closeup": 21,
+    "vergence-reader": 19,
+    "vergence-disks": 29,
+    "vergence-hw": 28,
+    "vergence-albumwall": 13,
+    "vergence-remote-viewer": 37,
+    "vergence-player": 29,
+    "vergence-marginal": 13,
+    "vergence-deadwax": 12,
 }
 
 
