@@ -367,3 +367,113 @@ fn a_crash_just_after_a_save_brings_back_the_file() {
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
+
+#[test]
+fn saving_over_a_file_changed_on_disk_asks_first() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-over-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (p, other) = (dir.join("notes.txt"), dir.join("other.txt"));
+    std::fs::write(&p, "first\n").unwrap();
+    std::fs::write(&other, "other\n").unwrap();
+    let on_disk = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
+    let win = &mut Window::default();
+    let mut w = EditWindow::new(shared(), Vec::new());
+    w.open_files(std::slice::from_ref(&p));
+    let id = w.tabs[0].id;
+    // As it was read: saved, nothing asked; and again after our own save.
+    for _ in 0..2 {
+        w.tabs[0].doc.borrow_mut().insert("a ");
+        w.run(cmd::SAVE, win);
+        assert!(w.asking.is_none() && !w.tabs[0].modified());
+    }
+    // Changed since, not noticed yet: seen as it is saved.
+    w.tabs[0].doc.borrow_mut().insert("mine ");
+    std::fs::write(&p, "newer\n").unwrap();
+    assert!(!w.tabs[0].changed_on_disk);
+    w.run(cmd::SAVE, win);
+    assert_eq!(on_disk(&p), "newer\n", "asked, not written");
+    answer(&mut w, Answer::Cancel);
+    assert!(on_disk(&p) == "newer\n" && w.tabs[0].modified() && w.tabs[0].changed_on_disk);
+    // Changed again while the question was open: asked about anew.
+    w.run(cmd::SAVE, win);
+    std::fs::write(&p, "newer still\n").unwrap();
+    answer(&mut w, Answer::SaveAnyway);
+    assert_eq!(on_disk(&p), "newer still\n");
+    answer(&mut w, Answer::SaveAnyway);
+    assert!(on_disk(&p).starts_with("a a mine ") && !w.tabs[0].modified() && !w.tabs[0].changed_on_disk);
+    assert_eq!(w.tabs.len(), 1, "saved, not closed");
+    // Save as over the same file asks too; over another the dialog has asked.
+    w.tabs[0].doc.borrow_mut().insert("more ");
+    std::fs::write(&p, "newest\n").unwrap();
+    w.picked(Picking::SaveAs { tab: id, then_close: false }, vec![p.clone()], win);
+    assert_eq!(on_disk(&p), "newest\n");
+    answer(&mut w, Answer::SaveAs);
+    assert!(w.picking.is_some(), "another name is asked for");
+    w.picked(Picking::SaveAs { tab: id, then_close: false }, vec![other.clone()], win);
+    assert!(w.asking.is_none() && on_disk(&other).contains("mine") && on_disk(&p) == "newest\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn saving_over_a_newer_file_at_an_exit_asks_too() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-over-exit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("notes.txt");
+    std::fs::write(&p, "first\n").unwrap();
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    w.open_files(std::slice::from_ref(&p));
+    w.tabs[0].doc.borrow_mut().insert("mine ");
+    std::fs::write(&p, "newer\n").unwrap();
+    let ask_to_close = |w: &mut EditWindow| {
+        w.session_ending();
+        assert!(!w.close_asked(&mut Window::default()));
+        answer(w, Answer::Save);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "newer\n", "asked, not written");
+    };
+    // The safe answer stops the exit here, the work kept.
+    ask_to_close(&mut w);
+    answer(&mut w, Answer::Cancel);
+    assert!(w.closing.is_empty() && w.tabs[0].modified());
+    assert_eq!(kept(&s)[0].tabs[0].text.as_deref(), Some("mine first\n"));
+    ask_to_close(&mut w);
+    answer(&mut w, Answer::SaveAnyway);
+    assert!(w.tabs.is_empty(), "saved, and the closing went on");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine first\n");
+    w.closed();
+    assert_eq!(kept(&s)[0].tabs[0].text, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}
+
+#[test]
+fn one_question_at_a_time_and_a_closing_goes_on_after_it() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-one-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = ["a.txt", "b.txt", "c.txt"].map(|n| dir.join(n));
+    let win = &mut Window::default();
+    let mut w = EditWindow::new(shared(), Vec::new());
+    for p in &paths {
+        std::fs::write(p, "first\n").unwrap();
+    }
+    w.open_files(&paths);
+    let ids: Vec<u32> = w.tabs.iter().map(|t| t.id).collect();
+    for i in [0, 1] {
+        w.tabs[i].doc.borrow_mut().insert("mine ");
+        std::fs::write(&paths[i], "newer\n").unwrap();
+    }
+    w.save_or_ask(ids[0], win);
+    let first = w.asking.as_ref().unwrap().answer.clone();
+    w.save_or_ask(ids[1], win);
+    w.save_or_ask(ids[0], win);
+    assert!(Rc::ptr_eq(&first, &w.asking.as_ref().unwrap().answer), "the first question stays the one");
+    assert!(w.tabs[1].modified(), "nothing written meanwhile");
+    // A tab asked to close meanwhile goes once it is answered.
+    w.close_tab(ids[2], win);
+    assert_eq!(w.tabs.len(), 3);
+    answer(&mut w, Answer::SaveAnyway);
+    assert_eq!(w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), ids[..2]);
+    assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "mine first\n");
+    assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "newer\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

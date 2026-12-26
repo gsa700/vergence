@@ -480,7 +480,7 @@ impl Program for EditWindow {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                         t.encoding = encoding::Encoding::Utf8;
                     }
-                    self.save(id);
+                    self.save_or_ask_newer(id, None, window);
                 }
             }
             Msg::CannotHoldCancel => self.cannot_hold = None,
