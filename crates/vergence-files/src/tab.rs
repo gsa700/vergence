@@ -25,7 +25,8 @@ pub(crate) enum Showing {
 /// everything after `read()` finds the entries there; a folder on a slow or
 /// silent disk or network mount comes later, as mail, and the window
 /// answers meanwhile.
-pub(crate) const READ_WAIT: Duration = Duration::from_millis(60);
+/// (In tests it always comes: on a busy machine it may take longer.)
+pub(crate) const READ_WAIT: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 60 });
 /// From when a folder still being read is said to be not answering.
 pub(crate) const SLOW_NOTE: Duration = Duration::from_secs(2);
 

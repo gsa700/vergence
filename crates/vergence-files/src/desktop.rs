@@ -554,7 +554,7 @@ impl Desktop {
                 Fixed::Home => ("places", "home"),
                 Fixed::Volume => ("places", "usb"),
                 // Full while any item is in it (a few on the floor).
-                Fixed::Trash => ("places", if ops::trash_count() > 0 { "trash-full" } else { "trash" }),
+                Fixed::Trash => ("places", if ops::trash_full() { "trash-full" } else { "trash" }),
             });
         }
         if Desktop::launcher(e) {
@@ -822,7 +822,7 @@ impl Desktop {
             && self.going.is_none()
             && began.elapsed() >= going::SHOW_AFTER
         {
-            let w = going::Going::new(crate::APP_ID, &words, progress);
+            let w = going::Going::new(APP_ID, &words, progress);
             self.going = Some((began, w.shown()));
             window.open_window(vergence_widgets::window(w));
         }

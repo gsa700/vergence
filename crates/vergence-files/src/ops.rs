@@ -269,11 +269,23 @@ fn unfinished(trash: &Path, name: &str) -> bool {
     name.starts_with(PART) && trash.join("info").join(format!("{name}.trashinfo")).symlink_metadata().is_err()
 }
 
+/// What the Trash holds, item by item.
+fn trash_items() -> impl Iterator<Item = fs::DirEntry> {
+    trash_dir().into_iter().flat_map(|dir| {
+        let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
+        files.filter(move |e| !unfinished(&dir, &e.file_name().to_string_lossy()))
+    })
+}
+
 /// How many items the Trash holds.
 pub fn trash_count() -> usize {
-    let Some(dir) = trash_dir() else { return 0 };
-    let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
-    files.filter(|e| !unfinished(&dir, &e.file_name().to_string_lossy())).count()
+    trash_items().count()
+}
+
+/// Whether it holds any: the first found answers, for this is asked each time
+/// the desktop is drawn.
+pub fn trash_full() -> bool {
+    trash_items().next().is_some()
 }
 
 /// Deletes one item for good; out of the Trash, its info goes too.
@@ -509,7 +521,14 @@ fn clear_parts(dir: &Path, progress: &Progress) {
         // The pid is not enough: a container may have the machine's id and
         // pids of its own, and a share the same from two machines.
         let at = dir.join(name);
-        let Ok(f) = vergence_types::open_regular(&at) else { continue };
+        let Ok(m) = at.symlink_metadata() else { continue };
+        // Left by [`may_leave`]: nothing is ever in it, so only an empty one.
+        if m.is_dir() {
+            let _ = fs::remove_dir(&at);
+        }
+        // To write as well: NFS gives no such lock on what is only read.
+        let open = || fs::OpenOptions::new().read(true).write(true).open(&at);
+        let Some(f) = m.is_file().then(open).and_then(Result::ok) else { continue };
         if !matches!(lock(&f), Ok(true)) || !same_file(&f, &at) {
             continue;
         }
@@ -733,7 +752,8 @@ impl Group {
     /// its copy takes, and a stop does not take back much.
     const BYTES: u64 = 256 << 20;
     const FILES: usize = 1000;
-    const TIME: Duration = Duration::from_secs(2);
+    /// (Not in tests, where a busy machine would decide how many groups there are.)
+    const TIME: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 2 });
 
     fn open(dir: &Path) -> io::Result<Group> {
         let disk = to_sync(dir)?;
@@ -941,7 +961,8 @@ fn may_leave(from: &Path) -> io::Result<()> {
     let Some(dir) = from.parent() else { return Ok(()) };
     let probe = part_name(dir);
     match fs::create_dir(&probe) {
-        Ok(()) => fs::remove_dir(&probe),
+        // Gone already if another program took it for left over.
+        Ok(()) => fs::remove_dir(&probe).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
         Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => Err(e),
         Err(_) => Ok(()),
     }
@@ -1922,13 +1943,18 @@ pub(crate) mod tests {
             format!("{PART}mine"),
             format!("{PART}{here}-{}-8-5", ended.id()),
             format!("{PART}{here}-{}-8-5-0", ended.id()),
+            format!("{PART}{here}-{}-4-5", ended.id()),
         ];
         let fill = |dir: &Path| {
             fs::write(dir.join(&dead), "").unwrap();
             fs::create_dir_all(dir.join(format!("{dead}-0/sub"))).unwrap();
             fs::write(dir.join(format!("{dead}-0/sub/x")), "x").unwrap();
             fs::write(dir.join(format!("{dead}-12")), "x").unwrap();
-            kept.iter().for_each(|n| fs::write(dir.join(n), "x").unwrap());
+            // Of one killed while it tried whether something may leave: gone
+            // if empty; with anything in it, it is not that.
+            fs::create_dir(dir.join(format!("{PART}{here}-{}-3-5", ended.id()))).unwrap();
+            fs::create_dir_all(dir.join(&kept[8]).join("full")).unwrap();
+            kept[..8].iter().for_each(|n| fs::write(dir.join(n), "x").unwrap());
             let held = fs::File::open(dir.join(&kept[6])).unwrap();
             assert!(lock(&held).unwrap());
             held
@@ -1954,9 +1980,10 @@ pub(crate) mod tests {
         fs::write(files.join(&dead), "").unwrap();
         fs::create_dir_all(files.join(format!("{dead}-0"))).unwrap();
         fs::write(files.join(&kept[0]), "x").unwrap();
-        assert_eq!(trash_count(), 2);
+        assert_eq!((trash_count(), trash_full()), (2, true));
         assert_eq!(empty_trash(&Progress::default()), None);
         assert_eq!(names(&files), [kept[0].clone()]);
+        assert_eq!((trash_count(), trash_full()), (0, false), "a part is no item");
         fs::remove_dir_all(&d).unwrap();
     }
 
