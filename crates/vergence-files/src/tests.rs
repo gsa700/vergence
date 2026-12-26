@@ -365,3 +365,32 @@ fn trash_and_undo_across_disks_are_work_the_window_does_not_wait_for() {
     std::fs::remove_dir_all(&d).unwrap();
     std::fs::remove_dir_all(&o).unwrap();
 }
+
+#[test]
+fn a_window_with_work_going_on_asks_before_it_closes() {
+    let dir = std::env::temp_dir().join(format!("vergence-files-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = Viewer::new(shared());
+    v.open_paths(std::slice::from_ref(&dir));
+    let mut w = Window::default();
+    assert!(v.close_asked(&mut w), "nothing going on: it closes");
+    let going = |v: &mut Viewer| {
+        v.start_job("Copying 1 item".into(), |p| {
+            while !p.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            (ops::Done::nothing(), Some("Stopped.".into()))
+        })
+    };
+    going(&mut v);
+    assert!(!v.close_asked(&mut w), "the copy would end with the window");
+    let stopped = |v: &Viewer| v.job.as_ref().unwrap().progress.stop.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!stopped(&v), "asked, not stopped");
+    // Its last tab closed is the window closed.
+    let tab = v.front;
+    v.close_tab(tab, &mut w);
+    assert_eq!(v.tabs.len(), 1);
+    v.job.as_ref().unwrap().progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    job_done(&mut v);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

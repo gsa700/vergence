@@ -285,6 +285,11 @@ struct Viewer {
     /// once it comes (where it is mounted, or why not).
     mounting: Option<(String, Arc<Mutex<Option<Result<PathBuf, String>>>>)>,
     job: Option<Job>,
+    /// Closing the window while a job runs: the question, whether its answer
+    /// was to stop, and then the job waited for, so that it cleans up.
+    stop_asked: Option<vergence_widgets::ask::Front>,
+    stop_agreed: Rc<Cell<bool>>,
+    closing: bool,
     /// Where the paste last started puts each item, for the desktop, which
     /// gives each a cell.
     landing: Vec<PathBuf>,
@@ -529,6 +534,9 @@ impl Viewer {
             on_desktop: false,
             extract_to: Arc::default(),
             job: None,
+            stop_asked: None,
+            stop_agreed: Rc::default(),
+            closing: false,
             thumbs,
             folder_span: None,
             thumb_waker,
@@ -753,6 +761,10 @@ impl Program for Viewer {
     fn session_ending(&mut self) {
         self.ending = Some(Instant::now());
         self.keep();
+    }
+
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        self.may_close(window)
     }
 
     fn closed(&mut self) {

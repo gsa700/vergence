@@ -164,10 +164,16 @@ impl Viewer {
                 window.open_window(vergence_widgets::window(w));
             }
             cmd::NEW_TAB if !self.trash_window => self.new_tab(Showing::Folder(home())),
-            cmd::CLOSE => window.close(),
+            cmd::CLOSE => {
+                if self.may_close(window) {
+                    window.close();
+                }
+            }
             cmd::CLOSE_TAB => {
                 if self.trash_window {
-                    window.close();
+                    if self.may_close(window) {
+                        window.close();
+                    }
                 } else if let Some(id) = self.front_tab().map(|t| t.id) {
                     self.close_tab(id, window);
                 }
