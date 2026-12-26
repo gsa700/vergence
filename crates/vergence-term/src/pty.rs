@@ -77,9 +77,11 @@ const TIOCSIG: std::ffi::c_ulong = 0x2004_745f;
 const TIOCSIG: std::ffi::c_ulong = 0x4004_5436;
 #[cfg(all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64")))]
 const TIOCSIG: std::ffi::c_ulong = 0x8004_5436;
-/// The most that waits for a program that is not reading (several of the
-/// largest pastes); a write that would go past it is dropped whole.
+/// The most that waits for a program that is not reading; a write that would go
+/// past it is refused whole. A paste is refused sooner (several of the largest
+/// fit), so that keys and the terminal's own answers have room behind it.
 const MOST_WAITING: usize = 64 * 1024 * 1024;
+const MOST_PASTED: usize = 48 * 1024 * 1024;
 
 /// Waiting longer than this, what was typed is held up by the program, not on its way.
 const HELD_UP_AFTER: Duration = Duration::from_millis(250);
@@ -235,10 +237,14 @@ impl Typing {
         Typing(Arc::new(TypingShared { queue: Mutex::default(), more: Condvar::new() }))
     }
 
-    fn write(&self, master: &File, bytes: &[u8]) {
+    /// Whether the text was taken: not if more than `most` would wait.
+    fn write(&self, master: &File, bytes: &[u8], most: usize) -> bool {
         let mut q = self.0.queue();
-        if bytes.is_empty() || q.closed || q.bytes.len() + bytes.len() > MOST_WAITING {
-            return;
+        if q.closed || q.bytes.len() + bytes.len() > most {
+            return false;
+        }
+        if bytes.is_empty() {
+            return true;
         }
         if q.wake.is_none() {
             match self.start(master) {
@@ -246,14 +252,14 @@ impl Typing {
                 Err(_) => {
                     // No thread to be had: written from here, waiting if it must.
                     drop(q);
-                    let _ = (&*master).write_all(bytes);
-                    return;
+                    return (&*master).write_all(bytes).is_ok();
                 }
             }
         }
         q.bytes.extend(bytes);
         q.since.get_or_insert_with(Instant::now);
         self.0.more.notify_all();
+        true
     }
 
     /// Starts the writing thread; what wakes it.
@@ -288,7 +294,7 @@ pub struct Replies {
 
 impl Replies {
     pub fn write(&self, bytes: &[u8]) {
-        self.typing.write(&self.master, bytes);
+        self.typing.write(&self.master, bytes, MOST_WAITING);
     }
 }
 
@@ -526,14 +532,22 @@ impl Pty {
         Ok(Replies { typing: self.typing.clone(), master: self.master.try_clone()? })
     }
 
-    /// Types `bytes` to the program, without waiting for it to read them.
-    pub fn write(&mut self, bytes: &[u8]) {
+    /// Types a paste, or as much text at once: false, and none of it typed, if so
+    /// much waits already that the program is plainly not reading.
+    pub fn paste(&mut self, bytes: &[u8]) -> bool {
+        self.typing.write(&self.master, bytes, MOST_PASTED)
+    }
+
+    /// Types `bytes` to the program, without waiting for it to read them. Whether
+    /// they were taken: what keys send always is, unless the program floods the
+    /// terminal with questions and reads no answer.
+    pub fn write(&mut self, bytes: &[u8]) -> bool {
         if let [key] = bytes
             && self.signal_key(*key)
         {
-            return;
+            return true;
         }
-        self.typing.write(&self.master, bytes);
+        self.typing.write(&self.master, bytes, MOST_WAITING)
     }
 
     /// The interrupt key (or quit, or suspend) while earlier typing waits to be
@@ -844,6 +858,24 @@ mod tests {
         p.write("a line\n".repeat(1000).as_bytes());
         std::thread::sleep(std::time::Duration::from_millis(400));
         assert!(!p.behind(), "all of it was read");
+    }
+
+    /// A paste that does not fit is refused whole; keys behind what waits still
+    /// go in, and once it is dropped a paste fits again.
+    #[test]
+    fn a_paste_too_many_is_refused() {
+        let mut p = super::Pty::spawn("/bin/sleep", &["60".into()], 80, 24, None).unwrap();
+        let paste = "a line\n".repeat(16 * 1024 * 1024 / 7);
+        let took: Vec<bool> = (0..4).map(|_| p.paste(paste.as_bytes())).collect();
+        assert_eq!(took, [true, true, true, false]);
+        let waits = |p: &super::Pty| p.typing.0.queue().bytes.len();
+        let before = waits(&p);
+        p.write(b"x");
+        assert_eq!(waits(&p), before + 1);
+        p.write(b"\x03");
+        assert_eq!(waits(&p), 0);
+        assert!(p.typing.0.queue().bytes.capacity() <= super::QUEUE_KEPT, "its memory is given back");
+        assert!(p.paste(paste.as_bytes()));
     }
 
     /// This process's threads and open descriptors.

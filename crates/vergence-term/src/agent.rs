@@ -287,7 +287,10 @@ impl Terminal {
             let step = bytes.len().div_ceil((PACE.as_millis() / STEP.as_millis()) as usize).max(1);
             self.agents.bursts.push_back(Burst { tab: tab_id, pane, bytes: bytes.into(), step, sent: String::new() });
         } else {
-            self.write_agent_bytes(tab_id, pane, &bytes);
+            if !self.write_agent_bytes(tab_id, pane, &bytes) {
+                self.agents.typing.remove(&tab_id);
+                return Err(NOT_READING.into());
+            }
         }
         self.agent_timer(window);
         self.bar_told = None;
@@ -296,24 +299,30 @@ impl Terminal {
     }
 
     /// An agent's bytes into a pane: a line end starts the settling time.
-    fn write_agent_bytes(&mut self, tab: u32, pane: u64, bytes: &[u8]) {
-        self.write_pane(tab, pane, bytes);
+    /// Whether they were typed.
+    fn write_agent_bytes(&mut self, tab: u32, pane: u64, bytes: &[u8]) -> bool {
+        if !self.write_pane(tab, pane, bytes) {
+            return false;
+        }
         if bytes.contains(&b'\r') {
             self.agents.settle.insert((tab, pane), Instant::now());
         }
+        true
     }
 
     /// Bytes into a pane as typing: to the live screen, the selection let go.
-    fn write_pane(&mut self, tab: u32, pane: u64, bytes: &[u8]) {
+    /// Whether they were typed.
+    fn write_pane(&mut self, tab: u32, pane: u64, bytes: &[u8]) -> bool {
         let Some(session) = self.tabs.iter_mut().find(|t| t.id == tab).and_then(|t| t.session_mut(pane)) else {
-            return;
+            return false;
         };
         {
             let mut s = lock(&session.screen);
             s.scroll = 0;
             s.selection = None;
         }
-        session.pty.write(bytes);
+        // A long text is held to a paste's limit.
+        if bytes.len() > PACED_MAX { session.pty.paste(bytes) } else { session.pty.write(bytes) }
     }
 
     fn agent_timer(&mut self, window: &mut Window) {
