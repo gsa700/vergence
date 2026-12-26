@@ -363,7 +363,9 @@ struct Tab {
     /// has neither by the time Navigate hears of it).
     known: (String, String),
     /// Its page's history and places as the service saved them when it was
-    /// let go of (parts so far, then whole), given back when it comes again.
+    /// let go of (parts so far, then whole), given back when it comes again,
+    /// and kept until the page it came to has told its own: the service may
+    /// end before that.
     saving: Vec<u8>,
     state: Vec<u8>,
     /// Its page's last frame at half size as PNG, told when it was let go of
@@ -402,6 +404,10 @@ impl Tab {
     /// page opened on the start page reached by Back starts afresh there (no
     /// Forward to the page it replaced).
     fn leave_start(&mut self) {
+        // (A view that waited is empty: the last one's history is not its own.)
+        if self.resting {
+            self.state.clear();
+        }
         self.wake();
         self.left_start = self.start;
         if self.start {
@@ -3731,7 +3737,7 @@ impl Navigate {
             Some((uri, _)) => {
                 t.note = None;
                 t.showing = unpng(&std::mem::take(&mut t.picture)).map(|p| (p, std::time::Instant::now()));
-                t.web.restore_state(&std::mem::take(&mut t.state), &uri);
+                t.web.restore_state(&t.state, &uri);
                 self.show_front();
             }
             None => t.web.reload(),
@@ -3749,7 +3755,7 @@ impl Navigate {
             && let Some((uri, _)) = t.unloaded.take()
         {
             t.showing = unpng(&std::mem::take(&mut t.picture)).map(|p| (p, std::time::Instant::now()));
-            t.web.restore_state(&std::mem::take(&mut t.state), &uri);
+            t.web.restore_state(&t.state, &uri);
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.wake();
