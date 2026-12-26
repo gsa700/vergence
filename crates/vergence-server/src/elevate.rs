@@ -105,6 +105,9 @@ impl Server {
                 self.session_dialog_close();
                 self.card_close();
                 self.drawer_close();
+                // A drag under way is given up: its button's release still
+                // comes through, and would drop it behind the prompt.
+                self.native_drag_cancel();
                 // No program keeps the keyboard or the pointer while it shows,
                 // nor draws its own cursor over it (finding 1: a program's
                 // cursor could have covered the panel's words).
