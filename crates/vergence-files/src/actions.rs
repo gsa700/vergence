@@ -38,7 +38,7 @@ impl Viewer {
         let chosen = self.chosen_paths();
         let [one] = chosen.as_slice() else { return };
         let (Some(dir), Some(name)) = (one.parent(), one.file_name()) else { return };
-        let to = dir.join(ops::free_name(&format!("{} link", name.to_string_lossy()), |x| {
+        let to = dir.join(ops::free_name(&ops::fitted(&format!("{} link", name.to_string_lossy())), |x| {
             dir.join(x).symlink_metadata().is_ok()
         }));
         match std::os::unix::fs::symlink(one, &to) {

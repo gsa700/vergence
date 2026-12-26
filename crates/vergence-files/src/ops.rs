@@ -56,43 +56,65 @@ pub fn unescape(s: &str) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
+/// The most bytes a name may have.
+const NAME_MOST: usize = 255;
+
+/// `name` with `tail` before its extension (a dot file's whole name is its
+/// stem), in `most` bytes: the stem gives way, on a whole character. An
+/// extension that is most of the name is no extension.
+fn tailed(name: &str, tail: &str, most: usize) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let fits = name.len() + tail.len() <= most;
+    let (stem, ext) = if fits || ext.len() <= 32 { (stem, ext) } else { (name, "") };
+    let mut end = stem.len().min(most.saturating_sub(tail.len() + ext.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{tail}{ext}", &stem[..end])
+}
+
+/// `name` cut to what a name may have, its extension kept.
+pub fn fitted(name: &str) -> String {
+    tailed(name, "", NAME_MOST)
+}
+
 /// A name in `dir` not taken yet, from `name`: itself, then "name 2.ext",
-/// "name 3.ext", and so on (the extension kept; a dot file's whole name is
-/// its stem). `taken` says whether a name is in use.
+/// "name 3.ext", and so on (the extension kept, a long stem shortened for the
+/// number). `taken` says whether a name is in use.
 pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(name) {
         return name.to_string();
     }
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    (2..10_000).map(|n| format!("{stem} {n}{ext}")).find(|n| !taken(n)).unwrap_or_else(|| format!("{stem} copy{ext}"))
+    (2..10_000)
+        .map(|n| tailed(name, &format!(" {n}"), NAME_MOST))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| tailed(name, " copy", NAME_MOST))
+}
+
+/// Where `name` goes in `dir`: itself, byte for byte, where that is free (a
+/// name need not be text), else the free name made from it.
+fn free_place(dir: &Path, name: &std::ffi::OsStr, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let own = dir.join(name);
+    if !taken(&own) {
+        return own;
+    }
+    // One that is not text grows as it is made into it.
+    let name = fitted(&name.to_string_lossy());
+    dir.join(free_name(&name, |n| n == name || taken(&dir.join(n))))
 }
 
 /// The name a copy gets in its own folder: "name copy.ext", then "name copy 2.ext".
 pub fn copy_name(name: &str, dir: &Path) -> String {
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    free_name(&format!("{stem} copy{ext}"), |n| dir.join(n).symlink_metadata().is_ok())
+    free_name(&tailed(name, " copy", NAME_MOST), |n| dir.join(n).symlink_metadata().is_ok())
 }
 
 /// `name` as the Trash keeps it: short enough for its info file's ending and a
-/// number beside it in the 255 bytes a name may have. The info has it whole.
+/// number beside it. The info has it whole.
 fn trash_name(name: &str) -> String {
-    const MOST: usize = 255 - ".trashinfo".len() - " 9999".len();
-    if name.len() <= MOST {
-        return name.to_string();
-    }
-    // The ending kept, if it is one and not most of the name.
-    let ext = name.rfind('.').map(|i| &name[i..]).filter(|e| e.len() <= 32).unwrap_or("");
-    let mut end = MOST - ext.len();
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{ext}", &name[..end])
+    tailed(name, "", NAME_MOST - ".trashinfo".len() - " 9999".len())
 }
 
 /// One item in the Trash: where its info says it came from, its name there, when.
@@ -225,8 +247,8 @@ pub fn restore(name: &str, progress: &Progress) -> io::Result<PathBuf> {
     let item = trashed().into_iter().find(|t| t.name == name).ok_or_else(|| io::Error::other("not in the Trash"))?;
     let parent = item.from.parent().ok_or_else(|| io::Error::other("no folder to go back to"))?.to_path_buf();
     fs::create_dir_all(&parent)?;
-    let want = item.from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
-    let to = parent.join(free_name(&want, |n| parent.join(n).symlink_metadata().is_ok()));
+    let want = item.from.file_name().unwrap_or(name.as_ref());
+    let to = free_place(&parent, want, |p| p.symlink_metadata().is_ok());
     // Some of it still in the Trash: its info stays with it.
     let at = dir.join("files").join(name);
     if !progress.rename_only {
@@ -728,20 +750,24 @@ pub fn plan_paste(sources: &[PathBuf], dir: &Path, cut: bool, clash: Clash) -> V
     let mut out = Vec::new();
     let mut taken: Vec<PathBuf> = Vec::new();
     for s in sources {
-        let Some(name) = s.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let Some(name) = s.file_name() else { continue };
         let same_folder = s.parent() == Some(dir);
         if same_folder && cut {
             continue;
         }
-        let target = dir.join(&name);
+        let target = dir.join(name);
+        let free = || free_place(dir, name, |p| p.symlink_metadata().is_ok() || taken.iter().any(|t| t == p));
         let to = if same_folder {
-            dir.join(copy_name(&name, dir))
-        } else if target.symlink_metadata().is_ok() || taken.contains(&target) {
+            dir.join(copy_name(&name.to_string_lossy(), dir))
+        } else if taken.contains(&target) {
+            // By another of this name in the same paste, whatever is answered
+            // about those that were there.
+            free()
+        } else if target.symlink_metadata().is_ok() {
             match clash {
                 Clash::Skip => continue,
                 Clash::Replace => target,
-                Clash::KeepBoth => dir
-                    .join(free_name(&name, |n| dir.join(n).symlink_metadata().is_ok() || taken.contains(&dir.join(n)))),
+                Clash::KeepBoth => free(),
             }
         } else {
             target
@@ -758,8 +784,9 @@ pub fn clashes(sources: &[PathBuf], dir: &Path) -> Vec<String> {
     sources
         .iter()
         .filter(|s| s.parent() != Some(dir))
-        .filter_map(|s| s.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .filter_map(|s| s.file_name())
         .filter(|n| dir.join(n).symlink_metadata().is_ok())
+        .map(|n| n.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -1461,5 +1488,60 @@ pub(crate) mod tests {
         assert_eq!((names(&drop), src.exists()), (vec!["src".to_string()], false));
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn any_name_comes_back_from_the_trash_and_goes_where_it_is_pasted() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let d = tmp("anyname");
+        let _own = own_trash(&d);
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let long = format!("{}.txt", "山".repeat(83));
+        for n in [vec![0xff; 250], b"caf\xe9.txt".to_vec(), long.into_bytes(), vec![b'a'; 255]] {
+            let f = a.join(std::ffi::OsString::from_vec(n));
+            fs::write(&f, "first").unwrap();
+            let name = throw(&f).unwrap();
+            assert_eq!(back(&name).unwrap(), f, "its own name, byte for byte");
+            // Its place taken: beside it, under a name that fits.
+            let name = throw(&f).unwrap();
+            fs::write(&f, "second").unwrap();
+            let beside = back(&name).unwrap();
+            assert_ne!(beside, f);
+            assert!(beside.file_name().unwrap().len() <= 255 && beside.to_string_lossy().contains(" 2"));
+            assert_eq!(fs::read_to_string(&beside).unwrap(), "first");
+            // Pasted: its own name again, one that fits, and a copy beside it.
+            let one = std::slice::from_ref(&f);
+            for (dir, clash) in [(&b, Clash::KeepBoth), (&b, Clash::KeepBoth), (&a, Clash::KeepBoth)] {
+                let plan = plan_paste(one, dir, false, clash);
+                assert_eq!(run_paste(&plan, false, &Arc::default()).1, None);
+            }
+            assert_eq!(fs::read_to_string(b.join(f.file_name().unwrap())).unwrap(), "second");
+            assert_eq!((names(&a).len(), names(&b).len()), (3, 2));
+            for dir in [&a, &b] {
+                fs::remove_dir_all(dir).unwrap();
+                fs::create_dir_all(dir).unwrap();
+            }
+        }
+        assert_eq!(free_name("a.txt", |n| n == "a.txt").as_bytes(), b"a 2.txt");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn two_of_one_name_in_one_paste_are_both_kept() {
+        let d = tmp("twice");
+        let _own = own_trash(&d);
+        for n in ["a", "b", "c"] {
+            fs::create_dir_all(d.join(n)).unwrap();
+            fs::write(d.join(n).join("x.txt"), n).unwrap();
+        }
+        let two = [d.join("a/x.txt"), d.join("b/x.txt")];
+        let plan = plan_paste(&two, &d.join("c"), false, Clash::Replace);
+        assert_eq!(run_paste(&plan, false, &Arc::default()).1, None);
+        let got = |n: &str| fs::read_to_string(d.join("c").join(n)).unwrap_or_default();
+        assert_eq!((got("x.txt").as_str(), got("x 2.txt").as_str()), ("a", "b"));
+        assert_eq!(trashed().len(), 1, "only what was there before");
+        fs::remove_dir_all(&d).unwrap();
     }
 }
