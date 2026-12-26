@@ -2179,7 +2179,10 @@ impl Service {
             fd,
             Box::new(move |_| {
                 let _keep = &wake_r;
-                let Ok(answered) = rx.try_recv() else { return true };
+                let answered = match rx.try_recv() {
+                    Ok(a) => a,
+                    Err(e) => return e == std::sync::mpsc::TryRecvError::Empty,
+                };
                 if let Some(s) = me.upgrade() {
                     s.borrow_mut().probed(&host, answered);
                 }
@@ -2344,7 +2347,10 @@ impl Service {
             fd,
             Box::new(move |_| {
                 let _keep = &wake_r;
-                let Ok(r) = rx.try_recv() else { return true };
+                let r = match rx.try_recv() {
+                    Ok(r) => r,
+                    Err(e) => return e == std::sync::mpsc::TryRecvError::Empty,
+                };
                 if let Some(s) = me.upgrade() {
                     Service::refreshed(&s, r);
                 }
