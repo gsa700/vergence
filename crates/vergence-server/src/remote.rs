@@ -11,9 +11,10 @@
 //! (the agent layer is frozen); only the Dockworker's tile (drm.rs) is
 //! shared machinery. Each connection: a thread reading the viewer's
 //! messages (handed to the main loop on a channel), a thread writing what
-//! the main loop gives it. One frame is in flight at a time: the next is
-//! sent after the viewer's Ack, with whatever changed meanwhile merged in
-//! (drm.rs keeps it until it is pulled).
+//! the main loop gives it. A few frames may be in flight, as many as the link
+//! carries without a line forming (remote_flow.rs, from the viewer's Acks);
+//! until there is room for the next the view is not drawn, and whatever
+//! changed meanwhile is merged into it.
 //!
 //! Who comes in unasked: the installed `vergence-remote` started under the
 //! system's sshd, root's (SSH with the session's own user's key is the
@@ -86,8 +87,8 @@ struct Conn {
     /// Its remote view (drm.rs), once it said Hello.
     view: Option<u32>,
     writer: mpsc::Sender<Vec<u8>>,
-    /// The last frame was acknowledged (or none was sent yet).
-    ready: bool,
+    /// The frames on their way to it, and whether there is room for another.
+    flow: crate::remote_flow::Flow,
     seq: u32,
     program: String,
     /// Where it came from: the SSH client's address, or None for a local
@@ -414,7 +415,7 @@ impl Server {
                     id: conn,
                     view: None,
                     writer,
-                    ready: false,
+                    flow: Default::default(),
                     seq: 0,
                     program,
                     allowed: ssh.is_some() || local_allowed(),
@@ -487,7 +488,6 @@ impl Server {
                     Ok(id) => {
                         if let Some(c) = self.remote.conns.iter_mut().find(|c| c.id == conn) {
                             c.view = Some(id);
-                            c.ready = true;
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
@@ -509,8 +509,9 @@ impl Server {
             }
             ToHost::Ack { seq } => {
                 let c = &mut self.remote.conns[c];
-                if seq == c.seq {
-                    c.ready = true;
+                c.flow.acked(seq, std::time::Instant::now());
+                if let (Some(view), true) = (c.view, c.flow.room()) {
+                    crate::drm::remote_hold(self, view, false);
                 }
             }
             ToHost::Key { .. }
@@ -748,7 +749,7 @@ impl Server {
             }
         }
         let ready: Vec<(u32, u32)> =
-            self.remote.conns.iter().filter(|c| c.ready).filter_map(|c| c.view.map(|v| (c.id, v))).collect();
+            self.remote.conns.iter().filter(|c| c.flow.room()).filter_map(|c| c.view.map(|v| (c.id, v))).collect();
         for (conn, view) in ready {
             let Some(Ok(frame)) = crate::drm::remote_pull(self, view) else { continue };
             if frame.rects.is_empty() {
@@ -756,7 +757,9 @@ impl Server {
             }
             let Some(c) = self.remote.conns.iter_mut().find(|c| c.id == conn) else { continue };
             c.seq = c.seq.wrapping_add(1);
-            c.ready = false;
+            let bytes = frame.rects.iter().map(|r| r.4.len()).sum();
+            c.flow.sent(c.seq, bytes, std::time::Instant::now());
+            let full = !c.flow.room();
             let rects = frame
                 .rects
                 .into_iter()
@@ -770,6 +773,7 @@ impl Server {
                 rects,
             });
             send(&c.writer, &m);
+            crate::drm::remote_hold(self, view, full);
         }
     }
 }
@@ -818,7 +822,7 @@ mod tests {
             id: 1,
             view: None,
             writer: mpsc::channel().0,
-            ready: true,
+            flow: Default::default(),
             seq: 0,
             program: String::new(),
             ssh: None,

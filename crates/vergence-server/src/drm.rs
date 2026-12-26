@@ -395,6 +395,9 @@ enum Relayed {
     Nothing,
     /// A frame is drawn but its fence has not signaled: look again soon.
     Waiting,
+    /// A screen in memory whose viewers can take no frame yet: look again at
+    /// its next frame.
+    Held,
 }
 
 pub struct Backend {
@@ -1792,8 +1795,17 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     // The magnifier follows the pointer that moved (zoom.rs).
     state.zoom_pointer(pointer_at);
     let t_build = std::time::Instant::now();
-    let front = screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at);
-    let elements: Vec<OutputElements> = match state.zoom_here(geo) {
+    // A screen in memory that is being viewed: only its views are drawn, as
+    // nobody sees the screen itself. Its texture and its damage tracker stay
+    // as they were, so its next own frame draws all that changed since. Drawn
+    // as ever while locked or behind the curtain (the lock waits for a frame on
+    // every screen), and its scene built for a `shot`.
+    let views_only =
+        crtc.0 == MEMORY && !state.lock.on && !crate::greeter() && b.remotes.iter().any(|r| r.source == s.connector);
+    let unseen = views_only && !state.shot_pending.contains(&s.connector);
+    let front =
+        if unseen { Vec::new() } else { screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at) };
+    let elements: Vec<OutputElements> = match state.zoom_here(geo).filter(|_| !unseen) {
         None => front
             .into_iter()
             .map(|e| match e {
@@ -1887,8 +1899,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
 
     let clear = state.background_color(&s.connector);
     // Remote views of this screen: drawn again at each viewer's scale.
+    let mut views = Relayed::Nothing;
     if b.remotes.iter().any(|r| r.source == s.connector) {
-        remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
+        views = remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
     }
     if s.vrr_capable {
         s.follow_vrr(state.fullscreen_on(geo));
@@ -1896,7 +1909,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     let built = t_build.elapsed();
     let t_render = std::time::Instant::now();
     let mut on_cursor_plane = None;
-    let outcome = if crtc.0 == MEMORY {
+    let outcome = if views_only {
+        Ok(views)
+    } else if crtc.0 == MEMORY {
         memory_frame(&mut b.renderer, s, &elements, clear)
     } else if crtc.0 == 0 {
         match s.drm() {
@@ -1941,7 +1956,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             // In memory it is "on the screen" at once; the next frame comes
             // after a frame's time, as a VBlank would.
             let name = s.connector.clone();
-            let interval = s.frame_interval();
+            let (interval, drawn) = (s.frame_interval(), s.renders);
             s.refusals.good();
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
@@ -1950,11 +1965,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let on = state.natives_on(&output);
             state.latency.drawn(&name, &on);
             state.latency.shown(&name, interval);
-            let _ = state.loop_handle.insert_source(Timer::from_duration(interval), move |_, _, st| {
-                render(st, crtc);
-                TimeoutAction::Drop
-            });
+            memory_next(state, crtc, interval, drawn);
         }
+        Ok(Relayed::Held) => memory_next(state, crtc, s.frame_interval(), s.renders),
         Ok(Relayed::Shown) => {
             let queued = s.drm().map_or(Ok(()), |out| out.queue_frame(()).map_err(|e| format!("{e:?}")));
             if queued.is_ok() {
@@ -2663,6 +2676,17 @@ pub fn wake_idle(state: &mut Server) {
     }
 }
 
+/// A screen in memory drawn again after `wait`, unless something else drew it
+/// meanwhile (`drawn`: its count of draws now): that draw arranged the next.
+fn memory_next(state: &Server, key: Key, wait: Duration, drawn: u64) {
+    let _ = state.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, st| {
+        if st.backend.as_ref().and_then(|b| b.surfaces.get(&key)).is_some_and(|s| s.renders == drawn) {
+            render(st, key);
+        }
+        TimeoutAction::Drop
+    });
+}
+
 /// A screen in memory, one frame: drawn into its texture (what changed).
 fn memory_frame(
     renderer: &mut GlesRenderer,
@@ -3209,12 +3233,17 @@ impl Backend {
 
     /// The session locks: a screen whose frames were refused, and which waits
     /// for its next try, is drawn as soon as an idle one (wake_idle), so what
-    /// it shows of the session goes.
+    /// it shows of the session goes. A screen in memory is drawn in full: one
+    /// that was only viewed since the last lock may still hold that lock's
+    /// picture, and no change would be no frame, which the lock waits for.
     pub fn lock_begins(&mut self) {
         let now = std::time::Instant::now();
         for s in self.surfaces.values_mut() {
             s.idle |= s.refusals.holds(now);
             s.refusals.at_once();
+            if let Present::Memory(m) = &mut s.present {
+                m.damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&s.output);
+            }
         }
     }
 
@@ -3276,6 +3305,11 @@ struct RemoteView {
     pending: Vec<Rectangle<i32, smithay::utils::Physical>>,
     whole: bool,
     frames: u64,
+    /// Its viewer can take no frame now (remote_hold), so it is not drawn;
+    /// `stale`: it would have been since; and when it last was.
+    hold: bool,
+    stale: bool,
+    drawn: Option<std::time::Instant>,
     /// What the viewer has (RGBA, the view's size): a pull sends only what
     /// differs from it, so damage that changed no pixel (the dock's tiles
     /// redrawn every frame) costs nothing on the network.
@@ -3371,7 +3405,10 @@ fn remote_fit(geo: smithay::utils::Size<i32, Logical>, want: (u32, u32)) -> f64 
     (want.0 as f64 / gw).min(want.1 as f64 / gh).clamp(0.25, 8.0)
 }
 
-/// The views of the screen `connector` drawn again, each at its scale.
+/// The views of the screen `connector` drawn again, each at its scale;
+/// whether anything in any of them changed. One whose viewer can take no
+/// frame yet is left as it is (`Held`, for a while: a link that stands still
+/// is not waited for at every frame), and drawn when it can (remote_hold).
 #[allow(clippy::too_many_arguments)]
 fn remote_frames(
     state: &mut Server,
@@ -3382,11 +3419,21 @@ fn remote_frames(
     geo: Rectangle<i32, Logical>,
     pointer_at: Point<f64, Logical>,
     clear: [f32; 4],
-) {
+) -> Relayed {
     use smithay::backend::renderer::{Bind, Offscreen};
+    let mut did = Relayed::Nothing;
     // A recording takes nothing of the lock (it stops when the screen locks).
     let locked = state.session_locked() || crate::greeter();
     for r in remotes.iter_mut().filter(|r| r.source == connector && !(r.record && locked)) {
+        if r.hold {
+            r.stale = true;
+            if matches!(did, Relayed::Nothing) && r.drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                did = Relayed::Held;
+            }
+            continue;
+        }
+        r.stale = false;
+        r.drawn = Some(std::time::Instant::now());
         let scale = remote_fit(geo.size, r.want);
         let px = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
             (geo.size.w as f64 * scale).round() as i32,
@@ -3433,6 +3480,7 @@ fn remote_frames(
                     && !d.is_empty()
                 {
                     r.frames += 1;
+                    did = Relayed::Shown;
                     if !r.whole {
                         for rect in d.iter() {
                             remote_add(&mut r.pending, *rect);
@@ -3448,6 +3496,7 @@ fn remote_frames(
             Err(e) => tracing::warn!("remote view {}: {e:?}", r.id),
         }
     }
+    did
 }
 
 /// A changed rectangle added to those kept: nothing if one already covers
@@ -3566,6 +3615,9 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         pending: Vec::new(),
         whole: true,
         frames: 0,
+        hold: false,
+        stale: false,
+        drawn: None,
         sent: Vec::new(),
         record: false,
         no_pointer: false,
@@ -3618,6 +3670,9 @@ pub fn record_view_start(
         pending: Vec::new(),
         whole: true,
         frames: 0,
+        hold: false,
+        stale: false,
+        drawn: None,
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
@@ -4099,6 +4154,22 @@ fn remote_alone(state: &mut Server, key: Key) {
         }
     }
     state.backend = Some(b);
+}
+
+/// Whether view `id`'s viewer can take no frame now (remote.rs). Let go, what
+/// changed meanwhile is drawn at once.
+pub fn remote_hold(state: &mut Server, id: u32, hold: bool) {
+    let Some(b) = state.backend.as_mut() else { return };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return };
+    r.hold = hold;
+    if hold || !r.stale || b.paused {
+        return;
+    }
+    let source = r.source.clone();
+    let Some(key) = b.surfaces.iter().find(|(_, s)| s.connector == source).map(|(k, _)| *k) else { return };
+    remote_alone(state, key);
+    // Its screen may have gone idle on a link that stood still.
+    state.changed = true;
 }
 
 /// The view `id` resized for a viewer of `want` pixels.

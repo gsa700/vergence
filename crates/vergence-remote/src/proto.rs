@@ -175,7 +175,8 @@ pub enum ToHost {
         width: u32,
         height: u32,
     },
-    /// Frame `seq` is shown: the host may send the next.
+    /// Frame `seq` is applied. Every frame is acknowledged, in order: the
+    /// host may have several on their way.
     Ack {
         seq: u32,
     },
