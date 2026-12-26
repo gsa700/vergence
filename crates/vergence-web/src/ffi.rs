@@ -179,6 +179,8 @@ macro_rules! optional_calls {
 }
 
 optional_calls! {
+    // A frame's fence (signaled once the GPU has drawn it), for us to wait on.
+    wpe_buffer_take_rendering_fence: unsafe extern "C" fn(GPointer) -> c_int;
     // Our patch (packaging/void/srcpkgs/wpewebkit/patches): the page laid out
     // below a program's glass and scrolling up under it.
     webkit_web_view_set_obscured_content_insets: unsafe extern "C" fn(GPointer, f64, f64, f64, f64);

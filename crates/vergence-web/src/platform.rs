@@ -19,9 +19,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-use crate::ffi::{GError, GPointer, GType, GTypeInfo, GTypeQuery, Gboolean, Lib, wpe_enum};
+use crate::ffi::{
+    G_IO_ERR, G_IO_HUP, G_IO_IN, GError, GPointer, GType, GTypeInfo, GTypeQuery, Gboolean, Lib, wpe_enum,
+};
 
 /// GObjectClass's size on a 64-bit machine; WPE's classes start with one.
 const GOBJECT_CLASS_SIZE: usize = 136;
@@ -50,6 +53,7 @@ const DISPLAY_GET_EGL_DISPLAY: usize = 2;
 const DISPLAY_GET_KEYMAP: usize = 3;
 const DISPLAY_GET_CLIPBOARD: usize = 4;
 const DISPLAY_GET_DRM_DEVICE: usize = 8;
+const DISPLAY_USE_EXPLICIT_SYNC: usize = 9;
 const DISPLAY_CREATE_TOPLEVEL: usize = 11;
 const VIEW_RENDER_BUFFER: usize = 1;
 const VIEW_SET_CURSOR_FROM_NAME: usize = 4;
@@ -116,12 +120,24 @@ pub(crate) struct Slot {
     host: Box<dyn Host>,
     pending: GPointer,
     shown: GPointer,
+    /// The frame the GPU has yet to finish, not yet the host's.
+    unfinished: Option<Unfinished>,
     /// The size of WebKit's last frame (the view's, in pixels).
     size: (u32, u32),
     /// Counts the commits; blank_late's timer knows its own by it.
     commits: u32,
     /// WebKit has drawn since the last commit.
     drawn: bool,
+}
+
+/// A frame whose fence is not signaled yet: its number (its fence's watch
+/// knows it by that), WebKit's buffer (a reference held), what changed, and
+/// the commit it came after.
+struct Unfinished {
+    number: u64,
+    buffer: GPointer,
+    damage: Vec<(i32, i32, i32, i32)>,
+    commits: u32,
 }
 
 /// How long the last page's picture may stand once a new page has committed
@@ -190,10 +206,20 @@ unsafe extern "C" fn display_class_init(class: GPointer, _: GPointer) {
         set_vfunc(class, DISPLAY_GET_CLIPBOARD, crate::clipboard::display_get_clipboard as *const ());
         set_vfunc(class, DISPLAY_GET_EGL_DISPLAY, display_get_egl_display as *const ());
         set_vfunc(class, DISPLAY_GET_DRM_DEVICE, display_get_drm_device as *const ());
+        set_vfunc(class, DISPLAY_USE_EXPLICIT_SYNC, display_use_explicit_sync as *const ());
         set_vfunc(class, DISPLAY_CREATE_TOPLEVEL, display_create_toplevel as *const ());
         set_vfunc(class, DISPLAY_GET_N_SCREENS, display_get_n_screens as *const ());
         set_vfunc(class, DISPLAY_GET_SCREEN, display_get_screen as *const ());
     }
+}
+
+/// Frames come to us with their fence, and we wait on it (view_render_buffer).
+/// Left to WebKit (2.54, 2.55), a page swapped for another site's while its
+/// last frame was still being drawn left its fence behind, and the next
+/// page's first frame then failed a check of WebKit's that ends the whole
+/// service, every tab's page with it.
+unsafe extern "C" fn display_use_explicit_sync(_: GPointer) -> Gboolean {
+    lib().optional.wpe_buffer_take_rendering_fence.is_some() as Gboolean
 }
 
 thread_local! {
@@ -487,16 +513,106 @@ unsafe extern "C" fn view_render_buffer(
     _error: *mut *mut GError,
 ) -> Gboolean {
     debug(&format!("render_buffer view {view:?} buffer {buffer:?}"));
+    // SAFETY: `n_rects` rectangles from WebKit, alive for this call.
+    let damage: Vec<(i32, i32, i32, i32)> = (0..n_rects as usize)
+        .map(|i| {
+            let r = unsafe { *rects.add(i) };
+            (r[0], r[1], r[2], r[3])
+        })
+        .collect();
+    // A newer frame, or another page's first: the one still waited for is let go.
+    drop_unfinished(view);
+    // SAFETY: the buffer WebKit hands us; its fence is ours once taken.
+    let fence = lib().optional.wpe_buffer_take_rendering_fence.and_then(|take| unsafe {
+        let fd = take(buffer);
+        (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
+    });
+    match fence {
+        Some(fence) if !readable(&fence) => wait_for(view, buffer, damage, fence) as Gboolean,
+        // SAFETY: the buffer WebKit hands us, alive for this call.
+        _ => unsafe { show(view, buffer, damage, None) },
+    }
+}
+
+/// Whether `fence` is signaled (or cannot be waited on).
+fn readable(fence: &OwnedFd) -> bool {
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: std::ffi::c_short,
+        revents: std::ffi::c_short,
+    }
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, n: std::ffi::c_ulong, timeout: c_int) -> c_int;
+    }
+    let mut p = PollFd { fd: fence.as_raw_fd(), events: G_IO_IN as std::ffi::c_short, revents: 0 };
+    // SAFETY: one pollfd of ours, and no waiting.
+    unsafe { poll(&mut p, 1, 0) != 0 }
+}
+
+/// Keeps `buffer` until `fence` says the GPU has drawn it, then shows it,
+/// unless a newer frame came first. False: no such view.
+fn wait_for(view: GPointer, buffer: GPointer, damage: Vec<(i32, i32, i32, i32)>, fence: OwnedFd) -> bool {
+    static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let known = with_slot(view, |slot| {
+        // SAFETY: WebKit's buffer; the reference goes in drawn or drop_unfinished.
+        unsafe { (lib().g_object_ref)(buffer) };
+        slot.unfinished = Some(Unfinished { number, buffer, damage, commits: slot.commits });
+    })
+    .is_some();
+    if !known {
+        return false;
+    }
+    unsafe extern "C" fn drawn(_: c_int, _: c_uint, data: GPointer) -> Gboolean {
+        // SAFETY: what is boxed below, alive until `free`.
+        let (view, number, _) = unsafe { &*(data as *const (usize, u64, OwnedFd)) };
+        // The view by its address, never dereferenced unless it is known and
+        // waits for this very frame.
+        let view = *view as GPointer;
+        let frame = with_slot(view, |slot| slot.unfinished.take_if(|u| u.number == *number)).flatten();
+        if let Some(u) = frame {
+            // SAFETY: a buffer we hold a reference to, let go once shown (hold
+            // took its own).
+            unsafe {
+                show(view, u.buffer, u.damage, Some(u.commits));
+                (lib().g_object_unref)(u.buffer);
+            }
+        }
+        0
+    }
+    unsafe extern "C" fn free(data: GPointer) {
+        // SAFETY: the box made below, freed once; the fence closes with it.
+        drop(unsafe { Box::from_raw(data as *mut (usize, u64, OwnedFd)) });
+    }
+    let fd = fence.as_raw_fd();
+    let data = Box::into_raw(Box::new((view as usize, number, fence))) as GPointer;
+    // SAFETY: a watch on this thread's main loop; the descriptor lives as long
+    // as the watch, which ends at its first word.
+    unsafe { (lib().g_unix_fd_add_full)(0, fd, G_IO_IN | G_IO_ERR | G_IO_HUP, drawn, data, free) };
+    true
+}
+
+/// The frame still waited for, if any, given back to WebKit unshown.
+fn drop_unfinished(view: GPointer) {
+    if let Some(u) = with_slot(view, |slot| slot.unfinished.take()).flatten() {
+        // SAFETY: this view's buffer, and the reference taken in wait_for.
+        unsafe {
+            (lib().wpe_view_buffer_released)(view, u.buffer);
+            (lib().g_object_unref)(u.buffer);
+        }
+    }
+}
+
+/// Hands a finished frame to the view's host. `commits`: the commit it was
+/// drawn after, if it waited (a page committed since has not drawn by it).
+///
+/// # Safety
+/// `buffer` is a WPEBuffer of this view, alive for the call.
+unsafe fn show(view: GPointer, buffer: GPointer, damage: Vec<(i32, i32, i32, i32)>, commits: Option<u32>) -> Gboolean {
     let lib = lib();
-    // SAFETY: the buffer WebKit hands us, alive for this call; the type check
-    // comes before any SHM call.
+    // SAFETY: per the contract; the type check comes before any SHM call.
     unsafe {
-        let damage: Vec<(i32, i32, i32, i32)> = (0..n_rects as usize)
-            .map(|i| {
-                let r = *rects.add(i);
-                (r[0], r[1], r[2], r[3])
-            })
-            .collect();
         if (lib.g_type_check_instance_is_a)(buffer, (lib.wpe_buffer_dma_buf_get_type)()) != 0 {
             let n = (lib.wpe_buffer_dma_buf_get_n_planes)(buffer);
             let planes = (0..n)
@@ -517,7 +633,7 @@ unsafe extern "C" fn view_render_buffer(
                 damage,
             };
             return with_slot(view, |slot| {
-                slot.drawn = true;
+                slot.drawn |= commits.is_none_or(|c| c == slot.commits);
                 slot.size = (frame.width, frame.height);
                 slot.host.gpu_frame(frame);
                 hold(slot, buffer);
@@ -538,7 +654,7 @@ unsafe extern "C" fn view_render_buffer(
         let frame =
             Frame { pixels: std::slice::from_raw_parts(data, len), width: w as u32, height: h as u32, stride, damage };
         with_slot(view, |slot| {
-            slot.drawn = true;
+            slot.drawn |= commits.is_none_or(|c| c == slot.commits);
             slot.size = (frame.width, frame.height);
             slot.host.frame(frame);
             hold(slot, buffer);
@@ -945,6 +1061,7 @@ impl Platform {
                     host,
                     pending: std::ptr::null_mut(),
                     shown: std::ptr::null_mut(),
+                    unfinished: None,
                     size: (0, 0),
                     commits: 0,
                     drawn: true,
@@ -1037,9 +1154,9 @@ pub(crate) fn committed(view: GPointer) {
 pub(crate) fn forget(view: GPointer) {
     let Some(slot) = VIEWS.with(|v| v.borrow_mut().remove(&(view as usize))) else { return };
     let lib = lib();
-    for b in [slot.pending, slot.shown] {
+    for b in [slot.pending, slot.shown, slot.unfinished.map_or(std::ptr::null_mut(), |u| u.buffer)] {
         if !b.is_null() {
-            // SAFETY: references taken in hold.
+            // SAFETY: references taken in hold and wait_for.
             unsafe { (lib.g_object_unref)(b) };
         }
     }
