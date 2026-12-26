@@ -556,3 +556,31 @@ fn unsaved_work_put_aside_is_said_with_where_it_is() {
     w.update(Msg::DismissUnread, &mut Window::default());
     assert!(w.unread.is_none() && w.notice.is_some(), "each strip has its own OK");
 }
+
+#[test]
+fn an_answer_at_an_exit_waits_for_a_slow_disk() {
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    w.tabs[0].doc.borrow_mut().insert("first");
+    w.keep_now();
+    kept(&s);
+    // A disk that answers after a while, as a pipe no one writes to does.
+    let d = keep::dir().unwrap();
+    w.tabs[0].doc.borrow_mut().insert(" more");
+    let pipe = d.join(keep::name_for(&d, "first more").0);
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let answers = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2600));
+        drop(std::fs::OpenOptions::new().write(true).open(&pipe).unwrap());
+    });
+    let start = std::time::Instant::now();
+    w.session_ending();
+    assert!(!w.close_asked(&mut Window::default()));
+    answer(&mut w, Answer::Discard);
+    assert!(start.elapsed().as_millis() < 1500, "nothing waits before the questions are answered");
+    w.closed();
+    let texts = keep::load().windows.iter().flat_map(|w| &w.tabs).filter(|t| t.text.is_some()).count();
+    assert_eq!(texts, 0, "what was thrown away does not come back");
+    answers.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}

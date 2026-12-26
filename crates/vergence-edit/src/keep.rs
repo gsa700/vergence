@@ -266,9 +266,10 @@ impl Store {
     }
 }
 
-/// How long a window waits for what is kept to be written before it goes: a
-/// disk that never answers does not hold up a logout.
-pub const WAIT: Duration = Duration::from_secs(2);
+/// How long the last window waits for what is kept to be written before it
+/// goes: long enough for a disk that is slow to answer, and less than an exit
+/// gives the apps to close (8 s), so one that never does holds up no logout.
+pub const LAST_WAIT: Duration = Duration::from_secs(6);
 
 /// How long after a try that failed there is another, and how long it has to go
 /// on before the window says so: a failure the next try mends is not worth it.
@@ -296,8 +297,9 @@ struct Work {
     /// The thread is there, and it is writing.
     started: bool,
     writing: bool,
-    /// Waited for in vain: not again before it has written something.
-    stuck: bool,
+    /// How long it is waited for, from the first wait on: a second one has only
+    /// what that left. None once all is written.
+    until: Option<Instant>,
     stop: bool,
     failing: Option<Failing>,
     /// Told when a try failed, and when one worked again.
@@ -347,15 +349,17 @@ impl Keeper {
         }
     }
 
-    /// Waits until all of it is written, `limit` at most.
+    /// Waits until all of it is written, `limit` at most, any wait before it
+    /// for the same counted in.
     pub fn wait(&self, limit: Duration) {
-        let w = lock(&self.work.0);
-        if w.stuck {
+        let unwritten = |w: &mut Work| w.next.is_some() || w.writing;
+        let mut w = lock(&self.work.0);
+        if !unwritten(&mut w) {
             return;
         }
-        let unwritten = |w: &mut Work| w.next.is_some() || w.writing;
-        let (mut w, waited) = self.work.1.wait_timeout_while(w, limit, unwritten).unwrap_or_else(|e| e.into_inner());
-        w.stuck = waited.timed_out();
+        let now = Instant::now();
+        let left = w.until.get_or_insert(now + limit).saturating_duration_since(now);
+        drop(self.work.1.wait_timeout_while(w, left, unwritten));
     }
 }
 
@@ -376,7 +380,10 @@ fn write_on((work, told): &(Mutex<Work>, Condvar), mut store: Store) {
             let done = store.save(&windows);
             drop(windows);
             w = lock(work);
-            (w.writing, w.stuck) = (false, false);
+            w.writing = false;
+            if w.next.is_none() {
+                w.until = None;
+            }
             let before = w.failing.take();
             let told_of = before.is_some() || done.is_err();
             w.failing = done.err().map(|last| {
@@ -397,7 +404,7 @@ fn write_on((work, told): &(Mutex<Work>, Condvar), mut store: Store) {
 
 /// The file a text is kept in, named by what it holds, and whether it is
 /// there already (another document's, or one left from before).
-fn name_for(d: &Path, text: &str) -> (String, bool) {
+pub(crate) fn name_for(d: &Path, text: &str) -> (String, bool) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     let hash = h.finish();
@@ -669,12 +676,11 @@ mod tests {
         keeper.save(vec![one(1, 3, Some("and more"))], || {});
         keeper.wait(Duration::from_secs(60));
         assert!(start.elapsed() < Duration::from_secs(20), "not a second time");
-        // It answers: the newest is written, and waited for again.
+        // It answers: the newest is written.
         drop(fs::OpenOptions::new().write(true).open(&pipe).unwrap());
-        while lock(&keeper.work.0).stuck {
+        while lock(&keeper.work.0).until.is_some() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        keeper.wait(Duration::from_secs(20));
         assert_eq!(texts(), [Some("and more".to_string())]);
         fs::remove_dir_all(&d).unwrap();
     }

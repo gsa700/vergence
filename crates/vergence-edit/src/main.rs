@@ -625,8 +625,8 @@ impl Program for EditWindow {
     fn session_ending(&mut self) {
         self.ending = Some(std::time::Instant::now());
         // What was typed in the last second too: the exit does not wait for the timer.
+        // Not waited for: the questions come first, and their answers are kept after it.
         self.keep_now();
-        self.shared.borrow().keeper.wait(keep::WAIT);
     }
 
     fn closed(&mut self) {
@@ -644,8 +644,10 @@ impl Program for EditWindow {
             s.held.retain(|(k, _)| Some(*k) != self.held);
             s.keep();
         }
-        // The program may end with this window.
-        s.keeper.wait(keep::WAIT);
+        // The program ends with its last window, and the session may with that.
+        if s.windows.is_empty() {
+            s.keeper.wait(keep::LAST_WAIT);
+        }
         // Hand-overs go to another window now.
         let next = s.windows.first().map(|(_, w)| w.clone());
         *s.listener.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
@@ -796,7 +798,7 @@ fn main() {
     w.open_files(&paths);
     w.hold();
     let ended = vergence_widgets::run(w, (760, 560));
-    shared.borrow().keeper.wait(keep::WAIT);
+    shared.borrow().keeper.wait(keep::LAST_WAIT);
     if let Err(e) = ended {
         eprintln!("vergence-edit: {e}");
         std::process::exit(1);
