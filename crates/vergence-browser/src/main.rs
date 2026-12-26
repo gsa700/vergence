@@ -28,6 +28,7 @@ use vergence_protocol::web::{
 };
 use vergence_ui::{AppCommand as C, Bar, BarTab, MenuLine, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
+use vergence_widgets::web::WENT_AWAY;
 
 use vergence_scene::Rect;
 use vergence_widgets::{
@@ -375,6 +376,11 @@ struct Tab {
     /// Its page unloaded, long in back: the address and title it had, loaded
     /// again when the tab comes to the front.
     unloaded: Option<(String, String)>,
+    /// When its view was made, and that it waits, not laid out (the web
+    /// service ended under the last one): it reaches for the service, starting
+    /// it if need be, only once something is to be shown in it.
+    born: std::time::Instant,
+    resting: bool,
     /// Its page was opened from its start page: Back past the page's own
     /// history goes to the start page; and from there, Forward to the page
     /// again (kept behind it), while `start_ahead`.
@@ -396,6 +402,7 @@ impl Tab {
     /// page opened on the start page reached by Back starts afresh there (no
     /// Forward to the page it replaced).
     fn leave_start(&mut self) {
+        self.wake();
         self.left_start = self.start;
         if self.start {
             self.from_start = true;
@@ -415,6 +422,30 @@ impl Tab {
     fn page_behind_warning(&self) -> bool {
         let uri = self.web.facts().uri;
         self.refused.is_some() && !self.left_start && !uri.is_empty() && uri != "about:blank"
+    }
+
+    /// Something is to be shown in it: a view that waited no longer does, and
+    /// what was let go of is not what it comes back to.
+    fn wake(&mut self) {
+        if std::mem::take(&mut self.resting) {
+            self.note = None;
+            self.unloaded = None;
+        }
+    }
+
+    /// Its view replaced by a new one, empty: what was asked of or by the
+    /// last one's page is gone with it.
+    fn new_view(&mut self, site_color: bool) {
+        self.web = Navigate::tab_web(site_color);
+        self.born = std::time::Instant::now();
+        self.inset.set(0.0);
+        self.zoomed.set((1.0, false));
+        self.shown.set(None);
+        // Its page is gone with any question to it.
+        self.asking_unload.set(None);
+        self.asks.clear();
+        // So are the downloads asked of it: the new view's marks begin again.
+        self.wanted.clear();
     }
 
     /// The start page is what it shows: its own, or still, while the page
@@ -498,6 +529,9 @@ struct Navigate {
     taken_up: Vec<Kept>,
     /// Each tab's kept history as last written, by a mark of its bytes.
     kept_states: Vec<u64>,
+    /// When the web service was last lost, and whether the front page was to
+    /// be opened again by itself then (service_gone).
+    lost: Option<(std::time::Instant, bool)>,
     /// Find in Page's bar, while it is open (find_open()).
     finding: Option<Finding>,
     /// The tabs closed in this window, the last closed last: each one's
@@ -644,6 +678,7 @@ impl Navigate {
                 .and_then(|d| Kept::claim(&d, &vergence_widgets::session::id(), new_window)),
             taken_up: Vec::new(),
             kept_states: Vec::new(),
+            lost: None,
             closed: Vec::new(),
             finding: None,
             ending: None,
@@ -1011,6 +1046,8 @@ impl Navigate {
                 picture: Vec::new(),
                 showing: None,
                 unloaded: None,
+                born: std::time::Instant::now(),
+                resting: false,
                 from_start: false,
                 start_ahead: false,
                 left_start: false,
@@ -3052,6 +3089,10 @@ fn in_back_since(back: Option<std::time::Instant>, asked: Option<std::time::Inst
     back.zip(asked).is_some_and(|(back, asked)| back <= asked)
 }
 
+/// A web service lost again sooner than this after the last time is not
+/// started again unasked: what is open may be what ends it.
+const LOSSES_APART: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// How long a page's picture stays under it while it comes again: past the
 /// first, once it has loaded; never past the second.
 /// How long the start page stays for a page opened from it that draws
@@ -3678,7 +3719,15 @@ impl Navigate {
     fn reload_front(&mut self) {
         let front = self.front;
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
-        match t.unloaded.take() {
+        let (unloaded, rested) = (t.unloaded.take(), t.resting);
+        t.wake();
+        match unloaded {
+            // The start page's lists, from the service started again.
+            None if rested => {
+                t.web.blocked_report();
+                t.web.trails("");
+                t.web.watches();
+            }
             Some((uri, _)) => {
                 t.note = None;
                 t.showing = unpng(&std::mem::take(&mut t.picture)).map(|p| (p, std::time::Instant::now()));
@@ -3701,6 +3750,9 @@ impl Navigate {
         {
             t.showing = unpng(&std::mem::take(&mut t.picture)).map(|p| (p, std::time::Instant::now()));
             t.web.restore_state(&std::mem::take(&mut t.state), &uri);
+        }
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.wake();
         }
         self.front = id;
         self.panel = false;
@@ -3738,15 +3790,72 @@ impl Navigate {
             return;
         }
         t.unloaded = Some((uri, title));
-        t.web = Navigate::tab_web(self.prefs.page_color_site);
-        t.inset.set(0.0);
-        t.zoomed.set((1.0, false));
-        t.shown.set(None);
-        // Its page is gone with any question to it.
-        t.asking_unload.set(None);
-        t.asks.clear();
-        // So are the downloads asked of it: the new view's marks begin again.
-        t.wanted.clear();
+        t.new_view(self.prefs.page_color_site);
+    }
+
+    /// The web service ended with this window open (or could not be started):
+    /// every page it had is gone. The tabs keep their addresses, titles and
+    /// histories, each opened again when looked at, the one in front now. A
+    /// service that ends again soon after, or never came, is not started over
+    /// and over: the front tab says so, and Reload tries again.
+    fn service_gone(&mut self, window: &mut Window) {
+        let lost: Vec<(u32, std::time::Instant, String)> =
+            self.tabs.iter().filter_map(|t| t.web.failed().map(|why| (t.id, t.born, why))).collect();
+        let Some((_, _, why)) = lost.iter().find(|(id, ..)| *id == self.front).or(lost.first()) else { return };
+        let why = why.clone();
+        // A view older than the last loss is only late to say the same.
+        if lost.iter().any(|(_, born, _)| self.lost.is_none_or(|(at, _)| *born > at)) {
+            let again = self.lost.is_some_and(|(at, _)| at.elapsed() < LOSSES_APART);
+            self.lost = Some((std::time::Instant::now(), why == WENT_AWAY && !again));
+        }
+        let recover = self.lost.is_some_and(|(_, recover)| recover);
+        let front = self.front;
+        for (id, ..) in &lost {
+            let Some(t) = self.tabs.iter_mut().find(|t| t.id == *id) else { continue };
+            let f = t.web.facts();
+            if !t.start && t.unloaded.is_none() {
+                // The page refused for its certificate, the one shown, or (not
+                // yet come) the one asked for.
+                let (uri, title) = match t.refused.take() {
+                    Some(r) => (r.uri, String::new()),
+                    None if f.uri.is_empty() || f.uri == "about:blank" => t.known.clone(),
+                    None => (f.uri, f.title),
+                };
+                let uri = if uri.is_empty() && *id == front { self.address.clone() } else { uri };
+                t.unloaded = (!uri.is_empty()).then_some((uri, title));
+            }
+            // The page kept behind a start page went too.
+            t.start_ahead = false;
+            t.arriving = None;
+            t.sources.clear();
+            t.saving.clear();
+            t.picturing.clear();
+            t.new_view(self.prefs.page_color_site);
+            t.resting = true;
+        }
+        if self.fullscreen && lost.iter().any(|(id, ..)| *id == self.fullscreen_tab) {
+            self.set_fullscreen(false, window);
+        }
+        if !lost.iter().any(|(id, ..)| *id == front) {
+            return;
+        }
+        if recover {
+            self.reload_front();
+            let typing = self.typing;
+            if let Some(t) = self.front_tab().filter(|t| !t.start && !typing) {
+                t.web.take_keys(true);
+            }
+        } else if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) {
+            t.note = Some(if why == WENT_AWAY {
+                "The web service stopped working. Reload to start it again.".into()
+            } else {
+                format!("The web service could not be started ({why}). Reload to try again.")
+            });
+        }
+        if !self.typing {
+            self.show_front_address();
+        }
+        self.show_front();
     }
 
     /// The look at tabs long in back, due in unload_every(), if any could be
@@ -4612,6 +4721,16 @@ impl Program for Navigate {
                 if tab.inset.get() != glass {
                     tab.web.top_inset(glass as f64);
                     tab.inset.set(glass);
+                }
+                // (One that waits is not laid out: that would start the
+                // service. In front, a plain ground is in its place.)
+                if tab.resting {
+                    let front = tab.id == self.front && !tab.on_start();
+                    let size = if front { Length::FILL } else { Length::Fixed(0.0) };
+                    let ground = drawing(|scene, _, r: Rect, t: &Theme| {
+                        scene.fill(r, t.page);
+                    });
+                    return ground.width(size).height(size);
                 }
                 let v = web_view(&tab.web);
                 if tab.id == self.front && !tab.on_start() && tab.refused.is_none() {
@@ -5735,6 +5854,7 @@ impl Navigate {
             }
             self.show_front();
         }
+        self.service_gone(window);
         // The service's word on memory (asked by look_to_unload), the last.
         if let Some(m) = self.tabs.iter().filter_map(|t| t.web.take_memory()).last() {
             self.let_go_tabs(m);
