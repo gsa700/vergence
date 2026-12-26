@@ -59,6 +59,7 @@ const TOPLEVEL_SET_FULLSCREEN: usize = 3;
 const TOPLEVEL_GET_SCREEN: usize = 1;
 const DISPLAY_GET_N_SCREENS: usize = 6;
 const DISPLAY_GET_SCREEN: usize = 7;
+const SCREEN_GET_SYNC_OBSERVER: usize = 1;
 /// WPEScreen's virtual functions (invalidate, get_sync_observer), then 8
 /// pointers of padding (its own, not the 32 of the others).
 const SCREEN_CLASS_SIZE: usize = GOBJECT_CLASS_SIZE + (2 + 8) * PTR;
@@ -200,10 +201,17 @@ thread_local! {
     static SCREEN: std::cell::Cell<GPointer> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
-unsafe extern "C" fn screen_class_init(_: GPointer, _: GPointer) {}
+unsafe extern "C" fn screen_class_init(class: GPointer, _: GPointer) {
+    // SAFETY: GObject calls this with our screen class.
+    unsafe { set_vfunc(class, SCREEN_GET_SYNC_OBSERVER, screen_get_sync_observer as *const ()) };
+}
+
+unsafe extern "C" fn screen_get_sync_observer(_: GPointer) -> GPointer {
+    crate::refresh::observer()
+}
 
 /// The screen pages are told they are on: its place and size in points, its
-/// scale, its refresh (millihertz) and physical size (millimeters, 0:
+/// scale, the refresh pages draw at (millihertz) and its physical size (millimeters, 0:
 /// unknown). Without one, a page saw a screen the size of its window, as an
 /// automated browser shows, and some sites' checks for real people treat
 /// that as a robot.
@@ -240,8 +248,10 @@ pub fn set_screen(x: i32, y: i32, width: i32, height: i32, scale: f64, refresh_m
         position(screen, x, y);
         size(screen, width.max(1), height.max(1));
         set_scale(screen, if scale > 0.0 { scale } else { 1.0 });
+        crate::refresh::set_rate(refresh_mhz);
         if refresh_mhz > 0 {
-            refresh(screen, refresh_mhz);
+            // WebKit keeps whole hertz and cuts the rest: 59.997 as 60, not 59.
+            refresh(screen, refresh_mhz.saturating_add(500) / 1000 * 1000);
         }
         if let (Some(physical), true) = (o.wpe_screen_set_physical_size, mm.0 > 0 && mm.1 > 0) {
             physical(screen, mm.0, mm.1);
@@ -897,6 +907,9 @@ impl Platform {
         // rows). The rectangles that changed are still
         // told to the server.
         set_feature(web, "UseDamagingInformationForCompositing", false);
+        // Pages at the screen's rate (refresh.rs), not the nearest to 60 that
+        // divides it.
+        set_feature(web, "PreferPageRenderingUpdatesNear60FPS", false);
         // Lab only: another user agent (VERGENCE_WEB_USER_AGENT), to see how a
         // site treats it; and in debugging, WebKit's own one noted.
         // SAFETY: the view's own settings object; WebKit copies the string.

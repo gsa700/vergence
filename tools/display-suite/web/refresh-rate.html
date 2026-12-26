@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>counting</title>
+<style>#box { width: 80px; height: 80px; background: #36c; }</style>
+<div id="box"></div>
+<script>
+// Moves a box for three seconds, then stands still, its title the frames
+// it drew a second.
+let start = 0, frames = 0;
+function frame(now) {
+    if (!start) start = now;
+    if (now - start >= 3000) {
+        document.title = "drew " + Math.round(frames * 1000 / (now - start));
+        return;
+    }
+    frames++;
+    document.getElementById("box").style.transform = "translateX(" + (frames % 400) + "px)";
+    requestAnimationFrame(frame);
+}
+setTimeout(() => requestAnimationFrame(frame), 1000);
+</script>

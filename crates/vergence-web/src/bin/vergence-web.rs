@@ -3604,10 +3604,12 @@ fn scriptlets_digest(groups: &[vergence_filter::scriptlet::Group]) -> u64 {
 
 /// The screen pages are told they are on: the monitors' first at the
 /// desktop's origin (where windows open first), else the first; its size in
-/// points, its scale, the running mode's refresh.
+/// points, its scale; and the fastest monitor's refresh, since a page may be
+/// on any (refresh.rs).
 fn tell_screen(outputs: &[OutputInfo]) {
     let Some(o) = outputs.iter().find(|o| o.x == 0 && o.y == 0).or_else(|| outputs.first()) else { return };
-    let refresh = o.modes.get(o.mode as usize).map_or(0, |m| m.refresh_mhz as i32);
+    let running = |o: &OutputInfo| o.modes.get(o.mode as usize).map_or(0, |m| m.refresh_mhz as i32);
+    let refresh = outputs.iter().map(running).max().unwrap_or(0);
     vergence_web::set_screen(o.x, o.y, o.width, o.height, o.scale, refresh, (0, 0));
 }
 
