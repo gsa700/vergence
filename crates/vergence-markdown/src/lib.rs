@@ -14,7 +14,8 @@
 //! the bracket stack for links.
 //!
 //! **Every file is untrusted.** Nesting is limited ([`MAX_DEPTH`] blocks
-//! inside each other, [`MAX_INLINE_DEPTH`] inline runs), and a document past
+//! inside each other, [`MAX_INLINE_DEPTH`] inline runs), as are the cells that
+//! fill short table rows ([`MAX_FILLED_CELLS`]), and a document past
 //! a limit is read up to it, with [`Document::limited`] set so the preview
 //! can say so. The time is linear in the text: the searches that could go
 //! quadratic (a code span's closing backticks, an HTML comment's end, an
@@ -51,12 +52,18 @@ pub const MAX_DEPTH: usize = 48;
 /// their text without the outer runs' styles.
 pub const MAX_INLINE_DEPTH: usize = 32;
 
+/// Cells added over a whole document to fill table rows up to their header's
+/// width. A wide header over short rows would otherwise make cells in the square
+/// of the text; past this, a row that needs filling ends its table and is read as
+/// text.
+pub const MAX_FILLED_CELLS: usize = 200_000;
+
 /// A Markdown document read.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub blocks: Vec<Block>,
-    /// A limit was reached ([`MAX_DEPTH`], [`MAX_INLINE_DEPTH`]): some
-    /// of it is shown flatter than it was written.
+    /// A limit was reached ([`MAX_DEPTH`], [`MAX_INLINE_DEPTH`],
+    /// [`MAX_FILLED_CELLS`]): some of it is shown flatter than it was written.
     pub limited: bool,
 }
 

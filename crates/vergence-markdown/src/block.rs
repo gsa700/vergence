@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::scan::{self, link_dest, link_label, link_title, normalize_label, spnl};
-use crate::{Align, Block, BlockKind, Document, Inline, Item, Lines, MAX_DEPTH, Options, inline};
+use crate::{Align, Block, BlockKind, Document, Inline, Item, Lines, MAX_DEPTH, MAX_FILLED_CELLS, Options, inline};
 
 /// Link references: label (normalized) to destination and title.
 pub type Refs = HashMap<String, (String, String)>;
@@ -105,6 +105,8 @@ struct Parser {
     all_closed: bool,
     refs: Refs,
     limited: bool,
+    /// Cells missing from the table rows read so far (MAX_FILLED_CELLS).
+    filled: usize,
     github: bool,
 }
 
@@ -150,6 +152,7 @@ pub fn parse(text: &str, options: Options) -> Document {
         all_closed: true,
         refs: Refs::new(),
         limited: false,
+        filled: 0,
         github: options.github,
     };
     let all = lines(text);
@@ -544,7 +547,18 @@ impl Parser {
                 }
             } else if k == K::Table && !self.blank && self.offset < self.line.len() {
                 let row = split_row(&self.line[self.offset.min(self.line.len())..]);
-                self.nodes[container].rows.push(row);
+                let missing = self.nodes[container].align.len().saturating_sub(row.len());
+                if self.filled + missing <= MAX_FILLED_CELLS {
+                    self.filled += missing;
+                    self.nodes[container].rows.push(row);
+                } else {
+                    self.limited = true;
+                    self.finalize(container, self.line_no - 1);
+                    let at = self.offset;
+                    self.add_child(K::Paragraph, at);
+                    self.advance_next_nonspace();
+                    self.add_line();
+                }
             } else if self.offset < self.line.len() && !self.blank {
                 let at = self.offset;
                 self.add_child(K::Paragraph, at);
