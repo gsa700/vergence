@@ -68,6 +68,8 @@ impl EditWindow {
                     t.disk = stamp(&path);
                     t.changed_on_disk = false;
                 }
+                // A crash now brings back the file, not the text from before.
+                self.keep_now();
                 true
             }
             Err(e) => {

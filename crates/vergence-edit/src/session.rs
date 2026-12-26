@@ -160,13 +160,27 @@ impl EditWindow {
         }
     }
 
+    /// A tab for a kept text its file holds already.
+    fn saved_tab(&mut self, t: &keep::TabSnap) -> Option<DocTab> {
+        let (text, path) = (t.text.as_deref()?, t.path.as_deref()?);
+        stamp(path)?;
+        let encoding = crate::encoding::Encoding::from_key(&t.encoding).unwrap_or_default();
+        if crate::files::load_as(path, Some(encoding)).ok()?.text != text {
+            return None;
+        }
+        self.file_tab(path).filter(|tab| tab.doc.borrow().text() == text)
+    }
+
     /// A window as it was kept: its token, its files, its unsaved texts.
     pub(crate) fn from_snap(shared: SharedRef, snap: &keep::WindowSnap) -> EditWindow {
         let mut w = EditWindow::new(shared, Vec::new());
         w.tabs.clear();
         w.token = snap.token.clone();
         for t in &snap.tabs {
+            // Saved after all, and ended before that was kept: the file has the text.
+            let saved = w.saved_tab(t);
             let tab = match (&t.text, &t.path) {
+                _ if saved.is_some() => saved,
                 // Unsaved work: its text, marked as not saved.
                 (Some(text), path) => {
                     let doc = TextDoc::new(text);

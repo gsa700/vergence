@@ -340,3 +340,30 @@ fn a_tab_pulled_out_is_kept_before_its_window_opens() {
     assert_eq!(unsaved_kept(&s), 1);
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
+
+#[test]
+fn a_crash_just_after_a_save_brings_back_the_file() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-saved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("notes.txt");
+    std::fs::write(&p, "first\n").unwrap();
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    w.open_files(std::slice::from_ref(&p));
+    w.tabs[0].doc.borrow_mut().insert("mine ");
+    w.keep_now();
+    let before = kept(&s);
+    assert_eq!(before[0].tabs[0].text.as_deref(), Some("mine first\n"));
+    assert!(w.save(w.tabs[0].id));
+    assert_eq!(kept(&s)[0].tabs[0].text, None, "kept as saved at once");
+    // Ended between the file and that: the text kept is the file's.
+    let back = EditWindow::from_snap(shared(), &before[0]);
+    assert!(!back.tabs[0].modified() && !back.tabs[0].changed_on_disk);
+    assert_eq!(back.tabs[0].doc.borrow().text(), "mine first\n");
+    // Written by another program since: still unsaved work, asked about.
+    std::fs::write(&p, "newer\n").unwrap();
+    let back = EditWindow::from_snap(shared(), &before[0]);
+    assert!(back.tabs[0].modified() && back.tabs[0].changed_on_disk);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}
