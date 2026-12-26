@@ -67,7 +67,9 @@ fn main() {
                 }
                 std::process::exit(1);
             }
-            Ok(FromVdm::LockNow | FromVdm::Ask { .. } | FromVdm::Withdrawn(_) | FromVdm::PowerKey) => {
+            Ok(
+                FromVdm::LockNow | FromVdm::Ask { .. } | FromVdm::Withdrawn(_) | FromVdm::PowerKey | FromVdm::Sshd(_),
+            ) => {
                 eprintln!("vdm-try: vdm sent a session's message on the unlock socket");
                 std::process::exit(2);
             }

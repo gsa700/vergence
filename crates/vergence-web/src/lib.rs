@@ -63,12 +63,18 @@ pub struct WebView {
     /// A trail resumed in it: the entry of its history the trail's page was
     /// loaded in (null: none), where Back goes to the page that led there
     /// (`behind`, its address) in place of the view's own history, and
-    /// Forward along the pages stepped back from (`ahead`). `stepping`: a
+    /// Forward along the pages stepped back from (`ahead`). `step`: a
     /// resume or step is under way, its entry not known yet.
+    /// `floor_uri`: the floor's page as the trail has it (it may have moved,
+    /// or been renamed by its own script).
     floor: GPointer,
-    stepping: bool,
+    floor_uri: String,
+    step: Option<Step>,
     behind: Option<String>,
     ahead: Vec<String>,
+    /// Entries just before `floor` that are pages of the trail stepped away
+    /// from (a step that had to add an entry): Back passes over them.
+    over: i32,
     /// Pages of the trail to go back through once the view is at `floor`
     /// again (one of them chosen from further on: [`WebView::go_to`]).
     then: Vec<String>,
@@ -76,6 +82,27 @@ pub struct WebView {
     /// (one beyond them chosen: [`WebView::go_to`]); 0: none.
     then_on: i32,
 }
+
+/// A resume, or a step along a resumed trail, on its way.
+#[derive(Debug, Clone)]
+pub struct Step {
+    uri: String,
+    /// What is ahead from there.
+    ahead: Vec<String>,
+    /// A trail resumed, not a step along one.
+    resume: bool,
+    /// The entry of the view's history it began at.
+    from: GPointer,
+    /// The address it leaves, if it leads to another place in that page.
+    leaves: Option<String>,
+    began: std::time::Instant,
+    /// Its page could not load: WebKit's page saying so takes its place.
+    failed: bool,
+}
+
+/// How long a step's load may take to begin with nothing loading in the view;
+/// past it, one that never will no longer holds Back and Forward up.
+const STEP_BEGINS: std::time::Duration = std::time::Duration::from_secs(2);
 
 thread_local! {
     /// When a person last pressed a button in each view (by its id): what a
@@ -237,12 +264,16 @@ pub enum Change {
     ResourceEnded(usize, usize),
     /// The page's document is parsed (the page process extension's word).
     Parsed(usize),
-    /// The page's load ended, well or not.
-    LoadEnded(usize),
+    /// The page's load ended, well or not; whether its page never came, and
+    /// no other load is asked for.
+    LoadEnded(usize, bool),
     /// A request of the page was refused: its host is not answering.
     LeftOut(usize, String),
     /// A download waiting for a destination.
     Download(page::Download),
+    /// One the program asked for that failed before it came to that: its
+    /// mark, why.
+    DownloadFailed(usize, u32, String),
     /// A download's progress, by [`page::Download::id`].
     DownloadProgress(usize, f64, Option<(u64, u64)>),
     /// A download ended: where it was saved (empty: not), why not.
@@ -396,7 +427,9 @@ impl WebView {
             find_text: String::new(),
             size: (0.0, 0.0, 1.0),
             floor: std::ptr::null_mut(),
-            stepping: false,
+            floor_uri: String::new(),
+            step: None,
+            over: 0,
             behind: None,
             ahead: Vec::new(),
             then: Vec::new(),
@@ -471,15 +504,18 @@ impl WebView {
 
     /// At the entry a resumed trail's page is in, nothing under way.
     fn at_floor(&self) -> bool {
-        !self.stepping && !self.floor.is_null() && self.entry() == self.floor
+        self.step.is_none() && !self.floor.is_null() && self.entry() == self.floor
     }
 
     /// Whether Back and Forward can go anywhere: in the view's own history,
     /// or, at a resumed trail's page, along the trail.
     pub fn history(&self) -> (bool, bool) {
         let (back, forward) = self.own_history();
-        let floor = self.at_floor();
-        (back || (floor && self.behind.is_some()), forward || (floor && !self.ahead.is_empty()))
+        if !self.at_floor() {
+            return (back, forward);
+        }
+        let back = back && (self.over == 0 || !self.nth(-1 - self.over).is_null());
+        (back || self.behind.is_some(), forward || !self.ahead.is_empty())
     }
 
     /// The entry of its history so many on from the one it is at (less than
@@ -494,7 +530,7 @@ impl WebView {
     /// and one more (there are more, then); none while a step along the
     /// trail is under way. `trail`: the one its pages are on.
     pub fn places(&self, back: bool, trail: Option<&trails::Trail>, most: usize) -> Vec<places::Place> {
-        if self.stepping || !self.then.is_empty() {
+        if self.step.is_some() || !self.then.is_empty() {
             return Vec::new();
         }
         let title = |uri: &str| {
@@ -502,10 +538,8 @@ impl WebView {
             page.map(|p| p.title.clone()).unwrap_or_default()
         };
         let mut floor = (back && self.at_floor()).then_some(0);
-        // The address of the page at the floor, for the trail behind it.
-        let mut floor_uri = self.uri();
         let mut own = Vec::new();
-        for n in 1..=most as i32 + 1 {
+        for n in 1..=most as i32 + 1 + self.over {
             let item = self.nth(if back { -n } else { n });
             if item.is_null() {
                 break;
@@ -520,15 +554,14 @@ impl WebView {
             };
             if back && !self.floor.is_null() && item == self.floor {
                 floor = Some(n as usize);
-                floor_uri = uri.clone();
             }
             // One only passed through may have gone before its title came.
             let named = if name.is_empty() { title(&uri) } else { name };
             own.push((uri, named));
         }
         let mut out = if back {
-            let behind = trail.map(|t| t.led_to(&floor_uri, most + 1)).unwrap_or_default();
-            places::back(own, floor, behind)
+            let behind = trail.map(|t| t.led_to(&self.floor_uri, most + 1)).unwrap_or_default();
+            places::back(own, floor, self.over as usize, behind)
         } else {
             let ahead = if self.at_floor() { self.ahead.as_slice() } else { &[] };
             places::forward(own, ahead.iter().rev().map(|u| (u.clone(), title(u))).collect())
@@ -545,7 +578,7 @@ impl WebView {
 
     /// To one of [`WebView::places`], read just now.
     pub fn go_to(&mut self, to: &places::Reach) {
-        if self.stepping {
+        if self.stepping() {
             return;
         }
         self.then.clear();
@@ -553,8 +586,8 @@ impl WebView {
             // Beyond the trail's pages ahead: through the last of them, as
             // Forward would go, or Back would miss those between.
             places::Reach::Entry(n) if *n > 0 && self.at_floor() && !self.ahead.is_empty() => {
-                let over = std::mem::take(&mut self.ahead);
-                self.step(&over[0]);
+                let last = self.ahead[0].clone();
+                self.step(&last, Vec::new());
                 self.then_on = *n;
                 return;
             }
@@ -565,10 +598,10 @@ impl WebView {
                 -(*floor as i32)
             }
             places::Reach::Ahead(n) => {
-                let from = self.ahead.len().saturating_sub(*n);
-                let over = self.ahead.split_off(from);
+                let mut left = self.ahead.clone();
+                let over = left.split_off(left.len().saturating_sub(*n));
                 if let Some(to) = over.first() {
-                    self.step(to);
+                    self.step(to, left);
                 }
                 return;
             }
@@ -594,9 +627,10 @@ impl WebView {
     /// passed are ahead, for Forward, as if each had been stepped to.
     fn step_through(&mut self, mut through: Vec<String>) {
         let Some(to) = through.pop() else { return };
-        self.ahead.push(self.uri());
-        self.ahead.append(&mut through);
-        self.step(&to);
+        let mut ahead = self.ahead.clone();
+        ahead.push(self.uri());
+        ahead.append(&mut through);
+        self.step(&to, ahead);
     }
 
     /// At the resumed trail's page again on the way to one behind it
@@ -612,14 +646,19 @@ impl WebView {
     /// there (the view's own history has only what was open before the
     /// trail was resumed); else in the view's own history.
     pub fn back(&mut self) {
-        if self.stepping {
+        if self.stepping() {
             return;
         }
         if self.at_floor()
-            && let Some(to) = self.behind.take()
+            && let Some(to) = self.behind.clone()
         {
-            self.ahead.push(self.uri());
-            self.step(&to);
+            let mut ahead = self.ahead.clone();
+            ahead.push(self.uri());
+            self.step(&to, ahead);
+            return;
+        }
+        if self.at_floor() && self.over > 0 {
+            self.go_by(-1 - self.over);
             return;
         }
         crate::loads::asked(self.id());
@@ -630,13 +669,14 @@ impl WebView {
     /// Forward: at a resumed trail's page, to the page stepped back from (it
     /// was passed last); else in the view's own history.
     pub fn forward(&mut self) {
-        if self.stepping {
+        if self.stepping() {
             return;
         }
         if self.at_floor()
-            && let Some(to) = self.ahead.pop()
+            && let Some((to, left)) = self.ahead.split_last()
         {
-            self.step(&to);
+            let (to, left) = (to.clone(), left.to_vec());
+            self.step(&to, left);
             return;
         }
         crate::loads::asked(self.id());
@@ -647,22 +687,77 @@ impl WebView {
     /// A trail resumed at its page `uri`: loaded, its entry where Back goes
     /// along the trail from then on.
     pub fn resume(&mut self, uri: &str) {
-        self.stepping = true;
-        self.behind = None;
-        self.ahead.clear();
+        self.begin_step(uri, Vec::new(), true);
         self.then.clear();
         self.then_on = 0;
-        self.load(uri);
+        self.load_uri(uri);
+    }
+
+    /// A resume or step to `uri` begins, `ahead` what is ahead from there.
+    fn begin_step(&mut self, uri: &str, ahead: Vec<String>, resume: bool) {
+        self.step = Some(Step {
+            uri: uri.to_string(),
+            ahead,
+            resume,
+            from: self.entry(),
+            leaves: Some(self.page_uri()).filter(|from| same_page(from, uri)),
+            began: std::time::Instant::now(),
+            failed: false,
+        });
+    }
+
+    /// Whether a step is under way, for a new one to wait for. One left over
+    /// (its load never began, and nothing told so) is ended here.
+    fn stepping(&mut self) -> bool {
+        if self.step.as_ref().is_some_and(|s| s.began.elapsed() >= STEP_BEGINS) && !self.progress().1 {
+            self.step = None;
+            self.came_to_nothing();
+        }
+        self.step.is_some()
+    }
+
+    /// The resume or step under way.
+    pub fn under_way(&self) -> Option<Step> {
+        self.step.clone()
+    }
+
+    /// A step refused begun again, now that its page may come (false: the
+    /// view has gone elsewhere since).
+    pub fn again(&mut self, s: Step) -> bool {
+        if self.entry() != s.from {
+            return false;
+        }
+        if s.resume {
+            self.resume(&s.uri)
+        } else {
+            self.step(&s.uri, s.ahead)
+        }
+        true
+    }
+
+    /// A step to another place in the page shown is there: such a one loads
+    /// nothing and only the address changes (to another than asked for, where
+    /// the page renames its places), so no page is told to have come
+    /// ([`WebView::committed`] is for the caller to call).
+    pub fn moved(&self) -> bool {
+        let Some((s, from)) = self.step.as_ref().and_then(|s| Some((s, s.leaves.as_ref()?))) else { return false };
+        let at = self.uri();
+        !self.progress().1 && (at == s.uri || at != *from && same_page(&at, &s.uri))
     }
 
     /// A step along the trail: `uri` takes the place of the entry the view
     /// is at (the page's own location.replace, in our world: a load would
-    /// add an entry, and Back would then lead forward along the trail).
-    fn step(&mut self, uri: &str) {
-        self.stepping = true;
-        self.behind = None;
-        crate::loads::asked(self.id());
-        self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
+    /// add an entry, and Back would then lead forward along the trail). A
+    /// file no page from the web may go to: it is loaded, and the entry of
+    /// the page left passed over from then on (`over`).
+    fn step(&mut self, uri: &str, ahead: Vec<String>) {
+        self.begin_step(uri, ahead, false);
+        if uri.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) && !same_page(&self.page_uri(), uri) {
+            self.load_uri(uri);
+        } else {
+            crate::loads::asked(self.id());
+            self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
+        }
         push_change(Change::Stepped(self.web as usize));
     }
 
@@ -672,14 +767,20 @@ impl WebView {
     /// Gone on from it by other means, there is nothing ahead along the
     /// trail any more.
     pub fn committed(&mut self, behind: impl FnOnce(&str) -> Option<String>) {
-        if self.stepping {
+        if let Some(s) = self.step.take() {
             self.floor = self.entry();
-            self.stepping = false;
+            self.floor_uri = s.uri;
+            self.ahead = s.ahead;
+            if s.resume {
+                self.over = 0;
+            } else if !s.from.is_null() && self.nth(-1) == s.from {
+                self.over += 1;
+            }
         } else if self.floor.is_null() || self.entry() != self.floor {
             self.ahead.clear();
         }
         if self.at_floor() {
-            self.behind = behind(&self.uri());
+            self.behind = behind(&self.floor_uri);
         }
         let then = std::mem::take(&mut self.then);
         if self.at_floor() && !then.is_empty() {
@@ -691,18 +792,39 @@ impl WebView {
         }
     }
 
-    /// A resume or step that came to nothing (its page could not load).
+    /// The page of a resume or step could not load. The page that says so
+    /// stands in its place on the trail: its coming ends the step.
     pub fn step_failed(&mut self) {
-        self.stepping = false;
+        if let Some(s) = &mut self.step {
+            s.failed = true;
+        }
         self.then.clear();
         self.then_on = 0;
+    }
+
+    /// The load asked for is over, or never began, and no page came of it
+    /// (stopped, refused, a download): the page it was to replace is still
+    /// there, with what was behind and ahead of it.
+    pub fn came_to_nothing(&mut self) {
+        self.step = self.step.take().filter(|s| s.failed);
+        self.then.clear();
+        self.then_on = 0;
+    }
+
+    /// The page asked whether to leave it, and stays: what was asked for does
+    /// not come.
+    pub fn stays(&mut self) {
+        crate::loads::not_coming(self.id());
+        self.came_to_nothing();
+        push_change(Change::State(self.id()));
     }
 
     /// No trail behind the view any more (its page starts another, or its
     /// process ended).
     pub fn leave_trail(&mut self) {
         self.floor = std::ptr::null_mut();
-        self.stepping = false;
+        self.over = 0;
+        self.step = None;
         self.behind = None;
         self.ahead.clear();
         self.then.clear();
@@ -710,8 +832,8 @@ impl WebView {
     }
 
     /// `uri` downloaded as a link's download would be: the program is told
-    /// of it and says where it goes (Save As, a page's source).
-    pub fn download(&self, uri: &str) {
+    /// of it by `mark` and says where it goes (Save As, a page's source).
+    pub fn download(&self, uri: &str, mark: u32) {
         let Ok(u) = CString::new(uri) else { return };
         let lib = lib();
         // SAFETY: our view; WebKit copies the address; the download it hands
@@ -719,6 +841,7 @@ impl WebView {
         unsafe {
             let d = (lib.webkit_web_view_download_uri)(self.web, u.as_ptr());
             if !d.is_null() {
+                page::asked_for(d, uri, mark);
                 (lib.g_object_unref)(d);
             }
         }
@@ -754,7 +877,12 @@ impl WebView {
         }
     }
 
-    pub fn reload(&self) {
+    pub fn reload(&mut self) {
+        // In place of the page a step waits for, the one there again. (None
+        // there yet: nothing is loaded again, and a resume goes on.)
+        if !self.entry().is_null() {
+            self.step = None;
+        }
         crate::loads::asked(self.id());
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_reload)(self.web) }
@@ -868,7 +996,8 @@ impl WebView {
     /// A state from `saved_state` given back: its history, and its current
     /// page loaded where it was scrolled to. False (nothing done) when the
     /// state cannot be read or holds no page.
-    pub fn restore(&self, state: &[u8]) -> bool {
+    pub fn restore(&mut self, state: &[u8]) -> bool {
+        self.step = None;
         if state.is_empty() {
             return false;
         }
@@ -896,7 +1025,12 @@ impl WebView {
         true
     }
 
-    pub fn load(&self, uri: &str) {
+    pub fn load(&mut self, uri: &str) {
+        self.step = None;
+        self.load_uri(uri);
+    }
+
+    fn load_uri(&self, uri: &str) {
         let Ok(u) = CString::new(uri) else { return };
         crate::loads::asked(self.id());
         // SAFETY: the view and a C string.
@@ -1124,6 +1258,11 @@ impl Drop for WebView {
     }
 }
 
+/// Whether `to` is a place in the page at `from`: going there loads nothing.
+fn same_page(from: &str, to: &str) -> bool {
+    to.split_once('#').is_some_and(|(page, _)| page == from.split('#').next().unwrap_or(""))
+}
+
 fn platform_keymap() -> GPointer {
     // SAFETY: our own display vfunc; it takes no display state.
     unsafe { platform::display_keymap() }
@@ -1138,11 +1277,13 @@ type Tick = Box<dyn FnMut() -> bool>;
 
 /// Calls `f(true)` whenever `fd` is readable, or `f(false)` once when it hangs
 /// up or fails; the watch ends when `f` returns false (and after `f(false)`).
+/// One hung up with something still to read is readable first: what was sent
+/// last is not lost with the sender.
 pub fn watch(fd: std::os::fd::RawFd, f: Watch) {
     unsafe extern "C" fn ready(_: c_int, cond: c_uint, data: GPointer) -> ffi::Gboolean {
         // SAFETY: the box made below, alive until GLib calls drop_watch.
         let f = unsafe { &mut *(data as *mut Watch) };
-        let ok = cond & (ffi::G_IO_HUP | ffi::G_IO_ERR) == 0;
+        let ok = cond & ffi::G_IO_IN != 0 || cond & (ffi::G_IO_HUP | ffi::G_IO_ERR) == 0;
         (f(ok) && ok) as ffi::Gboolean
     }
     unsafe extern "C" fn drop_watch(data: GPointer) {
@@ -1249,6 +1390,15 @@ mod tests {
         assert_eq!(download_name("latest.zip", "https://example.org/latest"), "latest.zip");
         assert_eq!(download_name("my file.zip", "https://example.org/my%20file.zip"), "my file.zip");
         assert_eq!(download_name("", "https://example.org/x.iso"), "");
+    }
+
+    #[test]
+    fn only_a_place_in_the_same_page_loads_nothing() {
+        assert!(same_page("https://example.org/a", "https://example.org/a#part"));
+        assert!(same_page("https://example.org/a#one", "https://example.org/a#two"));
+        assert!(!same_page("https://example.org/a#one", "https://example.org/a"), "no place named: loaded");
+        assert!(!same_page("https://example.org/a?x", "https://example.org/a#one"));
+        assert!(!same_page("", "https://example.org/a#one"));
     }
 
     #[test]

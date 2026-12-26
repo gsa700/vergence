@@ -137,6 +137,12 @@ impl Engine {
         }
     }
 
+    /// Whether what failed can be asked to play and seek again: Hymie's worker
+    /// can once the file is open, the playing helper is finished by an error.
+    pub fn goes_on(&self, state: &State) -> bool {
+        matches!(self, Engine::Hymie(_)) && state.ready && state.failed.is_some()
+    }
+
     /// What is known of the file and the playing now.
     pub fn now(&self) -> State {
         match self {

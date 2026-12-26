@@ -27,9 +27,15 @@ pub enum Reach {
 /// Back's: `own`, the view's own history (address and title, nearest
 /// first); `floor`, how many back the resumed trail's page is (0: the view
 /// is at it); `behind`, the trail's pages that led to that one, nearest
-/// first. The trail's come between that page and what was open before the
+/// first. The `over` entries beyond the floor's are the trail's too, passed over
+/// (WebView's). The trail's come between that page and what was open before the
 /// trail was resumed.
-pub fn back(own: Vec<(String, String)>, floor: Option<usize>, behind: Vec<(String, String)>) -> Vec<Place> {
+pub fn back(
+    own: Vec<(String, String)>,
+    floor: Option<usize>,
+    over: usize,
+    behind: Vec<(String, String)>,
+) -> Vec<Place> {
     let mut out = Vec::with_capacity(own.len() + behind.len());
     let mut through = Vec::new();
     let mut trail = floor.map(|floor| {
@@ -44,6 +50,9 @@ pub fn back(own: Vec<(String, String)>, floor: Option<usize>, behind: Vec<(Strin
     for (i, (uri, title)) in own.into_iter().enumerate() {
         if floor == Some(i) {
             out.extend(trail.take().unwrap_or_default());
+        }
+        if floor.is_some_and(|f| (f..f + over).contains(&i)) {
+            continue;
         }
         out.push(Place { uri, title, reach: Reach::Entry(-(i as i32) - 1) });
     }
@@ -80,34 +89,44 @@ mod tests {
 
     #[test]
     fn a_views_own_history_nearest_first() {
-        let b = back(pages(&["c", "b", "a"]), None, pages(&["not", "asked"]));
+        let b = back(pages(&["c", "b", "a"]), None, 0, pages(&["not", "asked"]));
         assert_eq!(uris(&b), ["c", "b", "a"]);
         assert_eq!(b[2].reach, Reach::Entry(-3));
         assert_eq!(b[2].title, "A");
         assert_eq!(forward(pages(&["e", "f"]), Vec::new())[1].reach, Reach::Entry(2));
-        assert!(back(Vec::new(), None, Vec::new()).is_empty());
+        assert!(back(Vec::new(), None, 0, Vec::new()).is_empty());
         assert!(forward(Vec::new(), Vec::new()).is_empty());
     }
 
     #[test]
     fn a_resumed_trails_pages_come_before_what_was_open_before_it() {
         // At the resumed page itself.
-        let b = back(pages(&["before"]), Some(0), pages(&["two", "one"]));
+        let b = back(pages(&["before"]), Some(0), 0, pages(&["two", "one"]));
         assert_eq!(uris(&b), ["two", "one", "before"]);
         assert_eq!(b[0].reach, behind(0, &["two"]));
         assert_eq!(b[1].reach, behind(0, &["two", "one"]));
         assert_eq!(b[2].reach, Reach::Entry(-1));
         // Gone on from it by two links: it is the second back.
-        let b = back(pages(&["four", "three", "before"]), Some(2), pages(&["two", "one"]));
+        let b = back(pages(&["four", "three", "before"]), Some(2), 0, pages(&["two", "one"]));
         assert_eq!(uris(&b), ["four", "three", "two", "one", "before"]);
         assert_eq!(b[3].reach, behind(2, &["two", "one"]));
         assert_eq!(b[4].reach, Reach::Entry(-3));
         // Nothing was open before it.
-        let b = back(pages(&["three"]), Some(1), pages(&["two"]));
+        let b = back(pages(&["three"]), Some(1), 0, pages(&["two"]));
         assert_eq!(uris(&b), ["three", "two"]);
-        assert_eq!(uris(&back(Vec::new(), Some(0), pages(&["two"]))), ["two"]);
+        assert_eq!(uris(&back(Vec::new(), Some(0), 0, pages(&["two"]))), ["two"]);
         // Further back than was read: none of the trail's yet.
-        assert_eq!(uris(&back(pages(&["x"]), Some(5), pages(&["two"]))), ["x"]);
+        assert_eq!(uris(&back(pages(&["x"]), Some(5), 0, pages(&["two"]))), ["x"]);
+    }
+
+    #[test]
+    fn entries_of_pages_stepped_away_from_are_passed_over() {
+        let b = back(pages(&["three", "file", "before"]), Some(0), 2, pages(&["one"]));
+        assert_eq!(uris(&b), ["one", "before"]);
+        assert_eq!(b[1].reach, Reach::Entry(-3));
+        let b = back(pages(&["four", "three", "before"]), Some(1), 1, pages(&["one"]));
+        assert_eq!(uris(&b), ["four", "one", "before"]);
+        assert_eq!(uris(&back(pages(&["three"]), Some(0), 1, Vec::new())), [] as [&str; 0]);
     }
 
     #[test]

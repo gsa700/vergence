@@ -38,6 +38,10 @@ const VIEW: u32 = 1;
 /// another's, but one counter is simplest).
 pub(crate) static NEXT_REGION: AtomicU32 = AtomicU32::new(1);
 
+/// What [`WebView::failed`] says when the service was there and ended (any
+/// other word: it could not be reached at all).
+pub const WENT_AWAY: &str = "the web service went away";
+
 /// What the connection's thread shares with the window.
 #[derive(Default)]
 struct Shared {
@@ -50,6 +54,10 @@ struct Shared {
     /// The view was let go of: a connection made after that is ended at once.
     gone: std::sync::atomic::AtomicBool,
 }
+
+/// How long a download asked of a service before version 33 is known again by
+/// its address.
+const DOWNLOAD_ASKED: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A page's certificate, in words (web protocol 19).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -358,6 +366,11 @@ struct Inner {
     queued: Vec<WebRequest>,
     /// For the program (take_events).
     for_program: Vec<WebEvent>,
+    /// The last mark given to a download ([`WebView::download`]).
+    last_mark: u32,
+    /// Those asked for, by mark, address and when: a service before version
+    /// 33 tells them by their address alone.
+    downloads_asked: Vec<(u32, String, std::time::Instant)>,
     facts: Facts,
     /// The service fills the region now.
     joined: bool,
@@ -419,6 +432,8 @@ impl WebView {
             open_sent: false,
             queued: Vec::new(),
             for_program: Vec::new(),
+            last_mark: 0,
+            downloads_asked: Vec::new(),
             facts: Facts::default(),
             joined: false,
             waker: None,
@@ -595,9 +610,19 @@ impl WebView {
         std::mem::take(&mut self.0.borrow_mut().page_choices)
     }
 
-    /// `uri` downloaded as a link's download would be: told as a Download.
-    pub fn download(&self, uri: &str) {
-        self.ask(WebRequest::Download { view: VIEW, uri: uri.into() });
+    /// `uri` downloaded as a link's download would be: told as a Download,
+    /// or DownloadFailed, with the mark given here.
+    pub fn download(&self, uri: &str) -> u32 {
+        let mark = {
+            let mut inner = self.0.borrow_mut();
+            inner.last_mark = inner.last_mark.wrapping_add(1).max(1);
+            let mark = inner.last_mark;
+            inner.downloads_asked.retain(|(_, _, at)| at.elapsed() < DOWNLOAD_ASKED);
+            inner.downloads_asked.push((mark, uri.into(), std::time::Instant::now()));
+            mark
+        };
+        self.ask(WebRequest::Download { view: VIEW, uri: uri.into(), mark });
+        mark
     }
 
     /// The view's frames showing `uri` loaded again.
@@ -1028,8 +1053,7 @@ impl WebView {
                         waker.wake();
                     }
                     _ => {
-                        *shared.failed.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some("the web service went away".into());
+                        *shared.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(WENT_AWAY.into());
                         *shared.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         waker.wake();
                         return;
@@ -1090,6 +1114,10 @@ impl WebView {
         // Pages of bookmarks to ask for once the view is let go of.
         let mut ask_from: Option<u32> = None;
         let mut inner = self.0.borrow_mut();
+        let marks_missing = {
+            let conn = inner.shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.as_ref().is_some_and(|c| c.version < 33)
+        };
         for e in incoming {
             match &e {
                 WebEvent::Bookmarks { revision, total, from, last_folder, items } => {
@@ -1246,6 +1274,12 @@ impl WebView {
                 _ => {}
             }
             match e {
+                WebEvent::Download { view, download, uri, name, mark: 0 } if marks_missing => {
+                    let i =
+                        inner.downloads_asked.iter().position(|(_, u, at)| *u == uri && at.elapsed() < DOWNLOAD_ASKED);
+                    let mark = i.map_or(0, |i| inner.downloads_asked.remove(i).0);
+                    inner.for_program.push(WebEvent::Download { view, download, uri, name, mark });
+                }
                 WebEvent::ContextMenu { .. } => shown = Some(e),
                 WebEvent::SelectList { .. } => shown = Some(e),
                 e => inner.for_program.push(e),

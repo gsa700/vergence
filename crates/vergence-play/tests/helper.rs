@@ -131,3 +131,42 @@ fn a_confined_helper_cannot_open_files_reach_the_network_or_start_programs() {
         eprintln!("this kernel has no Landlock: the file was not shut off ({})", said.replace('\n', ", "));
     }
 }
+
+/// Drives are mounted under /run (/run/media/<user>), beside the runtime
+/// directory the helper may read: a file there is refused as one in the home is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_helper_cannot_open_files_on_a_drive_under_run() {
+    use std::os::unix::fs::MetadataExt;
+    if !Command::new("gst-inspect-1.0").arg("--version").status().is_ok_and(|s| s.success()) {
+        eprintln!("skipped: GStreamer is not installed");
+        return;
+    }
+    // Only root makes folders in /run itself: the person's own folder there
+    // stands for it, with a runtime directory and a drive side by side in it.
+    let uid = std::fs::metadata("/proc/self").unwrap().uid();
+    let top = PathBuf::from(format!("/run/user/{uid}/vergence-play-probe-{}", std::process::id()));
+    let (runtime, drive) = (top.join("runtime"), top.join("media/STICK"));
+    if std::fs::create_dir_all(&runtime).and_then(|_| std::fs::create_dir_all(&drive)).is_err() {
+        eprintln!("skipped: no folder of this person's under /run");
+        return;
+    }
+    let ask = |file: &Path| {
+        std::fs::write(file, b"the person's own").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_vergence-play"))
+            .arg("--probe")
+            .arg(file)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .output()
+            .expect("the helper runs");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let (on_drive, in_runtime) = (ask(&drive.join("private.txt")), ask(&runtime.join("told")));
+    let _ = std::fs::remove_dir_all(&top);
+    if !on_drive.contains("landlock yes") {
+        eprintln!("this kernel has no Landlock: nothing to check");
+        return;
+    }
+    assert!(on_drive.contains("file refused"), "{on_drive}");
+    assert!(in_runtime.contains("file opened"), "the runtime directory is still read: {in_runtime}");
+}

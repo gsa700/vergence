@@ -29,7 +29,7 @@
 # what it cannot do (packages to install), and vdm last. Linux with runit
 # (Void) or systemd, and FreeBSD.
 #
-# --undo, before `xbps-remove vergence`: vdm disabled (the login screen ends,
+# --undo, before Vergence's packages are removed: vdm disabled (the login screen ends,
 # and with it every Vergence session), automatic login and the login screen
 # at boot turned off (a later install brings neither back silently), acpid's
 # handler as it was, the ALSA routing links it made removed. Accounts, groups
@@ -119,7 +119,18 @@ if [ -n "$undo" ]; then
         done < "$state/alsa-links"
         rm -f "$state/alsa-links"
     fi
-    echo "undone: now sudo xbps-remove vergence (accounts, groups and other services are left as they are)"
+    # `vergence` holds no files: the core and the apps are packages of their
+    # own, and stay unless they are named too.
+    installed() { xbps-query -l | sed -n "s/^.. \\($1[^ ]*\\)-[^- ]* .*/\\1/p" | tr '\n' ' '; }
+    pkgs=
+    webkit=
+    if command -v xbps-query >/dev/null 2>&1; then
+        pkgs=$(installed vergence)
+        webkit=$(installed wpewebkit)
+    fi
+    if [ -n "$pkgs" ]; then next="sudo xbps-remove ${pkgs% }"; else next="remove Vergence"; fi
+    echo "undone: now $next (accounts, groups and other services are left as they are)"
+    [ -n "$webkit" ] && echo "WebKit came with Vergence, for Navigate: if nothing else uses it, then also sudo xbps-remove ${webkit% }"
     exit 0
 fi
 

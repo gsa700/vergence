@@ -51,6 +51,8 @@ pub(crate) struct DocTab {
     pub(crate) disk: Option<(SystemTime, u64)>,
     /// The file changed on disk while this tab had changes of its own.
     pub(crate) changed_on_disk: bool,
+    /// What the file held when it was read or saved here; None: not known.
+    pub(crate) content: Option<files::Content>,
     /// The text's language, for its colors (None: plain text), and whether
     /// it was chosen in View > Language (then a new name does not change it).
     pub(crate) lang: Option<vergence_syntax::LangId>,
@@ -59,6 +61,8 @@ pub(crate) struct DocTab {
     /// read for it.
     pub(crate) preview: bool,
     pub(crate) rendered: Option<crate::preview::Rendered>,
+    /// Its unsaved text as last kept (session.rs).
+    pub(crate) keeping: std::cell::RefCell<crate::session::Keeping>,
 }
 
 /// A document's language: by its file's extension, else its first line
@@ -69,13 +73,30 @@ pub(crate) fn language_of(path: Option<&Path>, doc: &TextDoc) -> Option<vergence
     vergence_syntax::detect(path, first)
 }
 
+/// A document's name as shown: its file's, or its number while it has none.
+pub(crate) fn name_of(path: Option<&Path>, untitled: u32) -> String {
+    match path {
+        Some(p) => files::name(p),
+        None if untitled <= 1 => "Untitled".into(),
+        None => format!("Untitled {untitled}"),
+    }
+}
+
 impl DocTab {
-    pub(crate) fn name(&self) -> String {
-        match &self.path {
-            Some(p) => files::name(p),
-            None if self.untitled <= 1 => "Untitled".into(),
-            None => format!("Untitled {}", self.untitled),
+    /// Whether its file, `now` with another time than when it was read or
+    /// saved here, still holds the same (it was touched, or put back): then it
+    /// is that one from now on.
+    pub(crate) fn only_touched(&mut self, path: &Path, now: Option<crate::keep::Stamp>) -> bool {
+        let same = now.is_some_and(|(_, len)| files::holds(path, len, self.content));
+        if same {
+            self.disk = now;
+            self.changed_on_disk = false;
         }
+        same
+    }
+
+    pub(crate) fn name(&self) -> String {
+        name_of(self.path.as_deref(), self.untitled)
     }
 
     pub(crate) fn modified(&self) -> bool {
@@ -104,10 +125,12 @@ impl EditWindow {
             tab_width: None,
             disk: None,
             changed_on_disk: false,
+            content: None,
             lang: None,
             lang_chosen: false,
             preview: false,
             rendered: None,
+            keeping: Default::default(),
         }
     }
 
@@ -115,10 +138,7 @@ impl EditWindow {
     pub(crate) fn file_tab(&mut self, path: &Path) -> Option<DocTab> {
         match files::load(path) {
             Ok(l) => {
-                // Into the desktop's recent files (while they are kept).
-                if let Ok(full) = std::fs::canonicalize(path) {
-                    vergence_widgets::files::note_recent(&full);
-                }
+                files::note_recent(path);
                 if l.notice.is_some() {
                     self.notice = l.notice.clone();
                 }
@@ -137,10 +157,12 @@ impl EditWindow {
                     tab_width: None,
                     disk: stamp(path),
                     changed_on_disk: false,
+                    content: l.content,
                     lang,
                     lang_chosen: false,
                     preview: false,
                     rendered: None,
+                    keeping: Default::default(),
                 })
             }
             Err(e) => {
@@ -195,6 +217,9 @@ impl EditWindow {
             if now.is_none() || now == self.tabs[i].disk || self.tabs[i].changed_on_disk {
                 continue;
             }
+            if self.tabs[i].only_touched(&p, now) {
+                continue;
+            }
             if self.tabs[i].modified() {
                 self.tabs[i].changed_on_disk = true;
             } else {
@@ -229,6 +254,7 @@ impl EditWindow {
                 t.read_only = l.read_only;
                 t.disk = stamp(&p);
                 t.changed_on_disk = false;
+                t.content = l.content;
                 // Read again for its preview.
                 t.rendered = None;
             }
@@ -286,6 +312,8 @@ impl EditWindow {
                     let mut w = EditWindow::new(self.shared.clone(), vec![t]);
                     w.zoom = self.zoom;
                     w.apply_options();
+                    w.hold();
+                    self.keep_now();
                     window.open_window(vergence_widgets::window(w));
                 }
             }
@@ -296,6 +324,7 @@ impl EditWindow {
                         s.transfers.push((into, to, t));
                         s.windows.iter().find(|(id, _)| *id == into).map(|(_, w)| w.clone())
                     };
+                    self.keep_now();
                     if let Some(w) = waker {
                         w.wake();
                     }

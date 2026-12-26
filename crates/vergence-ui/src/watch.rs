@@ -4,7 +4,8 @@
 //!
 //! On Linux, inotify, on each folder named and on the folder of each file
 //! named (an editor that saves by writing a new file and renaming it over
-//! the old one leaves a watch on the file itself watching nothing). Where
+//! the old one leaves a watch on the file itself watching nothing), and,
+//! for a link, on the folder of the file it leads to. Where
 //! nothing can tell (a network file system, where changes made on other
 //! machines go untold; a system without inotify, FreeBSD for now: kqueue
 //! needs a descriptor per file), [`Watch::start`] gives None, and the
@@ -25,6 +26,8 @@ pub struct Watch {
     /// Written to when dropped: the thread waits on it beside the watch,
     /// so it ends at once without waking now and then to ask.
     stop: Option<std::fs::File>,
+    /// Each path named, and the file or folder it led to at the start.
+    led: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 impl Drop for Watch {
@@ -43,7 +46,20 @@ impl Watch {
         if paths.is_empty() || paths.iter().any(|p| is_network(p)) {
             return None;
         }
-        imp::start(paths, Box::new(wake))
+        let led = paths.iter().map(|p| (p.clone(), p.canonicalize().ok())).collect();
+        // A linked file is written where it is kept: nothing changes beside the link.
+        let linked = paths.iter().filter(|p| p.is_symlink() && !p.is_dir()).filter_map(|p| p.canonicalize().ok());
+        let paths: Vec<PathBuf> = paths.iter().cloned().chain(linked).collect();
+        let mut watch = imp::start(&paths, Box::new(wake))?;
+        watch.led = led;
+        Some(watch)
+    }
+
+    /// Whether a path leads to another file now than when this was started (a
+    /// link pointed elsewhere): what is written there is not told of, so the
+    /// watch is to be started again. One that leads nowhere for now is not.
+    pub fn leads_elsewhere(&self) -> bool {
+        self.led.iter().any(|(p, was)| p.canonicalize().is_ok_and(|now| Some(&now) != was.as_ref()))
     }
 
     /// Whether something watched changed since this was last asked.
@@ -152,7 +168,19 @@ mod imp {
             if wd < 0 {
                 return None;
             }
-            watched.insert(wd, f);
+            // The same folder by another name has the same number.
+            match (watched.remove(&wd), f) {
+                (Some(For::Names(mut had)), For::Names(more)) => {
+                    had.extend(more);
+                    watched.insert(wd, For::Names(had));
+                }
+                (Some(For::All), _) => {
+                    watched.insert(wd, For::All);
+                }
+                (_, f) => {
+                    watched.insert(wd, f);
+                }
+            }
         }
         let mut ends = [-1i32; 2];
         // SAFETY: pipe2(2) writes two descriptors into our array.
@@ -217,7 +245,7 @@ mod imp {
                 }
             })
             .ok()?;
-        Some(Watch { changed, stop: Some(stop_write) })
+        Some(Watch { changed, stop: Some(stop_write), led: Vec::new() })
     }
 }
 
@@ -267,6 +295,45 @@ mod tests {
         std::fs::write(d.join(".notes.tmp"), "three").unwrap();
         std::fs::rename(d.join(".notes.tmp"), &f).unwrap();
         rx.recv_timeout(Duration::from_secs(2)).expect("replaced: told");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_linked_file_written_where_it_is_kept_is_told() {
+        let (d, kept) = (dir("link"), dir("link-kept"));
+        std::fs::write(kept.join("notes.txt"), "one").unwrap();
+        std::fs::write(kept.join("plain.txt"), "one").unwrap();
+        std::os::unix::fs::symlink(kept.join("notes.txt"), d.join("shown.txt")).unwrap();
+        // The folder it is kept in, by another name, for another file.
+        std::os::unix::fs::symlink(&kept, d.join("folder")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _w = Watch::start(&[d.join("folder/plain.txt"), d.join("shown.txt")], move || {
+            let _ = tx.send(());
+        })
+        .expect("a watch");
+        for name in ["notes.txt", "plain.txt"] {
+            std::fs::write(kept.join(name), "two").unwrap();
+            rx.recv_timeout(Duration::from_secs(2)).expect(name);
+            while rx.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&kept);
+    }
+
+    #[test]
+    fn a_link_led_elsewhere_is_told_from_one_as_it_was() {
+        let d = dir("elsewhere");
+        for n in ["one", "two"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let link = d.join("link");
+        std::os::unix::fs::symlink("one", &link).unwrap();
+        let w = Watch::start(&[link.clone(), d.join("two")], || {}).expect("a watch");
+        std::fs::write(d.join("one"), "changed").unwrap();
+        assert!(!w.leads_elsewhere());
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("two", &link).unwrap();
+        assert!(w.leads_elsewhere());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -614,7 +614,9 @@ impl Terminal {
                 // from a nested one) or send keys of its own.
                 let text = crate::agent::clean_typed(&text).replace('\n', "\r");
                 let bytes = if bracketed { format!("\x1b[200~{text}\x1b[201~") } else { text };
-                session.pty.write(bytes.as_bytes());
+                if !session.pty.paste(bytes.as_bytes()) {
+                    self.ask("The program is not reading, so the paste was not typed.".into(), None, window);
+                }
             }
             Input::Scroll { x, y, dy, .. } => {
                 // The wheel is the pane's under the pointer, whichever has the keys.

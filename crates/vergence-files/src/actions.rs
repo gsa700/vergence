@@ -38,7 +38,7 @@ impl Viewer {
         let chosen = self.chosen_paths();
         let [one] = chosen.as_slice() else { return };
         let (Some(dir), Some(name)) = (one.parent(), one.file_name()) else { return };
-        let to = dir.join(ops::free_name(&format!("{} link", name.to_string_lossy()), |x| {
+        let to = dir.join(ops::free_name(&ops::fitted(&format!("{} link", name.to_string_lossy())), |x| {
             dir.join(x).symlink_metadata().is_ok()
         }));
         match std::os::unix::fs::symlink(one, &to) {
@@ -161,6 +161,29 @@ impl Viewer {
         self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
     }
 
+    /// Whether the window may close now. A job ends with the window's process
+    /// (and its error and its undo with the window), so with one going on it
+    /// is asked first; told to stop, the window closes once the job has ended
+    /// (`close_when_stopped`).
+    pub(crate) fn may_close(&mut self, window: &mut Window) -> bool {
+        let Some(words) = self.job.as_ref().map(|j| j.words.clone()) else { return true };
+        self.closing.may(&vergence_widgets::Program::app_id(self), &words, &self.waker, window)
+    }
+
+    /// Stop and Close was the answer: the job stopped, and the window closed
+    /// when it has ended, unless it has something to say.
+    pub(crate) fn close_when_stopped(&mut self, window: &mut Window) {
+        if self.closing.agreed()
+            && let Some(j) = &self.job
+        {
+            self.notice = None;
+            j.progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if self.job.is_none() && self.closing.ended() && self.notice.as_ref().is_none_or(|n| n == "Stopped.") {
+            window.close();
+        }
+    }
+
     /// A question before something is deleted for good: a window over this
     /// one, which waits for it. Asked again while it is open, it comes forward.
     pub(crate) fn ask_in_front(&mut self, window: &mut Window) {
@@ -204,12 +227,9 @@ impl Viewer {
             return;
         }
         // Nothing to undo afterwards.
-        let none = || ops::Done::Copied(Vec::new());
+        let none = ops::Done::nothing;
         match what {
-            Ask::EmptyTrash => self.start_job("Emptying the Trash".into(), move |p| {
-                let error = ops::empty_trash(p).err();
-                (none(), error.map(|e| format!("The Trash could not be emptied: {}", files::plain(&e))))
-            }),
+            Ask::EmptyTrash => self.start_job("Emptying the Trash".into(), move |p| (none(), ops::empty_trash(p))),
             Ask::Forever(paths) => {
                 let all: Vec<(PathBuf, String)> = paths.into_iter().map(|p| (p.clone(), self.shown_name(&p))).collect();
                 let words = format!("Deleting {} item{}", all.len(), if all.len() == 1 { "" } else { "s" });
@@ -234,16 +254,13 @@ impl Viewer {
     pub(crate) fn job_ended(&mut self) -> bool {
         let Some(job) = &self.job else { return false };
         let Some((done, error)) = job.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return true };
-        let made = !matches!(&done, ops::Done::Copied(v) if v.is_empty())
-            && !matches!(&done, ops::Done::Moved(v) if v.is_empty())
-            && !matches!(&done, ops::Done::Extracted(v) if v.is_empty());
         // What an extract or Compress made is chosen, if it is here.
         let new = match &done {
             ops::Done::Extracted(v) => v.first().cloned(),
             ops::Done::Made(p) => Some(p.clone()),
             _ => None,
         };
-        if made {
+        if !done.is_nothing() {
             self.shared.borrow_mut().undo.push(done);
         }
         if let Some(e) = error {
@@ -279,26 +296,94 @@ impl Viewer {
         self.trash_these(&paths);
     }
 
-    /// These moved to the Trash, to be undone as one.
+    /// These moved to the Trash, to be undone as one: at once where a rename
+    /// does it, those on another disk by a worker, which copies them.
     pub(crate) fn trash_these(&mut self, paths: &[PathBuf]) {
         // What is in the Trash already stays as it is.
         let trash = ops::trash_dir();
-        let mut done = Vec::new();
+        let at_once = ops::Progress::at_once();
+        let (mut done, mut far) = (Vec::new(), Vec::new());
         for p in paths.iter().filter(|p| !trash.as_ref().is_some_and(|t| p.starts_with(t))) {
-            match ops::trash(p) {
-                Ok(name) => done.push((p.clone(), name)),
+            match ops::trash(p, &at_once) {
+                Ok((name, _)) => done.push((p.clone(), name)),
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => far.push(p.clone()),
                 Err(e) => {
-                    self.notice = Some(format!(
-                        "“{}” could not be moved to the Trash: {e}",
-                        p.file_name().unwrap_or_default().to_string_lossy()
-                    ));
+                    self.notice = Some(ops::not_trashed(p, &e));
                     break;
                 }
             }
         }
-        if !done.is_empty() {
+        if !far.is_empty() && self.job.is_some() {
+            self.notice = Some("A copy is still going on.".into());
+            far.clear();
+        }
+        if !far.is_empty() {
+            let words = format!("Moving {} item{} to the Trash", far.len(), if far.len() == 1 { "" } else { "s" });
+            self.start_job(words, move |p| ops::trash_all(&far, done, p));
+        } else if !done.is_empty() {
             // No notice of it: the user knows what they did, it shows in the Trash, and Ctrl+Z puts it back.
             self.shared.borrow_mut().undo.push(ops::Done::Trashed(done));
+        }
+        self.read_all();
+    }
+
+    /// The last thing done, undone: at once where a rename does it, else by a
+    /// worker. Only what went wrong is said: what was done shows itself, and
+    /// the user already knows what they did.
+    pub(crate) fn undo_last(&mut self) {
+        let Some(last) = self.shared.borrow_mut().undo.pop() else { return };
+        let not = |why: String| format!("It could not be undone: {why}");
+        let (rest, why) = ops::undo(&last, &ops::Progress::at_once());
+        if let Some(why) = why {
+            self.notice = Some(not(why));
+        }
+        if !rest.is_nothing() {
+            if self.job.is_some() {
+                self.shared.borrow_mut().undo.push(rest);
+                self.notice = Some("A copy is still going on.".into());
+            } else {
+                self.start_job("Undoing".into(), move |p| {
+                    let (rest, why) = ops::undo(&rest, p);
+                    let stopped = (!rest.is_nothing()).then(|| "Stopped.".to_string());
+                    (rest, why.map(not).or(stopped))
+                });
+            }
+        }
+        self.read_all();
+    }
+
+    /// These of the Trash (each its name there and the one it is shown by)
+    /// put back, at once or by a worker as with [`Viewer::undo_last`].
+    pub(crate) fn put_back(&mut self, items: Vec<(String, String)>) {
+        let not = |shown: &str, e: &std::io::Error| match e.kind() {
+            std::io::ErrorKind::Interrupted => "Stopped.".to_string(),
+            _ => format!("“{shown}” could not be put back: {e}"),
+        };
+        let at_once = ops::Progress::at_once();
+        let mut far = Vec::new();
+        for (n, shown) in items {
+            match ops::restore(&n, &at_once) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => far.push((n, shown)),
+                Err(e) => self.notice = Some(not(&shown, &e)),
+            }
+        }
+        if !far.is_empty() && self.job.is_some() {
+            self.notice = Some("A copy is still going on.".into());
+        } else if !far.is_empty() {
+            let words = format!("Putting back {} item{}", far.len(), if far.len() == 1 { "" } else { "s" });
+            self.start_job(words, move |p| {
+                let mut error = None;
+                for (n, shown) in &far {
+                    if let Err(e) = ops::restore(n, p) {
+                        error = Some(not(shown, &e));
+                        if e.kind() == std::io::ErrorKind::Interrupted {
+                            break;
+                        }
+                    }
+                }
+                (ops::Done::nothing(), error)
+            });
         }
         self.read_all();
     }

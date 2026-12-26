@@ -718,14 +718,16 @@ impl Server {
                 format!("picture {i}: {}", shot_dir().join(format!("{name}.png")).display())
             }
             // Screens in memory beside the monitors (headless milestone 1):
-            // `screen add --fake 2560x1440 597x336 [--hz 60] [--name TEXT]`,
+            // `screen add --fake 2560x1440 597x336 [--hz 60] [--name TEXT] [--as MEM-2]`
+            // (--as: the name of one taken away before, as a monitor comes back),
             // `screen add --edid FILE 3840x2160 [--hz 60]`, `screen remove MEM-1`,
+            // `screen resize MEM-1 1920x1200`,
             // `screen` (each screen; the ones in memory marked).
             "screen" => {
                 if self.backend.is_none() {
                     return "screen: only with --drm".into();
                 }
-                let usage = "screen [add --fake WxH MMxMM [--hz R] [--name TEXT] | add --edid FILE WxH [--hz R] | remove NAME]";
+                let usage = "screen [add --fake WxH MMxMM [--hz R] [--name TEXT] [--as NAME] | add --edid FILE WxH [--hz R] | resize NAME WxH | remove NAME]";
                 let flag = |k: &str| args.iter().position(|a| *a == k).and_then(|i| args.get(i + 1)).copied();
                 let pair = |v: &str| -> Option<(u32, u32)> {
                     let (a, b) = v.split_once('x')?;
@@ -753,6 +755,14 @@ impl Server {
                         },
                         None => usage.into(),
                     },
+                    // Other pixels while it stays, as a monitor's mode changed.
+                    Some("resize") => match (args.get(1), args.get(2).and_then(|v| pair(v))) {
+                        (Some(name), Some(px)) => match crate::drm::resize_memory_screen(self, name, px) {
+                            Ok(()) => format!("resized {name}"),
+                            Err(e) => format!("screen: {e}"),
+                        },
+                        _ => usage.into(),
+                    },
                     Some("add") => {
                         let hz = flag("--hz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(60.0);
                         let refresh = (hz * 1000.0).round() as u32;
@@ -769,7 +779,7 @@ impl Server {
                         } else {
                             return usage.into();
                         };
-                        match crate::drm::add_memory_screen(self, edid, px, refresh) {
+                        match crate::drm::add_memory_screen(self, edid, px, refresh, flag("--as")) {
                             Ok(name) => format!("added {name}"),
                             Err(e) => format!("screen: {e}"),
                         }

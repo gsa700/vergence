@@ -33,6 +33,24 @@ pub struct Loaded {
     pub read_only: Option<String>,
     /// Something to say about how it was read (a guessed encoding).
     pub notice: Option<String>,
+    /// The bytes it was read from; None: there was no file.
+    pub content: Option<Content>,
+}
+
+/// What a file held, to tell another content from it: its length and a hash.
+pub type Content = (u64, u64);
+
+pub fn content(bytes: &[u8]) -> Content {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    (bytes.len() as u64, h.finish())
+}
+
+/// Whether the file at `path`, `len` bytes long, holds `what`: read only if
+/// its length is the same.
+pub fn holds(path: &Path, len: u64, what: Option<Content>) -> bool {
+    what.is_some_and(|c| c.0 == len && vergence_types::read_regular(path, MAX_BYTES).is_ok_and(|b| content(&b) == c))
 }
 
 /// Reads `path`. A file that does not exist is an empty new one.
@@ -50,6 +68,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
                 encoding: encoding.unwrap_or_default(),
                 read_only: None,
                 notice: None,
+                content: None,
             });
         }
         Err(e) => return Err(format!("{} could not be opened: {}", name(path), plain(&e))),
@@ -77,6 +96,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => return Err(too_large(MAX_BYTES + 1)),
         Err(e) => return Err(format!("{} could not be read: {}", name(path), plain(&e))),
     };
+    let content = Some(content(&bytes));
     let writable = !meta.permissions().readonly() && writable(path);
     let detected = match encoding {
         Some(e) => Detected::Text(e),
@@ -89,6 +109,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
             encoding: Encoding::Utf8,
             read_only: Some("This file does not look like text (it holds zero bytes), so it is open read-only.".into()),
             notice: None,
+            content,
         },
         Detected::Text(e) => {
             let (text, damaged) = e.decode(&bytes);
@@ -105,7 +126,7 @@ pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String
                     e.name()
                 )
             });
-            Loaded { text, encoding: e, read_only, notice }
+            Loaded { text, encoding: e, read_only, notice, content }
         }
     })
 }
@@ -136,8 +157,10 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("{} is a folder.", name(path)));
     }
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let file_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(".{file_name}.vergence-{}.tmp", std::process::id()));
+    // Named without the file's own name, which may be as long as a name can
+    // be already; one a crash left behind is passed over.
+    let tmp_name = |n: u32| dir.join(format!(".vergence-edit-{}-{n}.tmp", std::process::id()));
+    let tmp = (0..100).map(tmp_name).find(|p| fs::symlink_metadata(p).is_err()).unwrap_or_else(|| tmp_name(100));
     // New files get the usual 0666 less the umask; old ones keep their mode.
     let mode = old.as_ref().map_or(0o666, |m| m.permissions().mode() & 0o7777);
     let made = OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp);
@@ -169,6 +192,16 @@ fn in_place(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = OpenOptions::new().write(true).truncate(true).open(target)?;
     f.write_all(bytes)?;
     f.sync_all()
+}
+
+/// Into the desktop's recent files (while they are kept), by its real path.
+/// A test's files are no one's recent files, and the list is the person's own.
+pub fn note_recent(path: &Path) {
+    if !cfg!(test)
+        && let Ok(full) = fs::canonicalize(path)
+    {
+        vergence_widgets::files::note_recent(&full);
+    }
 }
 
 /// A file's name as shown: its last part.
@@ -219,6 +252,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_as_long_as_a_name_can_be_is_saved() {
+        let d = scratch("long");
+        let p = d.join("\u{6587}".repeat(85));
+        assert_eq!(name(&p).len(), 255);
+        fs::write(&p, "old").unwrap();
+        save(&p, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_link_stays_a_link() {
         let d = scratch("link");
         let real = d.join("real.txt");
@@ -237,7 +282,7 @@ mod tests {
         let new = d.join("new.txt");
         assert_eq!(
             load(&new).unwrap(),
-            Loaded { text: String::new(), encoding: Encoding::Utf8, read_only: None, notice: None }
+            Loaded { text: String::new(), encoding: Encoding::Utf8, read_only: None, notice: None, content: None }
         );
         save(&new, b"hello").unwrap();
         assert_eq!(fs::read_to_string(&new).unwrap(), "hello");

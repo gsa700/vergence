@@ -842,8 +842,7 @@ impl Server {
             && rec.ring
         {
             let (view, part, now) = (rec.view, rec.part, rec.now.clone());
-            let size = crate::drm::view_size(self, view).unwrap_or_default();
-            if let Some(xrgb) = crate::drm::record_picture(self, view) {
+            if let Some((size, xrgb)) = crate::drm::record_picture(self, view) {
                 let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
                 copy_into(&mut now, part, 0, 0, size.0, size.1, &xrgb);
             }
@@ -879,9 +878,12 @@ impl Server {
             return;
         }
         let view = rec.view;
+        let resized = crate::drm::screen_resized(self, view);
         match crate::drm::view_size(self, view) {
             None => self.record_stop(Some("its screen went away")),
-            Some(s) if s != (0, 0) && s != rec.view_size => self.record_stop(Some("its screen changed size")),
+            Some(s) if resized || (s != (0, 0) && s != rec.view_size) => {
+                self.record_stop(Some("its screen changed size"))
+            }
             _ => false,
         };
     }
@@ -890,10 +892,16 @@ impl Server {
     /// (a screen with nothing new draws the view alone every 16 ms): when a
     /// picture is due, it is taken.
     pub fn recording_drawn(&mut self, connector: &str) {
-        let Some(rec) = self.recording.now.as_mut() else { return };
+        let Some(rec) = self.recording.now.as_ref() else { return };
         if rec.stopping || rec.ready.is_none() || rec.importing || rec.source != connector {
             return;
         }
+        // Its screen has other pixels: recording_service ends it,
+        // and none of them go into a file of the size it had.
+        if crate::drm::screen_resized(self, rec.view) || crate::drm::view_size(self, rec.view) != Some(rec.view_size) {
+            return;
+        }
+        let Some(rec) = self.recording.now.as_mut() else { return };
         let now = Instant::now();
         let due = *rec.due.get_or_insert(now);
         let Some((next, missed)) = pace(due, now, rec.every, rec.frame) else { return };

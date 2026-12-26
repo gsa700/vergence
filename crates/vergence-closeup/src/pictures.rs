@@ -4,6 +4,7 @@
 //! shown, not from every eighth pixel of the whole), quarter turns, and the
 //! pictures of a folder in the order FileView lists them.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -115,33 +116,74 @@ pub fn copy_name(file: &Path, ext: &str) -> PathBuf {
     unreachable!()
 }
 
-/// Writes a picture (straight RGBA, as decoded) as PNG: beside the file
-/// and moved into place, so a failure leaves the old one; a file replaced
-/// keeps its permissions, a new one is the user's alone.
+/// How much of a PNG is in memory at a time.
+const PNG_PIECE: usize = 64 << 10;
+
+/// Writes a picture (straight RGBA, as decoded) as PNG, piece by piece: whole,
+/// a large picture's took as much memory again as the picture.
 pub fn save_png(img: &Image, to: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mode = std::fs::metadata(to).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
-    let tmp = to.with_extension("png.part");
-    let res = (|| -> std::io::Result<()> {
-        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp)?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().and_then(|mut w| w.write_image_data(&img.rgba)).map_err(std::io::Error::other)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-        std::fs::rename(&tmp, to)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res
+    write_beside(to, |file| write_png(img, file))
 }
 
-/// Writes a file's bytes (a JPEG made or turned by the helper): beside the
-/// file and moved into place, so a failure leaves the old one; a file
-/// replaced keeps its permissions, a new one is the user's alone.
+fn write_png(img: &Image, to: impl Write) -> std::io::Result<()> {
+    let mut to = Checked { to, failed: None };
+    let done = (|| {
+        let mut enc = png::Encoder::new(&mut to, img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut png = enc.write_header()?;
+        let mut pixels = png.stream_writer_with_size(PNG_PIECE)?;
+        pixels.write_all(&img.rgba)?;
+        pixels.finish()?;
+        png.finish()
+    })();
+    match to.failed {
+        Some(e) => Err(e),
+        None => done.map_err(std::io::Error::from),
+    }
+}
+
+/// What is written goes to `to`; the first error is remembered. The encoder
+/// writes its last pieces where an error has nobody to tell, and a file cut
+/// short would pass for saved.
+struct Checked<W> {
+    to: W,
+    failed: Option<std::io::Error>,
+}
+
+impl<W: Write> Checked<W> {
+    fn note<T>(&mut self, r: std::io::Result<T>) -> std::io::Result<T> {
+        r.map_err(|e| {
+            let kind = e.kind();
+            if kind != std::io::ErrorKind::Interrupted {
+                self.failed.get_or_insert(e);
+            }
+            kind.into()
+        })
+    }
+}
+
+impl<W: Write> Write for Checked<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let r = self.to.write(bytes);
+        self.note(r)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let r = self.to.flush();
+        self.note(r)
+    }
+}
+
+/// Writes a file's bytes (a JPEG made or turned by the helper), as [`write_beside`] does.
 pub fn write_file(bytes: &[u8], to: &Path) -> std::io::Result<()> {
-    use std::io::Write;
+    write_beside(to, |file| file.write_all(bytes))
+}
+
+/// Writes a file with `write`: beside the file and moved into place, so a
+/// failure leaves the old one; a file replaced keeps its permissions, a new
+/// one is the user's alone.
+fn write_beside(to: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mode = std::fs::metadata(to).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
     let mut name = to.file_name().map(|n| n.to_os_string()).unwrap_or_default();
@@ -149,7 +191,8 @@ pub fn write_file(bytes: &[u8], to: &Path) -> std::io::Result<()> {
     let tmp = to.with_file_name(name);
     let res = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
+        file.flush()?;
         file.sync_all()?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
         std::fs::rename(&tmp, to)
@@ -310,5 +353,47 @@ mod tests {
         assert_eq!(super::copy_name(&dir.join("photo.jpg"), "png").file_name().unwrap(), "photo (edited).png");
         assert_eq!(super::copy_name(&dir.join("photo.jpg"), "jpg").file_name().unwrap(), "photo (edited).jpg");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Takes `room` bytes, then is full, as a disk is.
+    struct Disk {
+        room: usize,
+        most_at_once: usize,
+        got: usize,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.got == self.room {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            let n = bytes.len().min(self.room - self.got);
+            self.got += n;
+            self.most_at_once = self.most_at_once.max(bytes.len());
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_png_is_written_in_pieces_and_every_failure_is_told() {
+        // Noise, which does not get smaller.
+        let mut x = 1u32;
+        let mut noise = |_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        };
+        let img = Image { width: 300, height: 300, rgba: (0..300 * 300 * 4).map(&mut noise).collect() };
+        let disk = |room| Disk { room, most_at_once: 0, got: 0 };
+        let mut whole = disk(usize::MAX);
+        write_png(&img, &mut whole).unwrap();
+        assert!(whole.got > 300_000 && whole.most_at_once <= PNG_PIECE, "{}", whole.most_at_once);
+        for short in [1, 11, 12, 13, 17, 30, 5_000, 200_000, whole.got] {
+            let e = write_png(&img, &mut disk(whole.got - short)).expect_err("cut short");
+            assert_eq!(e.kind(), std::io::ErrorKind::StorageFull, "{short} short");
+        }
     }
 }

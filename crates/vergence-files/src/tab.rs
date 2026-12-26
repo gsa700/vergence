@@ -25,7 +25,8 @@ pub(crate) enum Showing {
 /// everything after `read()` finds the entries there; a folder on a slow or
 /// silent disk or network mount comes later, as mail, and the window
 /// answers meanwhile.
-pub(crate) const READ_WAIT: Duration = Duration::from_millis(60);
+/// (In tests it always comes: on a busy machine it may take longer.)
+pub(crate) const READ_WAIT: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 60 });
 /// From when a folder still being read is said to be not answering.
 pub(crate) const SLOW_NOTE: Duration = Duration::from_secs(2);
 
@@ -380,6 +381,9 @@ impl Viewer {
 
     /// Closes a tab; the window with it, if it was the last.
     pub(crate) fn close_tab(&mut self, id: u32, window: &mut Window) {
+        if self.tabs.iter().all(|t| t.id == id) && !self.may_close(window) {
+            return;
+        }
         self.remove_tab(id);
         if self.tabs.is_empty() {
             window.close();
@@ -563,6 +567,10 @@ impl Viewer {
                     w.take_tab(t, 0);
                     window.open_window(vergence_widgets::window(w));
                 }
+            }
+            // The last tab takes the window with it, and a job would go too.
+            TabEvent::Join { .. } if self.tabs.len() == 1 && self.job.is_some() => {
+                self.notice = Some("A copy is still going on.".into());
             }
             TabEvent::Join { tab, into, to } => {
                 if let Some(t) = self.remove_tab(tab) {

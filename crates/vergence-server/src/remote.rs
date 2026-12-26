@@ -15,13 +15,21 @@
 //! sent after the viewer's Ack, with whatever changed meanwhile merged in
 //! (drm.rs keeps it until it is pulled).
 //!
-//! Who comes in unasked: the installed `vergence-remote` started under
-//! sshd (SSH with the session's own user's key is the person); the tile
-//! always shows, with the address it came from. Anything else that reaches
-//! the socket (any program of the same user, on this machine) is asked
-//! about at the desk before it sees a pixel or sends a key, and refused
-//! where nobody can answer (locked, no monitors). Its name on the tile is
-//! its own word: format characters are taken out of it.
+//! Who comes in unasked: the installed `vergence-remote` started under the
+//! system's sshd, root's (SSH with the session's own user's key is the
+//! person); the tile always shows, with the address it came from. Anything
+//! else that reaches the socket (any program of the same user, on this
+//! machine) is asked about at the desk before it sees a pixel or sends a key,
+//! and refused where nobody can answer (locked, no monitors). Its name on the
+//! tile is its own word: format characters are taken out of it.
+//!
+//! What that does not stop. Whether the process called sshd is sshd, only
+//! root can see, so vdm is asked (vergence_dm::sshd). Where vdm does not run,
+//! or is an older one, root's process of that name is taken for it, or a
+//! machine with nobody at it could not be reached without vdm: a program of
+//! the user's that may use sudo can then pose as sshd. And with vdm too, a
+//! program that can write the user's authorized_keys can log in by SSH as the
+//! person does.
 
 use crate::wake::InsertMarked;
 use std::io::Write;
@@ -32,6 +40,7 @@ use std::sync::mpsc;
 
 use smithay::reexports::calloop::channel;
 use vergence_remote::proto::{self, Encoding, Frame, Rect, ToHost, ToViewer};
+use vergence_sysinfo::procs::Identity;
 
 use crate::Server;
 
@@ -95,6 +104,33 @@ struct Conn {
     buttons_down: Vec<u32>,
 }
 
+impl Conn {
+    /// Whether this input of the viewer's goes on to the session, noting what
+    /// it holds down (to let go of when it goes). While the elevation prompt
+    /// is up (`prompt`) nothing does, for that is answered at the machine,
+    /// but the letting go of what was down before it: a Ctrl whose release
+    /// was dropped would stay down here once the prompt has gone.
+    fn takes(&mut self, msg: &ToHost, prompt: bool) -> bool {
+        let (held, code, pressed) = match *msg {
+            ToHost::Key { code, pressed } => (&mut self.keys_down, code, pressed),
+            ToHost::Button { code, pressed } => (&mut self.buttons_down, code, pressed),
+            _ => return !prompt,
+        };
+        let was = held.contains(&code);
+        if !pressed {
+            held.retain(|h| *h != code);
+            return was || !prompt;
+        }
+        if prompt {
+            return false;
+        }
+        if !was {
+            held.push(code);
+        }
+        true
+    }
+}
+
 /// desktop.toml's `[remote] enabled`: whether Vergence Remote may reach this
 /// computer (Privacy > Remote; off by default). Read at most
 /// once a second.
@@ -137,14 +173,30 @@ fn unlisten(state: &mut Server) {
         let _ = std::fs::remove_file(&path);
     }
     while let Some(c) = state.remote.conns.pop() {
-        send(&c.writer, &ToViewer::Bye { reason: "Vergence Remote was turned off on this computer".into() });
+        send(&c.writer, &ToViewer::Bye { reason: TURNED_OFF.into() });
         state.remote_left(c);
     }
     if state.lock.curtain {
-        state.lock.curtain = false;
+        state.curtain_to_lock();
     }
     tracing::info!("remote: off (Privacy > Remote)");
 }
+
+/// What a socket's threads say, unless Remote was turned off since. A
+/// connection can have waited for vdm until then, unknown to unlisten: its
+/// viewer is told and never let in. Nor is anything it says taken for a
+/// connection of the next socket's, which counts from 1 again.
+fn still_open(e: Event, open: &std::sync::atomic::AtomicBool) -> Option<Event> {
+    if open.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(e);
+    }
+    if let Event::Opened { writer, .. } = &e {
+        send(writer, &ToViewer::Bye { reason: TURNED_OFF.into() });
+    }
+    None
+}
+
+const TURNED_OFF: &str = "Vergence Remote was turned off on this computer";
 
 pub fn listen(state: &mut Server) {
     if !enabled() {
@@ -164,8 +216,12 @@ pub fn listen(state: &mut Server) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let (tx, rx) = channel::channel::<Event>();
-    let res = state.loop_handle.insert_marked(rx, |ev, _, state| {
-        if let channel::Event::Msg(e) = ev {
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listening = open.clone();
+    let res = state.loop_handle.insert_marked(rx, move |ev, _, state| {
+        if let channel::Event::Msg(e) = ev
+            && let Some(e) = still_open(e, &listening)
+        {
             state.remote_event(e);
         }
     });
@@ -173,7 +229,6 @@ pub fn listen(state: &mut Server) {
         return tracing::warn!("remote: {e}");
     }
     let ours = crate::control::our_uid();
-    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     state.remote.open = Some(open.clone());
     std::thread::spawn(move || {
         let mut next = 1u32;
@@ -190,10 +245,12 @@ pub fn listen(state: &mut Server) {
                 .and_then(vergence_dm::elevate::program_path)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "?".into());
-            let ssh = pid.and_then(through_ssh);
+            // Its start too, before it can say anything: a later process with
+            // the same number is not the one that connected.
+            let peer = pid.and_then(|p| Some((p, vergence_sysinfo::procs::identity(p)?.started)));
             let (conn, tx) = (next, tx.clone());
             next = next.wrapping_add(1).max(1);
-            std::thread::spawn(move || serve(conn, stream, program, ssh, tx));
+            std::thread::spawn(move || serve(conn, stream, program, peer, tx));
         }
     });
     tracing::info!("remote {}", path.display());
@@ -202,29 +259,25 @@ pub fn listen(state: &mut Server) {
 
 /// One connection's reading side (and its writer thread).
 /// The SSH client's address, if `pid` is the installed vergence-remote (the
-/// one beside this server) with sshd among its parents; "SSH" if its
-/// environment does not say the address.
-fn through_ssh(pid: u32) -> Option<String> {
+/// one beside this server) with the system's sshd among its parents; "SSH" if
+/// its environment does not say the address (its own word: sshd set it, but
+/// the login may have changed it since).
+fn through_ssh((pid, started): (u32, u64)) -> Option<String> {
     let ours = std::env::current_exe().ok()?.parent()?.join("vergence-remote");
     let theirs = vergence_dm::elevate::program_path(pid)?;
     if std::fs::canonicalize(&theirs).ok()? != std::fs::canonicalize(&ours).ok()? {
         return None;
     }
-    let mut p = pid;
-    let mut sshd = false;
-    for _ in 0..16 {
-        let Some(id) = vergence_sysinfo::procs::identity(p) else { break };
-        // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
-        if id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:") {
-            sshd = true;
-            break;
-        }
-        if id.ppid <= 1 {
-            break;
-        }
-        p = id.ppid;
+    let identity = vergence_sysinfo::procs::identity;
+    let (above, sshd) = under_sshd(pid, std::process::id(), identity)?;
+    if identity(pid)?.started.abs_diff(started) > 1 {
+        return None;
     }
-    if !sshd {
+    // Whether that is sshd and not something else of root's called so (sudo
+    // through a link), only root can see: vdm, where it runs.
+    let q = vergence_dm::sshd::Question { pid, started, above, above_started: sshd.started };
+    if vergence_dm::sshd::ask(q) == vergence_dm::sshd::Said::No {
+        tracing::warn!("remote: vdm says process {above}, {:?}, is not the system's sshd", sshd.name);
         return None;
     }
     let env = vergence_sysinfo::procs::details(pid).env;
@@ -235,6 +288,32 @@ fn through_ssh(pid: u32) -> Option<String> {
         .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
         .map(str::to_string);
     Some(from.unwrap_or_else(|| "SSH".into()))
+}
+
+/// Root's sshd among the parents of `pid`, by its name, if there is one. Its
+/// process that runs as the user who logged in does not count, nor any other
+/// of that user's: a process's name is its file's, so any program can be
+/// called sshd. Each connection has one of root's above that one. A program
+/// started in this session (`ours`, the server, is above it) is no login,
+/// whatever is above the session: one with no monitors was itself started by
+/// an SSH login.
+fn under_sshd(pid: u32, ours: u32, identity: impl Fn(u32) -> Option<Identity>) -> Option<(u32, Identity)> {
+    let mut p = pid;
+    for _ in 0..16 {
+        if p == ours {
+            return None;
+        }
+        let id = identity(p)?;
+        // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
+        if id.uid == 0 && (id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:")) {
+            return Some((p, id));
+        }
+        if id.ppid <= 1 {
+            return None;
+        }
+        p = id.ppid;
+    }
+    None
 }
 
 /// Local connections let in unasked: only in a session started without
@@ -262,13 +341,16 @@ fn clean_name(name: &str) -> String {
     if s.is_empty() { "Remote viewer".into() } else { s }
 }
 
-fn serve(conn: u32, stream: UnixStream, program: String, ssh: Option<String>, tx: channel::Sender<Event>) {
+fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)>, tx: channel::Sender<Event>) {
     let Ok(mut w) = stream.try_clone() else { return };
     let mut r = std::io::BufReader::new(stream);
     if let Err(e) = proto::write_opening(&mut w).map_err(proto::Error::Io).and_then(|_| proto::read_opening(&mut r)) {
         let _ = tx.send(Event::Closed { conn, why: e.to_string() });
         return;
     }
+    // Only for one that speaks: vergence-remote looks for the session by
+    // connecting, several times, and vdm need not be asked about those.
+    let ssh = peer.and_then(through_ssh);
     let (wtx, wrx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         for bytes in wrx {
@@ -378,6 +460,11 @@ impl Server {
                     Some(from) => format!("{} ({from})", clean_name(&name)),
                     None => format!("{} (a program here)", clean_name(&name)),
                 };
+                // No screen there, but one waiting for the screens to come on:
+                // with nobody at the desk, only this viewer can wake them.
+                if crate::drm::screen_waits(self, &screen) {
+                    self.energy_activity();
+                }
                 let screens: Vec<(String, u32, u32)> = self
                     .space
                     .outputs()
@@ -431,18 +518,15 @@ impl Server {
             | ToHost::Button { .. }
             | ToHost::Scroll { .. }
             | ToHost::Locks { .. } => {
-                // What it holds down, kept (to let go of when it goes).
-                let cn = &mut self.remote.conns[c];
-                match msg {
-                    ToHost::Key { code, pressed: true } if !cn.keys_down.contains(&code) => cn.keys_down.push(code),
-                    ToHost::Key { code, pressed: false } => cn.keys_down.retain(|k| *k != code),
-                    ToHost::Button { code, pressed: true } if !cn.buttons_down.contains(&code) => {
-                        cn.buttons_down.push(code)
-                    }
-                    ToHost::Button { code, pressed: false } => cn.buttons_down.retain(|b| *b != code),
-                    _ => {}
+                if self.remote_blind(c, &msg) {
+                    return;
                 }
-                if let Some(v) = self.remote.conns[c].view {
+                // What it holds down, kept (to let go of when it goes).
+                let prompt = self.elevating();
+                let cn = &mut self.remote.conns[c];
+                if cn.takes(&msg, prompt)
+                    && let Some(v) = cn.view
+                {
                     self.remote_input(v, msg);
                 }
             }
@@ -468,15 +552,24 @@ impl Server {
         }
     }
 
+    /// While the screen a viewer looks at is away, its picture stands still:
+    /// what it does then goes nowhere. It still wakes the screens, which may
+    /// bring that one back.
+    fn remote_blind(&mut self, conn: usize, msg: &ToHost) -> bool {
+        let Some(view) = self.remote.conns[conn].view else { return false };
+        if !crate::drm::view_live(self, view) && !self.elevating() {
+            self.energy_activity();
+        }
+        let live = crate::drm::view_live(self, view);
+        let c = &self.remote.conns[conn];
+        !input_counts(msg, live, &c.keys_down, &c.buttons_down)
+    }
+
     /// The viewer's keyboard, pointer, buttons and scrolling, as the
     /// machine's own (step 4): the same paths vctl's input takes, so the seat
-    /// decides where each goes. Counts as activity (energy.rs). Not while the
-    /// server's elevation prompt is up: that is answered at the machine.
+    /// decides where each goes. Counts as activity (energy.rs).
     fn remote_input(&mut self, view: u32, msg: ToHost) {
         use smithay::backend::input::InputTime;
-        if self.elevating() {
-            return;
-        }
         self.energy_activity();
         let now = InputTime::now();
         // Behind the curtain the viewer's input passes, one event at a time:
@@ -564,6 +657,28 @@ impl Server {
         self.remote_left(c);
     }
 
+    /// The screen view `view` shows went: its viewer is told, and the view goes
+    /// on if it comes back in time (drm.rs, UNPLUGGED_AFTER).
+    pub fn remote_screen_away(&mut self, view: u32) {
+        if let Some(c) = self.remote.conns.iter().find(|c| c.view == Some(view)) {
+            send(&c.writer, &ToViewer::Notice { text: "The screen went away; waiting for it".into() });
+        }
+    }
+
+    /// The screen view `view` showed was unplugged: its viewer is told so and
+    /// let go (connecting again, it gets a screen that is there).
+    pub fn remote_screen_gone(&mut self, view: u32) {
+        let Some(c) = self.remote.conns.iter().find(|c| c.view == Some(view)) else {
+            // No viewer's (the control socket's).
+            crate::drm::remote_stop(self, view);
+            return;
+        };
+        let (conn, writer) = (c.id, c.writer.clone());
+        send(&writer, &ToViewer::Notice { text: "The screen was unplugged".into() });
+        send(&writer, &ToViewer::Bye { reason: "the screen was unplugged".into() });
+        self.remote_close(conn);
+    }
+
     /// What every end of a connection needs, whoever ended it (`c` is out of
     /// the list already).
     fn remote_left(&mut self, c: Conn) {
@@ -590,7 +705,7 @@ impl Server {
         // any lock (whoever comes back needs the password; no later viewer
         // passes it).
         if self.remote.conns.is_empty() && self.lock.curtain {
-            self.lock.curtain = false;
+            self.curtain_to_lock();
             tracing::info!("remote: the curtain stays as a lock (its viewer left)");
         }
     }
@@ -659,9 +774,134 @@ impl Server {
     }
 }
 
+/// Whether a viewer's input counts, its screen there (`live`) or not. A key or
+/// button is let go of only if it is held: its press may not have counted.
+fn input_counts(msg: &ToHost, live: bool, keys: &[u32], buttons: &[u32]) -> bool {
+    match msg {
+        ToHost::Key { code, pressed: false } => keys.contains(code),
+        ToHost::Button { code, pressed: false } => buttons.contains(code),
+        // The state of its keyboard, not something done to what it sees.
+        ToHost::Locks { .. } => true,
+        _ => live,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clean_name;
+    use super::*;
+
+    #[test]
+    fn a_viewer_whose_screen_is_away_only_lets_go() {
+        let counts = |m: ToHost, live| input_counts(&m, live, &[42], &[0x110]);
+        let done = [
+            ToHost::Key { code: 30, pressed: true },
+            ToHost::Button { code: 0x111, pressed: true },
+            ToHost::Pointer { x: 1.0, y: 1.0 },
+            ToHost::Scroll { dx: 0.0, dy: 1.0 },
+        ];
+        for m in done {
+            assert!(counts(m.clone(), true) && !counts(m, false));
+        }
+        for live in [true, false] {
+            assert!(counts(ToHost::Key { code: 42, pressed: false }, live));
+            assert!(counts(ToHost::Button { code: 0x110, pressed: false }, live));
+            // Pressed while the screen was away: nothing is held.
+            assert!(!counts(ToHost::Key { code: 30, pressed: false }, live));
+            assert!(!counts(ToHost::Button { code: 0x111, pressed: false }, live));
+            assert!(counts(ToHost::Locks { caps: true, num: false }, live));
+        }
+    }
+
+    #[test]
+    fn what_was_held_is_let_go_during_the_elevation_prompt() {
+        let mut c = Conn {
+            id: 1,
+            view: None,
+            writer: mpsc::channel().0,
+            ready: true,
+            seq: 0,
+            program: String::new(),
+            ssh: None,
+            allowed: true,
+            waiting: None,
+            keys_down: Vec::new(),
+            buttons_down: Vec::new(),
+        };
+        let key = |code, pressed| ToHost::Key { code, pressed };
+        let button = |code, pressed| ToHost::Button { code, pressed };
+        assert!(
+            c.takes(&key(29, true), false) && c.takes(&key(42, true), false) && c.takes(&button(0x110, true), false)
+        );
+        // The prompt comes up: nothing new passes, nor is it noted as held.
+        assert!(!c.takes(&key(30, true), true) && !c.takes(&button(0x111, true), true));
+        assert!(!c.takes(&ToHost::Pointer { x: 1.0, y: 1.0 }, true));
+        assert!(!c.takes(&key(30, false), true), "the release of a press that did not pass");
+        assert_eq!((c.keys_down.as_slice(), c.buttons_down.as_slice()), (&[29, 42][..], &[0x110][..]));
+        // What was down before it is let go.
+        assert!(c.takes(&key(29, false), true) && c.takes(&button(0x110, false), true));
+        assert_eq!((c.keys_down.as_slice(), c.buttons_down.as_slice()), (&[42][..], &[][..]));
+        assert!(c.takes(&key(42, false), false) && c.takes(&ToHost::Pointer { x: 1.0, y: 1.0 }, false));
+    }
+
+    #[test]
+    fn a_viewer_that_waited_past_turning_off_is_not_let_in() {
+        let open = std::sync::atomic::AtomicBool::new(true);
+        let (writer, sent) = mpsc::channel();
+        let opened =
+            || Event::Opened { conn: 1, writer: writer.clone(), program: String::new(), ssh: Some("SSH".into()) };
+        assert!(matches!(still_open(opened(), &open), Some(Event::Opened { conn: 1, .. })));
+        assert!(sent.try_recv().is_err());
+        open.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(still_open(opened(), &open).is_none());
+        let told = ToViewer::read(&mut &sent.try_recv().unwrap()[..]).unwrap();
+        assert!(matches!(told, ToViewer::Bye { reason } if reason == TURNED_OFF));
+        // Nor is what it says after that another connection's.
+        assert!(still_open(Event::Message { conn: 1, msg: ToHost::Bye }, &open).is_none());
+        assert!(still_open(Event::Closed { conn: 1, why: String::new() }, &open).is_none());
+    }
+
+    #[test]
+    fn only_root_s_sshd_counts() {
+        // pid: (name, uid, parent)
+        let under = |table: &[(u32, &str, u32, u32)]| {
+            under_sshd(table[0].0, 7, |pid| {
+                table.iter().find(|t| t.0 == pid).map(|&(_, name, uid, ppid)| Identity {
+                    started: 0,
+                    name: name.into(),
+                    uid,
+                    ppid,
+                    kernel: false,
+                })
+            })
+            .map(|(pid, _)| pid)
+        };
+        // As OpenSSH runs it: the user's own process, root's above it.
+        for name in ["sshd-session", "sshd"] {
+            let sshd = under(&[
+                (50, "vergence-remote", 1000, 40),
+                (40, name, 1000, 30),
+                (30, name, 0, 20),
+                (20, "sshd", 0, 1),
+            ]);
+            assert_eq!(sshd, Some(30));
+        }
+        // A shell copied to a file called sshd, started from the desktop.
+        let posing = under(&[
+            (50, "vergence-remote", 1000, 40),
+            (40, "sshd", 1000, 30),
+            (30, "vergence-server", 1000, 20),
+            (20, "vdm", 0, 1),
+        ]);
+        assert_eq!(posing, None);
+        // The session with no monitors that a login started: the login itself
+        // is one, a program in the session (7 is the server) is not.
+        let login = [(40, "vergence-remote", 1000, 30), (30, "sshd-session", 1000, 20), (20, "sshd-session", 0, 1)];
+        assert_eq!(under(&login), Some(20));
+        let inside = [(60, "vergence-remote", 1000, 7), (7, "vergence-server", 1000, 6), (6, "sh", 1000, 40)];
+        assert_eq!(under(&[&inside[..], &login[..]].concat()), None);
+        // A parent that cannot be read is no sshd.
+        assert_eq!(under(&[(50, "vergence-remote", 1000, 40), (40, "sshd-session", 1000, 30)]), None);
+    }
 
     #[test]
     fn a_viewers_name_cannot_pose() {

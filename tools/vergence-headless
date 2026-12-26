@@ -83,6 +83,9 @@ EOF
     # for and name its socket after, outliving every headless run while that
     # session lives (and the next run's Terminal would come back to an old
     # run's shells). A headless session has no launcher, so no keeper.
+    # Added to, not written over: a program left from the session before may
+    # still write to the file, and would leave a hole of zero bytes in it.
+    : >"$base/server.log"
     env -u WAYLAND_DISPLAY -u VERGENCE_BUS -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u VERGENCE_SESSION_PID \
         HOME="$home" XDG_RUNTIME_DIR="$run" VERGENCE_CONTROL=1 PATH="$PATH" \
         VERGENCE_MONITORLESS_DIR="$base/monitorless" \
@@ -90,7 +93,7 @@ EOF
         LANG="${LANG:-C.UTF-8}" \
         RUST_LOG="${RUST_LOG:-info}" \
         GST_PLUGIN_FEATURE_RANK="${GST_PLUGIN_FEATURE_RANK:-pulsesink:NONE,pipewiresink:NONE,alsasink:NONE,osssink:NONE,oss4sink:NONE,jackaudiosink:NONE,openalsink:NONE,fakeaudiosink:PRIMARY}" \
-        "$bin" --headless "$@" >"$base/server.log" 2>&1 &
+        "$bin" --headless "$@" >>"$base/server.log" 2>&1 &
     echo $! >"$pidfile"
     i=0
     while [ ! -S "$run/vergence-control" ] && [ $i -lt 100 ]; do

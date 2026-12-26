@@ -170,6 +170,9 @@ pub struct Download {
     download: GPointer,
     /// The name the site suggests.
     pub name: String,
+    /// The address the program asked for it by ([`WebView::download`]), as
+    /// asked, wherever it led, and its mark; None: the page's own doing.
+    pub asked: Option<(String, u32)>,
 }
 
 impl Download {
@@ -217,6 +220,14 @@ impl Drop for Download {
 thread_local! {
     /// Why a download failed, kept for its `finished`.
     static DOWNLOAD_ERRORS: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
+    /// The downloads the program asked for, not yet asked where they go, and
+    /// the address and mark of each as asked.
+    static ASKED_FOR: RefCell<HashMap<usize, (String, u32)>> = RefCell::new(HashMap::new());
+}
+
+/// `download` is the program's, asked for by `uri` with `mark`.
+pub(crate) fn asked_for(download: GPointer, uri: &str, mark: u32) {
+    ASKED_FOR.with(|a| a.borrow_mut().insert(download as usize, (uri.to_string(), mark)));
 }
 
 /// The GError's message, if it is not one of the failures that are not
@@ -458,7 +469,7 @@ unsafe extern "C" fn on_tls_errors(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
-    crate::loads::changed(web as usize, event);
+    let came_to_nothing = crate::loads::changed(web as usize, event);
     // VERGENCE_WEB_DEBUG=1: each load step, and the page's own timing
     // (Navigation and Paint Timing, epoch ms), for tools/lab/navi-timing.py.
     if crate::platform::debugging() {
@@ -503,7 +514,7 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
         push_change(Change::LoadStarted(web as usize));
     }
     if event == 3 {
-        push_change(Change::LoadEnded(web as usize));
+        push_change(Change::LoadEnded(web as usize, came_to_nothing));
     }
     if event == 2 {
         crate::scriptlets::committed(web as usize);
@@ -1182,7 +1193,8 @@ unsafe extern "C" fn on_decide_destination(download: GPointer, suggested: *const
     };
     // (Changed in place: a second Download made from this one would let go
     // of WebKit's object twice.)
-    let mut d = Download { download, name };
+    let asked = ASKED_FOR.with(|a| a.borrow_mut().remove(&(download as usize)));
+    let mut d = Download { download, name, asked };
     d.name = crate::download_name(&d.name, &d.uri());
     push_change(Change::Download(d));
     // The destination comes later, from the program's answer.
@@ -1222,6 +1234,13 @@ unsafe extern "C" fn on_download_failed(download: GPointer, error: *const GError
 
 unsafe extern "C" fn on_download_finished(download: GPointer, _: GPointer) {
     let error = DOWNLOAD_ERRORS.with(|e| e.borrow_mut().remove(&(download as usize)));
+    // One that failed before it was asked where it goes: the program, which
+    // waits for it, is told (and its number may be another's next).
+    if let Some((_, mark)) = ASKED_FOR.with(|a| a.borrow_mut().remove(&(download as usize))) {
+        // SAFETY: the download the signal came from.
+        let web = unsafe { (lib().webkit_download_get_web_view)(download) };
+        push_change(Change::DownloadFailed(web as usize, mark, error.clone().unwrap_or_default()));
+    }
     // SAFETY: the download the signal came from; its string read at once.
     let path = match &error {
         Some(_) => String::new(),

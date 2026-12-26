@@ -672,6 +672,12 @@ impl Player {
                 .width(Length::FILL)
                 .height(Length::FILL)
         };
+        if self.stopped()
+            && let Some(why) = self.state.trouble()
+        {
+            let name = self.name().unwrap_or_else(|| "This file".into());
+            return words(format!("{name} stopped at {}. {why}", clock(self.state.at)));
+        }
         if let Some(why) = self.problem.clone().or_else(|| self.state.trouble()) {
             return words(format!("{} cannot be played. {why}", self.name().unwrap_or_else(|| "This file".into())));
         }
@@ -780,6 +786,12 @@ impl Player {
         stack(layers).width(Length::FILL).height(Length::FILL)
     }
 
+    /// Whether the file opened and something stopped it part way: it can be
+    /// played from there again, or from past the damage.
+    fn stopped(&self) -> bool {
+        self.problem.is_none() && self.video.as_ref().is_some_and(|v| v.goes_on(&self.state))
+    }
+
     /// Whether a video is being shown (the helper fills its region).
     fn showing(&self) -> bool {
         self.state.video.is_some() && self.state.joined && self.problem.is_none() && self.state.failed.is_none()
@@ -820,7 +832,7 @@ impl Player {
     /// the queue's list and the whole screen about them, the time and the
     /// line through the file.
     fn controls(&self, t: &Theme, pill: bool) -> Element<Msg> {
-        let open = self.video.is_some() && self.state.failed.is_none();
+        let open = self.video.is_some() && (self.state.failed.is_none() || self.stopped());
         let length = self.state.duration.unwrap_or(0) as f32 / 1e9;
         let at = self.dragging.unwrap_or(self.place() as f32 / 1e9).min(length.max(0.0));
         let at_words = clock((at as f64 * 1e9) as u64);

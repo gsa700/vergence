@@ -184,6 +184,36 @@ fn deep_nesting_is_limited_not_a_crash() {
     let _ = parse(&links);
 }
 
+/// A wide header over many short rows: each row is filled up to the header's
+/// width, so the cells could be the square of the text. Past the limit the
+/// lines are text, none of them lost.
+#[test]
+fn a_tables_missing_cells_are_limited() {
+    let n = 3000;
+    let text = format!("{}\n{}\n{}", "a|".repeat(n), "-|".repeat(n), "x\n".repeat(n));
+    let doc = parse(&text);
+    let mut cells = 0;
+    let mut rows_read = 0;
+    let mut after = 0;
+    for b in &doc.blocks {
+        match &b.kind {
+            BlockKind::Table { head, rows, .. } => {
+                cells += head.len() + rows.iter().map(Vec::len).sum::<usize>();
+                rows_read += rows.len();
+            }
+            BlockKind::Paragraph(p) => after += Inline::plain(p).matches('x').count(),
+            _ => {}
+        }
+    }
+    assert!(cells <= 2 * n + 200_000, "{cells} cells from {} bytes", text.len());
+    assert!(doc.limited);
+    assert_eq!(rows_read + after, n, "every line is shown");
+    // A sparse table of an ordinary size keeps every row.
+    let doc = parse(&format!("{}\n{}\n{}", "a|".repeat(50), "-|".repeat(50), "x\n".repeat(2000)));
+    let BlockKind::Table { rows, .. } = &doc.blocks[0].kind else { panic!() };
+    assert_eq!((rows.len(), rows[1999].len(), doc.limited), (2000, 50, false));
+}
+
 /// Inputs the reference implementations once took time in the square of
 /// their length on (cmark's pathological tests): each must stay fast.
 #[test]
@@ -211,12 +241,41 @@ fn pathological_inputs_are_linear() {
         ("entities", "&amp".repeat(n)),
         ("tildes", "~a ~~b ".repeat(n)),
         ("autolinks", "www.a.b_c".repeat(n)),
+        ("refused autolinks", "www.a_".repeat(n)),
+        ("autolinks with empty parts", "www..a_".repeat(n)),
+        ("an autolink's closing parentheses", "http://a.b/".to_string() + &")".repeat(n)),
+        ("many autolinks", "*a* www.a.b ".repeat(n * 2)),
+        ("delimiter rows of other widths", "a\n".to_string() + &"-|-\n-|-|-\n".repeat(n * 4)),
+        ("many tables", "a|b\n-|-\n\n".repeat(n * 4)),
+        ("many references", "[a]: b\n".repeat(n * 8)),
     ];
     for (name, input) in cases {
         let t = std::time::Instant::now();
         let _ = parse(&input);
         let took = t.elapsed();
         assert!(took.as_secs_f64() < 2.0, "{name}: {took:?} for {} bytes", input.len());
+    }
+}
+
+/// Where a refused address says none starts before, none does: what is skipped
+/// for speed changes no link.
+#[test]
+fn a_refused_address_skips_no_other() {
+    use crate::autolink::domain;
+    let mut rng = vergence_fuzz::Rng::new(0x646f_6d61);
+    for _ in 0..vergence_fuzz::iters(20_000) {
+        let run: Vec<u8> = (0..rng.below(14)).map(|_| b"ab._.-"[rng.below(6)]).collect();
+        for start in 0..run.len() {
+            if let Err(none_before) = domain(&run[start..]) {
+                for later in start..start + none_before {
+                    assert!(
+                        domain(&run[later..]).is_err(),
+                        "{:?} from {start}: {later}",
+                        String::from_utf8_lossy(&run)
+                    );
+                }
+            }
+        }
     }
 }
 

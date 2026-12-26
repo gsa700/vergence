@@ -74,16 +74,72 @@ pub fn live_sockets() -> Vec<std::path::PathBuf> {
     dirs.push(monitorless_dir());
     let mut live = Vec::new();
     for d in dirs {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("vergence-remote-")
-                && std::os::unix::net::UnixStream::connect(e.path()).is_ok()
-                && !live.contains(&e.path())
-            {
-                live.push(e.path());
+        for p in live_in(&d, uid) {
+            if !live.contains(&p) {
+                live.push(p);
             }
         }
     }
     live
+}
+
+/// The live remote sockets in `dir`; none unless it is a real folder (not a
+/// link) of `us`, closed to everyone else, as the server requires of the one
+/// it listens in. The usual places are partly in /tmp, where any account can
+/// make a folder of that name first: a socket in one would be handed
+/// everything the viewer types.
+fn live_in(dir: &std::path::Path, us: u32) -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == us && m.mode() & 0o077 == 0) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("vergence-remote-"))
+        .map(|e| e.path())
+        .filter(|p| connect(p).is_ok())
+        .collect()
+}
+
+/// A connection to the session's remote socket at `path`, refused unless a
+/// program of this account answers there.
+pub fn connect(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    let s = std::os::unix::net::UnixStream::connect(path)?;
+    if !vergence_protocol::sock::same_user(&s) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "another account's program answers there",
+        ));
+    }
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn sockets_only_in_a_folder_of_our_own() {
+        let base = std::env::temp_dir().join(format!("vergence-remote-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        let socket = dir.join("vergence-remote-x");
+        let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        mode(0o700);
+        assert_eq!(live_in(&dir, uid()), std::slice::from_ref(&socket));
+        assert!(live_in(&dir, uid() + 1).is_empty(), "another account's folder");
+        for open in [0o755, 0o777, 0o770] {
+            mode(open);
+            assert!(live_in(&dir, uid()).is_empty(), "open to others ({open:o})");
+        }
+        mode(0o700);
+        let link = base.join("link");
+        symlink(&dir, &link).unwrap();
+        assert!(live_in(&link, uid()).is_empty(), "a link");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

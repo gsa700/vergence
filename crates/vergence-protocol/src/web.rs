@@ -94,6 +94,9 @@
 //! them gone to at once.
 //! Version 32: a page is kept at a place among a folder's bookmarks, not
 //! only at its end (dropped there).
+//! Version 33: a download a program asks for bears the program's own mark,
+//! told with it, so a page's own of the same address is not taken for it;
+//! and one that fails before it is told is said to have.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -123,8 +126,23 @@ pub fn link_items(uri: &str, title: &str) -> Vec<(String, Vec<u8>)> {
     ]
 }
 
+/// The address of the file at `path`: every byte of its name that an address
+/// gives a meaning of its own ('#', '?', '%') or cannot hold as %XX.
+pub fn file_address(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 32;
+pub const VERSION: u32 = 33;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -913,10 +931,13 @@ pub enum WebRequest {
         host: String,
     },
     /// `uri` downloaded as a link's download would be (version 18): told as
-    /// a Download, saved where the program says.
+    /// a Download, saved where the program says and named by this address,
+    /// wherever it led. `mark` (version 33): the program's own number for it,
+    /// told with it; not 0.
     Download {
         view: u32,
         uri: String,
+        mark: u32,
     },
     /// The view's frames showing `uri` loaded again (version 18).
     ReloadFrame {
@@ -1078,8 +1099,12 @@ pub enum WebEvent {
     /// How many matches `Find` found (0: none).
     Found { view: u32, matches: u32 },
     /// A download begins, waiting for `SaveDownload`: its number, its
-    /// address, the name the site suggests.
-    Download { view: u32, download: u32, uri: String, name: String },
+    /// address, the name the site suggests; the mark the program asked for it
+    /// with (version 33; 0: the page's own doing).
+    Download { view: u32, download: u32, uri: String, name: String, mark: u32 },
+    /// The download asked for with this mark failed before it could be told
+    /// (version 33): why.
+    DownloadFailed { view: u32, mark: u32, error: String },
     /// How far a download is, 0 to 1.
     DownloadProgress { download: u32, fraction: f64 },
     /// The downloads' list, newest first (version 28): to a program that
@@ -1300,6 +1325,7 @@ impl WebEvent {
             WebEvent::Downloads { .. } => 28,
             WebEvent::Places { .. } => 30,
             WebEvent::PagesRemoved { .. } => 31,
+            WebEvent::DownloadFailed { .. } => 33,
             _ => OLDEST,
         }
     }
@@ -1486,6 +1512,7 @@ mod op {
     pub const DOWNLOADS: u16 = 156;
     pub const PLACES: u16 = 157;
     pub const PAGES_REMOVED: u16 = 158;
+    pub const DOWNLOAD_FAILED: u16 = 159;
 }
 
 impl WebRequest {
@@ -1741,9 +1768,9 @@ impl WebRequest {
                 e.str(host);
                 e
             }
-            WebRequest::Download { view, uri } => {
+            WebRequest::Download { view, uri, mark } => {
                 let mut e = Encoder::frame(op::DOWNLOAD_ASK);
-                e.u32(*view).str(uri);
+                e.u32(*view).str(uri).u32(*mark);
                 e
             }
             WebRequest::ReloadFrame { view, uri } => {
@@ -1913,7 +1940,10 @@ impl WebRequest {
             op::CLEAR_HISTORY => WebRequest::ClearHistory { since: d.u64()?, keep_named: d.bool()? },
             op::ACCEPT_CERTIFICATE => WebRequest::AcceptCertificate { view: d.u32()? },
             op::FORGET_CERTIFICATE => WebRequest::ForgetCertificate { host: d.str()? },
-            op::DOWNLOAD_ASK => WebRequest::Download { view: d.u32()?, uri: d.str()? },
+            op::DOWNLOAD_ASK => {
+                let (view, uri) = (d.u32()?, d.str()?);
+                WebRequest::Download { view, uri, mark: if d.at_end() { 0 } else { d.u32()? } }
+            }
             op::RELOAD_FRAME => WebRequest::ReloadFrame { view: d.u32()?, uri: d.str()? },
             op::SITE_COLOR => WebRequest::SiteColor { view: d.u32()?, on: d.bool()? },
             op::RESTORE_STATE => WebRequest::RestoreState {
@@ -2012,9 +2042,14 @@ impl WebEvent {
                 e.u32(*view).u32(*matches);
                 e
             }
-            WebEvent::Download { view, download, uri, name } => {
+            WebEvent::Download { view, download, uri, name, mark } => {
                 let mut e = Encoder::frame(op::DOWNLOAD);
-                e.u32(*view).u32(*download).str(uri).str(name);
+                e.u32(*view).u32(*download).str(uri).str(name).u32(*mark);
+                e
+            }
+            WebEvent::DownloadFailed { view, mark, error } => {
+                let mut e = Encoder::frame(op::DOWNLOAD_FAILED);
+                e.u32(*view).u32(*mark).str(error);
                 e
             }
             WebEvent::Downloads { downloads, others } => {
@@ -2362,7 +2397,11 @@ impl WebEvent {
                 text: d.str()?,
             },
             op::FOUND => WebEvent::Found { view: d.u32()?, matches: d.u32()? },
-            op::DOWNLOAD => WebEvent::Download { view: d.u32()?, download: d.u32()?, uri: d.str()?, name: d.str()? },
+            op::DOWNLOAD => {
+                let (view, download, uri, name) = (d.u32()?, d.u32()?, d.str()?, d.str()?);
+                WebEvent::Download { view, download, uri, name, mark: if d.at_end() { 0 } else { d.u32()? } }
+            }
+            op::DOWNLOAD_FAILED => WebEvent::DownloadFailed { view: d.u32()?, mark: d.u32()?, error: d.str()? },
             op::DOWNLOAD_PROGRESS => {
                 WebEvent::DownloadProgress { download: d.u32()?, fraction: finite(d.f64()?, "progress")? }
             }
@@ -2785,6 +2824,7 @@ impl WebEvent {
             | WebEvent::ScriptDialog { view, .. }
             | WebEvent::Found { view, .. }
             | WebEvent::Download { view, .. }
+            | WebEvent::DownloadFailed { view, .. }
             | WebEvent::Site { view, .. }
             | WebEvent::Fullscreen { view, .. }
             | WebEvent::Playing { view, .. }
@@ -2872,6 +2912,15 @@ fn service_program() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// How long a service just started has to be there before another is.
+const START_AGAIN: Duration = Duration::from_secs(2);
+
+/// Whether `e` says the other end closed.
+fn hung_up(e: &io::Error) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(e.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof)
+}
+
 /// A program's connection to vergence-web. For a program with an event loop
 /// of its own: poll [`Connection::raw_fd`], call [`Connection::read_ready`]
 /// when it is readable, then take what [`Connection::try_event`] has.
@@ -2886,37 +2935,64 @@ impl Connection {
     /// says hello.
     pub fn open(app_id: &str) -> Result<Connection, WebError> {
         let path = socket_path().ok_or(WebError::NoSocket)?;
-        let stream = match UnixStream::connect(&path) {
-            Ok(s) => s,
-            Err(_) => {
-                let program = service_program().ok_or_else(|| WebError::NoService("vergence-web not found".into()))?;
-                // Its stdout carries pages' console messages when debugging
-                // (VERGENCE_WEB_DEBUG=1); otherwise nowhere.
-                let debugging = std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1");
-                let mut child = std::process::Command::new(&program)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(if debugging { std::process::Stdio::inherit() } else { std::process::Stdio::null() })
-                    .spawn()
-                    .map_err(|e| WebError::NoService(format!("{}: {e}", program.display())))?;
-                // Reaped when it ends, whichever of us goes first.
-                std::thread::spawn(move || child.wait());
-                let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    match UnixStream::connect(&path) {
-                        Ok(s) => break s,
-                        Err(e) if Instant::now() > deadline => return Err(WebError::NoService(e.to_string())),
-                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        Connection::open_at(&path, app_id, || {
+            let program = service_program().ok_or_else(|| WebError::NoService("vergence-web not found".into()))?;
+            // Its stdout carries pages' console messages when debugging
+            // (VERGENCE_WEB_DEBUG=1); otherwise nowhere.
+            let debugging = std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1");
+            let mut child = std::process::Command::new(&program)
+                .stdin(std::process::Stdio::null())
+                .stdout(if debugging { std::process::Stdio::inherit() } else { std::process::Stdio::null() })
+                .spawn()
+                .map_err(|e| WebError::NoService(format!("{}: {e}", program.display())))?;
+            // Reaped when it ends, whichever of us goes first.
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        })
+    }
+
+    /// As [`Connection::open`], at `path`; `start` starts a service. One that
+    /// is ending may still take a connection it will never answer: hung up on
+    /// before its Welcome is no service yet. One started while the last still
+    /// held its lock has given up, so another is started after a while.
+    fn open_at(
+        path: &std::path::Path,
+        app_id: &str,
+        mut start: impl FnMut() -> Result<(), WebError>,
+    ) -> Result<Connection, WebError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut started: Option<Instant> = None;
+        loop {
+            let why = match UnixStream::connect(path) {
+                Ok(stream) => match Connection::greet(stream, app_id) {
+                    Err(WebError::Io(e)) if hung_up(&e) => e,
+                    done => return done,
+                },
+                Err(e) => {
+                    if started.is_none_or(|at| at.elapsed() >= START_AGAIN) {
+                        start()?;
+                        started = Some(Instant::now());
                     }
+                    e
                 }
+            };
+            if Instant::now() > deadline {
+                return Err(WebError::NoService(why.to_string()));
             }
-        };
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Hello, and the service's Welcome.
+    fn greet(stream: UnixStream, app_id: &str) -> Result<Connection, WebError> {
         let mut c = Connection { stream, reader: FrameReader::new(), version: 0 };
         c.send(&WebRequest::Hello { min: OLDEST, max: VERSION, app_id: app_id.into() })?;
         c.stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         match c.read()? {
             Some(WebEvent::Welcome { version }) => c.version = version,
             Some(WebEvent::Refused { .. }) => return Err(WebError::Refused),
-            _ => return Err(WebError::Unexpected),
+            Some(_) => return Err(WebError::Unexpected),
+            None => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
         }
         c.stream.set_read_timeout(None)?;
         Ok(c)
@@ -2992,6 +3068,46 @@ mod tests {
         let mut r = FrameReader::new();
         r.push(bytes);
         r.next_frame().unwrap().unwrap()
+    }
+
+    /// A service that is ending takes a connection and hangs up: the one
+    /// started after it is reached all the same.
+    #[test]
+    fn a_service_that_hangs_up_before_its_welcome_is_none_yet() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("vergence-web-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Hung up on with the Hello unread (a reset), and with it read (an end).
+        for read_first in [false, true] {
+            let path = dir.join(format!("{read_first}.sock"));
+            let ending = UnixListener::bind(&path).unwrap();
+            let end = std::thread::spawn(move || {
+                let (mut s, _) = ending.accept().unwrap();
+                if read_first {
+                    let _ = io::Read::read(&mut s, &mut [0u8; 4096]).unwrap();
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                drop(ending);
+            });
+            let mut starts = 0;
+            let c = Connection::open_at(&path, "test", || {
+                starts += 1;
+                std::fs::remove_file(&path)?;
+                let next = UnixListener::bind(&path)?;
+                std::thread::spawn(move || {
+                    let (s, _) = next.accept().unwrap();
+                    sock::send_all(&s, &WebEvent::Welcome { version: VERSION }.encode().unwrap(), &[]).unwrap();
+                    // Open until the other end goes.
+                    let _ = io::Read::read_to_end(&mut &s, &mut Vec::new());
+                });
+                Ok(())
+            });
+            assert_eq!(c.unwrap().version, VERSION);
+            assert_eq!(starts, 1);
+            end.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn requests() -> Vec<WebRequest> {
@@ -3085,7 +3201,7 @@ mod tests {
             WebRequest::ClearHistory { since: 1_800_000_000, keep_named: true },
             WebRequest::AcceptCertificate { view: 1 },
             WebRequest::ForgetCertificate { host: "10.44.0.6".into() },
-            WebRequest::Download { view: 1, uri: "https://example.org/a.html".into() },
+            WebRequest::Download { view: 1, uri: "https://example.org/a.html".into(), mark: 7 },
             WebRequest::ReloadFrame { view: 1, uri: "https://mail.example/body".into() },
             WebRequest::SiteColor { view: 1, on: false },
             WebRequest::Memory,
@@ -3173,7 +3289,14 @@ mod tests {
                 text: "Dave".into(),
             },
             WebEvent::Found { view: 1, matches: 4 },
-            WebEvent::Download { view: 1, download: 5, uri: "https://example.org/a.zip".into(), name: "a.zip".into() },
+            WebEvent::Download {
+                view: 1,
+                download: 5,
+                uri: "https://example.org/a.zip".into(),
+                name: "a.zip".into(),
+                mark: 7,
+            },
+            WebEvent::DownloadFailed { view: 1, mark: 7, error: "no such host".into() },
             WebEvent::DownloadProgress { download: 5, fraction: 0.5 },
             WebEvent::Downloads { downloads: Vec::new(), others: false },
             WebEvent::Downloads {
@@ -3451,6 +3574,31 @@ mod tests {
         e.u32(1).u32(3).bool(false).str("");
         let answer = WebRequest::decode(&frame(&e.finish().unwrap())).unwrap();
         assert_eq!(answer, WebRequest::Answer { view: 1, ask: 3, yes: false, text: String::new(), remember: false });
+    }
+
+    #[test]
+    fn a_files_address_names_that_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let at = |p: &[u8]| file_address(std::path::Path::new(std::ffi::OsStr::from_bytes(p)));
+        assert_eq!(at(b"/home/u/a-b_c.html"), "file:///home/u/a-b_c.html");
+        assert_eq!(at(b"/d/Report #3.html"), "file:///d/Report%20%233.html");
+        assert_eq!(at(b"/d/what?.html"), "file:///d/what%3F.html");
+        assert_eq!(at(b"/d/100%25.html"), "file:///d/100%2525.html");
+        assert_eq!(at(b"/d/\xc3\xa9\xff"), "file:///d/%C3%A9%FF", "bytes, whatever they spell");
+    }
+
+    #[test]
+    fn a_download_without_a_mark_reads_as_before() {
+        // A version 32 program's request, and a version 32 service's word.
+        let mut e = Encoder::frame(op::DOWNLOAD_ASK);
+        e.u32(1).str("https://example.org/a");
+        let asked = WebRequest::decode(&frame(&e.finish().unwrap())).unwrap();
+        assert_eq!(asked, WebRequest::Download { view: 1, uri: "https://example.org/a".into(), mark: 0 });
+        let mut e = Encoder::frame(op::DOWNLOAD);
+        e.u32(1).u32(5).str("https://example.org/a").str("a");
+        let told = WebEvent::decode(&frame(&e.finish().unwrap())).unwrap();
+        let (uri, name) = ("https://example.org/a".into(), "a".into());
+        assert_eq!(told, WebEvent::Download { view: 1, download: 5, uri, name, mark: 0 });
     }
 
     #[test]

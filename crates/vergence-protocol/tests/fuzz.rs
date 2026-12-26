@@ -451,7 +451,7 @@ mod web {
             66 => WebRequest::RemovePage { uri: rng.string(80) },
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
-            60 => WebRequest::Download { view, uri: rng.string(80) },
+            60 => WebRequest::Download { view, uri: rng.string(80), mark: rng.next() as u32 },
             61 => WebRequest::ReloadFrame { view, uri: rng.string(80) },
             62 => WebRequest::SiteColor { view, on: rng.below(2) == 0 },
             63 => WebRequest::Memory,
@@ -564,7 +564,8 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(53) {
+        match rng.below(54) {
+            53 => WebEvent::DownloadFailed { view, mark: rng.next() as u32, error: rng.string(60) },
             52 => WebEvent::PagesRemoved { uri: rng.string(80), site: rng.string(40) },
             51 => WebEvent::Places {
                 view,
@@ -822,7 +823,13 @@ mod web {
                 text: rng.string(50),
             },
             18 => WebEvent::Found { view, matches: rng.next() as u32 },
-            19 => WebEvent::Download { view, download: rng.next() as u32, uri: rng.string(200), name: rng.string(60) },
+            19 => WebEvent::Download {
+                view,
+                download: rng.next() as u32,
+                uri: rng.string(200),
+                name: rng.string(60),
+                mark: rng.next() as u32,
+            },
             20 => WebEvent::DownloadProgress { download: view, fraction: rng.f64() },
             21 => WebEvent::DownloadDone { download: view, path: rng.string(200), error: rng.string(60) },
             0 => WebEvent::Welcome { version: rng.next() as u32 },

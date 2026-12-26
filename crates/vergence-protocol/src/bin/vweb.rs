@@ -183,6 +183,9 @@ fn main() {
                     ),
                     WebEvent::Found { matches, .. } => format!("found {matches}"),
                     WebEvent::Download { download, uri, name, .. } => format!("download {download} {uri} {name}"),
+                    WebEvent::DownloadFailed { mark, error, .. } => {
+                        format!("download asked for ({mark}) failed: {error}")
+                    }
                     WebEvent::Downloads { downloads, others } => {
                         let mut t =
                             format!("downloads {}{}", downloads.len(), if others { " (another window)" } else { "" });

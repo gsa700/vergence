@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::channel;
-use vergence_render::{Cpu, Gpu, GpuBuffer, GpuTimes, Pixmap};
+use vergence_render::{Cpu, Gpu, GpuBuffer, GpuError, GpuTimes, Pixmap};
 use vergence_scene::changed::{Changed, around, changed};
 use vergence_scene::{Color, Rect, Scene};
 
@@ -121,6 +121,12 @@ struct Window {
 }
 
 impl Window {
+    /// Its next scene drawn whole, into every buffer.
+    fn start_over(&mut self) {
+        self.scene = None;
+        self.owed = [None, None, None];
+    }
+
     fn owe(&mut self, change: &Changed) {
         for o in self.owed.iter_mut() {
             match (o.as_mut(), change) {
@@ -134,7 +140,12 @@ impl Window {
 
 struct Drawer {
     gpu: Option<Gpu>,
+    /// Drawn on the CPU from now on: the GPU context failed, or the CPU was
+    /// asked for (cpu_only, which a renewed GPU does not undo).
     no_gpu: bool,
+    cpu_only: bool,
+    /// Why single scenes were drawn on the CPU, each logged once.
+    said: Vec<String>,
     cpu: Cpu,
     fonts: vergence_text::Fonts,
     windows: HashMap<Key, Window>,
@@ -145,6 +156,8 @@ impl Drawer {
         Drawer {
             gpu: None,
             no_gpu: cpu_only,
+            cpu_only,
+            said: Vec::new(),
             cpu: Cpu::default(),
             fonts: vergence_text::Fonts::system(),
             windows: HashMap::new(),
@@ -167,7 +180,7 @@ impl Drawer {
                     continue;
                 }
                 Job::Renew => {
-                    self.drop_gpu();
+                    self.renew();
                     continue;
                 }
             };
@@ -175,6 +188,13 @@ impl Drawer {
                 return;
             }
         }
+    }
+
+    /// A new context at the next draw, also after one that failed: what broke
+    /// it (the GPU hang this follows) is over.
+    fn renew(&mut self) {
+        self.drop_gpu();
+        self.no_gpu = self.cpu_only;
     }
 
     /// Every buffer let go and the GPU context with them (a new one at the next draw).
@@ -214,7 +234,19 @@ impl Drawer {
         if let Some(gpu) = self.gpu.as_mut() {
             match draw_gpu(gpu, &mut self.fonts, &mut self.windows, key, &scene, scale, (pw, ph), now) {
                 Ok(done) => return done,
-                Err(e) => {
+                // This scene alone: every other window, and this one's next
+                // scene, go on being drawn on the GPU.
+                Err(NotDrawn::Scene(why)) => {
+                    // What its buffers hold is no longer the picture before.
+                    if let Some(w) = self.windows.get_mut(&key) {
+                        w.start_over();
+                    }
+                    if !self.said.contains(&why) {
+                        tracing::warn!("scenes: a scene of window {key:?} drawn on the CPU: {why}");
+                        self.said.push(why);
+                    }
+                }
+                Err(NotDrawn::Gpu(e)) => {
                     tracing::warn!(
                         "scenes: the GPU renderer failed on window {key:?} ({e}): scenes drawn on the CPU from now"
                     );
@@ -246,10 +278,30 @@ fn solid(scene: &Scene) -> bool {
     )
 }
 
+/// Why the GPU did not draw a scene.
+#[derive(Debug, PartialEq)]
+enum NotDrawn {
+    /// Something about this scene, or a passing want (memory for a buffer, a
+    /// descriptor): the renderer is as good as before.
+    Scene(String),
+    /// The renderer itself: nothing more is drawn with it.
+    Gpu(String),
+}
+
+/// A draw that failed: the renderer refuses some scenes (a shape in the
+/// corners of three rounded clips, glyphs its atlas has no room for) and
+/// draws the next as well as ever.
+fn not_drawn(e: GpuError) -> NotDrawn {
+    match e {
+        GpuError::Unsupported(_) | GpuError::Render(_) => NotDrawn::Scene(e.to_string()),
+        _ => NotDrawn::Gpu(e.to_string()),
+    }
+}
+
 /// A buffer's descriptor copied, for the server to show.
-fn shown(b: &GpuBuffer) -> Result<Shown, String> {
+fn shown(b: &GpuBuffer) -> Result<Shown, NotDrawn> {
     Ok(Shown {
-        fd: b.fd.try_clone().map_err(|e| e.to_string())?,
+        fd: b.fd.try_clone().map_err(|e| NotDrawn::Scene(e.to_string()))?,
         offset: b.offset,
         stride: b.stride,
         width: b.width,
@@ -271,7 +323,7 @@ fn draw_gpu(
     scale: f32,
     (pw, ph): (u32, u32),
     now: Instant,
-) -> Result<Done, String> {
+) -> Result<Done, NotDrawn> {
     let w = windows.entry(key).or_insert_with(|| Window {
         bufs: Vec::new(),
         next: 0,
@@ -289,7 +341,11 @@ fn draw_gpu(
         (w.next, w.scene, w.owed) = (0, None, [None, None, None]);
     }
     while w.bufs.len() < BUFFERS {
-        w.bufs.push(gpu.buffer(pw, ph).map_err(|e| format!("{e:?}"))?);
+        let made = gpu.buffer(pw, ph);
+        w.bufs.push(made.map_err(|e| {
+            // A software GL never makes one; a GPU may the next time.
+            if gpu.shares_buffers() { NotDrawn::Scene(e.to_string()) } else { NotDrawn::Gpu(e.to_string()) }
+        })?);
     }
     // What changed since the last scene drawn.
     let weight = vergence_text::weight::now();
@@ -309,7 +365,7 @@ fn draw_gpu(
         // All of it owed (or nothing: a buffer already up to date is drawn whole).
         None => gpu.draw_into(b, scene, fonts, scale, Color::rgba(0, 0, 0, 0)),
     }
-    .map_err(|e| format!("{e:?}"))?;
+    .map_err(not_drawn)?;
     // That buffer is up to date; the picture says what changed.
     w.owed[next] = Some(Vec::new());
     w.scene = Some(scene.clone());
@@ -330,6 +386,28 @@ fn draw_gpu(
 mod tests {
     use super::*;
     use vergence_scene::{Color, Rect};
+
+    #[test]
+    fn a_scene_the_gpu_refuses_leaves_it_drawing_the_others() {
+        use vergence_render::RenderError;
+        for e in [GpuError::Unsupported("atlas full"), GpuError::Render(RenderError::TooLarge)] {
+            assert!(matches!(not_drawn(e), NotDrawn::Scene(_)));
+        }
+        for e in [GpuError::Gl(0x505), GpuError::Egl("eglMakeCurrent", 0x300e), GpuError::Program(String::new())] {
+            assert!(matches!(not_drawn(e), NotDrawn::Gpu(_)));
+        }
+    }
+
+    #[test]
+    fn a_renewed_gpu_is_used_again_unless_the_cpu_was_asked_for() {
+        let mut d = Drawer::new(false);
+        d.no_gpu = true;
+        d.renew();
+        assert!(!d.no_gpu, "the context failed around the hang: tried again");
+        let mut d = Drawer::new(true);
+        d.renew();
+        assert!(d.no_gpu, "VERGENCE_SCENES_CPU=1");
+    }
 
     #[test]
     fn only_a_whole_ground_that_is_not_see_through_is_solid() {

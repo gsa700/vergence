@@ -106,7 +106,7 @@ impl Terminal {
     }
 
     /// A question (with its word for yes), or word of something, over the window.
-    fn ask(&mut self, heading: String, yes: Option<&'static str>, window: &mut Window) {
+    pub(crate) fn ask(&mut self, heading: String, yes: Option<&'static str>, window: &mut Window) {
         let theme = vergence_widgets::Theme::from_desktop(&config("desktop.toml"), true, "[terminal]");
         self.change_yes.set(false);
         window.open_window(vergence_widgets::window(ask::Ask {

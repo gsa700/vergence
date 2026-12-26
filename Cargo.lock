@@ -2551,6 +2551,7 @@ dependencies = [
  "toml",
  "vergence-config",
  "vergence-fuzz",
+ "vergence-protocol",
 ]
 
 [[package]]

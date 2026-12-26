@@ -19,25 +19,26 @@ impl EditWindow {
         // window's ground so its opacity shows through as everywhere else.
         let shade = vergence_scene::Color { a: if t.dark { 20 } else { 14 }, ..t.text };
         let mut parts: Vec<Element<Msg>> = Vec::new();
-        let strip = |text: String, dismiss: bool| -> Element<Msg> {
+        let strip = |text: String, dismiss: Option<Msg>| -> Element<Msg> {
             let mut items: Vec<Element<Msg>> = vec![label(text).size(12.0).wrap().width(Length::FILL)];
-            if dismiss {
-                items.push(
-                    button(label("OK").size(12.0))
-                        .padding(Padding::hv(2.0, 10.0))
-                        .on_press(Msg::DismissNotice)
-                        .name("OK"),
-                );
+            if let Some(m) = dismiss {
+                items.push(button(label("OK").size(12.0)).padding(Padding::hv(2.0, 10.0)).on_press(m).name("OK"));
             }
             panel(row(items).spacing(8.0).align(Align::Center).width(Length::FILL))
                 .padding(Padding::hv(6.0, 12.0))
                 .width(Length::FILL)
         };
         if let Some(n) = &self.notice {
-            parts.push(strip(n.clone(), true));
+            parts.push(strip(n.clone(), Some(Msg::DismissNotice)));
+        }
+        if let Some(words) = &self.unread {
+            parts.push(strip(words.clone(), Some(Msg::DismissUnread)));
+        }
+        if let Some(words) = self.not_kept_words() {
+            parts.push(strip(words, None));
         }
         if let Some(r) = &tab.read_only {
-            parts.push(strip(r.clone(), false));
+            parts.push(strip(r.clone(), None));
         }
         let ask = |words: String, buttons: Vec<(&str, Msg, bool)>| -> Element<Msg> {
             let mut items: Vec<Element<Msg>> = vec![label(words).size(12.0).wrap().width(Length::FILL)];

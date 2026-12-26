@@ -42,10 +42,19 @@ scenario() {
     count=$(vctl windows | grep -c '"vergence-reader"')
     p=$(pages)
     check "$(yes_if "[ '$count' = 1 ] && echo '$p' | grep -q '^Page 1 of 1,'")" "a second file opens in a tab of the same window: $count window, $p"
+    mkdir -p "$OUT/kept"; cp "$small" "$OUT/kept/a.pdf"; cp "$small" "$OUT/kept/b.pdf"
     # Replaced on disk: read again.
     cp "$doc" "$small"; sleep 4
     p=$(pages)
     check "$(yes_if "echo '$p' | grep -qv 'of 1,'")" "a file replaced on disk is read again: $p"
+    # A link pointed at another file, and that one written.
+    ln -sfn kept/a.pdf "$OUT/link.pdf"
+    vctl spawn "$TARGET/vergence-reader $OUT/link.pdf" >/dev/null; sleep 3
+    ln -sfn kept/b.pdf "$OUT/link.pdf"; sleep 2
+    p=$(pages)
+    cp "$doc" "$OUT/kept/b.pdf"; sleep 4
+    q=$(pages)
+    check "$(yes_if "echo '$p' | grep -q 'of 1,' && echo '$q' | grep -qv 'of 1,'")" "a link pointed at another file: a change to that one is read: $p, $q"
     # Close-Up hands a PDF to Reader.
     vctl spawn "env PATH=$TARGET:/usr/local/bin:/usr/bin:/bin $TARGET/vergence-closeup $doc" >/dev/null; sleep 4
     check "$(yes_if "! vctl windows | grep -q '\"vergence-closeup\"' && [ \$(vctl windows | grep -c '\"vergence-reader\"') = 1 ]")" "Close-Up given a PDF hands it to Reader"

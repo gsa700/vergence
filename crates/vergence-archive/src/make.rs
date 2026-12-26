@@ -255,7 +255,7 @@ pub fn size_of(items: &[PathBuf]) -> u64 {
 /// A .zip of `items` (all in one folder) at `to`, which must not exist yet:
 /// folders with what is in them, files, symbolic links as links (never
 /// followed); anything else left out. Written beside `to` under a hidden
-/// name and linked into place, so a stop or an error leaves nothing and an
+/// name and put into place whole, so a stop or an error leaves nothing and an
 /// item made at `to` meanwhile is never replaced.
 pub fn compress(items: &[PathBuf], to: &Path, progress: &Progress) -> io::Result<()> {
     let dir = to.parent().ok_or_else(|| io::Error::other("no folder"))?;
@@ -269,11 +269,25 @@ pub fn compress(items: &[PathBuf], to: &Path, progress: &Progress) -> io::Result
             add(&mut w, item, name.as_bytes(), progress)?;
         }
         w.close()?;
-        // A hard link fails if `to` is there: never a replacement.
-        fs::hard_link(&part, to)
+        place(&part, to)
     })();
     let _ = fs::remove_file(&part);
     r
+}
+
+/// The finished file `part` put at `to`, never over anything there. A hard
+/// link does it in one step. A drive without them (FAT, exFAT, some network
+/// shares) refuses every link: there the name is taken first with an empty
+/// file, which fails if there is one, and that file of ours is replaced.
+fn place(part: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(part, to) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {}
+        done => return done,
+    }
+    fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    fs::rename(part, to).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
 }
 
 /// O_NOFOLLOW. Linux's value differs by processor: x86's, then ARM's (the

@@ -148,6 +148,7 @@ impl Viewer {
             window.open_window(vergence_widgets::window(w));
         }
         changed |= self.work_woken();
+        self.close_when_stopped(window);
         // A picture decoded: drawn if it is the cursor's.
         if self.cursor_entry().is_some_and(|e| self.picture_of(&e.path).is_some()) {
             changed = true;

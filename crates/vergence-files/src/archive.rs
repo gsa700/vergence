@@ -186,7 +186,7 @@ impl Viewer {
             [one] => name_of(one),
             _ => "Archive".into(),
         };
-        let name = ops::free_name(&format!("{base}.zip"), |x| dir.join(x).symlink_metadata().is_ok());
+        let name = ops::free_name(&ops::fitted(&format!("{base}.zip")), |x| dir.join(x).symlink_metadata().is_ok());
         let to = dir.join(&name);
         let words = format!("Compressing into “{name}”");
         let progress = Arc::new(ops::Progress::default());
@@ -265,7 +265,7 @@ fn extract_all(
     }
     let note = (skipped > 0).then(|| {
         format!(
-            "{skipped} item{} left out: names or links that would reach outside, or devices.",
+            "{skipped} item{} left out: names or links that would reach outside, launcher links to anything but a launcher, or devices.",
             if skipped == 1 { " was" } else { "s were" }
         )
     });
