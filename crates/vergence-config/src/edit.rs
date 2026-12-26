@@ -43,16 +43,20 @@ fn read(path: &Path) -> Result<String, String> {
 
 /// `text` in place of the file at `path`, whole or not at all: written beside it under a name
 /// no other change has, for the owner alone, then renamed over it. A link (a file kept by a
-/// dotfiles tool) stays one: the file it names is the one replaced.
+/// dotfiles tool) stays one: the file it names is the one replaced, and keeps its permissions.
 fn replace(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     static N: AtomicU32 = AtomicU32::new(0);
     let said = |e: std::io::Error| format!("{} could not be written ({e})", path.display());
-    let real = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)
-            .map_err(|_| format!("{} is a link to nothing; it was not changed", path.display()))?,
-        _ => path.to_path_buf(),
+    let (real, mode) = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let real = std::fs::canonicalize(path)
+                .map_err(|_| format!("{} is a link to nothing; it was not changed", path.display()))?;
+            let mode = std::fs::metadata(&real).map_err(said)?.permissions().mode() & 0o7777;
+            (real, Some(mode))
+        }
+        _ => (path.to_path_buf(), None),
     };
     let beside = beside(&real, &format!("{}.{}.new", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::OpenOptions::new()
@@ -60,7 +64,13 @@ fn replace(path: &Path, text: &str) -> Result<(), String> {
         .create_new(true)
         .mode(0o600)
         .open(&beside)
-        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            if let Some(mode) = mode {
+                f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            f.sync_all()
+        })
         .and_then(|()| std::fs::rename(&beside, &real));
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);
@@ -649,5 +659,20 @@ mod tests {
             set_key(text, "[network]", "bluetooth", Some("\"on\""))
         );
         assert_eq!(set_key("", "sound", "lock", Some("true")), "[sound]\nlock = true\n");
+    }
+
+    #[test]
+    fn the_file_a_link_names_keeps_its_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let p = file("linkmode");
+        let real = p.with_file_name("real.toml");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&real, "[a]\nx = 1\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink("real.toml", &p).unwrap();
+        change_text(&p, |old| Some(set_key(old, "[a]", "x", Some("2")))).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "[a]\nx = 2\n");
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o644);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }
