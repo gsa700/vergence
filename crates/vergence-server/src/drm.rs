@@ -1792,8 +1792,17 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     // The magnifier follows the pointer that moved (zoom.rs).
     state.zoom_pointer(pointer_at);
     let t_build = std::time::Instant::now();
-    let front = screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at);
-    let elements: Vec<OutputElements> = match state.zoom_here(geo) {
+    // A screen in memory that is being viewed: only its views are drawn, as
+    // nobody sees the screen itself. Its texture and its damage tracker stay
+    // as they were, so its next own frame draws all that changed since. Drawn
+    // as ever while locked or behind the curtain (the lock waits for a frame on
+    // every screen), and its scene built for a `shot`.
+    let views_only =
+        crtc.0 == MEMORY && !state.lock.on && !crate::greeter() && b.remotes.iter().any(|r| r.source == s.connector);
+    let unseen = views_only && !state.shot_pending.contains(&s.connector);
+    let front =
+        if unseen { Vec::new() } else { screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at) };
+    let elements: Vec<OutputElements> = match state.zoom_here(geo).filter(|_| !unseen) {
         None => front
             .into_iter()
             .map(|e| match e {
@@ -1887,8 +1896,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
 
     let clear = state.background_color(&s.connector);
     // Remote views of this screen: drawn again at each viewer's scale.
+    let mut views_changed = false;
     if b.remotes.iter().any(|r| r.source == s.connector) {
-        remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
+        views_changed =
+            remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
     }
     if s.vrr_capable {
         s.follow_vrr(state.fullscreen_on(geo));
@@ -1896,7 +1907,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     let built = t_build.elapsed();
     let t_render = std::time::Instant::now();
     let mut on_cursor_plane = None;
-    let outcome = if crtc.0 == MEMORY {
+    let outcome = if views_only {
+        Ok(if views_changed { Relayed::Shown } else { Relayed::Nothing })
+    } else if crtc.0 == MEMORY {
         memory_frame(&mut b.renderer, s, &elements, clear)
     } else if crtc.0 == 0 {
         match s.drm() {
@@ -3371,7 +3384,8 @@ fn remote_fit(geo: smithay::utils::Size<i32, Logical>, want: (u32, u32)) -> f64 
     (want.0 as f64 / gw).min(want.1 as f64 / gh).clamp(0.25, 8.0)
 }
 
-/// The views of the screen `connector` drawn again, each at its scale.
+/// The views of the screen `connector` drawn again, each at its scale;
+/// whether anything in any of them changed.
 #[allow(clippy::too_many_arguments)]
 fn remote_frames(
     state: &mut Server,
@@ -3382,8 +3396,9 @@ fn remote_frames(
     geo: Rectangle<i32, Logical>,
     pointer_at: Point<f64, Logical>,
     clear: [f32; 4],
-) {
+) -> bool {
     use smithay::backend::renderer::{Bind, Offscreen};
+    let mut changed = false;
     // A recording takes nothing of the lock (it stops when the screen locks).
     let locked = state.session_locked() || crate::greeter();
     for r in remotes.iter_mut().filter(|r| r.source == connector && !(r.record && locked)) {
@@ -3433,6 +3448,7 @@ fn remote_frames(
                     && !d.is_empty()
                 {
                     r.frames += 1;
+                    changed = true;
                     if !r.whole {
                         for rect in d.iter() {
                             remote_add(&mut r.pending, *rect);
@@ -3448,6 +3464,7 @@ fn remote_frames(
             Err(e) => tracing::warn!("remote view {}: {e:?}", r.id),
         }
     }
+    changed
 }
 
 /// A changed rectangle added to those kept: nothing if one already covers
