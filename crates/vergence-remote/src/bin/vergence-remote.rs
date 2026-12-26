@@ -17,7 +17,6 @@
 //! (a remote station's apps need to stay running). SSH has already said who the person is.
 
 use std::io::{BufReader, BufWriter, Write};
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -138,7 +137,7 @@ fn main() -> ExitCode {
         Ok(p) => p,
         Err(e) => return bye(&mut viewer_w, &e),
     };
-    let local = match UnixStream::connect(&path) {
+    let local = match vergence_remote::connect(&path) {
         Ok(s) => s,
         Err(e) => return bye(&mut viewer_w, &format!("{}: {e}", path.display())),
     };
