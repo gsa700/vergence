@@ -256,16 +256,32 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
 }
 
 /// Puts back what was beside the tracks: the old file, or no file where
-/// there was none (only while the new one is still what was written).
+/// there was none. Only while the new one is still what was written: one
+/// changed since is nowhere else.
 fn undo_side(side: &Side) -> Result<(), String> {
     if let Ok(m) = fs::symlink_metadata(&side.path)
         && (m.file_type().is_symlink() || !m.is_file())
     {
         return Err("is no longer a plain file, so it is left as it is".into());
     }
-    match &side.old {
-        Some(old) => {
-            let bytes = fs::read(old).map_err(|_| "the backup is gone".to_string())?;
+    let now = match fs::read(&side.path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let old = match &side.old {
+        Some(old) => Some(fs::read(old).map_err(|_| "the backup is gone".to_string())?),
+        None => None,
+    };
+    // As it was already (an Undo cut short before it was marked).
+    if now == old {
+        return Ok(());
+    }
+    if now.is_some_and(|b| hex_sha256(&b) != side.sha256) {
+        return Err("it has changed since the write, so it is left as it is".into());
+    }
+    match old {
+        Some(bytes) => {
             let mode = fs::metadata(&side.path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
             let temp = temp_beside(&side.path);
             let result = (|| {
@@ -279,18 +295,11 @@ fn undo_side(side: &Side) -> Result<(), String> {
             }
             result
         }
-        None => match fs::read(&side.path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
-            Ok(now) if hex_sha256(&now) != side.sha256 => {
-                Err("it has changed since the write, so it is left as it is".into())
-            }
-            Ok(_) => {
-                fs::remove_file(&side.path).map_err(|e| format!("could not be removed: {e}"))?;
-                sync_dir(&side.path);
-                Ok(())
-            }
-        },
+        None => {
+            fs::remove_file(&side.path).map_err(|e| format!("could not be removed: {e}"))?;
+            sync_dir(&side.path);
+            Ok(())
+        }
     }
 }
 
