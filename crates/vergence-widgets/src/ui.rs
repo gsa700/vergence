@@ -2890,7 +2890,7 @@ impl<M: Clone> Ui<M> {
                     r.used = true;
                 }
             }
-            Input::Scroll { x, y, dx, dy } => {
+            Input::Scroll { x, y, dx, dy, .. } => {
                 let area = self.target(x, y).and_then(|id| self.area_doc(id));
                 if self.open.is_none()
                     && let Some(doc) = area

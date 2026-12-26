@@ -116,6 +116,10 @@ struct Viewer {
     prefs_open: Rc<Cell<bool>>,
     /// Ctrl held (the wheel zooms then; scroll events carry no keys).
     ctrl: bool,
+    /// The wheel's glide (Settings › Mouse), and what it moves: the
+    /// document in front when it began, its pages or its thumbnails.
+    glide: vergence_widgets::motion::Glide,
+    gliding: (u32, Glides),
     /// A trackpad's pinch on the pages: its scale at the last step (the page
     /// zooms by the change from it).
     pinch: Option<f32>,
@@ -166,6 +170,13 @@ struct Viewer {
     pub(crate) bar_wait: Option<(pdf::Bar, std::time::Instant)>,
 }
 
+/// What the wheel glides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Glides {
+    Pages,
+    Thumbs,
+}
+
 #[derive(Debug, Clone)]
 enum Msg {
     Touch(Touch),
@@ -207,6 +218,8 @@ impl Viewer {
             drag: None,
             prefs_open: Rc::new(Cell::new(false)),
             ctrl: false,
+            glide: Default::default(),
+            gliding: (0, Glides::Pages),
             pinch: None,
             page_field: None,
             copy_out: None,
@@ -359,6 +372,24 @@ impl Program for Viewer {
 
     fn bar_style(&self) -> Option<BarStyle> {
         Some(vergence_ui::bar_style_setting(&self.desktop, SECTION, BarStyle::Dark))
+    }
+
+    fn animating(&self) -> bool {
+        self.glide.running()
+    }
+
+    fn tick(&mut self, now: std::time::Instant) {
+        self.glide_on(now);
+    }
+
+    /// Anything but the pointer passing or the wheel's next notch ends the
+    /// glide where it is: a key, a press, a finger, a touchpad.
+    fn saw(&mut self, input: &Input) {
+        if !matches!(input, Input::PointerMoved { .. } | Input::PointerLeft | Input::Scroll { wheel: true, .. })
+            && !matches!(input, Input::Key { pressed: false, .. } | Input::Button { pressed: false, .. })
+        {
+            self.glide.stop();
+        }
     }
 
     /// The toolbar reaches up under the bar: one band (toolbar.rs).

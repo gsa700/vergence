@@ -956,10 +956,13 @@ impl Platform {
 }
 
 /// Whether a wheel's notch glides in pages (WebKit's own smooth scrolling)
-/// or moves them at once, as desktop.toml's `[mouse]` `smooth-scroll` says.
+/// or moves them at once, as desktop.toml's `[mouse]` `smooth-scroll` says;
+/// never with reduced motion (vergence_widgets::motion has the same rule).
 pub fn smooth_scrolling() -> bool {
     let desktop = vergence_config::effective();
-    desktop.get("mouse").and_then(|m| m.get("smooth-scroll")).and_then(|v| v.as_bool()).unwrap_or(false)
+    let on =
+        |table: &str, key: &str| desktop.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_bool()).unwrap_or(false);
+    on("mouse", "smooth-scroll") && !on("appearance", "reduced-motion")
 }
 
 /// Turns one of WebKit's features (by its identifier) on or off for `web`;

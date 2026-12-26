@@ -1,4 +1,4 @@
-# Settings > Mouse > Smooth scrolling in Navigate: off, a notch of the wheel
+# Settings > Mouse > Smooth scrolling, in Navigate: off, a notch of the wheel
 # moves a page at once; turned on with the switch, a page opened then glides
 # as far in several steps, and one already open does once it goes to another
 # site; off again, the next page jumps. Skipped where WebKit is not installed.
@@ -39,7 +39,7 @@ scenario() {
     }
     set_win() { vctl windows | grep '"vergence-settings"' | head -1 | cut -d' ' -f1; }
     flip() {
-        n=$(vctl tree "$(set_win)" | grep 'switch "Smooth scrolling in Navigate"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+        n=$(vctl tree "$(set_win)" | grep 'switch "Smooth scrolling"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
         vctl act "$(set_win)" "$n" press >/dev/null
         # The server looks at the files each second, then tells every program.
         sleep 3

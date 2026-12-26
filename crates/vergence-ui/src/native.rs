@@ -919,10 +919,13 @@ impl<'a> Native<'a> {
                 let modifiers = self.modifiers();
                 self.tell(window, Input::Button { button, pressed, x, y, modifiers })?;
             }
-            WinEvent::PointerAxis { window, dx, dy, .. } => {
+            WinEvent::PointerAxis { window, source, dx, dy, .. } => {
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let (x, y) = self.windows[i].pointer_at.unwrap_or_default();
-                self.tell(window, Input::Scroll { x, y, dx: dx as f32, dy: dy as f32 })?;
+                self.tell(
+                    window,
+                    Input::Scroll { x, y, dx: dx as f32, dy: dy as f32, wheel: matches!(source, 0 | 3) },
+                )?;
             }
             // A trackpad's pinch (bus v69); its hold and the desktop's swipes
             // are nothing of the toolkit's yet.

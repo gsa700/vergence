@@ -336,6 +336,10 @@ pub trait Program {
         false
     }
 
+    /// Before each frame while [`Program::animating`]: for motion that moves
+    /// the program's own state on (a [`motion::Glide`]), not only its picture.
+    fn tick(&mut self, _now: Instant) {}
+
     /// When the program's picture next changes by itself, if that is slower
     /// than frame after frame (a color fading over seconds): the tree is
     /// built again and drawn then, once. Worked out from what was drawn
@@ -1074,9 +1078,12 @@ impl<P: Program> Host<P> {
         self.native = frame.native;
         // A grid scrolled past the rows it built: built again for where it
         // is; the program's own motion: built again for this frame's time.
-        self.stale |= self.ui.take_relayout()
-            || self.program.animating()
-            || self.program.changes_at().is_some_and(|at| at <= Instant::now());
+        let moving = self.program.animating();
+        if moving {
+            self.program.tick(Instant::now());
+        }
+        self.stale |=
+            self.ui.take_relayout() || moving || self.program.changes_at().is_some_and(|at| at <= Instant::now());
         if frame.scale != self.scale {
             self.scale = frame.scale;
             self.stale |= self.program.scale(frame.scale);

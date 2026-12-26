@@ -796,30 +796,44 @@ impl Layout {
     /// Scrolled by window points; one page at a time, a scroll at the
     /// page's edge goes on to the next page (or back to the one before).
     pub fn scroll(&mut self, dy: f32, dx: f32, r: Rect) {
-        let z = self.zoom(r);
-        if self.view == View::Single && dy != 0.0 {
-            let view = (r.h - 2.0 * MARGIN) / z;
-            let (a, b) = self.bounds(r);
-            let at_end = self.top >= (b - view).max(a) - 0.5;
-            let at_start = self.top <= a + 0.5;
-            let rows = self.rows();
-            let row = self.row_of(self.current(r));
-            if dy > 0.0 && at_end && row + 1 < rows.len() {
-                self.go_to(rows[row + 1].start, r);
-                let (a, _) = self.bounds(r);
-                self.top = self.top.min(a);
-                self.clamp(r);
-                return;
-            }
-            if dy < 0.0 && at_start && row > 0 {
-                self.go_to(rows[row - 1].start, r);
-                let (_, b) = self.bounds(r);
-                self.top = (b - view).max(self.top);
-                self.clamp(r);
-                return;
-            }
+        if !self.scroll_on(dy, r) {
+            self.scroll_within(dy, dx, r);
         }
-        // One page at a time: held within the page it was on.
+    }
+
+    /// One page at a time and the view at the page's edge: on to the next
+    /// page, or back to the one before. False: nothing of the kind.
+    pub fn scroll_on(&mut self, dy: f32, r: Rect) -> bool {
+        if self.view != View::Single || dy == 0.0 {
+            return false;
+        }
+        let view = (r.h - 2.0 * MARGIN) / self.zoom(r);
+        let (a, b) = self.bounds(r);
+        let at_end = self.top >= (b - view).max(a) - 0.5;
+        let at_start = self.top <= a + 0.5;
+        let rows = self.rows();
+        let row = self.row_of(self.current(r));
+        if dy > 0.0 && at_end && row + 1 < rows.len() {
+            self.go_to(rows[row + 1].start, r);
+            let (a, _) = self.bounds(r);
+            self.top = self.top.min(a);
+            self.clamp(r);
+            return true;
+        }
+        if dy < 0.0 && at_start && row > 0 {
+            self.go_to(rows[row - 1].start, r);
+            let (_, b) = self.bounds(r);
+            self.top = (b - view).max(self.top);
+            self.clamp(r);
+            return true;
+        }
+        false
+    }
+
+    /// Scrolled by window points; one page at a time, held within the page
+    /// it is on (a glide's steps: its notch turns no page on the way).
+    pub fn scroll_within(&mut self, dy: f32, dx: f32, r: Rect) {
+        let z = self.zoom(r);
         let held = (self.view == View::Single).then(|| self.bounds(r));
         self.top += dy / z;
         if let Some((a, b)) = held {
@@ -1597,6 +1611,27 @@ mod tests {
         d.set_mode(Mode::Page, None, r);
         assert!((d.zoom(r) - 468.0 / 792.0).abs() < 1e-5);
         assert!(d.page_fits(r));
+    }
+
+    #[test]
+    fn a_glide_stops_at_the_page_and_the_next_notch_turns_it() {
+        let mut d = Layout::sized(vec![LETTER; 3]);
+        let r = place();
+        d.view = View::Single;
+        d.go_to(0, r);
+        // Steps past the page's end stay on it.
+        for _ in 0..200 {
+            d.scroll_within(10.0, 0.0, r);
+        }
+        assert_eq!(d.current(r), 0);
+        assert!(!d.scroll_on(0.0, r), "no turn of the wheel, no page");
+        assert!(d.scroll_on(10.0, r), "at the end: on to the next");
+        assert_eq!(d.current(r), 1);
+        assert!(d.scroll_on(-10.0, r), "at its start: back");
+        assert_eq!(d.current(r), 0);
+        // Continuous: no edge turns anything.
+        d.view = View::Continuous;
+        assert!(!d.scroll_on(10.0, r));
     }
 
     #[test]

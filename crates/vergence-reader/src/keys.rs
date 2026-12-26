@@ -3,9 +3,9 @@
 //! main.rs.
 
 use vergence_ui::GesturePhase;
-use vergence_widgets::{Input, Program, Window};
+use vergence_widgets::{Input, Program, Window, motion};
 
-use crate::{Content, Msg, Side, Viewer, cmd, pdf};
+use crate::{Content, Glides, Msg, Side, Viewer, cmd, pdf};
 
 impl Viewer {
     /// The wheel, a pinch and keys: the wheel scrolls (Ctrl: zooms about the
@@ -18,7 +18,10 @@ impl Viewer {
             return false;
         }
         match input {
-            Input::Scroll { x, y, dx, dy } => {
+            Input::Scroll { x, y, dx, dy, wheel } => {
+                let smooth = *wheel && !ctrl && motion::smooth_scrolling(&self.desktop);
+                // As far a notch as every scroll area (the toolkit's WHEEL).
+                let (over, down) = (*dx * vergence_widgets::WHEEL, *dy * vergence_widgets::WHEEL);
                 let tr = self.thumb_area.get();
                 if self.sidebar
                     && self.side == Side::Pages
@@ -27,9 +30,13 @@ impl Viewer {
                     && *y >= tr.y
                     && *y <= tr.y + tr.h
                 {
+                    if smooth {
+                        self.glide_by(Glides::Thumbs, 0.0, down);
+                        window.redraw();
+                        return true;
+                    }
                     let Some(d) = self.pdf_mut() else { return false };
-                    // As far a notch as every scroll area (the toolkit's WHEEL).
-                    d.thumb_top += dy * vergence_widgets::WHEEL;
+                    d.thumb_top += down;
                     d.clamp_thumbs(tr);
                     window.redraw();
                     return true;
@@ -42,11 +49,12 @@ impl Viewer {
                     let z = d.zoom(r);
                     let k = 1.0015f32.powf(-dy.clamp(-200.0, 200.0) * 10.0);
                     d.set_mode(pdf::Mode::Zoom(z * k), Some(*y), r);
+                } else if !smooth {
+                    d.scroll(down, over, r);
+                } else if d.scroll_on(down, r) {
+                    self.glide.stop();
                 } else {
-                    // As far a notch as every other app's scroll areas: the
-                    // pages moved half as far (dy, not dy × WHEEL), and Reader
-                    // read as slow to scroll on any PDF.
-                    d.scroll(*dy * vergence_widgets::WHEEL, *dx * vergence_widgets::WHEEL, r);
+                    self.glide_by(Glides::Pages, over, down);
                 }
             }
             // Free, as Ctrl and the wheel: by the fingers' spread since the
@@ -157,6 +165,36 @@ impl Viewer {
         self.follow_thumb();
         window.redraw();
         true
+    }
+
+    /// A notch for `what` to glide by. One for the other place, or another
+    /// document, starts anew: what was left there stays undone.
+    fn glide_by(&mut self, what: Glides, dx: f32, dy: f32) {
+        let on = (self.front, what);
+        if self.gliding != on {
+            self.glide.stop();
+            self.gliding = on;
+        }
+        self.glide.push(dx, dy, std::time::Instant::now());
+    }
+
+    /// The glide moved on, before a frame.
+    pub(crate) fn glide_on(&mut self, now: std::time::Instant) {
+        let (front, what) = self.gliding;
+        let (r, tr) = (self.area.get(), self.thumb_area.get());
+        let (dx, dy) = self.glide.step(now);
+        let d = if front == self.front { self.pdf_mut() } else { None };
+        let Some(d) = d else { return self.glide.stop() };
+        match what {
+            Glides::Pages => {
+                d.scroll_within(dy, dx, r);
+                self.follow_thumb();
+            }
+            Glides::Thumbs => {
+                d.thumb_top += dy;
+                d.clamp_thumbs(tr);
+            }
+        }
     }
 
     pub(crate) fn on_input(&mut self, input: &Input, window: &mut Window) -> bool {

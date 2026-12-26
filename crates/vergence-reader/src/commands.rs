@@ -212,6 +212,7 @@ impl Viewer {
     }
 
     pub(crate) fn run(&mut self, id: u32, window: &mut Window) {
+        self.glide.stop();
         if self.pdf_run(id) {
             if let Some(t) = self.copy_out.take() {
                 window.copy(&t);
