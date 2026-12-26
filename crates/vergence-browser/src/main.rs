@@ -344,8 +344,9 @@ struct Tab {
     shown: Cell<Option<bool>>,
     /// Since when it has been in back (None: in front).
     back_since: Cell<Option<std::time::Instant>>,
-    /// Its page was asked whether it may be unloaded, no answer yet.
-    asking_unload: Cell<bool>,
+    /// When its page was asked whether it may be unloaded, no answer yet
+    /// (waited for UNLOAD_ANSWER at most).
+    asking_unload: Cell<Option<std::time::Instant>>,
     /// When its page last said it may not (text typed and not sent): passed
     /// over for unload_after(), so the tabs behind it in line can go.
     kept_since: Cell<Option<std::time::Instant>>,
@@ -981,7 +982,7 @@ impl Navigate {
                 page_host: String::new(),
                 shown: Cell::new(None),
                 back_since: Cell::new(None),
-                asking_unload: Cell::new(false),
+                asking_unload: Cell::new(None),
                 kept_since: Cell::new(None),
                 seen: Cell::new(false),
                 over_memory: false,
@@ -3023,6 +3024,10 @@ fn unload_every() -> std::time::Duration {
     (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
 
+/// How long a page asked whether it may be let go of has to answer (the web
+/// service passes no answer on after this).
+const UNLOAD_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long a page's picture stays under it while it comes again: past the
 /// first, once it has loaded; never past the second.
 /// How long the start page stays for a page opened from it that draws
@@ -3701,6 +3706,8 @@ impl Navigate {
         t.inset.set(0.0);
         t.zoomed.set((1.0, false));
         t.shown.set(None);
+        // Its page is gone with any question to it.
+        t.asking_unload.set(None);
         t.asks.clear();
     }
 
@@ -3736,13 +3743,19 @@ impl Navigate {
     fn let_go_tabs(&mut self, m: vergence_widgets::web::Memory) {
         let live = |t: &&Tab| t.unloaded.is_none() && !t.start;
         let mine = self.tabs.iter().filter(live).count() as u32;
-        let asking = self.tabs.iter().filter(|t| t.asking_unload.get()).count() as u32;
+        // One that has not answered (its script never rests) stays, as one
+        // that said no, and does not hold up the tabs behind it.
+        for t in self.tabs.iter().filter(|t| t.asking_unload.get().is_some_and(|at| at.elapsed() >= UNLOAD_ANSWER)) {
+            t.asking_unload.set(None);
+            t.kept_since.set(Some(std::time::Instant::now()));
+        }
+        let asking = self.tabs.iter().filter(|t| t.asking_unload.get().is_some()).count() as u32;
         let n = vergence_protocol::web::let_go(m.used, m.budget, m.short, m.pages, mine).saturating_sub(asking);
         let mut back: Vec<(&Tab, std::time::Instant)> = self
             .tabs
             .iter()
             .filter(live)
-            .filter(|t| t.id != self.front && !t.asking_unload.get() && !t.web.facts().playing)
+            .filter(|t| t.id != self.front && t.asking_unload.get().is_none() && !t.web.facts().playing)
             .filter(|t| !t.kept_since.get().is_some_and(|at| at.elapsed() < unload_after()))
             .filter_map(|t| t.back_since.get().map(|at| (t, at)))
             .filter(|(t, at)| m.short || !t.seen.get() || at.elapsed() >= unload_after())
@@ -3756,7 +3769,7 @@ impl Navigate {
             );
         }
         for (t, _) in back.into_iter().take(n as usize) {
-            t.asking_unload.set(true);
+            t.asking_unload.set(Some(std::time::Instant::now()));
             t.web.may_unload();
         }
     }
@@ -5441,7 +5454,7 @@ impl Navigate {
                     // chosen or, in front, at Reload.
                     WebEvent::Crashed { .. } => crashed.push((tab.id, std::mem::take(&mut tab.over_memory))),
                     WebEvent::MayUnload { ok, .. } => {
-                        tab.asking_unload.set(false);
+                        tab.asking_unload.set(None);
                         if !ok {
                             tab.kept_since.set(Some(std::time::Instant::now()));
                         }
