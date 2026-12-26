@@ -248,10 +248,7 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
         sync_dir(&c.path);
         Ok(())
     })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(e);
-    }
+    result?;
     Ok(Side { path: c.path.clone(), old, sha256: hex_sha256(data) })
 }
 
@@ -284,16 +281,12 @@ fn undo_side(side: &Side) -> Result<(), String> {
         Some(bytes) => {
             let mode = fs::metadata(&side.path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
             let temp = temp_beside(&side.path);
-            let result = (|| {
+            (|| {
                 put(&temp, &bytes, mode).map_err(|e| e.to_string())?;
                 fs::rename(&temp, &side.path).map_err(|e| format!("could not be put back: {e}"))?;
                 sync_dir(&side.path);
                 Ok(())
-            })();
-            if result.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            result
+            })()
         }
         None => {
             fs::remove_file(&side.path).map_err(|e| format!("could not be removed: {e}"))?;
@@ -314,7 +307,7 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
     verify(&original, &new, changes)?;
 
     let temp = temp_beside(path);
-    let result = (|| {
+    (|| {
         put(&temp, &new, meta.permissions().mode() & 0o7777)
             .map_err(|e| format!("its working copy could not be written: {e}"))?;
         let on_disk = fs::read(&temp).map_err(|e| format!("the written copy cannot be read: {e}"))?;
@@ -332,11 +325,7 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
         fs::rename(&temp, path).map_err(|e| format!("could not be put in place: {e}"))?;
         sync_dir(path);
         Ok(entry)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    })()
 }
 
 /// The original's head and tail (pictures still in the new file left out),
@@ -507,7 +496,7 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
         return Err("the rebuilt file does not match the original".into());
     }
     let temp = temp_beside(path);
-    let result = (|| {
+    (|| {
         put(&temp, &rebuilt, meta.permissions().mode() & 0o7777).map_err(|e| e.to_string())?;
         if fs::read(&temp).map(|b| hex_sha256(&b)).ok().as_deref() != Some(entry.sha256.as_str()) {
             return Err("the rebuilt copy did not read back".to_string());
@@ -515,11 +504,7 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
         fs::rename(&temp, path).map_err(|e| format!("could not be put back: {e}"))?;
         sync_dir(path);
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    })()
 }
 
 // ---- small parts ----------------------------------------------------------------
@@ -580,10 +565,34 @@ fn sync_dir(path: &Path) {
     }
 }
 
-fn temp_beside(path: &Path) -> PathBuf {
+/// A working copy beside the file it is for, removed when this goes unless it
+/// was put in place by then: after a failure and after a panic.
+struct Working(PathBuf);
+
+impl std::ops::Deref for Working {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Working {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn temp_beside(path: &Path) -> Working {
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let tag: String = random_bytes::<4>().iter().map(|b| format!("{b:02x}")).collect();
-    path.with_file_name(format!("{TEMP_PREFIX}{tag}{ext}"))
+    Working(path.with_file_name(format!("{TEMP_PREFIX}{tag}{ext}")))
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
@@ -768,5 +777,19 @@ mod tests {
     fn a_fault_in_one_file_is_its_problem() {
         assert_eq!(caught(|| Ok(1)), Ok(1));
         assert!(caught(|| -> Result<(), String> { panic!("a fault") }).unwrap_err().contains("fault"));
+    }
+
+    #[test]
+    fn a_fault_after_the_working_copy_is_made_leaves_none() {
+        let d = std::env::temp_dir().join(format!("marginal-guard-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let r: Result<(), String> = caught(|| {
+            let temp = temp_beside(&d.join("cover.jpg"));
+            put(&temp, b"half", 0o600).unwrap();
+            panic!("a fault");
+        });
+        assert!(r.is_err());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        fs::remove_dir_all(&d).unwrap();
     }
 }
