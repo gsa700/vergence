@@ -269,11 +269,23 @@ fn unfinished(trash: &Path, name: &str) -> bool {
     name.starts_with(PART) && trash.join("info").join(format!("{name}.trashinfo")).symlink_metadata().is_err()
 }
 
+/// What the Trash holds, item by item.
+fn trash_items() -> impl Iterator<Item = fs::DirEntry> {
+    trash_dir().into_iter().flat_map(|dir| {
+        let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
+        files.filter(move |e| !unfinished(&dir, &e.file_name().to_string_lossy()))
+    })
+}
+
 /// How many items the Trash holds.
 pub fn trash_count() -> usize {
-    let Some(dir) = trash_dir() else { return 0 };
-    let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
-    files.filter(|e| !unfinished(&dir, &e.file_name().to_string_lossy())).count()
+    trash_items().count()
+}
+
+/// Whether it holds any: the first found answers, for this is asked each time
+/// the desktop is drawn.
+pub fn trash_full() -> bool {
+    trash_items().next().is_some()
 }
 
 /// Deletes one item for good; out of the Trash, its info goes too.
@@ -1968,9 +1980,10 @@ pub(crate) mod tests {
         fs::write(files.join(&dead), "").unwrap();
         fs::create_dir_all(files.join(format!("{dead}-0"))).unwrap();
         fs::write(files.join(&kept[0]), "x").unwrap();
-        assert_eq!(trash_count(), 2);
+        assert_eq!((trash_count(), trash_full()), (2, true));
         assert_eq!(empty_trash(&Progress::default()), None);
         assert_eq!(names(&files), [kept[0].clone()]);
+        assert_eq!((trash_count(), trash_full()), (0, false), "a part is no item");
         fs::remove_dir_all(&d).unwrap();
     }
 
