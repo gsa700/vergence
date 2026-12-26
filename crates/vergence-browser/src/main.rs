@@ -5339,13 +5339,13 @@ impl Navigate {
                                 Some((format!("The source could not be read: {error}"), std::time::Instant::now()));
                         }
                     }
-                    // A download asked for from the page's menu (by its
-                    // address, else the one asked last, just now).
+                    // A download asked for from the page's menu: told by the
+                    // address it was asked by. Any other is the page's own.
                     WebEvent::Download { download, uri, name, .. }
-                        if tab.wanted.iter().any(|(_, _, at)| at.elapsed() < WANTED_FOR) =>
+                        if tab.wanted.iter().any(|(_, u, at)| *u == uri && at.elapsed() < WANTED_FOR) =>
                     {
                         tab.wanted.retain(|(_, _, at)| at.elapsed() < WANTED_FOR);
-                        let i = tab.wanted.iter().position(|(_, u, _)| *u == uri).unwrap_or(tab.wanted.len() - 1);
+                        let Some(i) = tab.wanted.iter().position(|(_, u, _)| *u == uri) else { continue };
                         let (want, ..) = tab.wanted.remove(i);
                         match want {
                             Want::SaveAs => save_as.push((tab.id, download, name)),

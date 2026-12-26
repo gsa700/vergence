@@ -435,7 +435,7 @@ fn fit(e: WebEvent) -> WebEvent {
             WebEvent::PermissionRequested { view, ask, kind: cut(&kind, 64), origin: cut(&origin, 1024) }
         }
         WebEvent::Download { view, download, uri, name } => {
-            WebEvent::Download { view, download, uri: cut(&uri, 4096), name: cut(&name, 255) }
+            WebEvent::Download { view, download, uri: cut(&uri, 8192), name: cut(&name, 255) }
         }
         WebEvent::SelectList { view, x, y, width, height, mut items } => {
             let mut used = 0;
@@ -3331,10 +3331,10 @@ impl Service {
                     // this start too): a download's number is its own there.
                     self.next_download = self.next_download.max(self.list.top()).wrapping_add(1).max(1);
                     let number = self.next_download;
-                    out.push((
-                        program,
-                        WebEvent::Download { view, download: number, uri: d.uri(), name: d.name.clone() },
-                    ));
+                    // One the program asked for is named as it asked, so it
+                    // knows it from the page's own.
+                    let uri = d.asked.clone().unwrap_or_else(|| d.uri());
+                    out.push((program, WebEvent::Download { view, download: number, uri, name: d.name.clone() }));
                     let (url, page) = (d.uri(), v.web.uri());
                     self.downloads.insert(d.id(), Saving { number, program, listed: false, download: d, url, page });
                 }

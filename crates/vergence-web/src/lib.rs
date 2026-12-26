@@ -753,6 +753,7 @@ impl WebView {
         unsafe {
             let d = (lib.webkit_web_view_download_uri)(self.web, u.as_ptr());
             if !d.is_null() {
+                page::asked_for(d, uri);
                 (lib.g_object_unref)(d);
             }
         }

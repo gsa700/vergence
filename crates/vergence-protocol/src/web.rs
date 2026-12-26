@@ -913,7 +913,8 @@ pub enum WebRequest {
         host: String,
     },
     /// `uri` downloaded as a link's download would be (version 18): told as
-    /// a Download, saved where the program says.
+    /// a Download, saved where the program says and named by this address,
+    /// wherever it led.
     Download {
         view: u32,
         uri: String,
