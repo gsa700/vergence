@@ -155,6 +155,13 @@ pub struct Cell {
 /// it, what would join a character is dropped.
 const MOST_CLUSTERS: usize = u16::MAX as usize;
 
+/// The most bytes that join one character; what would go past it is dropped.
+/// Each longer cluster is kept as text of its own, so marks without end on one
+/// letter would cost the square of their number. Room for 32 of the longest
+/// characters: more than any script or emoji joins, or than text normalized
+/// for streams stacks (30 marks).
+const MOST_JOINED: usize = 128;
+
 impl Default for Cell {
     fn default() -> Self {
         Cell { c: ' ', style: Style::default(), width: 1, more: 0, link: 0 }
@@ -693,6 +700,9 @@ impl Grid {
     /// as a wide character printed there would.
     fn join(&mut self, x: usize, y: usize, c: char) {
         let Some(&cell) = self.lines.get(y).and_then(|l| l.get(x)) else { return };
+        if self.more(&cell).len() + c.len_utf8() > MOST_JOINED {
+            return;
+        }
         let mut text = String::new();
         self.push_cell(&cell, &mut text);
         text.push(c);
@@ -1776,6 +1786,34 @@ mod tests {
         let mut g = Grid::new(8, 2);
         feed(&mut g, "🇺🇸🇬🇧🇫");
         assert_eq!(g.cx, 5);
+    }
+
+    /// A character with marks without end (each longer cluster is kept as text
+    /// of its own): what one cell holds stops growing, in either mode, and a
+    /// cluster people write is whole.
+    #[test]
+    fn a_cluster_stops_growing() {
+        for mode in ["", "\x1b[?2027l"] {
+            for mark in ["\u{301}", "\u{E0100}"] {
+                let mut g = Grid::new(10, 2);
+                feed(&mut g, mode);
+                feed(&mut g, "a");
+                feed(&mut g, &mark.repeat(2000));
+                feed(&mut g, "b");
+                let kept: usize = g.clusters.iter().map(|c| c.len()).sum();
+                assert!(kept <= 128 * 128, "{kept} bytes of clusters for one cell");
+                assert_eq!((g.line(0)[0].c, g.line(0)[1].c), ('a', 'b'));
+            }
+        }
+        // A family with skin tones, a flag of tags, and a letter under 30 marks.
+        let family = "👩🏽\u{200D}❤\u{FE0F}\u{200D}💋\u{200D}👨🏿";
+        let wales = "🏴\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}";
+        let stacked = format!("e{}", "\u{301}".repeat(30));
+        for whole in [family, wales, &stacked] {
+            let mut g = Grid::new(10, 2);
+            feed(&mut g, whole);
+            assert_eq!(g.text(), whole);
+        }
     }
 
     /// Mode 2027 off: each character its own width, as before clusters.
