@@ -94,8 +94,10 @@ until a reboot) and install again.
 To remove it: `sudo vergence-setup --undo` (vdm disabled, which ends the
 login screen and every Vergence session; automatic login and the login screen
 at boot off; acpid's handler as it was), then the `sudo xbps-remove`
-line it prints, which names every Vergence package installed: `vergence`
-alone holds no files, and removing it leaves the core and the apps. Your
+line it prints, which names every installed package whose name starts with
+`vergence`: `vergence` alone holds no files, and removing it leaves the core
+and the apps. WebKit (`wpewebkit`), which came with them, has a line of its
+own there: remove it too if nothing else uses it. Your
 settings under `~/.config/vergence` stay, as does the `_vdm` account (Void
 keeps system accounts). Members of the seat's group (`_seatd`) may mount,
 eject and power off removable drives and attach disk images (polkit's rule,
