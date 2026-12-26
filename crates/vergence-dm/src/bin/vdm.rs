@@ -36,6 +36,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vergence_dm::pam::{self, Conversation, Outcome};
+use vergence_dm::proto::SLEEP_LIMIT;
 use vergence_dm::proto::{self, FromVdm, ProtoError, ToVdm};
 use vergence_dm::secret::Secret;
 use vergence_dm::{paths, sys};
@@ -277,10 +278,41 @@ fn pause_after(failures: u32) -> u64 {
     }
 }
 
-/// Failures in a row per uid and until when it must wait (unix seconds),
-/// kept in STATE_DIR/pause so a restart does not forget them.
+/// The two clocks a pause is kept by. A running vdm counts by `up`, which
+/// nobody sets: the wall clock is corrected while the machine runs (a hardware
+/// clock in local time, or wrong until the network is up), and a pause ending
+/// at a wall clock time then lasted as long as the correction, or not at all.
+/// Only the wall clock means anything after a restart of the machine, so the
+/// file has that.
+#[derive(Clone, Copy)]
+struct Now {
+    /// Unix seconds.
+    wall: u64,
+    /// Seconds since the machine started, asleep or awake.
+    up: i64,
+}
+
+impl Now {
+    fn read() -> Now {
+        let wall = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        Now { wall, up: sys::uptime() as i64 }
+    }
+}
+
+/// One account's failures in a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pause {
+    failures: u32,
+    /// When its pause ends, by `Now::up` (below zero: before the machine started).
+    ends: i64,
+    /// The same by the wall clock as it was at the failure, for the file.
+    ends_wall: u64,
+}
+
+/// Failures in a row per uid and until when it must wait, kept in
+/// STATE_DIR/pause so a restart does not forget them.
 struct Pauses {
-    by_uid: HashMap<u32, (u32, u64)>,
+    by_uid: HashMap<u32, Pause>,
 }
 
 impl Pauses {
@@ -289,25 +321,39 @@ impl Pauses {
     }
 
     fn load() -> Pauses {
-        let text = std::fs::read_to_string(Self::path()).unwrap_or_default();
+        Self::parse(&std::fs::read_to_string(Self::path()).unwrap_or_default(), Now::read())
+    }
+
+    /// The file's lines ("uid failures end", the end in unix seconds) at
+    /// `now`. An end further ahead than the failures call for was written
+    /// under another clock: the whole pause is waited again, never more. The
+    /// failures count on either way.
+    fn parse(text: &str, now: Now) -> Pauses {
         let by_uid = text
             .lines()
             .filter_map(|l| {
                 let mut f = l.split_whitespace().map(|x| x.parse::<u64>().ok());
-                Some((f.next()?? as u32, (f.next()?? as u32, f.next()??)))
+                let (uid, failures, ends_wall) = (f.next()?? as u32, f.next()?? as u32, f.next()??);
+                let left = ends_wall.saturating_sub(now.wall).min(pause_after(failures)) as i64;
+                let over = i64::try_from(now.wall.saturating_sub(ends_wall)).unwrap_or(i64::MAX);
+                let ends = now.up.saturating_add(left).saturating_sub(over);
+                Some((uid, Pause { failures, ends, ends_wall }))
             })
             .collect();
         Pauses { by_uid }
     }
 
+    fn text(&self) -> String {
+        self.by_uid.iter().map(|(u, p)| format!("{u} {} {}\n", p.failures, p.ends_wall)).collect()
+    }
+
     fn save(&self) {
         let dir = std::path::Path::new(paths::STATE_DIR);
         let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
-        let text: String = self.by_uid.iter().map(|(u, (n, t))| format!("{u} {n} {t}\n")).collect();
         let beside = dir.join("pause.new");
         let written = std::fs::File::create(&beside).and_then(|mut f| {
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            f.write_all(text.as_bytes())?;
+            f.write_all(self.text().as_bytes())?;
             f.sync_all()
         });
         if written.and_then(|_| std::fs::rename(&beside, Self::path())).is_err() {
@@ -317,25 +363,26 @@ impl Pauses {
 
     /// Seconds this uid must still wait, 0 if none.
     fn wait(&self, uid: u32) -> u64 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.by_uid.get(&uid).map_or(0, |(_, until)| until.saturating_sub(now))
+        self.wait_at(uid, Now::read())
+    }
+
+    fn wait_at(&self, uid: u32, now: Now) -> u64 {
+        self.by_uid.get(&uid).map_or(0, |p| p.ends.saturating_sub(now.up).max(0) as u64)
     }
 
     fn failed(&mut self, uid: u32) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.failed_at(uid, now);
+        self.failed_at(uid, Now::read());
         self.save();
     }
 
     /// A failure at `now`: counted on from the last one, unless that was
     /// FORGET_AFTER ago or more (then it is the first again).
-    fn failed_at(&mut self, uid: u32, now: u64) {
-        let e = self.by_uid.entry(uid).or_insert((0, 0));
-        if e.0 > 0 && now >= e.1.saturating_add(FORGET_AFTER) {
-            e.0 = 0;
-        }
-        e.0 = e.0.saturating_add(1);
-        e.1 = now + pause_after(e.0);
+    fn failed_at(&mut self, uid: u32, now: Now) {
+        let before = self.by_uid.get(&uid).filter(|p| now.up < p.ends.saturating_add(FORGET_AFTER as i64));
+        let failures = before.map_or(0, |p| p.failures).saturating_add(1);
+        let pause = pause_after(failures);
+        let ends = now.up.saturating_add(pause as i64);
+        self.by_uid.insert(uid, Pause { failures, ends, ends_wall: now.wall.saturating_add(pause) });
     }
 
     fn succeeded(&mut self, uid: u32) {
@@ -1601,8 +1648,6 @@ struct LoginRun {
 /// At most this many sessions at once (each on a VT of its own).
 const MAX_SESSIONS: u32 = 4;
 
-/// How long the sessions have to show the lock before the machine sleeps anyway.
-const SLEEP_LIMIT: u64 = 5;
 /// At most this many servers per account stay registered (the oldest go).
 const SESSIONS_PER_UID: usize = 4;
 
@@ -1667,6 +1712,22 @@ fn lock_all(sessions: &mut Vec<(u32, UnixStream)>) -> String {
     let said = format!("{shown} of {total} sessions locked, {cannot} could not lock, {} did not answer", waiting.len());
     log(&format!("before sleep: {said}"));
     said
+}
+
+/// Hear one message from a registered server, by `until`: whether it stays
+/// registered. Its main screen is what it may say unasked; its answer to a
+/// LockNow may also come after vdm stopped waiting for it (a slow screen, the
+/// machine asleep in between), and says nothing that still matters. Anything
+/// else is out of turn, and a server that went away reads as an error.
+fn hear_session(stream: &UnixStream, until: std::time::Instant) -> bool {
+    match proto::read_to_vdm(&mut sys::Deadline { stream, until }) {
+        Ok(ToVdm::MainScreen(id)) => {
+            keep_main_screen(&id);
+            true
+        }
+        Ok(ToVdm::Presented | ToVdm::CannotLock(_)) => true,
+        _ => false,
+    }
 }
 
 /// The display server the login screen runs, beside vdm ($prefix/bin), found
@@ -2322,7 +2383,7 @@ fn main() {
             }
         }
         // A registered server that went away (or said something out of turn):
-        // dropped. Its main screen is the one thing it may say unasked.
+        // dropped.
         let gone: Vec<usize> = fds[first_session..]
             .iter()
             .enumerate()
@@ -2330,14 +2391,7 @@ fn main() {
             .map(|(i, _)| i)
             .filter(|&i| {
                 let s = &sessions[i].1;
-                let until = std::time::Instant::now() + Duration::from_secs(1);
-                match proto::read_to_vdm(&mut sys::Deadline { stream: s, until }) {
-                    Ok(ToVdm::MainScreen(id)) => {
-                        keep_main_screen(&id);
-                        false
-                    }
-                    _ => true,
-                }
+                !hear_session(s, std::time::Instant::now() + Duration::from_secs(1))
             })
             .collect();
         for i in gone.into_iter().rev() {
@@ -3158,13 +3212,98 @@ mod tests {
         assert_eq!((1..=8).map(pause_after).collect::<Vec<_>>(), vec![0, 0, 0, 5, 15, 30, 60, 60]);
         let mut p = Pauses { by_uid: HashMap::new() };
         for _ in 0..4 {
-            p.failed_at(1000, 10_000);
+            p.failed_at(1000, at(10_000, 500));
         }
-        assert_eq!(p.by_uid[&1000], (4, 10_005));
-        // A quarter of an hour after the last pause ended: the count starts again.
-        p.failed_at(1000, 10_005 + FORGET_AFTER);
-        assert_eq!(p.by_uid[&1000].0, 1);
-        assert_eq!(p.by_uid[&1000].1, 10_005 + FORGET_AFTER);
+        assert_eq!(p.by_uid[&1000], Pause { failures: 4, ends: 505, ends_wall: 10_005 });
+        assert_eq!((500..=506).map(|up| p.wait_at(1000, at(0, up))).collect::<Vec<_>>(), [5, 4, 3, 2, 1, 0, 0]);
+        // Just short of a quarter of an hour after the last pause ended it still counts.
+        let quarter = FORGET_AFTER as i64;
+        let mut q = Pauses { by_uid: p.by_uid.clone() };
+        q.failed_at(1000, at(0, 504 + quarter));
+        assert_eq!(q.by_uid[&1000].failures, 5);
+        // Then the count starts again.
+        p.failed_at(1000, at(20_000, 505 + quarter));
+        assert_eq!(p.by_uid[&1000], Pause { failures: 1, ends: 505 + quarter, ends_wall: 20_000 });
+    }
+
+    fn at(wall: u64, up: i64) -> Now {
+        Now { wall, up }
+    }
+
+    /// `failures` wrong answers in a row, all at `now`.
+    fn failed_times(failures: u32, now: Now) -> Pauses {
+        let mut p = Pauses { by_uid: HashMap::new() };
+        for _ in 0..failures {
+            p.failed_at(1000, now);
+        }
+        p
+    }
+
+    /// The clock corrected while vdm runs, back or ahead: a pause lasts what
+    /// it says, and the failures count on.
+    #[test]
+    fn a_clock_set_right_neither_stretches_nor_skips_a_pause() {
+        const DAY: u64 = 24 * 3600;
+        for corrected in [100 * DAY - 6 * 3600, 0, 200 * DAY] {
+            let typo = failed_times(1, at(100 * DAY, 1000));
+            assert_eq!(typo.wait_at(1000, at(corrected, 1000)), 0, "a typo costs nothing");
+            let mut p = failed_times(7, at(100 * DAY, 1000));
+            assert_eq!(p.wait_at(1000, at(corrected, 1001)), 59);
+            assert_eq!(p.wait_at(1000, at(corrected + 59, 1060)), 0);
+            p.failed_at(1000, at(corrected + 59, 1060));
+            assert_eq!(p.by_uid[&1000].failures, 8, "not forgotten");
+        }
+    }
+
+    /// The same across a restart, where only the file's wall clock time is left.
+    #[test]
+    fn a_restart_keeps_the_pause_and_never_stretches_it() {
+        let again = |p: &Pauses, now: Now| Pauses::parse(&p.text(), now);
+        let p = failed_times(7, at(100_000, 5000));
+        // Twenty seconds later: what is left of the minute.
+        let q = again(&p, at(100_020, 9));
+        assert_eq!((q.wait_at(1000, at(0, 9)), q.wait_at(1000, at(0, 49))), (40, 0));
+        // The clock behind: the whole minute, counted down however slow the clock.
+        for wall in [0, 50_000, 99_999] {
+            let mut q = again(&p, at(wall, 9));
+            assert_eq!((q.wait_at(1000, at(wall, 9)), q.wait_at(1000, at(wall, 69))), (60, 0));
+            q.failed_at(1000, at(wall, 69));
+            assert_eq!(q.by_uid[&1000].failures, 8);
+        }
+        assert_eq!(again(&failed_times(3, at(100_000, 5000)), at(0, 9)).wait_at(1000, at(0, 9)), 0);
+        // Over, but not a quarter of an hour ago: it counts on; later it does not.
+        let quarter = FORGET_AFTER;
+        for (wall, failures) in [(100_059 + quarter, 8), (100_060 + quarter, 1)] {
+            let mut q = again(&p, at(wall, 9));
+            assert_eq!(q.wait_at(1000, at(wall, 9)), 0);
+            q.failed_at(1000, at(wall, 9));
+            assert_eq!(q.by_uid[&1000].failures, failures);
+        }
+        // Another account's failure does not rewrite this one's time in the file.
+        let mut q = again(&p, at(0, 9));
+        q.failed_at(1001, at(0, 9));
+        assert!(q.text().lines().any(|l| l == "1000 7 100060"), "{}", q.text());
+        // Whatever the file holds, it is read without a panic or a long wait.
+        let max = u64::MAX;
+        let q = Pauses::parse(&format!("1000 9 {max}\n1001 {max} 0\nx\n1002 1\n"), at(5, 9));
+        assert_eq!((q.wait_at(1000, at(5, 9)), q.wait_at(1001, at(5, 9)), q.by_uid.len()), (60, 0, 2));
+        assert_eq!(Pauses::parse("1000 9 0", at(max, 0)).wait_at(1000, at(max, 0)), 0);
+    }
+
+    /// A lock shown just after vdm stopped waiting is answered late: the
+    /// session stays registered, or the next sleep would not lock it.
+    #[test]
+    fn a_late_answer_to_lock_now_keeps_the_session() {
+        let soon = || std::time::Instant::now() + Duration::from_millis(200);
+        let (vdm, mut server) = UnixStream::pair().unwrap();
+        proto::send_to_vdm(&mut server, &ToVdm::Presented).unwrap();
+        assert!(hear_session(&vdm, soon()), "shown, late");
+        proto::send_to_vdm(&mut server, &ToVdm::CannotLock("a reason".into())).unwrap();
+        assert!(hear_session(&vdm, soon()), "cannot lock, late");
+        proto::send_to_vdm(&mut server, &ToVdm::Cancel).unwrap();
+        assert!(!hear_session(&vdm, soon()), "out of turn");
+        drop(server);
+        assert!(!hear_session(&vdm, soon()), "gone");
     }
 
     #[test]

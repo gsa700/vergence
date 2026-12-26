@@ -40,6 +40,7 @@ The idea came out of the X11 daemon that preceded the server. Linux's DRM layer 
 | App check | Every app against the written [app spec](app-spec.md) | `sh tools/app-check.sh` |
 | Other desktops' apps | GNOME, KDE, Electron, Avalonia and plain X11 apps, installed in a folder of their own and run on Wayland, on X11 and with both off; the report has pictures and a captioned film | `sh tools/compat-check.sh install`, then `sh tools/compat-check.sh` |
 | Shell tests | The zsh and bash setups in throwaway homes | `sh tools/shell-tests/run.sh` |
+| Install tests | `install.sh` where the packages are installed, in a sandbox (bubblewrap) | `sh tools/install-tests.sh` |
 | Agent check | An MCP agent driving Edit, Settings and FileView | `tools/agent-check.sh` |
 | Lint | rustfmt (width 120) and no new clippy warnings | `cargo fmt --all -- --check`, `cargo clippy --workspace` |
 
