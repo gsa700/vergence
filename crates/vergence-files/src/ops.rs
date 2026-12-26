@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The freedesktop Trash in the user's data folder: its `files` and `info`.
 pub fn trash_dir() -> Option<PathBuf> {
@@ -548,49 +549,174 @@ fn is_launcher(p: &Path) -> bool {
     p.file_name().is_some_and(|n| n.len() >= END.len() && n.as_bytes()[n.len() - END.len()..].eq_ignore_ascii_case(END))
 }
 
-/// [`copy_tree`], or the copy a move is made by.
-fn copy_whole(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut Move>) -> io::Result<()> {
+/// Before `from` is copied to `to`: whether it can be, and what killed
+/// programs left there cleared.
+fn ready(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
     let dir = to.parent().ok_or_else(|| io::Error::other("no folder to copy into"))?;
     if to.starts_with(from) || within(dir, from) {
         return Err(io::Error::other("a folder cannot be copied into itself"));
     }
     clear_parts(dir, progress);
-    if let Some(from) = from.parent().filter(|_| moved.is_some()) {
-        clear_parts(from, progress);
+    Ok(())
+}
+
+/// Gives `part`, now whole, its name; removed if it cannot have it.
+fn named(part: &Path, to: &Path) -> io::Result<()> {
+    let r = match to.symlink_metadata() {
+        Ok(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there")),
+        Err(_) => fs::rename(part, to),
+    };
+    if r.is_err() {
+        let _ = remove_tree(part);
     }
-    // A move's copy is on the disk, all of it, before it gets its name, and
-    // the name before anything is removed.
-    let mut disk = None;
-    if let Some(moved) = moved.as_deref_mut() {
-        disk = to_sync(dir)?;
-        moved.each = disk.is_none() || !cfg!(target_os = "linux");
+    r
+}
+
+/// [`copy_tree`], or the copy a move is made by.
+fn copy_whole(from: &Path, to: &Path, progress: &Progress, moved: Option<&mut Move>) -> io::Result<()> {
+    let dir = to.parent().ok_or_else(|| io::Error::other("no folder to copy into"))?;
+    if let Some(moved) = moved {
+        let mut one = Group::open(dir)?;
+        one.hold(from, to, progress)?;
+        return one.place().pop().map_or(Ok(()), |(held, r)| {
+            *moved = held.moved;
+            r
+        });
     }
+    ready(from, to, progress)?;
     let part = part_name(dir);
-    let made = copy_part(from, &part, progress, moved.as_deref_mut()).and_then(|()| {
-        if let Some(disk) = &disk {
-            sync_disk(disk)?;
-        }
-        if to.symlink_metadata().is_ok() {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there"));
-        }
-        fs::rename(&part, to)
-    });
-    if made.is_err() {
+    if let Err(e) = copy_part(from, &part, progress, None) {
         let _ = remove_tree(&part);
-        return made;
+        return Err(e);
     }
-    if moved.is_some() {
-        let named = match &disk {
-            Some(disk) => synced(disk.sync_all()),
-            // A folder that cannot be read: by what is in it.
-            None => to_sync(to).and_then(|f| f.map_or(Ok(()), |f| sync_disk(&f))),
-        };
-        if let Err(e) = named {
-            let _ = remove_tree(to);
+    named(&part, to)
+}
+
+/// Items on their way to a folder on another disk, copied there under hidden
+/// names: the disk is synced once for all of them, for that takes as long for
+/// a small file as for a thousand.
+struct Group {
+    dir: PathBuf,
+    /// The folder, opened before anything is written to it, so that every
+    /// error since is told. None where it may not be read.
+    disk: Option<fs::File>,
+    began: Instant,
+    bytes: u64,
+    files: usize,
+    held: Vec<Held>,
+}
+
+struct Held {
+    from: PathBuf,
+    to: PathBuf,
+    part: PathBuf,
+    moved: Move,
+}
+
+impl Group {
+    /// The most a group holds, of each: no original stays much longer than
+    /// its copy takes, and a stop does not take back much.
+    const BYTES: u64 = 256 << 20;
+    const FILES: usize = 1000;
+    const TIME: Duration = Duration::from_secs(2);
+
+    fn open(dir: &Path) -> io::Result<Group> {
+        let disk = to_sync(dir)?;
+        Ok(Group { dir: dir.to_path_buf(), disk, began: Instant::now(), bytes: 0, files: 0, held: Vec::new() })
+    }
+
+    /// Copies one more, under a hidden name. One that fails leaves nothing,
+    /// and the others as they are.
+    fn hold(&mut self, from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
+        ready(from, to, progress)?;
+        if let Some(from) = from.parent() {
+            clear_parts(from, progress);
+        }
+        let each = self.disk.is_none() || !cfg!(target_os = "linux");
+        let mut moved = Move { each, ..Default::default() };
+        let part = part_name(&self.dir);
+        let before = progress.done.load(Ordering::Relaxed);
+        if let Err(e) = copy_part(from, &part, progress, Some(&mut moved)) {
+            let _ = remove_tree(&part);
             return Err(e);
         }
+        self.bytes += progress.done.load(Ordering::Relaxed).saturating_sub(before);
+        self.files += moved.seen.len().max(1);
+        self.held.push(Held { from: from.to_path_buf(), to: to.to_path_buf(), part, moved });
+        Ok(())
     }
-    Ok(())
+
+    /// Whether `more` bytes are too many beside what it holds.
+    fn full(&self, more: u64) -> bool {
+        self.disk.is_none()
+            || self.bytes + more >= Self::BYTES
+            || self.files >= Self::FILES
+            || self.began.elapsed() >= Self::TIME
+    }
+
+    /// All of it on the disk, then each its name, and those on the disk too:
+    /// only then may an original go. Those that could not be placed are where
+    /// they were, and nothing of them here.
+    fn place(self) -> Vec<(Held, io::Result<()>)> {
+        // The same for each that it happened to.
+        let again = |e: &io::Error| {
+            e.raw_os_error().map_or_else(|| io::Error::new(e.kind(), e.to_string()), io::Error::from_raw_os_error)
+        };
+        if let Some(Err(e)) = self.disk.as_ref().map(sync_disk) {
+            self.held.iter().for_each(|h| drop(remove_tree(&h.part)));
+            return self.held.into_iter().map(|h| (h, Err(again(&e)))).collect();
+        }
+        let mut placed: Vec<_> = (self.held.into_iter())
+            .map(|h| {
+                let r = named(&h.part, &h.to);
+                (h, r)
+            })
+            .collect();
+        let whole = self.disk.as_ref().map(|d| synced(d.sync_all()));
+        for (h, r) in placed.iter_mut().filter(|(_, r)| r.is_ok()) {
+            let on_disk = match &whole {
+                Some(r) => r.as_ref().map(|_| ()).map_err(again),
+                // A folder that cannot be read: by what is in it.
+                None => to_sync(&h.to).and_then(|f| f.map_or(Ok(()), |f| sync_disk(&f))),
+            };
+            if on_disk.is_err() {
+                let _ = remove_tree(&h.to);
+                *r = on_disk;
+            }
+        }
+        placed
+    }
+
+    /// Places it and removes the originals; the moves done go into `moved`.
+    /// Told to stop, nothing of it stays. Returns the first thing that went
+    /// wrong, in words.
+    fn finish(self, moved: &mut Vec<(PathBuf, PathBuf)>, progress: &Progress) -> Option<String> {
+        if progress.stop.load(Ordering::Relaxed) {
+            self.held.iter().for_each(|h| drop(remove_tree(&h.part)));
+            return Some("Stopped.".into());
+        }
+        let mut wrong = Vec::new();
+        for (h, r) in self.place() {
+            let e = match r {
+                Ok(()) => {
+                    moved.push((h.from.clone(), h.to.clone()));
+                    let_go(&h.from, &h.to, &h.moved)
+                }
+                Err(e) => Some(e),
+            };
+            wrong.extend(e.map(|e| not_moved(&h.from, &e)));
+        }
+        let more = wrong.len().saturating_sub(1);
+        wrong.into_iter().next().map(|e| if more == 0 { e } else { format!("{e} (and {more} more)") })
+    }
+}
+
+/// Why `from` was not copied or moved, or not all of it, in words.
+fn not_moved(from: &Path, e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::Interrupted {
+        return "Stopped.".into();
+    }
+    format!("“{}”: {e}", from.file_name().unwrap_or_default().to_string_lossy())
 }
 
 fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut Move>) -> io::Result<()> {
@@ -914,7 +1040,8 @@ fn refused(plan: &[(PathBuf, PathBuf)]) -> Option<String> {
 
 /// Runs a paste's plan: each copied or moved, a replaced target first put
 /// in the Trash (so Replace can be undone too), and back if nothing took its
-/// place. Stops at the first error.
+/// place. What moves to another disk goes in groups ([`Group`]). Stops at the
+/// first error, once those on their way before it are in place.
 pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress>) -> (Done, Option<String>) {
     if let Some(why) = refused(plan) {
         return (Done::nothing(), Some(why));
@@ -923,9 +1050,46 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
     progress.total.store(total.max(1), Ordering::Relaxed);
     let (mut copied, mut moved, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
     let mut error = None;
+    let mut group: Option<Group> = None;
     for (from, to) in plan {
         let mut old = None;
-        if to.symlink_metadata().is_ok() {
+        let mut at_once = None;
+        if cut && to.symlink_metadata().is_err() {
+            match move_item(from, to, &Progress::at_once()) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    // A large one is a group of its own.
+                    let size = tree_size(from);
+                    if let Some(g) = group.take_if(|g| g.full(size) || to.parent() != Some(&g.dir)) {
+                        error = g.finish(&mut moved, progress);
+                        if error.is_some() {
+                            break;
+                        }
+                    }
+                    let held = may_leave(from).and_then(|()| {
+                        if group.is_none() {
+                            group = Some(Group::open(to.parent().unwrap_or(Path::new("/")))?);
+                        }
+                        group.as_mut().map_or(Ok(()), |g| g.hold(from, to, progress))
+                    });
+                    if let Err(e) = held {
+                        error = Some(not_moved(from, &e));
+                        break;
+                    }
+                    continue;
+                }
+                r => {
+                    progress.done.fetch_add(tree_size(to), Ordering::Relaxed);
+                    at_once = Some(r);
+                }
+            }
+        } else if let Some(g) = group.take() {
+            // What is replaced goes to the Trash with nothing else under way.
+            error = g.finish(&mut moved, progress);
+            if error.is_some() {
+                break;
+            }
+        }
+        if at_once.is_none() && to.symlink_metadata().is_ok() {
             let left = match trash(to, progress) {
                 Ok((name, left)) => {
                     old = Some((to.clone(), name));
@@ -943,17 +1107,17 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
                 break;
             }
         }
-        let r = if cut { move_item(from, to, progress) } else { copy_tree(from, to, progress).map(|()| None) };
+        let r = match at_once {
+            Some(r) => r,
+            None if cut => move_item(from, to, progress),
+            None => copy_tree(from, to, progress).map(|()| None),
+        };
         let failed = r.is_err();
         if !failed {
             if cut { moved.push((from.clone(), to.clone())) } else { copied.push(to.clone()) }
         }
         if let Ok(Some(e)) | Err(e) = r {
-            let mut said = if e.kind() == io::ErrorKind::Interrupted {
-                "Stopped.".into()
-            } else {
-                format!("“{}”: {e}", from.file_name().unwrap_or_default().to_string_lossy())
-            };
+            let mut said = not_moved(from, &e);
             // Nothing took its place: back it goes, whatever was stopped.
             if failed && let Some((_, name)) = &old {
                 match restore(name, &Progress::default()) {
@@ -967,6 +1131,12 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
         if error.is_some() {
             break;
         }
+    }
+    if let Some(g) = group
+        && let Some(e) = g.finish(&mut moved, progress)
+        && error.as_ref().is_none_or(|said| *said != e)
+    {
+        error = Some(error.map_or(e.clone(), |said| format!("{said} {e}")));
     }
     let done = if cut { Done::Moved(moved) } else { Done::Copied(copied) };
     (if replaced.is_empty() { done } else { Done::Replaced(Box::new(done), replaced) }, error)
@@ -1640,5 +1810,90 @@ pub(crate) mod tests {
         assert_eq!(empty_trash(&Progress::default()), None);
         assert_eq!(names(&files), [kept[0].clone()]);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// `n` small files ("0", "1"...) in `p` and a large one, the plan that
+    /// moves them to `to` with the large one last, and a thread that does
+    /// `act` once that one is on its way.
+    fn loose(
+        n: usize,
+        p: &Path,
+        to: &Path,
+        progress: &Arc<Progress>,
+        act: impl FnOnce() + Send + 'static,
+    ) -> (Vec<(PathBuf, PathBuf)>, std::thread::JoinHandle<()>) {
+        fs::create_dir_all(p).unwrap();
+        fs::create_dir_all(to).unwrap();
+        (0..n).for_each(|i| fs::write(p.join(i.to_string()), i.to_string()).unwrap());
+        fs::write(p.join("large"), vec![7u8; 96 << 20]).unwrap();
+        let names = (0..n).map(|i| i.to_string()).chain(["large".to_string()]);
+        let plan = names.map(|n| (p.join(&n), to.join(&n))).collect();
+        let progress = progress.clone();
+        let then = std::thread::spawn(move || {
+            let began = std::time::Instant::now();
+            while *progress.now.lock().unwrap() != "large" {
+                assert!(began.elapsed() < std::time::Duration::from_secs(60), "the large one never came");
+                std::thread::yield_now();
+            }
+            act();
+        });
+        (plan, then)
+    }
+
+    #[test]
+    fn a_stop_keeps_the_groups_that_are_done_and_takes_back_the_one_under_way() {
+        let (d, Some(o)) = (tmp("groups"), other_disk("groups")) else { return };
+        let (src, to, p) = (d.join("src"), o.join("to"), Arc::new(Progress::default()));
+        let stop = p.clone();
+        let (plan, then) = loose(1003, &src, &to, &p, move || stop.stop.store(true, Ordering::Relaxed));
+        let (done, error) = run_paste(&plan, true, &p);
+        then.join().unwrap();
+        assert_eq!(error.as_deref(), Some("Stopped."));
+        assert!(done == Done::Moved(plan[..1000].to_vec()));
+        assert_eq!(
+            (names(&to).len(), names(&src)),
+            (1000, ["1000", "1001", "1002", "large"].map(String::from).to_vec())
+        );
+        assert_eq!(undone(&done), None);
+        assert_eq!((names(&to).len(), names(&src).len()), (0, 1004));
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn one_of_a_group_that_cannot_be_moved_holds_up_no_other() {
+        let (d, Some(o)) = (tmp("onebad"), other_disk("onebad")) else { return };
+        let _own = own_trash(&d);
+        let (src, to, p) = (d.join("src"), o.join("to"), Arc::new(Progress::default()));
+        // One name taken while the group is on its way, and one that was
+        // taken before, to be replaced.
+        let theirs = to.join("1");
+        let (mut plan, then) = loose(3, &src, &to, &p, move || fs::write(theirs, "theirs").unwrap());
+        fs::write(to.join("0"), "before").unwrap();
+        // One that cannot be copied ends it; those before it are moved.
+        let socket = std::os::unix::net::UnixListener::bind(src.join("socket")).unwrap();
+        fs::write(src.join("after"), "after").unwrap();
+        let (done, error) = run_paste(&plan, true, &p);
+        then.join().unwrap();
+        let error = error.unwrap();
+        assert!(error.contains("“1”") && error.contains("of that name is there"), "{error}");
+        assert_eq!(names(&src), ["1", "after", "socket"]);
+        let got = |n: &str| fs::read_to_string(to.join(n)).unwrap();
+        assert_eq!((got("0"), got("1"), got("2")), ("0".into(), "theirs".into(), "2".into()));
+        assert_eq!(undone(&done), None);
+        assert_eq!((names(&src).len(), names(&to), got("0")), (6, vec!["0".into(), "1".into()], "before".into()));
+
+        fs::remove_file(to.join("1")).unwrap();
+        plan = ["1", "2", "socket", "after"].map(|n| (src.join(n), to.join(n))).to_vec();
+        let (done, error) = run_paste(&plan, true, &Arc::default());
+        assert!(error.unwrap().contains("“socket”"));
+        assert_eq!(done, Done::Moved(plan[..2].to_vec()));
+        assert_eq!(
+            (names(&to), names(&src)),
+            (["0", "1", "2"].map(String::from).to_vec(), ["0", "after", "large", "socket"].map(String::from).to_vec())
+        );
+        drop(socket);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
     }
 }
