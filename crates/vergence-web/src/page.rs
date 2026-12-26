@@ -458,6 +458,7 @@ unsafe extern "C" fn on_tls_errors(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
+    crate::loads::changed(web as usize, event);
     // VERGENCE_WEB_DEBUG=1: each load step, and the page's own timing
     // (Navigation and Paint Timing, epoch ms), for tools/lab/navi-timing.py.
     if crate::platform::debugging() {
@@ -1353,6 +1354,10 @@ impl WebView {
     /// while an HTTPS page has no certificate yet to judge.
     pub fn security(&self, mixed: bool) -> Option<vergence_protocol::web::Security> {
         use vergence_protocol::web::Security;
+        // The certificate is still the last page's: judged once this one is there.
+        if crate::loads::coming(self.id()) == Some(true) && self.progress().1 {
+            return None;
+        }
         let uri = self.uri();
         let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
         match scheme.as_str() {

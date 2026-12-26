@@ -22,6 +22,7 @@ pub mod downloads;
 mod ffi;
 pub mod filters;
 pub mod host;
+mod loads;
 pub mod memory;
 pub mod nowplaying;
 pub mod page;
@@ -412,8 +413,28 @@ impl WebView {
         self.web as usize
     }
 
-    /// The address shown.
+    /// The address to show: that of a load the program asked for from its
+    /// start, of one the page started once its page is there (loads.rs).
     pub fn uri(&self) -> String {
+        if crate::loads::coming(self.id()) == Some(false) { self.page_uri() } else { self.coming_uri() }
+    }
+
+    /// The address of the page that is there, whatever may be coming: who is
+    /// asking, when a page asks for something.
+    pub fn page_uri(&self) -> String {
+        if crate::loads::coming(self.id()).is_none() || !self.progress().1 {
+            return self.coming_uri();
+        }
+        let item = self.entry();
+        if item.is_null() {
+            return String::new();
+        }
+        // SAFETY: the view's own entry, its string read at once.
+        unsafe { c_string((lib().webkit_back_forward_list_item_get_uri)(item)) }
+    }
+
+    /// The address being loaded, else the page's.
+    pub fn coming_uri(&self) -> String {
         // SAFETY: the view's own string, read at once.
         unsafe { c_string((lib().webkit_web_view_get_uri)(self.web)) }
     }
@@ -563,6 +584,7 @@ impl WebView {
         if item.is_null() {
             return false;
         }
+        crate::loads::asked(self.id());
         // SAFETY: our view and an item of its own list.
         unsafe { (lib().webkit_web_view_go_to_back_forward_list_item)(self.web, item) }
         true
@@ -600,6 +622,7 @@ impl WebView {
             self.step(&to);
             return;
         }
+        crate::loads::asked(self.id());
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_go_back)(self.web) }
     }
@@ -616,6 +639,7 @@ impl WebView {
             self.step(&to);
             return;
         }
+        crate::loads::asked(self.id());
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_go_forward)(self.web) }
     }
@@ -637,6 +661,7 @@ impl WebView {
     fn step(&mut self, uri: &str) {
         self.stepping = true;
         self.behind = None;
+        crate::loads::asked(self.id());
         self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
         push_change(Change::Stepped(self.web as usize));
     }
@@ -730,6 +755,7 @@ impl WebView {
     }
 
     pub fn reload(&self) {
+        crate::loads::asked(self.id());
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_reload)(self.web) }
     }
@@ -754,6 +780,7 @@ impl WebView {
     /// Shows `html` as a page whose relative links are read against `base`.
     pub fn load_html(&self, html: &str, base: &str) {
         let (Ok(h), Ok(b)) = (CString::new(html), CString::new(base)) else { return };
+        crate::loads::asked(self.id());
         // SAFETY: our view and C strings.
         unsafe { (lib().webkit_web_view_load_html)(self.web, h.as_ptr(), b.as_ptr()) }
     }
@@ -863,6 +890,7 @@ impl WebView {
             if item.is_null() {
                 return false;
             }
+            crate::loads::asked(self.id());
             (lib.webkit_web_view_go_to_back_forward_list_item)(self.web, item);
         }
         true
@@ -870,6 +898,7 @@ impl WebView {
 
     pub fn load(&self, uri: &str) {
         let Ok(u) = CString::new(uri) else { return };
+        crate::loads::asked(self.id());
         // SAFETY: the view and a C string.
         unsafe { (lib().webkit_web_view_load_uri)(self.web, u.as_ptr()) };
     }
@@ -1088,6 +1117,7 @@ impl WebView {
 
 impl Drop for WebView {
     fn drop(&mut self) {
+        crate::loads::gone(self.id());
         platform::forget(self.view);
         // SAFETY: the reference g_object_new gave the platform's web_view.
         unsafe { (lib().g_object_unref)(self.web) };
