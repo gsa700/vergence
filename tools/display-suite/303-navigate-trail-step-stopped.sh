@@ -3,7 +3,8 @@
 # into a download, or refused for its certificate, that load ends with the
 # page left still there. Back and Forward then work as before it. A step
 # between two places of one page loads nothing at all, and ends as the
-# address changes. Skipped where WebKit, openssl or python3 is missing.
+# address changes. A certificate accepted, the step goes on as it would have.
+# Skipped where WebKit, openssl or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -32,6 +33,8 @@ def how():
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         name = self.path.strip('/')
+        if self.server is tls:
+            return self.page('<!doctype html><title>accepted</title><p>two, moved')
         if name == 'places':
             return self.page('<!doctype html><title>top</title><body style="margin:0">'
                 '<a href="#part" style="display:block;height:100vh">on</a><p id="part">the part'
@@ -167,6 +170,25 @@ EOF
     press 'button "Back"'
     check "$(yes_if 'titled "two — Navigate"')" "Back again: the page before ($(nav_title))"
     shot MEM-1 stepped >/dev/null
+    sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "three — Navigate"')" "and Forward ($(nav_title))"
+    sleep 0.5
+    echo refused >"$OUT/how"
+    press 'button "Back"'
+    has 'button "Advanced'; press 'button "Advanced'
+    has 'button "Accept'; press 'button "Accept'
+    check "$(yes_if 'titled "accepted — Navigate"')" "refused again and accepted: the page before, where it moved to ($(nav_title))"
+    sleep 1
+    press 'button "Back"'
+    check "$(yes_if 'titled "one — Navigate"')" "Back from it: the page before that ($(nav_title))"
+    sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "accepted — Navigate"')" "Forward: the page accepted ($(nav_title))"
+    sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "three — Navigate"')" "and the last page ($(nav_title))"
+    : >"$OUT/how"
     close_nav
 
     # Two places of one page.

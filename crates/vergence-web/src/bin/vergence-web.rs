@@ -171,8 +171,9 @@ struct View {
     asked: bool,
     reached: u64,
     /// The certificate its page was last refused for, with the address and
-    /// host: the person may accept it.
-    refused: Option<(String, String, certs::Cert)>,
+    /// host, and the step along a trail that led there if one did: the
+    /// person may accept it.
+    refused: Option<(String, String, certs::Cert, Option<vergence_web::Step>)>,
     /// The places last listed for its program.
     listed: Option<Listed>,
     /// How many lists it was told.
@@ -1290,10 +1291,17 @@ impl Service {
         // and the page loaded again.
         if let WebRequest::AcceptCertificate { .. } = r {
             let refused = self.views.get_mut(&window).and_then(|v| v.refused.take());
-            if let Some((uri, host, cert)) = refused {
+            if let Some((uri, host, cert, step)) = refused {
                 cert.allow(&host);
-                if let Some(v) = self.views.get(&window) {
-                    v.web.load(&uri);
+                if let Some(v) = self.views.get_mut(&window) {
+                    // Come to along a trail: the page takes its place there,
+                    // however long the warning was read.
+                    if step.is_some_and(|s| v.web.again(s)) {
+                        v.asked = false;
+                        v.reached = now_secs();
+                    } else {
+                        v.web.load(&uri);
+                    }
                 }
                 if self.certificates.accept(&host, &cert) {
                     self.save_certificates();
@@ -3262,7 +3270,7 @@ impl Service {
                 Change::TlsError(_, uri, cert, problems) => {
                     let host = protection::host_of(&uri);
                     let info = cert.info();
-                    v.refused = Some((uri.clone(), host.clone(), cert));
+                    v.refused = Some((uri.clone(), host.clone(), cert, v.web.under_way()));
                     out.push((
                         program,
                         WebEvent::CertificateError {
