@@ -39,6 +39,10 @@ use std::io::{self, Read, Write};
 use crate::secret::{self, Secret};
 
 pub const VERSION: u8 = 1;
+/// How long vdm gives the sessions to show the lock, in seconds, before the
+/// machine sleeps anyway. A server gives up a little sooner, so its answer
+/// does not come when vdm has stopped waiting.
+pub const SLEEP_LIMIT: u64 = 5;
 /// The largest frame either side sends or takes, kind and body.
 pub const MAX_FRAME: usize = 2048;
 /// The longest text in a Prompt, Info or Error (longer is cut at a character).

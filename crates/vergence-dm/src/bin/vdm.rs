@@ -36,6 +36,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vergence_dm::pam::{self, Conversation, Outcome};
+use vergence_dm::proto::SLEEP_LIMIT;
 use vergence_dm::proto::{self, FromVdm, ProtoError, ToVdm};
 use vergence_dm::secret::Secret;
 use vergence_dm::{paths, sys};
@@ -1647,8 +1648,6 @@ struct LoginRun {
 /// At most this many sessions at once (each on a VT of its own).
 const MAX_SESSIONS: u32 = 4;
 
-/// How long the sessions have to show the lock before the machine sleeps anyway.
-const SLEEP_LIMIT: u64 = 5;
 /// At most this many servers per account stay registered (the oldest go).
 const SESSIONS_PER_UID: usize = 4;
 
@@ -1713,6 +1712,22 @@ fn lock_all(sessions: &mut Vec<(u32, UnixStream)>) -> String {
     let said = format!("{shown} of {total} sessions locked, {cannot} could not lock, {} did not answer", waiting.len());
     log(&format!("before sleep: {said}"));
     said
+}
+
+/// Hear one message from a registered server, by `until`: whether it stays
+/// registered. Its main screen is what it may say unasked; its answer to a
+/// LockNow may also come after vdm stopped waiting for it (a slow screen, the
+/// machine asleep in between), and says nothing that still matters. Anything
+/// else is out of turn, and a server that went away reads as an error.
+fn hear_session(stream: &UnixStream, until: std::time::Instant) -> bool {
+    match proto::read_to_vdm(&mut sys::Deadline { stream, until }) {
+        Ok(ToVdm::MainScreen(id)) => {
+            keep_main_screen(&id);
+            true
+        }
+        Ok(ToVdm::Presented | ToVdm::CannotLock(_)) => true,
+        _ => false,
+    }
 }
 
 /// The display server the login screen runs, beside vdm ($prefix/bin), found
@@ -2368,7 +2383,7 @@ fn main() {
             }
         }
         // A registered server that went away (or said something out of turn):
-        // dropped. Its main screen is the one thing it may say unasked.
+        // dropped.
         let gone: Vec<usize> = fds[first_session..]
             .iter()
             .enumerate()
@@ -2376,14 +2391,7 @@ fn main() {
             .map(|(i, _)| i)
             .filter(|&i| {
                 let s = &sessions[i].1;
-                let until = std::time::Instant::now() + Duration::from_secs(1);
-                match proto::read_to_vdm(&mut sys::Deadline { stream: s, until }) {
-                    Ok(ToVdm::MainScreen(id)) => {
-                        keep_main_screen(&id);
-                        false
-                    }
-                    _ => true,
-                }
+                !hear_session(s, std::time::Instant::now() + Duration::from_secs(1))
             })
             .collect();
         for i in gone.into_iter().rev() {
@@ -3280,6 +3288,22 @@ mod tests {
         let q = Pauses::parse(&format!("1000 9 {max}\n1001 {max} 0\nx\n1002 1\n"), at(5, 9));
         assert_eq!((q.wait_at(1000, at(5, 9)), q.wait_at(1001, at(5, 9)), q.by_uid.len()), (60, 0, 2));
         assert_eq!(Pauses::parse("1000 9 0", at(max, 0)).wait_at(1000, at(max, 0)), 0);
+    }
+
+    /// A lock shown just after vdm stopped waiting is answered late: the
+    /// session stays registered, or the next sleep would not lock it.
+    #[test]
+    fn a_late_answer_to_lock_now_keeps_the_session() {
+        let soon = || std::time::Instant::now() + Duration::from_millis(200);
+        let (vdm, mut server) = UnixStream::pair().unwrap();
+        proto::send_to_vdm(&mut server, &ToVdm::Presented).unwrap();
+        assert!(hear_session(&vdm, soon()), "shown, late");
+        proto::send_to_vdm(&mut server, &ToVdm::CannotLock("a reason".into())).unwrap();
+        assert!(hear_session(&vdm, soon()), "cannot lock, late");
+        proto::send_to_vdm(&mut server, &ToVdm::Cancel).unwrap();
+        assert!(!hear_session(&vdm, soon()), "out of turn");
+        drop(server);
+        assert!(!hear_session(&vdm, soon()), "gone");
     }
 
     #[test]

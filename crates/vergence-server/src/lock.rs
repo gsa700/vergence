@@ -192,6 +192,10 @@ fn no_shell_above() -> Result<(), String> {
     Err("the session's parents could not be followed".into())
 }
 
+/// How long the lock may take to be on every screen before a sleep: less than
+/// vdm waits for the answer.
+const SHOW_LIMIT: Duration = Duration::from_millis(proto::SLEEP_LIMIT * 1000 - 500);
+
 /// The session's standing connection to vdm (step 2, review C4): vdm learns
 /// the account from the kernel; when the machine is about to sleep it says
 /// LockNow, and this answers once the lock is on every screen. Reconnects
@@ -215,7 +219,7 @@ fn session(heard: channel::Sender<Heard>, replies: std::sync::mpsc::Receiver<Rep
                     if heard.send(Heard::LockNow).is_err() {
                         return;
                     }
-                    let msg = match replies.recv_timeout(Duration::from_secs(6)) {
+                    let msg = match replies.recv_timeout(SHOW_LIMIT) {
                         Ok(Reply::Presented) => ToVdm::Presented,
                         Ok(Reply::Cannot(why)) => ToVdm::CannotLock(why),
                         Err(_) => continue,
