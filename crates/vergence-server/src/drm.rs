@@ -1086,8 +1086,13 @@ mod spec_tests {
 }
 
 /// The monitor at `crtc` is gone: its output leaves the desktop and the clients.
-/// Set up a monitor the scanner reported, if it is still connected.
+/// Set up a monitor the scanner reported, if it is still connected and not
+/// set up already: a link that bounces is reported again while the first
+/// report still waits its second, as are modes that come late.
 fn connect_if_there(state: &mut Server, gpu: usize, handle: connector::Handle, crtc: crtc::Handle) -> bool {
+    if state.backend.as_ref().is_some_and(|b| b.surfaces.contains_key(&(gpu, crtc))) {
+        return false;
+    }
     let info =
         state.backend.as_ref().and_then(|b| b.devices.get(gpu)?.manager.device().get_connector(handle, true).ok());
     match info.filter(|i| i.state() == connector::State::Connected) {
@@ -1281,7 +1286,6 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             serial_number: String::new(),
         },
     );
-    let global = output.create_global::<Server>(&dh);
     output.user_data().insert_if_missing(|| crate::memory::MonitorId(vergence_profile::monitor_id(&identity)));
     output.set_preferred(wl_mode);
     output.change_current_state(Some(wl_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
@@ -1350,6 +1354,9 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
         tracing::info!("{name}: variable refresh available");
     }
     let vrr = crate::displays::load().vrr_for(&id);
+    // Told to the clients only now that it is up: a setup that failed above
+    // left them a monitor nothing would ever take away.
+    let global = output.create_global::<Server>(&dh);
     b.surfaces.insert(
         (gpu, crtc),
         Surface {
