@@ -303,8 +303,10 @@ impl Store {
 }
 
 /// How long the last window waits for what is kept to be written before it
-/// goes: long enough for a disk that is slow to answer, and less than an exit
-/// gives the apps to close (8 s), so one that never does holds up no logout.
+/// goes, for a disk that is slow to answer. An exit gives the apps 8 s to close,
+/// the time its questions are open counted in: with a disk that never answers
+/// it goes on only if the last answer came in the first two, and else stops,
+/// saying that Edit did not close.
 pub const LAST_WAIT: Duration = Duration::from_secs(6);
 
 /// How long after a try that failed there is another, and how long it has to go
