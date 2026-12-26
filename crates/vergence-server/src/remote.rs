@@ -238,7 +238,7 @@ fn through_ssh(pid: u32) -> Option<String> {
     if std::fs::canonicalize(&theirs).ok()? != std::fs::canonicalize(&ours).ok()? {
         return None;
     }
-    if !under_sshd(pid, vergence_sysinfo::procs::identity) {
+    if !under_sshd(pid, std::process::id(), vergence_sysinfo::procs::identity) {
         return None;
     }
     let env = vergence_sysinfo::procs::details(pid).env;
@@ -254,10 +254,15 @@ fn through_ssh(pid: u32) -> Option<String> {
 /// Whether root's sshd is among the parents of `pid`. Its process that runs
 /// as the user who logged in does not count, nor any other of that user's:
 /// a process's name is its file's, so any program can be called sshd. Each
-/// connection has one of root's above that one.
-fn under_sshd(pid: u32, identity: impl Fn(u32) -> Option<vergence_sysinfo::procs::Identity>) -> bool {
+/// connection has one of root's above that one. A program started in this
+/// session (`ours`, the server, is above it) is no login, whatever is above
+/// the session: one with no monitors was itself started by an SSH login.
+fn under_sshd(pid: u32, ours: u32, identity: impl Fn(u32) -> Option<vergence_sysinfo::procs::Identity>) -> bool {
     let mut p = pid;
     for _ in 0..16 {
+        if p == ours {
+            return false;
+        }
         let Some(id) = identity(p) else { return false };
         // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
         if id.uid == 0 && (id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:")) {
@@ -722,7 +727,7 @@ mod tests {
     fn only_root_s_sshd_counts() {
         // pid: (name, uid, parent)
         let under = |table: &[(u32, &str, u32, u32)]| {
-            under_sshd(table[0].0, |pid| {
+            under_sshd(table[0].0, 7, |pid| {
                 table.iter().find(|t| t.0 == pid).map(|&(_, name, uid, ppid)| Identity {
                     started: 0,
                     name: name.into(),
@@ -748,6 +753,12 @@ mod tests {
             (30, "vergence-server", 1000, 20),
             (20, "vdm", 0, 1)
         ]));
+        // The session with no monitors that a login started: the login itself
+        // is one, a program in the session (7 is the server) is not.
+        let login = [(40, "vergence-remote", 1000, 30), (30, "sshd-session", 1000, 20), (20, "sshd-session", 0, 1)];
+        assert!(under(&login));
+        let inside = [(60, "vergence-remote", 1000, 7), (7, "vergence-server", 1000, 6), (6, "sh", 1000, 40)];
+        assert!(!under(&[&inside[..], &login[..]].concat()));
         // A parent that cannot be read is no sshd.
         assert!(!under(&[(50, "vergence-remote", 1000, 40), (40, "sshd-session", 1000, 30)]));
     }
