@@ -3895,6 +3895,14 @@ pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
     Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
 }
 
+/// Whether view `id`'s screen is there now (its picture stands still if not).
+pub fn view_live(state: &Server, id: u32) -> bool {
+    state
+        .backend
+        .as_ref()
+        .is_some_and(|b| b.remotes.iter().any(|r| r.id == id && b.surfaces.values().any(|s| s.connector == r.source)))
+}
+
 /// Each view's screen looked for: a viewer is told when the wait for one that
 /// went begins, and let go when it was unplugged; recordings and shares see it
 /// in `view_size`.

@@ -436,6 +436,9 @@ impl Server {
             | ToHost::Button { .. }
             | ToHost::Scroll { .. }
             | ToHost::Locks { .. } => {
+                if self.remote_blind(c, &msg) {
+                    return;
+                }
                 // What it holds down, kept (to let go of when it goes).
                 let cn = &mut self.remote.conns[c];
                 match msg {
@@ -471,6 +474,19 @@ impl Server {
             }
             ToHost::Bye => self.remote_close(conn),
         }
+    }
+
+    /// While the screen a viewer looks at is away, its picture stands still:
+    /// what it does then goes nowhere. It still wakes the screens, which may
+    /// bring that one back.
+    fn remote_blind(&mut self, conn: usize, msg: &ToHost) -> bool {
+        let Some(view) = self.remote.conns[conn].view else { return false };
+        if !crate::drm::view_live(self, view) && !self.elevating() {
+            self.energy_activity();
+        }
+        let live = crate::drm::view_live(self, view);
+        let c = &self.remote.conns[conn];
+        !input_counts(msg, live, &c.keys_down, &c.buttons_down)
     }
 
     /// The viewer's keyboard, pointer, buttons and scrolling, as the
@@ -686,9 +702,43 @@ impl Server {
     }
 }
 
+/// Whether a viewer's input counts, its screen there (`live`) or not. A key or
+/// button is let go of only if it is held: its press may not have counted.
+fn input_counts(msg: &ToHost, live: bool, keys: &[u32], buttons: &[u32]) -> bool {
+    match msg {
+        ToHost::Key { code, pressed: false } => keys.contains(code),
+        ToHost::Button { code, pressed: false } => buttons.contains(code),
+        // The state of its keyboard, not something done to what it sees.
+        ToHost::Locks { .. } => true,
+        _ => live,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clean_name;
+    use super::{ToHost, clean_name, input_counts};
+
+    #[test]
+    fn a_viewer_whose_screen_is_away_only_lets_go() {
+        let counts = |m: ToHost, live| input_counts(&m, live, &[42], &[0x110]);
+        let done = [
+            ToHost::Key { code: 30, pressed: true },
+            ToHost::Button { code: 0x111, pressed: true },
+            ToHost::Pointer { x: 1.0, y: 1.0 },
+            ToHost::Scroll { dx: 0.0, dy: 1.0 },
+        ];
+        for m in done {
+            assert!(counts(m.clone(), true) && !counts(m, false));
+        }
+        for live in [true, false] {
+            assert!(counts(ToHost::Key { code: 42, pressed: false }, live));
+            assert!(counts(ToHost::Button { code: 0x110, pressed: false }, live));
+            // Pressed while the screen was away: nothing is held.
+            assert!(!counts(ToHost::Key { code: 30, pressed: false }, live));
+            assert!(!counts(ToHost::Button { code: 0x111, pressed: false }, live));
+            assert!(counts(ToHost::Locks { caps: true, num: false }, live));
+        }
+    }
 
     #[test]
     fn a_viewers_name_cannot_pose() {
