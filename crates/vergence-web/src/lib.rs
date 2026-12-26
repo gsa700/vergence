@@ -684,7 +684,7 @@ impl WebView {
         self.begin_step(uri, Vec::new(), true);
         self.then.clear();
         self.then_on = 0;
-        self.load(uri);
+        self.load_uri(uri);
     }
 
     /// A resume or step to `uri` begins, `ahead` what is ahead from there.
@@ -742,7 +742,7 @@ impl WebView {
     fn step(&mut self, uri: &str, ahead: Vec<String>) {
         self.begin_step(uri, ahead, false);
         if uri.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) && !same_page(&self.page_uri(), uri) {
-            self.load(uri);
+            self.load_uri(uri);
         } else {
             crate::loads::asked(self.id());
             self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
@@ -864,7 +864,12 @@ impl WebView {
         }
     }
 
-    pub fn reload(&self) {
+    pub fn reload(&mut self) {
+        // In place of the page a step waits for, the one there again. (None
+        // there yet: nothing is loaded again, and a resume goes on.)
+        if !self.entry().is_null() {
+            self.step = None;
+        }
         crate::loads::asked(self.id());
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_reload)(self.web) }
@@ -978,7 +983,8 @@ impl WebView {
     /// A state from `saved_state` given back: its history, and its current
     /// page loaded where it was scrolled to. False (nothing done) when the
     /// state cannot be read or holds no page.
-    pub fn restore(&self, state: &[u8]) -> bool {
+    pub fn restore(&mut self, state: &[u8]) -> bool {
+        self.step = None;
         if state.is_empty() {
             return false;
         }
@@ -1006,7 +1012,12 @@ impl WebView {
         true
     }
 
-    pub fn load(&self, uri: &str) {
+    pub fn load(&mut self, uri: &str) {
+        self.step = None;
+        self.load_uri(uri);
+    }
+
+    fn load_uri(&self, uri: &str) {
         let Ok(u) = CString::new(uri) else { return };
         crate::loads::asked(self.id());
         // SAFETY: the view and a C string.

@@ -1,7 +1,8 @@
 # Navigate: a step along a resumed trail whose load never starts, or is not
 # taken for the step's. A page asks whether to leave it and is told no; the
 # page before is a file, which no page from the web may open; a page's script
-# keeps it busy past the time a load is waited for. Back and Forward go on
+# keeps it busy past the time a load is waited for; the page is reloaded
+# instead. Back and Forward go on
 # working after each. Skipped where WebKit or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
@@ -160,6 +161,22 @@ EOF
     : >"$OUT/how"
     press 'button "Back"'
     check "$(yes_if 'titled "busy1 — Navigate"')" "stopped with Escape, and Back again: the page before ($(nav_title))"
+    close_nav
+
+    # Reloaded instead.
+    resumed "$site/again1" again1 again2
+    echo slow >"$OUT/how"; n=$(hits again1)
+    press 'button "Back"'
+    more again1 "$n" 8
+    n=$(hits again2)
+    vctl focus "$(w)" >/dev/null; sleep 0.3
+    vctl key ctrl+r >/dev/null
+    check "$(yes_if 'more again2 "$n" 8')" "reloaded while the page before is coming"
+    : >"$OUT/how"; sleep 1; n=$(hits again2)
+    press 'button "Forward"'; sleep 2
+    check "$(yes_if '[ "$(hits again2)" = "$n" ]')" "nothing is ahead of the last page"
+    press 'button "Back"'
+    check "$(yes_if 'titled "again1 — Navigate"')" "and Back goes to the page before ($(nav_title))"
     close_nav
 
     kill $srv 2>/dev/null

@@ -97,7 +97,7 @@ fn main() {
         "vergence-web-view: drawing on the {}",
         if vergence_web::on_gpu() { "GPU (dmabuf)" } else { "processor (shared memory)" }
     );
-    view.borrow().load(&url);
+    view.borrow_mut().load(&url);
 
     let fd = client.borrow().raw_fd();
     let title = RefCell::new(String::new());
