@@ -416,6 +416,53 @@ fn saving_over_a_file_changed_on_disk_asks_first() {
 }
 
 #[test]
+fn nothing_unsaved_is_not_tried_again_and_again() {
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    let place = keep::dir().unwrap();
+    kept(&s);
+    std::fs::remove_dir_all(&place).unwrap();
+    std::fs::write(&place, "").unwrap();
+    w.keep_now();
+    kept(&s);
+    assert!(!s.borrow().keeper.failing());
+    std::fs::remove_file(&place).unwrap();
+}
+
+#[test]
+fn a_file_only_touched_is_not_asked_about() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-touched-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("notes.txt");
+    std::fs::write(&p, "first\n").unwrap();
+    let mut later = std::time::SystemTime::now();
+    let mut touch = || {
+        later += std::time::Duration::from_secs(10);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(later).unwrap();
+    };
+    let win = &mut Window::default();
+    let mut w = EditWindow::new(shared(), Vec::new());
+    w.open_files(std::slice::from_ref(&p));
+    // The same as it was read, and then as it was saved here.
+    for _ in 0..2 {
+        w.tabs[0].doc.borrow_mut().insert("a ");
+        touch();
+        assert!(!w.check_disk() && !w.tabs[0].changed_on_disk);
+        touch();
+        w.run(cmd::SAVE, win);
+        assert!(w.asking.is_none() && !w.tabs[0].modified());
+    }
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a a first\n");
+    // Another text, as long.
+    w.tabs[0].doc.borrow_mut().insert("mine ");
+    std::fs::write(&p, "b b first\n").unwrap();
+    touch();
+    w.run(cmd::SAVE, win);
+    assert!(w.asking.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn saving_over_a_newer_file_at_an_exit_asks_too() {
     let dir = std::env::temp_dir().join(format!("vergence-edit-over-exit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

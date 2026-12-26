@@ -51,6 +51,8 @@ pub(crate) struct DocTab {
     pub(crate) disk: Option<(SystemTime, u64)>,
     /// The file changed on disk while this tab had changes of its own.
     pub(crate) changed_on_disk: bool,
+    /// What the file held when it was read or saved here; None: not known.
+    pub(crate) content: Option<files::Content>,
     /// The text's language, for its colors (None: plain text), and whether
     /// it was chosen in View > Language (then a new name does not change it).
     pub(crate) lang: Option<vergence_syntax::LangId>,
@@ -81,6 +83,18 @@ pub(crate) fn name_of(path: Option<&Path>, untitled: u32) -> String {
 }
 
 impl DocTab {
+    /// Whether its file, `now` with another time than when it was read or
+    /// saved here, still holds the same (it was touched, or put back): then it
+    /// is that one from now on.
+    pub(crate) fn only_touched(&mut self, path: &Path, now: Option<crate::keep::Stamp>) -> bool {
+        let same = now.is_some_and(|(_, len)| files::holds(path, len, self.content));
+        if same {
+            self.disk = now;
+            self.changed_on_disk = false;
+        }
+        same
+    }
+
     pub(crate) fn name(&self) -> String {
         name_of(self.path.as_deref(), self.untitled)
     }
@@ -111,6 +125,7 @@ impl EditWindow {
             tab_width: None,
             disk: None,
             changed_on_disk: false,
+            content: None,
             lang: None,
             lang_chosen: false,
             preview: false,
@@ -142,6 +157,7 @@ impl EditWindow {
                     tab_width: None,
                     disk: stamp(path),
                     changed_on_disk: false,
+                    content: l.content,
                     lang,
                     lang_chosen: false,
                     preview: false,
@@ -201,6 +217,9 @@ impl EditWindow {
             if now.is_none() || now == self.tabs[i].disk || self.tabs[i].changed_on_disk {
                 continue;
             }
+            if self.tabs[i].only_touched(&p, now) {
+                continue;
+            }
             if self.tabs[i].modified() {
                 self.tabs[i].changed_on_disk = true;
             } else {
@@ -235,6 +254,7 @@ impl EditWindow {
                 t.read_only = l.read_only;
                 t.disk = stamp(&p);
                 t.changed_on_disk = false;
+                t.content = l.content;
                 // Read again for its preview.
                 t.rendered = None;
             }
