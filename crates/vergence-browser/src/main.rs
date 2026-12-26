@@ -3745,6 +3745,8 @@ impl Navigate {
         // Its page is gone with any question to it.
         t.asking_unload.set(None);
         t.asks.clear();
+        // So are the downloads asked of it: the new view's marks begin again.
+        t.wanted.clear();
     }
 
     /// The look at tabs long in back, due in unload_every(), if any could be
