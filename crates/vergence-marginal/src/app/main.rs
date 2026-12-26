@@ -292,6 +292,10 @@ struct Marginal {
     width: f32,
     /// "Discard N pending changes?" asked as the window closes: its answer.
     asking: Option<Rc<Cell<Option<Said>>>>,
+    /// What an Undo left because it was changed since, to be asked about; then
+    /// the question open about it.
+    refused: Option<work::Refused>,
+    skipping: Option<(work::Refused, Rc<Cell<Option<Said>>>)>,
     work: Option<Work>,
     kept: Kept,
     /// A folder named on the command line: opened whatever the setting says.
@@ -357,6 +361,8 @@ impl Marginal {
             pulls: Default::default(),
             width: 1280.0,
             asking: None,
+            refused: None,
+            skipping: None,
             work: None,
             raw: kept.raw,
             album: kept.album.clone(),
@@ -547,8 +553,9 @@ impl Marginal {
                 Event::Art { art, image } => {
                     self.art.insert(art, image);
                 }
-                Event::Written { undo, problems, albums } => {
+                Event::Written { undo, problems, albums, refused } => {
                     self.writing = false;
+                    self.refused = refused;
                     for a in albums {
                         if let Some(slot) = self.albums.iter_mut().find(|x| x.folder == a.folder) {
                             *slot = a;
@@ -576,6 +583,16 @@ impl Marginal {
                             if problems.len() == 1 { "it" } else { "they" },
                             list.join("; ")
                         )
+                    });
+                    if let Some(w) = &self.work {
+                        w.backups();
+                    }
+                }
+                Event::Skipped { refused, problem } => {
+                    self.writing = false;
+                    self.note = Some(match problem {
+                        None => refused.skipped(),
+                        Some(why) => format!("Not skipped: {why} No file was changed."),
                     });
                     if let Some(w) = &self.work {
                         w.backups();
@@ -660,7 +677,8 @@ impl Marginal {
     }
 
     fn undo(&mut self) {
-        if !self.undoable || self.writing || self.read_only.is_some() {
+        // Asked about the last one still: that comes first.
+        if !self.undoable || self.writing || self.read_only.is_some() || self.skipping.is_some() {
             return;
         }
         if let Some(w) = &self.work {
@@ -668,6 +686,26 @@ impl Marginal {
             self.note = Some("Undoing the last write…".into());
             w.undo();
         }
+    }
+
+    /// An Undo left files changed since that write, or gone: Skip, or leave it at that.
+    fn ask_to_skip(&mut self, window: &mut Window) {
+        // One question at a time: asked once the other is answered.
+        if self.asking.is_some() {
+            return;
+        }
+        let Some(refused) = self.refused.take() else { return };
+        let answer = Rc::new(Cell::new(None));
+        let (said, waker) = (answer.clone(), self.waker.clone());
+        let (words, detail) = refused.question();
+        let q = ask::Ask::choices(APP_ID, &words, &detail, &["Skip"], "Cancel").answer(move |a| {
+            said.set(Some(a));
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        });
+        self.skipping = Some((refused, answer));
+        window.open_window(vergence_widgets::window(q));
     }
 
     fn escape(&mut self) -> bool {
@@ -1670,11 +1708,20 @@ impl Program for Marginal {
                 return true;
             }
         }
+        if let Some(said) = self.skipping.as_ref().and_then(|(_, a)| a.take())
+            && let Some((refused, _)) = self.skipping.take()
+            && said == Said::Other(0)
+            && let Some(w) = &self.work
+        {
+            self.writing = true;
+            w.skip(refused);
+        }
         let desktop = self.reread_desktop();
         let chosen = self.take_chosen();
         let picked = self.take_picked();
         let lyrics = self.lyrics_mail();
         let changed = self.take_mail() || chosen || desktop || picked || lyrics;
+        self.ask_to_skip(window);
         if changed {
             self.tidy_pending();
         }
@@ -1790,7 +1837,7 @@ impl Program for Marginal {
         }
         // Work not written: the toolkit's question, and the window stays
         // until it is answered (woken takes the answer).
-        if self.asking.is_none() {
+        if self.asking.is_none() && self.skipping.is_none() {
             let answer = Rc::new(Cell::new(None));
             let (said, waker) = (answer.clone(), self.waker.clone());
             let q = ask::discard(APP_ID, self.pending.len(), "pending change").answer(move |a| {

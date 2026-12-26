@@ -387,6 +387,96 @@ fn a_new_side_file_changed_since_is_left_on_undo() {
 }
 
 #[test]
+fn a_replaced_side_file_changed_since_is_left_on_undo() {
+    let s = Scratch::new("side-replaced-changed");
+    let dir = s.0.join("album");
+    let (cover, lrc) = (dir.join("cover.jpg"), dir.join("01 Song.lrc"));
+    let (old_cover, new_cover) = (jpeg(1, 400), jpeg(2, 500));
+    fs::write(&cover, &old_cover).unwrap();
+    fs::write(&lrc, "[00:01.00] old\n").unwrap();
+    let changes = [
+        Change::write_file(&cover, new_cover, None, "new".into()),
+        Change::write_file(&lrc, b"[00:01.00] new\n".to_vec(), None, "new".into()),
+    ];
+    let w = write::write(&changes, &s.root());
+    assert!(w.problems.is_empty(), "{:?}", w.problems);
+    // The lyrics corrected by hand since.
+    fs::write(&lrc, "[00:01.00] by hand\n").unwrap();
+    let problems = undo(&latest(&s.root()).unwrap());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].0 == "01 Song.lrc" && problems[0].1.contains("changed since"), "{problems:?}");
+    assert_eq!(fs::read_to_string(&lrc).unwrap(), "[00:01.00] by hand\n");
+    assert_eq!(fs::read(&cover).unwrap(), old_cover, "the one not changed since is put back");
+    // Gone since: the old one still comes back; and an Undo cut short before
+    // it was marked can be made again.
+    let batch = latest(&s.root()).unwrap();
+    fs::remove_file(&lrc).unwrap();
+    assert!(undo(&batch).is_empty());
+    assert_eq!(fs::read_to_string(&lrc).unwrap(), "[00:01.00] old\n");
+    fs::rename(batch.folder.join("manifest.undone.tsv"), batch.folder.join("manifest.tsv")).unwrap();
+    assert!(undo(&latest(&s.root()).unwrap()).is_empty());
+    assert_eq!(latest(&s.root()), None);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[test]
+fn what_undo_leaves_can_be_skipped_for_the_write_before() {
+    let s = Scratch::new("skipped");
+    let dir = s.0.join("album");
+    let (cover, lrc) = (dir.join("cover.jpg"), dir.join("01 Song.lrc"));
+    let side = |p: &PathBuf, b: Vec<u8>| Change::write_file(p, b, None, "x".into());
+    let first = write::write(&[side(&cover, jpeg(1, 400))], &s.root()).batch.unwrap();
+    let w = write::write(&[side(&cover, jpeg(2, 500)), side(&lrc, b"[00:01.00] a\n".to_vec())], &s.root());
+    let second = w.batch.unwrap();
+    assert!(write::older(&s.root(), &second.folder) && !write::older(&s.root(), &first.folder));
+    fs::write(&lrc, "[00:01.00] by hand\n").unwrap();
+    let (problems, changed, gone) = write::undo_and_changed(&latest(&s.root()).unwrap());
+    assert_eq!((problems.len(), &changed, gone.len()), (1, &vec![lrc.clone()], 0));
+    let files = || (fs::read(&cover).unwrap(), fs::read(&lrc).unwrap());
+    let before = files();
+    assert_eq!(before.0, jpeg(1, 400), "the other file of that write is undone");
+    write::skip(&second.folder, &changed).unwrap();
+    assert_eq!(files(), before, "skipping changes no file");
+    assert_eq!(latest(&s.root()).unwrap().folder, first.folder, "the write before is next");
+    assert!(undo(&first).is_empty());
+    assert!(!cover.exists() && lrc.exists());
+    // One of two skipped: the other is still there to undo.
+    let w = write::write(&[side(&cover, jpeg(3, 400)), side(&dir.join("back.jpg"), jpeg(4, 400))], &s.root());
+    let b = w.batch.unwrap();
+    write::skip(&b.folder, std::slice::from_ref(&cover)).unwrap();
+    assert_eq!(latest(&s.root()).unwrap().sides, b.sides[1..]);
+}
+
+#[test]
+fn a_file_gone_since_the_write_can_be_skipped_too() {
+    let s = Scratch::new("gone");
+    let (a, dir) = (s.0.join("album/01.flac"), s.0.join("moved"));
+    fs::write(&a, sample(TAGS)).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let cover = dir.join("cover.jpg");
+    fs::write(&cover, jpeg(1, 400)).unwrap();
+    let genre = |v: &str| Change::set_field(&a, GENRE, None, Some(v.into()));
+    let first = write::write(&[genre("Polka")], &s.root()).batch.unwrap();
+    let w = write::write(&[genre("Funk"), Change::write_file(&cover, jpeg(2, 500), None, "x".into())], &s.root());
+    let second = w.batch.unwrap();
+    // The one deleted, the other's whole folder moved.
+    let aside = s.0.join("aside.flac");
+    fs::rename(&a, &aside).unwrap();
+    fs::rename(&dir, s.0.join("elsewhere")).unwrap();
+    let (problems, changed, gone) = write::undo_and_changed(&latest(&s.root()).unwrap());
+    assert_eq!((problems.len(), changed.len(), &gone), (2, 0, &vec![a.clone(), cover.clone()]));
+    assert!(!a.exists() && !dir.exists(), "nothing is made in their place");
+    // Back again (its drive was out): the same Undo still takes it back.
+    fs::rename(&aside, &a).unwrap();
+    let (problems, changed, gone) = write::undo_and_changed(&latest(&s.root()).unwrap());
+    assert_eq!((problems.len(), changed.len(), &gone), (1, 0, &vec![cover]));
+    write::skip(&second.folder, &gone).unwrap();
+    assert_eq!(latest(&s.root()).unwrap().folder, first.folder, "the write before is next");
+    assert!(undo(&first).is_empty());
+    assert_eq!(fs::read(&a).unwrap(), sample(TAGS));
+}
+
+#[test]
 fn only_pictures_by_their_names_are_saved_beside_the_tracks() {
     let s = Scratch::new("side-refused");
     let dir = s.0.join("album");

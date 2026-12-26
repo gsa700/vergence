@@ -9,14 +9,29 @@ use std::rc::Rc;
 use vergence_widgets::ask::Said;
 use vergence_widgets::{Program, Window};
 
+use crate::keep::Stamp;
 use crate::{APP_ID, DocTab, EditWindow, files, stamp};
 
-/// An answer to "Save changes?".
+/// An answer to "Save changes?", or to saving over a file changed on disk.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Answer {
     Save,
     Discard,
     Cancel,
+    /// Over a file that changed on disk: put this text in its place, or save
+    /// under another name.
+    SaveAnyway,
+    SaveAs,
+}
+
+/// What came of a save.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Saved {
+    Yes,
+    /// Not written; the window says why.
+    No,
+    /// The file changed on disk: asked first (answered() goes on).
+    Asked,
 }
 
 /// What a file dialog was opened for.
@@ -40,10 +55,56 @@ pub(crate) struct Pick {
 pub(crate) struct Asking {
     tab: u32,
     pub(crate) answer: Rc<Cell<Option<Answer>>>,
+    /// The file as it was when asked about: saving anyway is agreed for that
+    /// one, not for what may be written there meanwhile.
+    seen: Option<Stamp>,
 }
 
 impl EditWindow {
-    /// Saves tab `id`. False if it could not be (a notice says why).
+    /// Saves tab `id`, asking first if its file changed on disk since it was
+    /// read or last saved: looked at now, whether or not the change was
+    /// noticed. `agreed`: the file the person said yes to saving over.
+    pub(crate) fn save_or_ask_newer(&mut self, id: u32, agreed: Option<Stamp>, window: &mut Window) -> Saved {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return Saved::No };
+        let now = t.path.as_deref().and_then(stamp);
+        let newer = now.is_some() && now != t.disk && now != agreed;
+        // What cannot be written at all is said by the save, with nothing asked.
+        if !newer || t.read_only.is_some() || t.encoding.encode(&t.doc.borrow().text()).is_err() {
+            return if self.save(id) { Saved::Yes } else { Saved::No };
+        }
+        t.changed_on_disk = true;
+        let name = t.name();
+        // One question at a time: its strip says so of this file until then.
+        if self.asking.is_some() {
+            return Saved::No;
+        }
+        self.front = id;
+        let answer = Rc::new(Cell::new(None));
+        let (said, waker) = (answer.clone(), self.waker.clone());
+        let q = vergence_widgets::ask::Ask::choices(
+            APP_ID,
+            &format!("Save over the newer “{}”?", short(&name)),
+            "The file changed on disk since it was opened or saved here. Saving anyway loses those changes.",
+            &["Save anyway", "Save as…"],
+            "Cancel",
+        )
+        .answer(move |a| {
+            said.set(Some(match a {
+                Said::Other(0) => Answer::SaveAnyway,
+                Said::Other(1) => Answer::SaveAs,
+                _ => Answer::Cancel,
+            }));
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        });
+        self.asking = Some(Asking { tab: id, answer, seen: now });
+        window.open_window(vergence_widgets::window(q));
+        Saved::Asked
+    }
+
+    /// Saves tab `id`, over whatever is in its file. False if it could not be
+    /// (a notice says why).
     pub(crate) fn save(&mut self, id: u32) -> bool {
         let Some(t) = self.tabs.iter().find(|t| t.id == id) else { return false };
         if t.read_only.is_some() {
@@ -63,13 +124,14 @@ impl EditWindow {
         match files::save(&path, &bytes) {
             Ok(()) => {
                 t.doc.borrow_mut().mark_saved();
-                if let Ok(full) = std::fs::canonicalize(&path) {
-                    vergence_widgets::files::note_recent(&full);
-                }
+                files::note_recent(&path);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.disk = stamp(&path);
                     t.changed_on_disk = false;
                 }
+                // A crash now brings back the file, not the text from before.
+                self.settle(id);
+                self.keep_now();
                 true
             }
             Err(e) => {
@@ -82,6 +144,10 @@ impl EditWindow {
     /// Opens the file dialog: Open, or Save as for tab `tab`.
     pub(crate) fn pick(&mut self, what: Picking, window: &mut Window) {
         if self.picking.is_some() {
+            // A closing would wait for an answer that never comes.
+            if let Picking::SaveAs { then_close: true, .. } = what {
+                self.stop_closing();
+            }
             return;
         }
         let answer: Rc<RefCell<Option<Vec<PathBuf>>>> = Rc::new(RefCell::new(None));
@@ -126,12 +192,23 @@ impl EditWindow {
                 let Some(p) = paths.into_iter().next() else {
                     // Cancelled: a close waiting on it stops.
                     if then_close {
-                        self.closing.clear();
-                        self.closing_window = false;
+                        self.stop_closing();
                     }
                     return;
                 };
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                    // Another file: the dialog has asked about replacing it as
+                    // it is. The same one: a change on disk is still asked about.
+                    let same = t.path.as_ref().is_some_and(|old| {
+                        *old == p
+                            || std::fs::canonicalize(old)
+                                .ok()
+                                .is_some_and(|o| std::fs::canonicalize(&p).ok() == Some(o))
+                    });
+                    if !same {
+                        t.disk = stamp(&p);
+                        t.changed_on_disk = false;
+                    }
                     // A new name may mean a new language (notes.txt saved as
                     // notes.py), unless one was chosen by hand.
                     if !t.lang_chosen {
@@ -140,13 +217,9 @@ impl EditWindow {
                     t.path = Some(p);
                     t.read_only = None;
                 }
-                if self.save(tab) && then_close {
-                    self.closing.retain(|t| *t != tab);
-                    self.remove_tab(tab);
-                    self.go_on_closing(window);
-                } else if then_close {
-                    self.closing.clear();
-                    self.closing_window = false;
+                let saved = self.save_or_ask_newer(tab, None, window);
+                if then_close {
+                    self.saved_to_close(tab, saved, window);
                 }
                 self.apply_options();
             }
@@ -159,7 +232,21 @@ impl EditWindow {
         if untitled {
             self.pick(Picking::SaveAs { tab: id, then_close: false }, window);
         } else {
-            self.save(id);
+            self.save_or_ask_newer(id, None, window);
+        }
+    }
+
+    /// A save made for closing tab `id` came to its end: the tab goes and the
+    /// closing goes on, or stops. Asked about: the answer decides.
+    fn saved_to_close(&mut self, id: u32, saved: Saved, window: &mut Window) {
+        match saved {
+            Saved::Yes => {
+                self.closing.retain(|t| *t != id);
+                self.let_go(id);
+                self.go_on_closing(window);
+            }
+            Saved::No => self.stop_closing(),
+            Saved::Asked => {}
         }
     }
 
@@ -194,13 +281,13 @@ impl EditWindow {
                             w.wake();
                         }
                     });
-                    self.asking = Some(Asking { tab: id, answer });
+                    self.asking = Some(Asking { tab: id, answer, seen: None });
                     window.open_window(vergence_widgets::window(q));
                     return;
                 }
                 _ => {
                     self.closing.remove(0);
-                    self.remove_tab(id);
+                    self.let_go(id);
                 }
             }
         }
@@ -215,22 +302,30 @@ impl EditWindow {
         let Some(asking) = self.asking.take() else { return };
         match a {
             Answer::Cancel => {
-                self.closing.clear();
-                self.closing_window = false;
+                self.stop_closing();
             }
             // Never saved: where to, first; the closing goes on after.
             Answer::Save if self.tabs.iter().any(|t| t.id == asking.tab && t.path.is_none()) => {
                 self.pick(Picking::SaveAs { tab: asking.tab, then_close: true }, window);
             }
-            Answer::Save if !self.save(asking.tab) => {
-                // Not saved: stop, and say why.
-                self.closing.clear();
-                self.closing_window = false;
+            Answer::Save | Answer::SaveAnyway => {
+                let saved = self.save_or_ask_newer(asking.tab, asking.seen, window);
+                // Asked as a plain save: the tab stays, unless its window was
+                // asked to close since.
+                if self.closing.contains(&asking.tab) {
+                    self.saved_to_close(asking.tab, saved, window);
+                } else {
+                    // Another tab may have been, and waited for the answer.
+                    self.go_on_closing(window);
+                }
             }
-            _ => {
-                self.closing.retain(|t| *t != asking.tab);
-                self.remove_tab(asking.tab);
-                self.go_on_closing(window);
+            Answer::SaveAs => {
+                let then_close = self.closing.contains(&asking.tab);
+                self.pick(Picking::SaveAs { tab: asking.tab, then_close }, window);
+            }
+            Answer::Discard => {
+                self.settle(asking.tab);
+                self.saved_to_close(asking.tab, Saved::Yes, window);
             }
         }
     }
@@ -261,4 +356,15 @@ pub(crate) fn suggested_name(t: &DocTab) -> String {
     }
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if name.is_empty() { format!("{}.txt", t.name()) } else { format!("{name}.txt") }
+}
+
+/// A name as a question shows it: a long one without its middle, as the
+/// question's window does not grow with its words.
+fn short(name: &str) -> String {
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= 40 {
+        return name.to_string();
+    }
+    let part = |c: &[char]| c.iter().collect::<String>();
+    format!("{}…{}", part(&c[..26]), part(&c[c.len() - 13..]))
 }

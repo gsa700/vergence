@@ -44,6 +44,7 @@ use crate::verify::verify;
 pub const TEMP_PREFIX: &str = ".marginal-";
 const MANIFEST: &str = "manifest.tsv";
 const MANIFEST_UNDONE: &str = "manifest.undone.tsv";
+const MANIFEST_SKIPPED: &str = "manifest.skipped.tsv";
 
 /// One file's backup: where the original's head and tail are kept, the
 /// hashes Undo checks against, and the list of pictures left out.
@@ -153,7 +154,7 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
     };
     let mut sides = Vec::new();
     for (n, c) in sides_asked.iter().enumerate() {
-        match write_side(c, &folder, &backup_name(n + 1, &c.path)) {
+        match caught(|| write_side(c, &folder, &backup_name(n + 1, &c.path))) {
             Ok(side) => {
                 if let Err(e) = append_manifest(&folder, &side_line(&side)) {
                     out.problems.push((name_of(&c.path), format!("written, but its Undo could not be saved: {e}")));
@@ -165,7 +166,7 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
     }
     let mut done = Vec::new();
     for (n, (path, group)) in files.iter().enumerate() {
-        match write_one(path, group, &folder, &backup_name(sides_asked.len() + n + 1, path)) {
+        match caught(|| write_one(path, group, &folder, &backup_name(sides_asked.len() + n + 1, path))) {
             Ok(entry) => {
                 // The manifest is read by Undo: its line is on disk before the next file.
                 if let Err(e) = append_manifest(&folder, &entry_line(&entry)) {
@@ -248,49 +249,56 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
         sync_dir(&c.path);
         Ok(())
     })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(e);
-    }
+    result?;
     Ok(Side { path: c.path.clone(), old, sha256: hex_sha256(data) })
 }
 
 /// Puts back what was beside the tracks: the old file, or no file where
-/// there was none (only while the new one is still what was written).
-fn undo_side(side: &Side) -> Result<(), String> {
+/// there was none. Only while the new one is still what was written: one
+/// changed since is nowhere else.
+fn undo_side(side: &Side) -> Result<(), Refused> {
+    if let Some(folder) = side.path.parent()
+        && gone(folder)
+    {
+        return Err(Refused::Gone("its folder is gone".into()));
+    }
     if let Ok(m) = fs::symlink_metadata(&side.path)
         && (m.file_type().is_symlink() || !m.is_file())
     {
-        return Err("is no longer a plain file, so it is left as it is".into());
+        return Err(Refused::Changed("is no longer a plain file, so it is left as it is".into()));
     }
-    match &side.old {
-        Some(old) => {
-            let bytes = fs::read(old).map_err(|_| "the backup is gone".to_string())?;
+    let now = match fs::read(&side.path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string().into()),
+    };
+    let old = match &side.old {
+        Some(old) => Some(fs::read(old).map_err(|_| "the backup is gone".to_string())?),
+        None => None,
+    };
+    // As it was already (an Undo cut short before it was marked).
+    if now == old {
+        return Ok(());
+    }
+    if now.is_some_and(|b| hex_sha256(&b) != side.sha256) {
+        return Err(Refused::Changed("it has changed since the write, so it is left as it is".into()));
+    }
+    match old {
+        Some(bytes) => {
             let mode = fs::metadata(&side.path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
             let temp = temp_beside(&side.path);
-            let result = (|| {
+            (|| {
                 put(&temp, &bytes, mode).map_err(|e| e.to_string())?;
                 fs::rename(&temp, &side.path).map_err(|e| format!("could not be put back: {e}"))?;
                 sync_dir(&side.path);
                 Ok(())
-            })();
-            if result.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            result
+            })()
         }
-        None => match fs::read(&side.path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
-            Ok(now) if hex_sha256(&now) != side.sha256 => {
-                Err("it has changed since the write, so it is left as it is".into())
-            }
-            Ok(_) => {
-                fs::remove_file(&side.path).map_err(|e| format!("could not be removed: {e}"))?;
-                sync_dir(&side.path);
-                Ok(())
-            }
-        },
+        None => {
+            fs::remove_file(&side.path).map_err(|e| format!("could not be removed: {e}"))?;
+            sync_dir(&side.path);
+            Ok(())
+        }
     }
 }
 
@@ -305,7 +313,7 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
     verify(&original, &new, changes)?;
 
     let temp = temp_beside(path);
-    let result = (|| {
+    (|| {
         put(&temp, &new, meta.permissions().mode() & 0o7777)
             .map_err(|e| format!("its working copy could not be written: {e}"))?;
         let on_disk = fs::read(&temp).map_err(|e| format!("the written copy cannot be read: {e}"))?;
@@ -323,11 +331,7 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
         fs::rename(&temp, path).map_err(|e| format!("could not be put in place: {e}"))?;
         sync_dir(path);
         Ok(entry)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    })()
 }
 
 /// The original's head and tail (pictures still in the new file left out),
@@ -432,56 +436,136 @@ pub fn read_batch(dir: &Path) -> Option<Batch> {
 /// Rebuilds every original of `batch` in place: its old head and tail around
 /// the file's audio as it is now, checked against the original's hash
 /// before it replaces anything. What fails stays in the manifest, so the
-/// next Undo tries it again.
+/// next Undo tries it again, unless it is skipped ([`skip`]).
 pub fn undo(batch: &Batch) -> Vec<(String, String)> {
+    undo_and_changed(batch).0
+}
+
+/// [`undo`], and which of the files not undone were changed since the write,
+/// and which are gone: trying again changes nothing for those.
+pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut changed, mut gone) = (Vec::new(), Vec::new());
     let mut problems = Vec::new();
     let mut failed = Vec::new();
     for entry in &batch.files {
-        if let Err(e) = undo_one(entry) {
-            problems.push((name_of(&entry.original), e));
+        if let Err(e) = caught(|| undo_one(entry)) {
+            problems.push((name_of(&entry.original), e.told(&entry.original, &mut changed, &mut gone)));
             failed.push(entry.clone());
         }
     }
     let mut failed_sides = Vec::new();
     for side in &batch.sides {
-        if let Err(e) = undo_side(side) {
-            problems.push((name_of(&side.path), e));
+        if let Err(e) = caught(|| undo_side(side)) {
+            problems.push((name_of(&side.path), e.told(&side.path, &mut changed, &mut gone)));
             failed_sides.push(side.clone());
         }
     }
     let marked = if failed.is_empty() && failed_sides.is_empty() {
         fs::rename(batch.folder.join(MANIFEST), batch.folder.join(MANIFEST_UNDONE))
     } else if failed.len() + failed_sides.len() < batch.files.len() + batch.sides.len() {
-        let text: String = failed_sides
-            .iter()
-            .map(|s| side_line(s) + "\n")
-            .chain(failed.iter().map(|e| entry_line(e) + "\n"))
-            .collect();
-        let temp = batch.folder.join(format!("{MANIFEST}.new"));
-        put(&temp, text.as_bytes(), 0o600).and_then(|_| fs::rename(&temp, batch.folder.join(MANIFEST)))
+        replace_manifest(&batch.folder, &failed, &failed_sides)
     } else {
         Ok(())
     };
     if let Err(e) = marked {
         problems.push(("backup".into(), format!("could not be marked: {e}")));
     }
-    problems
+    (problems, changed, gone)
 }
 
-fn undo_one(entry: &Entry) -> Result<(), String> {
-    let path = &entry.original;
-    if !path.exists() {
-        return Err("the file is gone".into());
+/// Gives up undoing `paths` of the write in `folder`: they leave its manifest,
+/// and with nothing left in it the write before it is the next to undo. Only
+/// the manifest changes; the backup stays.
+pub fn skip(folder: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let Some(mut batch) = read_batch(folder) else { return Err(io::ErrorKind::NotFound.into()) };
+    batch.files.retain(|e| !paths.contains(&e.original));
+    batch.sides.retain(|s| !paths.contains(&s.path));
+    if batch.files.is_empty() && batch.sides.is_empty() {
+        fs::rename(folder.join(MANIFEST), folder.join(MANIFEST_SKIPPED))
+    } else {
+        replace_manifest(folder, &batch.files, &batch.sides)
     }
+}
+
+/// Whether a write made before the one in `folder` can be undone.
+pub fn older(root: &Path, folder: &Path) -> bool {
+    fs::read_dir(root)
+        .is_ok_and(|d| d.flatten().any(|e| e.path().as_path() < folder && read_batch(&e.path()).is_some()))
+}
+
+fn replace_manifest(folder: &Path, files: &[Entry], sides: &[Side]) -> io::Result<()> {
+    let text: String =
+        sides.iter().map(|s| side_line(s) + "\n").chain(files.iter().map(|e| entry_line(e) + "\n")).collect();
+    let temp = folder.join(format!("{MANIFEST}.new"));
+    // One a crash left behind.
+    let _ = fs::remove_file(&temp);
+    put(&temp, text.as_bytes(), 0o600)?;
+    fs::rename(&temp, folder.join(MANIFEST))
+}
+
+/// Why a file was not undone.
+enum Refused {
+    /// It was changed since the write: it stays as it is.
+    Changed(String),
+    /// It is not there: moved, deleted, or on a drive that is not connected.
+    Gone(String),
+    Other(String),
+}
+
+impl Refused {
+    /// The words, the file noted in `changed` or `gone` if that is why.
+    fn told(self, path: &Path, changed: &mut Vec<PathBuf>, gone: &mut Vec<PathBuf>) -> String {
+        match self {
+            Refused::Changed(why) => {
+                changed.push(path.to_path_buf());
+                why
+            }
+            Refused::Gone(why) => {
+                gone.push(path.to_path_buf());
+                why
+            }
+            Refused::Other(why) => why,
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused::Other(why)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Refused {
+        Refused::Other(why.into())
+    }
+}
+
+/// Whether nothing is at `path`, for certain: one that cannot be looked at (no
+/// permission, a disk that fails) is not gone.
+fn gone(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+}
+
+fn undo_one(entry: &Entry) -> Result<(), Refused> {
+    let path = &entry.original;
+    if gone(path) {
+        return Err(Refused::Gone("the file is gone".into()));
+    }
+    // There, but not to be looked at now: tried again at the next Undo.
+    fs::symlink_metadata(path).map_err(|e| format!("cannot be read: {e}"))?;
     if let Some(p) = write_problem(path) {
-        return Err(p);
+        return Err(Refused::Changed(p));
     }
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     let kind = format::format_of(path)?;
     let now = fs::read(path).map_err(|e| e.to_string())?;
-    let audio = format::audio_range(kind, &now)?;
+    let audio = format::audio_range(kind, &now).map_err(Refused::Changed)?;
     if hex_sha256(&now[audio.clone()]) != entry.audio_sha256 {
-        return Err("its audio has changed since the write, so there is nothing to go back to".into());
+        return Err(Refused::Changed(
+            "its audio has changed since the write, so there is nothing to go back to".into(),
+        ));
     }
     let read = |p: &Path| fs::read(p).map_err(|_| "the backup is gone".to_string());
     let (mut head, mut tail) = (read(&entry.head)?, read(&entry.tail)?);
@@ -498,22 +582,25 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
         return Err("the rebuilt file does not match the original".into());
     }
     let temp = temp_beside(path);
-    let result = (|| {
+    (|| {
         put(&temp, &rebuilt, meta.permissions().mode() & 0o7777).map_err(|e| e.to_string())?;
         if fs::read(&temp).map(|b| hex_sha256(&b)).ok().as_deref() != Some(entry.sha256.as_str()) {
-            return Err("the rebuilt copy did not read back".to_string());
+            return Err("the rebuilt copy did not read back".into());
         }
         fs::rename(&temp, path).map_err(|e| format!("could not be put back: {e}"))?;
         sync_dir(path);
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    })()
 }
 
 // ---- small parts ----------------------------------------------------------------
+
+/// `work` on one file, a fault in it (a panic) said as that file's problem: the
+/// other files are still done, and the window that waits gets its answer.
+fn caught<T, E: From<&'static str>>(work: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err("Marginal met a fault of its own in it".into()))
+}
 
 fn entry_line(e: &Entry) -> String {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -564,10 +651,34 @@ fn sync_dir(path: &Path) {
     }
 }
 
-fn temp_beside(path: &Path) -> PathBuf {
+/// A working copy beside the file it is for, removed when this goes unless it
+/// was put in place by then: after a failure and after a panic.
+struct Working(PathBuf);
+
+impl std::ops::Deref for Working {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Working {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn temp_beside(path: &Path) -> Working {
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let tag: String = random_bytes::<4>().iter().map(|b| format!("{b:02x}")).collect();
-    path.with_file_name(format!("{TEMP_PREFIX}{tag}{ext}"))
+    Working(path.with_file_name(format!("{TEMP_PREFIX}{tag}{ext}")))
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
@@ -746,5 +857,25 @@ mod tests {
         assert!(!is_target(Path::new("/music/../etc/01.flac")));
         assert!(!is_target(Path::new("/music/.marginal-1234.flac")));
         assert!(!is_target(Path::new("/music/notes.txt")));
+    }
+
+    #[test]
+    fn a_fault_in_one_file_is_its_problem() {
+        assert_eq!(caught(|| Ok::<_, String>(1)), Ok(1));
+        assert!(caught(|| -> Result<(), String> { panic!("a fault") }).unwrap_err().contains("fault"));
+    }
+
+    #[test]
+    fn a_fault_after_the_working_copy_is_made_leaves_none() {
+        let d = std::env::temp_dir().join(format!("marginal-guard-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let r: Result<(), String> = caught(|| {
+            let temp = temp_beside(&d.join("cover.jpg"));
+            put(&temp, b"half", 0o600).unwrap();
+            panic!("a fault");
+        });
+        assert!(r.is_err());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        fs::remove_dir_all(&d).unwrap();
     }
 }

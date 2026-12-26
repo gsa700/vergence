@@ -72,6 +72,13 @@ struct Shared {
     snaps: Vec<(u32, keep::WindowSnap)>,
     /// Windows kept from the last run still to open (the first window opens them).
     pending: Vec<keep::WindowSnap>,
+    /// What windows made but not open yet keep, until they have a number and
+    /// keep it themselves (session.rs `hold`).
+    held: Vec<(u32, keep::WindowSnap)>,
+    /// The documents answered for since that was last written.
+    settled: Vec<keep::Settled>,
+    /// Where all of it is written (keep.rs).
+    keeper: keep::Keeper,
 }
 
 /// Timers of the editor's own.
@@ -79,6 +86,8 @@ const KEEP_TIMER: u64 = 1;
 const WATCH_TIMER: u64 = 2;
 /// The Markdown preview read again after a change (preview.rs).
 const PREVIEW_TIMER: u64 = 3;
+/// Keeping unsaved work tried again after it failed (session.rs).
+const RETRY_TIMER: u64 = 4;
 /// How long after a change what is kept is written.
 const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often open files are looked at for changes on disk where nothing
@@ -92,6 +101,7 @@ type SharedRef = Rc<RefCell<Shared>>;
 enum Msg {
     Changed,
     DismissNotice,
+    DismissUnread,
     /// The status line's indentation menu (view.rs INDENT_CHOICES's order).
     Indent(usize),
     ToggleEnding,
@@ -153,7 +163,11 @@ struct EditWindow {
     /// the window closes after them.
     closing: Vec<u32>,
     closing_window: bool,
+    /// Closing for an exit: what is kept of the tabs as they go (session.rs).
+    leaving: Option<session::Leaving>,
     notice: Option<String>,
+    /// Unsaved work could not be read at the start: where it is.
+    unread: Option<String>,
     /// A save stopped: the tab's encoding cannot hold some of its text.
     cannot_hold: Option<(u32, encoding::Cannot)>,
     /// An encoding chosen in the status line, waiting on Reopen or Convert.
@@ -165,6 +179,11 @@ struct EditWindow {
     /// The window's persistence token (the server's; kept for next time).
     token: String,
     keep_pending: bool,
+    /// Keeping failed and is to be tried again; what the window says of it.
+    retrying: bool,
+    not_kept_said: Option<String>,
+    /// Its entry in Shared's `held`, while it has one.
+    held: Option<u32>,
     watching: bool,
     /// The tabs' files watched (told of a change rather than looking on a
     /// timer: a window left alone wakes for nothing), and which they are.
@@ -209,7 +228,9 @@ impl EditWindow {
             asking: None,
             closing: Vec::new(),
             closing_window: false,
+            leaving: None,
             notice: None,
+            unread: None,
             cannot_hold: None,
             choosing_encoding: None,
             picking: None,
@@ -218,6 +239,9 @@ impl EditWindow {
             goto: None,
             token: String::new(),
             keep_pending: false,
+            retrying: false,
+            not_kept_said: None,
+            held: None,
             watching: false,
             watch: None,
             watched: Vec::new(),
@@ -440,6 +464,7 @@ impl Program for EditWindow {
                 self.refind();
             }
             Msg::DismissNotice => self.notice = None,
+            Msg::DismissUnread => self.unread = None,
             Msg::Indent(k) => self.indent_choice(k),
             Msg::Language(i) => self.set_language(i.checked_sub(1).map(|k| vergence_syntax::LangId(k as u16))),
             Msg::Encoding(i) => {
@@ -469,7 +494,7 @@ impl Program for EditWindow {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                         t.encoding = encoding::Encoding::Utf8;
                     }
-                    self.save(id);
+                    self.save_or_ask_newer(id, None, window);
                 }
             }
             Msg::CannotHoldCancel => self.cannot_hold = None,
@@ -544,6 +569,14 @@ impl Program for EditWindow {
                 self.keep_now();
                 false
             }
+            RETRY_TIMER => {
+                self.retrying = false;
+                if self.shared.borrow().keeper.failing() {
+                    self.keep_now();
+                }
+                // Woken with what came of it.
+                false
+            }
             PREVIEW_TIMER => self.preview_due(),
             WATCH_TIMER => {
                 if self.watch.is_none() {
@@ -579,6 +612,9 @@ impl Program for EditWindow {
         }
         self.closing = self.tabs.iter().map(|t| t.id).collect();
         self.closing_window = true;
+        if vergence_widgets::session::ending(self.ending) {
+            self.leave();
+        }
         self.go_on_closing(window);
         false
     }
@@ -590,18 +626,30 @@ impl Program for EditWindow {
 
     fn session_ending(&mut self) {
         self.ending = Some(std::time::Instant::now());
+        // What was typed in the last second too: the exit does not wait for the timer.
+        // Not waited for: the questions come first, and their answers are kept after it.
+        self.keep_now();
     }
 
     fn closed(&mut self) {
+        // Closed for an exit: kept for the next session (bus v33), as its
+        // questions were answered.
+        let for_exit = vergence_widgets::session::ending(self.ending);
+        if for_exit {
+            self.keep_now();
+        }
         let mut s = self.shared.borrow_mut();
         s.windows.retain(|(id, _)| Some(*id) != self.me);
         // Closed by the user (its questions answered): it is not kept.
-        // Closed for an exit: kept for the next session (bus v33).
-        if !vergence_widgets::session::ending(self.ending) {
+        if !for_exit {
             s.snaps.retain(|(id, _)| Some(*id) != self.me);
+            s.held.retain(|(k, _)| Some(*k) != self.held);
+            s.keep();
         }
-        let all: Vec<keep::WindowSnap> = s.snaps.iter().map(|(_, w)| w.clone()).collect();
-        keep::save(&all);
+        // The program ends with its last window, and the session may with that.
+        if s.windows.is_empty() {
+            s.keeper.wait(keep::LAST_WAIT);
+        }
         // Hand-overs go to another window now.
         let next = s.windows.first().map(|(_, w)| w.clone());
         *s.listener.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
@@ -626,15 +674,23 @@ impl Program for EditWindow {
             changed = true;
         }
         // A file shown changed on disk (the watch woke us).
-        if self.watch.as_ref().is_some_and(|w| w.take_changed()) && self.check_disk() {
-            self.keep_soon(window);
-            self.ensure_preview();
-            changed = true;
+        if self.watch.as_ref().is_some_and(|w| w.take_changed()) {
+            // A link pointed elsewhere: its new file watched before it is looked at.
+            if self.watch.as_ref().is_some_and(|w| w.leads_elsewhere()) {
+                self.watched.clear();
+                self.rewatch(window);
+            }
+            if self.check_disk() {
+                self.keep_soon(window);
+                self.ensure_preview();
+                changed = true;
+            }
         }
         // The other windows kept from the last run.
         let pending = std::mem::take(&mut self.shared.borrow_mut().pending);
         for snap in pending {
-            let w = EditWindow::from_snap(self.shared.clone(), &snap);
+            let mut w = EditWindow::from_snap(self.shared.clone(), &snap);
+            w.hold();
             window.open_window(vergence_widgets::window(w));
         }
         // The file dialog answered.
@@ -646,13 +702,14 @@ impl Program for EditWindow {
             changed = true;
         }
         // A question answered.
+        let mut answered = false;
         if let Some(a) = self.asking.as_ref().and_then(|q| q.answer.take()) {
             self.answered(a, window);
-            changed = true;
+            (answered, changed) = (true, true);
         } else if self.asking.as_ref().is_some_and(|q| Rc::strong_count(&q.answer) == 1) {
             // The question was closed without an answer: as Cancel.
             self.answered(Answer::Cancel, window);
-            changed = true;
+            (answered, changed) = (true, true);
         }
         // Tabs joined to this window.
         let mine: Vec<(u32, DocTab)> = {
@@ -662,10 +719,19 @@ impl Program for EditWindow {
             s.transfers = rest;
             mine.into_iter().map(|(_, to, t)| (to, t)).collect()
         };
+        let joined = !mine.is_empty();
         for (to, t) in mine {
             self.front = t.id;
             self.tabs.insert((to as usize).min(self.tabs.len()), t);
             changed = true;
+        }
+        // An answer or a tab come changes what is kept. At an exit there may
+        // be no second to wait for; an answer is the person's word on their
+        // work, and a tab come is no other window's now.
+        if joined || answered || changed && vergence_widgets::session::ending(self.ending) {
+            self.keep_now();
+        } else if changed {
+            self.keep_soon(window);
         }
         if changed {
             self.apply_options();
@@ -690,7 +756,7 @@ impl Program for EditWindow {
             }
         }
         self.rewatch(window);
-        changed
+        self.watch_keeping(window) || changed
     }
 
     fn style(&self) -> vergence_ui::Style {
@@ -726,10 +792,13 @@ fn main() {
         next_tab: 0,
         snaps: Vec::new(),
         pending: Vec::new(),
+        held: Vec::new(),
+        settled: Vec::new(),
+        keeper: keep::Keeper::new(keep::dir()),
     }));
     // The windows kept from the last run come back, the first here and the
     // rest once it is open; files named on the command line join the first.
-    let mut kept = keep::load();
+    let keep::Loaded { windows: mut kept, unread } = keep::load();
     let mut w = if kept.is_empty() {
         EditWindow::new(shared.clone(), Vec::new())
     } else {
@@ -737,8 +806,12 @@ fn main() {
         shared.borrow_mut().pending = kept;
         EditWindow::from_snap(shared.clone(), &first)
     };
+    w.unread = session::unread_words(&unread);
     w.open_files(&paths);
-    if let Err(e) = vergence_widgets::run(w, (760, 560)) {
+    w.hold();
+    let ended = vergence_widgets::run(w, (760, 560));
+    shared.borrow().keeper.wait(keep::LAST_WAIT);
+    if let Err(e) = ended {
         eprintln!("vergence-edit: {e}");
         std::process::exit(1);
     }

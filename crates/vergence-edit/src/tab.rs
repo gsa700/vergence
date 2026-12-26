@@ -59,6 +59,8 @@ pub(crate) struct DocTab {
     /// read for it.
     pub(crate) preview: bool,
     pub(crate) rendered: Option<crate::preview::Rendered>,
+    /// Its unsaved text as last kept (session.rs).
+    pub(crate) keeping: std::cell::RefCell<crate::session::Keeping>,
 }
 
 /// A document's language: by its file's extension, else its first line
@@ -69,13 +71,18 @@ pub(crate) fn language_of(path: Option<&Path>, doc: &TextDoc) -> Option<vergence
     vergence_syntax::detect(path, first)
 }
 
+/// A document's name as shown: its file's, or its number while it has none.
+pub(crate) fn name_of(path: Option<&Path>, untitled: u32) -> String {
+    match path {
+        Some(p) => files::name(p),
+        None if untitled <= 1 => "Untitled".into(),
+        None => format!("Untitled {untitled}"),
+    }
+}
+
 impl DocTab {
     pub(crate) fn name(&self) -> String {
-        match &self.path {
-            Some(p) => files::name(p),
-            None if self.untitled <= 1 => "Untitled".into(),
-            None => format!("Untitled {}", self.untitled),
-        }
+        name_of(self.path.as_deref(), self.untitled)
     }
 
     pub(crate) fn modified(&self) -> bool {
@@ -108,6 +115,7 @@ impl EditWindow {
             lang_chosen: false,
             preview: false,
             rendered: None,
+            keeping: Default::default(),
         }
     }
 
@@ -115,10 +123,7 @@ impl EditWindow {
     pub(crate) fn file_tab(&mut self, path: &Path) -> Option<DocTab> {
         match files::load(path) {
             Ok(l) => {
-                // Into the desktop's recent files (while they are kept).
-                if let Ok(full) = std::fs::canonicalize(path) {
-                    vergence_widgets::files::note_recent(&full);
-                }
+                files::note_recent(path);
                 if l.notice.is_some() {
                     self.notice = l.notice.clone();
                 }
@@ -141,6 +146,7 @@ impl EditWindow {
                     lang_chosen: false,
                     preview: false,
                     rendered: None,
+                    keeping: Default::default(),
                 })
             }
             Err(e) => {
@@ -286,6 +292,8 @@ impl EditWindow {
                     let mut w = EditWindow::new(self.shared.clone(), vec![t]);
                     w.zoom = self.zoom;
                     w.apply_options();
+                    w.hold();
+                    self.keep_now();
                     window.open_window(vergence_widgets::window(w));
                 }
             }
@@ -296,6 +304,7 @@ impl EditWindow {
                         s.transfers.push((into, to, t));
                         s.windows.iter().find(|(id, _)| *id == into).map(|(_, w)| w.clone())
                     };
+                    self.keep_now();
                     if let Some(w) = waker {
                         w.wake();
                     }

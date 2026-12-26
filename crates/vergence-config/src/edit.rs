@@ -42,20 +42,36 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// `text` in place of the file at `path`, whole or not at all: written beside it under a name
-/// no other change has, for the owner alone, then renamed over it.
+/// no other change has, for the owner alone, then renamed over it. A link (a file kept by a
+/// dotfiles tool) stays one: the file it names is the one replaced, and keeps its permissions.
 fn replace(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     static N: AtomicU32 = AtomicU32::new(0);
     let said = |e: std::io::Error| format!("{} could not be written ({e})", path.display());
-    let beside = beside(path, &format!("{}.{}.new", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let (real, mode) = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let real = std::fs::canonicalize(path)
+                .map_err(|_| format!("{} is a link to nothing; it was not changed", path.display()))?;
+            let mode = std::fs::metadata(&real).map_err(said)?.permissions().mode() & 0o7777;
+            (real, Some(mode))
+        }
+        _ => (path.to_path_buf(), None),
+    };
+    let beside = beside(&real, &format!("{}.{}.new", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&beside)
-        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&beside, path));
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            if let Some(mode) = mode {
+                f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&beside, &real));
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
@@ -471,6 +487,32 @@ mod tests {
         assert!(own["primary"].as_str() == Some("c") && own["screen"][0]["id"].as_str() == Some("a"));
     }
 
+    /// Kept in a dotfiles folder and linked to from here: the link stays, and the file it
+    /// names has the change.
+    #[test]
+    fn a_link_to_the_file_stays_a_link() {
+        let p = file("linked");
+        let repo = p.parent().unwrap().join("dotfiles");
+        std::fs::create_dir(&repo).unwrap();
+        let real = repo.join("my-desktop.toml");
+        std::fs::write(&real, "[network]\nbluetooth = \"off\"\n").unwrap();
+        // By a path from the link's own folder, as a dotfiles tool makes it.
+        std::os::unix::fs::symlink("dotfiles/my-desktop.toml", &p).unwrap();
+        change_text(&p, |old| Some(set_key(old, "[network]", "bluetooth", Some("\"on\"")))).unwrap();
+        change_table(&p, |t| {
+            t.insert("reader".into(), Table::new().into());
+        })
+        .unwrap();
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert!(text.contains("bluetooth = \"on\"") && text.contains("[reader]"), "{text}");
+        assert_eq!(std::fs::read_dir(&repo).unwrap().count(), 1, "nothing left beside it");
+        // Its folder gone (a drive not mounted): said, and the link is left for when it is back.
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(change_text(&p, |_| Some("[a]\n".into())).unwrap_err().contains("link to nothing"));
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+    }
+
     /// The fault this guards against: a word that is no table's header added at the file's
     /// end. Nothing of it is written.
     #[test]
@@ -617,5 +659,20 @@ mod tests {
             set_key(text, "[network]", "bluetooth", Some("\"on\""))
         );
         assert_eq!(set_key("", "sound", "lock", Some("true")), "[sound]\nlock = true\n");
+    }
+
+    #[test]
+    fn the_file_a_link_names_keeps_its_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let p = file("linkmode");
+        let real = p.with_file_name("real.toml");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&real, "[a]\nx = 1\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink("real.toml", &p).unwrap();
+        change_text(&p, |old| Some(set_key(old, "[a]", "x", Some("2")))).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "[a]\nx = 2\n");
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o644);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

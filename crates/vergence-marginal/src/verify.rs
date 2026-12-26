@@ -194,7 +194,7 @@ fn verify_mp3(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), Str
         } else if now.version() == 3 && (field == fields::DATE || field == fields::ORIGINAL_DATE) {
             // 2.3 keeps a date's year and day only: what it can hold must be what was asked.
             match (got.as_deref(), asked) {
-                (Some(g), Some(a)) => a.starts_with(&g[..g.len().min(4)]) && (g.len() == 4 || g == a),
+                (Some(g), Some(a)) => g == a || (g.chars().count() == 4 && a.starts_with(g)),
                 (g, a) => g == a,
             }
         } else {
