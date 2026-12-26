@@ -10,7 +10,7 @@
 //! `fail/vergence/` so it is not tried again until it changes. [`Thumbnailer`] keeps a queue for
 //! two worker threads, in the order the program last asked ([`Thumbnailer::ask`]: FileView
 //! puts the pictures on screen first), so a folder of a thousand photos does not start a
-//! thousand helpers.
+//! thousand helpers, and keeps in memory only the [`KEEP`] last looked at.
 //!
 //! Start reading: [`get`] (one thumbnail, cached or made), then [`Thumbnailer`].
 //!
@@ -23,6 +23,7 @@ mod md5;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -284,19 +285,72 @@ pub fn get(path: &Path) -> Option<Image> {
     }
 }
 
+/// The most thumbnails a [`Thumbnailer`] keeps in memory, and the most of an
+/// order it takes: more than a large screen shows at once, and at up to 256 KB
+/// each never more than 384 MB, however many pictures are gone through. One let
+/// go comes back from the cache on disk.
+pub const KEEP: usize = 1536;
+
+/// What was made, the least recently looked at let go past [`KEEP`].
+#[derive(Default)]
+struct Done {
+    /// Each thumbnail (None: the file has none), and when it was last looked at.
+    made: HashMap<Key, (Option<Arc<Image>>, u64)>,
+    /// What was last asked for: never let go, or a view that shows it would
+    /// ask for it again at once, and so without end.
+    wanted: HashSet<Key>,
+    /// Counts the looks, for which was the last.
+    looks: u64,
+    /// How many were ever made.
+    count: usize,
+}
+
+impl Done {
+    fn look(&mut self, key: &Key) -> Option<Option<Arc<Image>>> {
+        self.looks += 1;
+        let (img, last) = self.made.get_mut(key)?;
+        *last = self.looks;
+        Some(img.clone())
+    }
+
+    fn put(&mut self, key: Key, img: Option<Arc<Image>>) {
+        self.looks += 1;
+        self.count += 1;
+        // The same file as it was before it changed.
+        self.made.retain(|k, _| k.0 != key.0 || self.wanted.contains(k));
+        self.made.insert(key, (img, self.looks));
+        while self.made.len() > KEEP {
+            let oldest = self.made.iter().filter(|(k, _)| !self.wanted.contains(*k)).min_by_key(|(_, (_, last))| *last);
+            let Some(k) = oldest.map(|(k, _)| k.clone()) else { break };
+            self.made.remove(&k);
+        }
+    }
+}
+
 struct Shared {
     queue: Mutex<(VecDeque<Key>, HashSet<Key>)>,
     ready: Condvar,
-    done: Mutex<HashMap<Key, Option<Arc<Image>>>>,
+    done: Mutex<Done>,
+    /// The Thumbnailer is gone: the workers end. Set with the queue locked.
+    over: AtomicBool,
 }
 
-/// Thumbnails made in the background: ask for a file's with [`want`],
-/// look with [`get`]; `woken` is called (from a worker) as each is ready.
+/// Thumbnails made in the background: ask for files' with [`ask`], look with
+/// [`get`]; `woken` is called (from a worker) as each is ready. Dropped, its
+/// workers end once they are done with the file they are on.
 ///
-/// [`want`]: Thumbnailer::want
+/// [`ask`]: Thumbnailer::ask
 /// [`get`]: Thumbnailer::get
 pub struct Thumbnailer {
     shared: Arc<Shared>,
+}
+
+impl Drop for Thumbnailer {
+    fn drop(&mut self) {
+        let _q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.over.store(true, Ordering::Relaxed);
+        self.shared.ready.notify_all();
+    }
 }
 
 /// Worker threads making thumbnails.
@@ -307,7 +361,8 @@ impl Thumbnailer {
         let shared = Arc::new(Shared {
             queue: Mutex::new((VecDeque::new(), HashSet::new())),
             ready: Condvar::new(),
-            done: Mutex::new(HashMap::new()),
+            done: Mutex::default(),
+            over: AtomicBool::new(false),
         });
         let woken = Arc::new(woken);
         for _ in 0..WORKERS {
@@ -317,6 +372,9 @@ impl Thumbnailer {
                     let key = {
                         let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
+                            if s.over.load(Ordering::Relaxed) {
+                                return;
+                            }
                             if let Some(p) = q.0.pop_front() {
                                 break p;
                             }
@@ -325,7 +383,10 @@ impl Thumbnailer {
                     };
                     let img = get(&key.0).map(Arc::new);
                     s.queue.lock().unwrap_or_else(|e| e.into_inner()).1.remove(&key);
-                    s.done.lock().unwrap_or_else(|e| e.into_inner()).insert(key, img);
+                    s.done.lock().unwrap_or_else(|e| e.into_inner()).put(key, img);
+                    if s.over.load(Ordering::Relaxed) {
+                        return;
+                    }
                     woken();
                 }
             });
@@ -336,15 +397,16 @@ impl Thumbnailer {
     /// The thumbnail of a file as it was at `changed`, if made: Some(None)
     /// when it has none.
     pub fn get(&self, path: &Path, changed: Option<SystemTime>) -> Option<Option<Arc<Image>>> {
-        self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).get(&(path.to_path_buf(), changed)).cloned()
+        self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).look(&(path.to_path_buf(), changed))
     }
 
     /// The thumbnails to make, in this order: what was waiting and is not
     /// in it is dropped, what was made already is skipped. Asked again as
     /// the view moves, so the workers always take next what is wanted most
-    /// now (perception milestone 1: what is on screen first).
+    /// now (perception milestone 1: what is on screen first). Only the first
+    /// [`KEEP`] are taken: the rest are asked for as the view comes near them.
     pub fn ask(&self, order: impl IntoIterator<Item = (PathBuf, Option<SystemTime>)>) {
-        let done = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
+        let mut done = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
         let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
         // Begun ones stay in the set until their worker is done (it takes them
         // out): not asked twice meanwhile.
@@ -352,10 +414,12 @@ impl Thumbnailer {
         for k in waiting {
             q.1.remove(&k);
         }
-        for key in order {
-            if !done.contains_key(&key) && q.1.insert(key.clone()) {
-                q.0.push_back(key);
+        done.wanted.clear();
+        for key in order.into_iter().take(KEEP) {
+            if !done.made.contains_key(&key) && q.1.insert(key.clone()) {
+                q.0.push_back(key.clone());
             }
+            done.wanted.insert(key);
         }
         drop(done);
         if !q.0.is_empty() {
@@ -363,23 +427,9 @@ impl Thumbnailer {
         }
     }
 
-    /// Asks for a file's thumbnail as it was at `changed` (once each; after
-    /// what is waiting).
-    pub fn want(&self, path: &Path, changed: Option<SystemTime>) {
-        let key = (path.to_path_buf(), changed);
-        if self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key) {
-            return;
-        }
-        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if q.1.insert(key.clone()) {
-            q.0.push_back(key);
-            self.shared.ready.notify_one();
-        }
-    }
-
-    /// How many have been made (it changes as each is ready).
+    /// How many have been made, those let go since too (it changes as each is ready).
     pub fn made(&self) -> usize {
-        self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).count
     }
 
     /// No workers: what is asked only waits (tests).
@@ -389,7 +439,8 @@ impl Thumbnailer {
             shared: Arc::new(Shared {
                 queue: Mutex::new((VecDeque::new(), HashSet::new())),
                 ready: Condvar::new(),
-                done: Mutex::new(HashMap::new()),
+                done: Mutex::default(),
+                over: AtomicBool::new(false),
             }),
         }
     }
@@ -424,12 +475,59 @@ mod tests {
         t.ask(["c", "d", "b"].map(k));
         assert_eq!(t.waiting(), ["c", "d", "b"].map(PathBuf::from));
         // One made already is not asked again; a repeat is asked once.
-        t.shared.done.lock().unwrap().insert(k("c"), None);
+        t.shared.done.lock().unwrap().put(k("c"), None);
         t.ask(["c", "e", "e", "d"].map(k));
         assert_eq!(t.waiting(), ["e", "d"].map(PathBuf::from));
-        // `want` still adds after what waits.
-        t.want(Path::new("f"), None);
-        assert_eq!(t.waiting(), ["e", "d", "f"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn what_was_seen_long_ago_is_let_go_and_what_shows_is_not() {
+        let t = Thumbnailer::idle();
+        let k = |i: usize| (PathBuf::from(format!("{i}.jpg")), None);
+        let img = || Some(Arc::new(Image { width: 1, height: 1, rgba: vec![0; 4] }));
+        let kept = || t.shared.done.lock().unwrap().made.len();
+        let has = |i: usize| t.shared.done.lock().unwrap().made.contains_key(&k(i));
+        let put = |i: usize| t.shared.done.lock().unwrap().put(k(i), img());
+        // A folder of ten thousand gone through, from its first picture on:
+        // only so many are asked for at once, and kept.
+        t.ask((0..10_000).map(k));
+        assert_eq!(t.waiting().len(), KEEP);
+        (0..KEEP).for_each(put);
+        t.ask((5_000..10_000).map(k));
+        assert_eq!(t.waiting().len(), KEEP);
+        // One of the first looked at again: the others go before it.
+        assert!(t.get(&k(7).0, None).is_some());
+        (5_000..5_000 + KEEP - 1).for_each(put);
+        assert_eq!(kept(), KEEP);
+        assert!(has(7) && !has(6) && !has(8));
+        // All that is asked for is there at once, so nothing is asked again.
+        put(5_000 + KEEP - 1);
+        assert_eq!(kept(), KEEP);
+        t.ask((5_000..10_000).map(k));
+        assert!(t.waiting().is_empty());
+        assert_eq!(t.made(), 2 * KEEP, "each one made is told of, kept or not");
+    }
+
+    #[test]
+    fn a_changed_picture_takes_the_place_of_what_it_was() {
+        let t = Thumbnailer::idle();
+        let at = |s: u64| (PathBuf::from("a.jpg"), Some(UNIX_EPOCH + std::time::Duration::from_secs(s)));
+        let mut done = t.shared.done.lock().unwrap();
+        done.put(at(1), None);
+        done.put(at(2), None);
+        assert_eq!(done.made.keys().collect::<Vec<_>>(), [&at(2)]);
+    }
+
+    #[test]
+    fn a_window_closed_ends_its_workers() {
+        let t = Thumbnailer::new(|| {});
+        let shared = Arc::downgrade(&t.shared);
+        drop(t);
+        let since = std::time::Instant::now();
+        while shared.upgrade().is_some() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(5), "the workers hold what was made for good");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
