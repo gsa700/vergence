@@ -674,10 +674,17 @@ impl Program for EditWindow {
             changed = true;
         }
         // A file shown changed on disk (the watch woke us).
-        if self.watch.as_ref().is_some_and(|w| w.take_changed()) && self.check_disk() {
-            self.keep_soon(window);
-            self.ensure_preview();
-            changed = true;
+        if self.watch.as_ref().is_some_and(|w| w.take_changed()) {
+            // A link pointed elsewhere: its new file watched before it is looked at.
+            if self.watch.as_ref().is_some_and(|w| w.leads_elsewhere()) {
+                self.watched.clear();
+                self.rewatch(window);
+            }
+            if self.check_disk() {
+                self.keep_soon(window);
+                self.ensure_preview();
+                changed = true;
+            }
         }
         // The other windows kept from the last run.
         let pending = std::mem::take(&mut self.shared.borrow_mut().pending);

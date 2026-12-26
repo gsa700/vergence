@@ -26,6 +26,8 @@ pub struct Watch {
     /// Written to when dropped: the thread waits on it beside the watch,
     /// so it ends at once without waking now and then to ask.
     stop: Option<std::fs::File>,
+    /// Each path named, and the file or folder it led to at the start.
+    led: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 impl Drop for Watch {
@@ -44,10 +46,20 @@ impl Watch {
         if paths.is_empty() || paths.iter().any(|p| is_network(p)) {
             return None;
         }
+        let led = paths.iter().map(|p| (p.clone(), p.canonicalize().ok())).collect();
         // A linked file is written where it is kept: nothing changes beside the link.
         let linked = paths.iter().filter(|p| p.is_symlink() && !p.is_dir()).filter_map(|p| p.canonicalize().ok());
         let paths: Vec<PathBuf> = paths.iter().cloned().chain(linked).collect();
-        imp::start(&paths, Box::new(wake))
+        let mut watch = imp::start(&paths, Box::new(wake))?;
+        watch.led = led;
+        Some(watch)
+    }
+
+    /// Whether a path leads to another file now than when this was started (a
+    /// link pointed elsewhere): what is written there is not told of, so the
+    /// watch is to be started again. One that leads nowhere for now is not.
+    pub fn leads_elsewhere(&self) -> bool {
+        self.led.iter().any(|(p, was)| p.canonicalize().is_ok_and(|now| Some(&now) != was.as_ref()))
     }
 
     /// Whether something watched changed since this was last asked.
@@ -233,7 +245,7 @@ mod imp {
                 }
             })
             .ok()?;
-        Some(Watch { changed, stop: Some(stop_write) })
+        Some(Watch { changed, stop: Some(stop_write), led: Vec::new() })
     }
 }
 
@@ -306,6 +318,23 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&kept);
+    }
+
+    #[test]
+    fn a_link_led_elsewhere_is_told_from_one_as_it_was() {
+        let d = dir("elsewhere");
+        for n in ["one", "two"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let link = d.join("link");
+        std::os::unix::fs::symlink("one", &link).unwrap();
+        let w = Watch::start(&[link.clone(), d.join("two")], || {}).expect("a watch");
+        std::fs::write(d.join("one"), "changed").unwrap();
+        assert!(!w.leads_elsewhere());
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("two", &link).unwrap();
+        assert!(w.leads_elsewhere());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

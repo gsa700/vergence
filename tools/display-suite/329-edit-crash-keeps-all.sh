@@ -1,7 +1,8 @@
 # Edit ended from outside (a crash) with unsaved work in two windows, and
 # again right after its next start, before the second window has long been
 # open: both windows' work is still there. A file saved just before the end
-# comes back as saved. A linked file written where it is kept is noticed.
+# comes back as saved. A linked file written where it is kept is noticed, also
+# once the link leads to another.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     state=$HEADLESS_HOME/.local/state/vergence/edit
@@ -66,5 +67,11 @@ scenario() {
     wait_for 10 win_up vergence-edit; sleep 1.5
     echo "written elsewhere" > "$d/kept/real.txt"
     check "$(yes_if "wait_for 5 eval 'all | grep -q \"written elsewhere\"'")" "a linked file changed where it is kept is read again"
+    # The link pointed at another file, and that one changed.
+    echo "another file" > "$d/kept/other.txt"
+    ln -sfn kept/other.txt "$d/linked.txt"
+    check "$(yes_if "wait_for 5 eval 'all | grep -q \"another file\"'")" "the link pointed at another file: that one is read"
+    sleep 0.5; echo "changed there too" > "$d/kept/other.txt"
+    check "$(yes_if "wait_for 5 eval 'all | grep -q \"changed there too\"'")" "and a change to it is noticed as well"
     kill -9 $(spgrep -x vergence-edit)
 }

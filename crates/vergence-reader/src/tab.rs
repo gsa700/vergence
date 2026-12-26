@@ -381,6 +381,11 @@ impl Viewer {
         self.watching = true;
         // A file shown changed on disk (the watch woke us): read again.
         if self.watch.as_ref().is_some_and(|w| w.take_changed()) {
+            // A link pointed elsewhere: its new file watched before it is looked at.
+            if self.watch.as_ref().is_some_and(|w| w.leads_elsewhere()) {
+                self.watched.clear();
+                self.rewatch(window);
+            }
             self.watch();
             changed = true;
         }
