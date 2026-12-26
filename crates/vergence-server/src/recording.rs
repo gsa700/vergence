@@ -889,10 +889,16 @@ impl Server {
     /// (a screen with nothing new draws the view alone every 16 ms): when a
     /// picture is due, it is taken.
     pub fn recording_drawn(&mut self, connector: &str) {
-        let Some(rec) = self.recording.now.as_mut() else { return };
+        let Some(rec) = self.recording.now.as_ref() else { return };
         if rec.stopping || rec.ready.is_none() || rec.importing || rec.source != connector {
             return;
         }
+        // Its screen came back with other pixels: recording_service ends it,
+        // and none of them go into a file of the size it had.
+        if crate::drm::view_size(self, rec.view) != Some(rec.view_size) {
+            return;
+        }
+        let Some(rec) = self.recording.now.as_mut() else { return };
         let now = Instant::now();
         let due = *rec.due.get_or_insert(now);
         let Some((next, missed)) = pace(due, now, rec.every, rec.frame) else { return };

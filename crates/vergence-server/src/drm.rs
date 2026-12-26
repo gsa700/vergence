@@ -2076,7 +2076,7 @@ pub fn run_headless(
             let next = MEMORY_SCREENS.load(std::sync::atomic::Ordering::Relaxed);
             state.scale_test.insert(format!("MEM-{next}"), s);
         }
-        add_memory_screen(state, edid, px, hz)?;
+        add_memory_screen(state, edid, px, hz, None)?;
     }
     Ok(())
 }
@@ -2126,6 +2126,37 @@ pub fn fake_screen_edid(px: (u32, u32), mm: (u32, u32), name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_is_unplugged_only_once_gone_ten_seconds_with_the_screens_on() {
+        let t = std::time::Instant::now();
+        let at = |s: f64| t + Duration::from_secs_f64(s);
+        // A link that bounces: every wait is its own.
+        let mut a = Away::default();
+        assert_eq!(a.look(true, false, at(0.0)), Look::Here);
+        assert_eq!(a.look(false, false, at(1.0)), Look::WaitBegins);
+        assert_eq!(a.look(false, false, at(2.2)), Look::Waiting);
+        assert_eq!(a.look(true, false, at(2.3)), Look::Here);
+        assert_eq!(a.look(false, false, at(9.0)), Look::WaitBegins);
+        assert_eq!(a.look(false, false, at(18.9)), Look::Waiting);
+        assert_eq!(a.look(false, false, at(19.0)), Look::Unplugged);
+        // Dropped off in standby, all night; the screens come on, and it is
+        // back a moment later.
+        let mut a = Away::default();
+        assert_eq!(a.look(false, true, at(0.0)), Look::Waiting);
+        assert_eq!(a.look(false, true, at(30_000.0)), Look::Waiting);
+        assert_eq!(a.look(false, false, at(30_001.0)), Look::WaitBegins);
+        assert_eq!(a.look(false, false, at(30_009.0)), Look::Waiting);
+        assert_eq!(a.look(true, false, at(30_010.0)), Look::Here);
+        // Gone just before the screens went off: counted afresh from when they
+        // come on, and then really unplugged.
+        let mut a = Away::default();
+        assert_eq!(a.look(false, false, at(0.0)), Look::WaitBegins);
+        assert_eq!(a.look(false, true, at(9.0)), Look::Waiting);
+        assert_eq!(a.look(false, false, at(60.0)), Look::WaitBegins);
+        assert_eq!(a.look(false, false, at(69.9)), Look::Waiting);
+        assert_eq!(a.look(false, false, at(70.0)), Look::Unplugged);
+    }
 
     #[test]
     fn a_ring_is_made_in_the_first_layout_of_the_offer_this_chip_draws() {
@@ -2350,19 +2381,32 @@ fn memory_frame(
 /// A screen in memory beside the monitors (`vctl screen add`): `edid` its
 /// identity (a fake's, vergence_edid::fake), `px` its mode, `refresh_mhz` its
 /// rate. Laid out, scaled and remembered like a monitor, except that its
-/// setups are never saved (memory.rs). Its name, `MEM-<n>`.
+/// setups are never saved (memory.rs). Its name, `MEM-<n>`: the next, or
+/// `again`, one that was taken away (a monitor plugged in again keeps its
+/// connector's name).
 pub fn add_memory_screen(
     state: &mut Server,
     edid: Vec<u8>,
     px: (u32, u32),
     refresh_mhz: u32,
+    again: Option<&str>,
 ) -> Result<String, String> {
     use smithay::backend::renderer::Offscreen;
     if !(1..=8192).contains(&px.0) || !(1..=8192).contains(&px.1) || !(1_000..=500_000).contains(&refresh_mhz) {
         return Err("a screen from 1x1 to 8192x8192 pixels, 1 to 500 Hz".into());
     }
-    let n = MEMORY_SCREENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let next = MEMORY_SCREENS.load(std::sync::atomic::Ordering::Relaxed);
+    let n = match again {
+        Some(name) => {
+            let had = name.strip_prefix("MEM-").and_then(|n| n.parse().ok()).filter(|n| (1..next).contains(n));
+            had.ok_or_else(|| format!("no screen was ever named {name}"))?
+        }
+        None => MEMORY_SCREENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    };
     let name = format!("MEM-{n}");
+    if memory_screens(state).contains(&name) {
+        return Err(format!("{name} is there already"));
+    }
     let crtc: crtc::Handle = smithay::reexports::drm::control::from_u32(n).ok_or("no number for it")?;
     let dh = state.display_handle.clone();
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
@@ -2930,6 +2974,12 @@ struct RemoteView {
     /// The pointer left out of it (a recording's choice; viewers' views
     /// draw it).
     no_pointer: bool,
+    /// Whether its screen is there, and how long it has not been; `gone`: it
+    /// was unplugged, and what shows it ends.
+    away: Away,
+    gone: bool,
+    /// The screen's pixels when it began.
+    screen_px: (u32, u32),
     /// A recording's readbacks issued and not yet taken (record_issue,
     /// record_take): the GPU copies into memory of its own while the next
     /// frames draw, and nothing waits for it.
@@ -2942,6 +2992,45 @@ struct RemoteView {
     /// helper's encoder reads itself; the view is copied into one on the
     /// GPU instead of read back. Empty: read back (shared memory).
     ring: Vec<smithay::backend::allocator::dmabuf::Dmabuf>,
+}
+
+/// How long a screen is gone, without a break, before what shows it (a remote
+/// view, a recording, a share) ends: a link that bounces or a monitor slow to
+/// wake is back well within it.
+const UNPLUGGED_AFTER: Duration = Duration::from_secs(10);
+
+/// Since when a view's screen is gone, if it is.
+#[derive(Default)]
+struct Away(Option<std::time::Instant>);
+
+#[derive(Debug, PartialEq)]
+enum Look {
+    Here,
+    /// Gone, and the wait for it begins with this look.
+    WaitBegins,
+    Waiting,
+    Unplugged,
+}
+
+impl Away {
+    /// A look at whether the screen is `there`. While the screens are off, or
+    /// the seat is another console's (`dark`), gone is not unplugged: some
+    /// monitors drop their link in standby, and one that comes back is set up
+    /// only when the screens come on. The wait begins afresh after.
+    fn look(&mut self, there: bool, dark: bool, now: std::time::Instant) -> Look {
+        if there || dark {
+            self.0 = None;
+            return if there { Look::Here } else { Look::Waiting };
+        }
+        match self.0 {
+            None => {
+                self.0 = Some(now);
+                Look::WaitBegins
+            }
+            Some(since) if now.saturating_duration_since(since) >= UNPLUGGED_AFTER => Look::Unplugged,
+            Some(_) => Look::Waiting,
+        }
+    }
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -3127,10 +3216,10 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         want
     };
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
-    let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
+    let Some((key, s)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));
     };
-    let key = *key;
+    let (key, screen_px) = (*key, s.px);
     let id = REMOTE_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let who: String = who.chars().filter(|c| !c.is_control()).take(40).collect();
     let who = if who.trim().is_empty() { "A remote viewer".to_string() } else { who.trim().to_string() };
@@ -3150,6 +3239,9 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         sent: Vec::new(),
         record: false,
         no_pointer: false,
+        away: Away::default(),
+        gone: false,
+        screen_px,
         reads: Vec::new(),
         ring: Vec::new(),
     });
@@ -3178,10 +3270,10 @@ pub fn record_view_start(
     let scale = output.current_scale().fractional_scale();
     let (want, _) = record_px_whole(geo.size, scale, whole);
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
-    let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
+    let Some((key, s)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));
     };
-    let key = *key;
+    let (key, screen_px) = (*key, s.px);
     let id = REMOTE_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     b.remotes.push(RemoteView {
         id,
@@ -3199,6 +3291,9 @@ pub fn record_view_start(
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
+        away: Away::default(),
+        gone: false,
+        screen_px,
         reads: Vec::new(),
         ring: Vec::new(),
     });
@@ -3550,26 +3645,57 @@ pub fn record_picture(state: &mut Server, id: u32) -> Option<((u32, u32), Vec<u8
 }
 
 /// A view's size in pixels now (0x0 before its first frame); None if it is
-/// gone, or its screen is (unplugged: no frame comes any more). A screen set
-/// up again in another mode goes and comes back within one turn of the event
-/// loop, so it is never missed here.
+/// gone, or its screen was unplugged (`Away`). A recording's view of a screen
+/// that has other pixels than when it began: those pixels, whatever its last
+/// frame was (one of the same shape would fit the old size, scaled).
 pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
     let b = state.backend.as_ref()?;
     let r = b.remotes.iter().find(|r| r.id == id)?;
-    if !b.surfaces.values().any(|s| s.connector == r.source) {
+    if r.gone {
         return None;
+    }
+    if r.record
+        && let Some(s) = b.surfaces.values().find(|s| s.connector == r.source)
+        && s.px != r.screen_px
+    {
+        return Some(s.px);
     }
     Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
 }
 
-/// The viewers of a screen that was unplugged told and let go: their views
-/// would stay frozen, and go on by themselves were it plugged in again.
+/// Each view's screen looked for: a viewer is told when the wait for one that
+/// went begins, and let go when it was unplugged; recordings and shares see it
+/// in `view_size`.
 fn remote_unplugged(state: &mut Server) {
-    for id in remote_ids(state) {
-        if view_size(state, id).is_none() {
-            state.remote_screen_gone(id);
+    let off = state.energy.screens_off;
+    let Some(b) = state.backend.as_mut() else { return };
+    let dark = off || b.paused;
+    let now = std::time::Instant::now();
+    let (mut away, mut gone) = (Vec::new(), Vec::new());
+    for r in &mut b.remotes {
+        let look = r.away.look(b.surfaces.values().any(|s| s.connector == r.source), dark, now);
+        r.gone = look == Look::Unplugged;
+        match look {
+            Look::WaitBegins if !r.record => away.push(r.id),
+            Look::Unplugged if !r.record => gone.push(r.id),
+            _ => {}
         }
     }
+    for id in away {
+        state.remote_screen_away(id);
+    }
+    for id in gone {
+        state.remote_screen_gone(id);
+    }
+}
+
+/// Whether the screen a new viewer asks for (`name`; empty: any) is not there,
+/// and one that came back while the screens were off waits for them to come on.
+pub fn screen_waits(state: &Server, name: &str) -> bool {
+    state.energy.screens_off
+        && state.backend.as_ref().is_some_and(|b| {
+            !b.waiting.is_empty() && !b.surfaces.values().any(|s| name.is_empty() || s.connector == name)
+        })
 }
 
 /// While there are remote views, every 16 ms: a view whose screen is not
@@ -3583,7 +3709,9 @@ fn remote_clock(state: &mut Server) {
         if b.remotes.is_empty() {
             return TimeoutAction::Drop;
         }
-        if !b.paused {
+        if b.paused {
+            remote_unplugged(st);
+        } else {
             let off = st.energy.screens_off;
             let idle: Vec<Key> = b
                 .surfaces

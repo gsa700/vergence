@@ -378,6 +378,11 @@ impl Server {
                     Some(from) => format!("{} ({from})", clean_name(&name)),
                     None => format!("{} (a program here)", clean_name(&name)),
                 };
+                // No screen there, but one waiting for the screens to come on:
+                // with nobody at the desk, only this viewer can wake them.
+                if crate::drm::screen_waits(self, &screen) {
+                    self.energy_activity();
+                }
                 let screens: Vec<(String, u32, u32)> = self
                     .space
                     .outputs()
@@ -562,6 +567,14 @@ impl Server {
         let c = self.remote.conns.remove(i);
         tracing::info!("remote: connection {} ({}) ended", c.id, c.program);
         self.remote_left(c);
+    }
+
+    /// The screen view `view` shows went: its viewer is told, and the view goes
+    /// on if it comes back in time (drm.rs, UNPLUGGED_AFTER).
+    pub fn remote_screen_away(&mut self, view: u32) {
+        if let Some(c) = self.remote.conns.iter().find(|c| c.view == Some(view)) {
+            send(&c.writer, &ToViewer::Notice { text: "The screen went away; waiting for it".into() });
+        }
     }
 
     /// The screen view `view` showed was unplugged: its viewer is told so and
