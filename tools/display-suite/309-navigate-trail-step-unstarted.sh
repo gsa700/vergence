@@ -2,8 +2,8 @@
 # taken for the step's. A page asks whether to leave it and is told no; the
 # page before is a file, which no page from the web may open; a page's script
 # keeps it busy past the time a load is waited for; the page is reloaded
-# instead; the place stepped to is renamed by the page. Back and Forward go on
-# working after each. Skipped where WebKit or python3 is missing.
+# instead; the place stepped to is renamed by the page; the page before cannot
+# load, its server or its file gone. Back and Forward go on working after each. Skipped where WebKit or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -28,6 +28,9 @@ pages = {
     'ask1': link('/ask2'),
     'ask2': '<p style="height:90vh">text</p><script>addEventListener("beforeunload",e=>{e.preventDefault();e.returnValue="x"})</script>',
     'web': 'the end',
+    'dead1': link('/dead2'),
+    'dead2': link('/dead3'),
+    'dead3': 'the end',
     'busy1': link('/busy2'),
     'busy2': '<p style="height:90vh">text</p><script>addEventListener("mousedown",()=>{const e=Date.now()+13000;while(Date.now()<e);})</script>',
     'again1': link('/again2'),
@@ -45,6 +48,9 @@ class H(http.server.BaseHTTPRequestHandler):
         open(out + '/hits', 'a').write(name + '\n')
         if name in ('busy1', 'again1') and slow():
             time.sleep(15)
+        if name == 'dead2' and slow():
+            self.close_connection = True
+            return
         body = ('<!doctype html><title>%s</title><body style="margin:0">%s' % (name, pages[name])).encode()
         try:
             self.send_response(200)
@@ -191,6 +197,38 @@ EOF
     titled "part — Navigate"; sleep 0.5
     press 'button "Back"'
     check "$(yes_if 'titled "top — Navigate"')" "and Back twice: the first place ($(nav_title))"
+    close_nav
+
+    # Its server drops the connection.
+    resumed "$site/dead1" dead1 dead2 dead3
+    echo slow >"$OUT/how"; n=$(hits dead2)
+    press 'button "Back"'
+    check "$(yes_if 'more dead2 "$n" 8')" "Back to a page whose server is gone: asked for"
+    sleep 1; shot MEM-1 dead >/dev/null
+    press 'button "Back"'
+    check "$(yes_if 'titled "dead1 — Navigate"')" "Back from its error page: the page before it ($(nav_title))"
+    : >"$OUT/how"; sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "dead2 — Navigate"')" "Forward, the server there again: its page ($(nav_title))"
+    sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "dead3 — Navigate"')" "and the last ($(nav_title))"
+    close_nav
+
+    # A file that is gone.
+    printf '<!doctype html><title>file1</title><body style="margin:0"><a href="gone.html" style="display:block;height:100vh">on</a>' >"$OUT/file1.html"
+    sed 's/<title>file</<title>gone</' "$OUT/file.html" >"$OUT/gone.html"
+    resumed "file://$OUT/file1.html" file1 gone web
+    mv "$OUT/gone.html" "$OUT/moved.html"
+    press 'button "Back"'; sleep 2; shot MEM-1 gone >/dev/null
+    press 'button "Back"'
+    check "$(yes_if 'titled "file1 — Navigate"')" "Back twice over a file that is gone: the one before it ($(nav_title))"
+    mv "$OUT/moved.html" "$OUT/gone.html"; sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "gone — Navigate"')" "Forward, the file there again ($(nav_title))"
+    sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "web — Navigate"')" "and the last ($(nav_title))"
     close_nav
     kill $srv 2>/dev/null
 }

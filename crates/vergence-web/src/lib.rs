@@ -96,6 +96,8 @@ pub struct Step {
     /// The address it leaves, if it leads to another place in that page.
     leaves: Option<String>,
     began: std::time::Instant,
+    /// Its page could not load: WebKit's page saying so takes its place.
+    failed: bool,
 }
 
 /// How long a step's load may take to begin with nothing loading in the view;
@@ -700,6 +702,7 @@ impl WebView {
             from: self.entry(),
             leaves: Some(self.page_uri()).filter(|from| same_page(from, uri)),
             began: std::time::Instant::now(),
+            failed: false,
         });
     }
 
@@ -707,6 +710,7 @@ impl WebView {
     /// (its load never began, and nothing told so) is ended here.
     fn stepping(&mut self) -> bool {
         if self.step.as_ref().is_some_and(|s| s.began.elapsed() >= STEP_BEGINS) && !self.progress().1 {
+            self.step = None;
             self.came_to_nothing();
         }
         self.step.is_some()
@@ -788,10 +792,11 @@ impl WebView {
         }
     }
 
-    /// A resume or step that came to nothing (its page could not load).
+    /// The page of a resume or step could not load. The page that says so
+    /// stands in its place on the trail: its coming ends the step.
     pub fn step_failed(&mut self) {
-        if let Some(s) = self.step.take() {
-            (self.behind, self.ahead) = (None, s.ahead);
+        if let Some(s) = &mut self.step {
+            s.failed = true;
         }
         self.then.clear();
         self.then_on = 0;
@@ -801,7 +806,7 @@ impl WebView {
     /// (stopped, refused, a download): the page it was to replace is still
     /// there, with what was behind and ahead of it.
     pub fn came_to_nothing(&mut self) {
-        self.step = None;
+        self.step = self.step.take().filter(|s| s.failed);
         self.then.clear();
         self.then_on = 0;
     }
