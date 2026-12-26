@@ -257,6 +257,11 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
 /// there was none. Only while the new one is still what was written: one
 /// changed since is nowhere else.
 fn undo_side(side: &Side) -> Result<(), Refused> {
+    if let Some(folder) = side.path.parent()
+        && gone(folder)
+    {
+        return Err(Refused::Gone("its folder is gone".into()));
+    }
     if let Ok(m) = fs::symlink_metadata(&side.path)
         && (m.file_type().is_symlink() || !m.is_file())
     {
@@ -436,22 +441,22 @@ pub fn undo(batch: &Batch) -> Vec<(String, String)> {
     undo_and_changed(batch).0
 }
 
-/// [`undo`], and which of the files not undone were changed since the write:
-/// trying again changes nothing for those.
-pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>) {
-    let mut changed = Vec::new();
+/// [`undo`], and which of the files not undone were changed since the write,
+/// and which are gone: trying again changes nothing for those.
+pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut changed, mut gone) = (Vec::new(), Vec::new());
     let mut problems = Vec::new();
     let mut failed = Vec::new();
     for entry in &batch.files {
         if let Err(e) = caught(|| undo_one(entry)) {
-            problems.push((name_of(&entry.original), e.told(&entry.original, &mut changed)));
+            problems.push((name_of(&entry.original), e.told(&entry.original, &mut changed, &mut gone)));
             failed.push(entry.clone());
         }
     }
     let mut failed_sides = Vec::new();
     for side in &batch.sides {
         if let Err(e) = caught(|| undo_side(side)) {
-            problems.push((name_of(&side.path), e.told(&side.path, &mut changed)));
+            problems.push((name_of(&side.path), e.told(&side.path, &mut changed, &mut gone)));
             failed_sides.push(side.clone());
         }
     }
@@ -465,7 +470,7 @@ pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>) 
     if let Err(e) = marked {
         problems.push(("backup".into(), format!("could not be marked: {e}")));
     }
-    (problems, changed)
+    (problems, changed, gone)
 }
 
 /// Gives up undoing `paths` of the write in `folder`: they leave its manifest,
@@ -502,15 +507,21 @@ fn replace_manifest(folder: &Path, files: &[Entry], sides: &[Side]) -> io::Resul
 enum Refused {
     /// It was changed since the write: it stays as it is.
     Changed(String),
+    /// It is not there: moved, deleted, or on a drive that is not connected.
+    Gone(String),
     Other(String),
 }
 
 impl Refused {
-    /// The words, the file noted in `changed` if that is why.
-    fn told(self, path: &Path, changed: &mut Vec<PathBuf>) -> String {
+    /// The words, the file noted in `changed` or `gone` if that is why.
+    fn told(self, path: &Path, changed: &mut Vec<PathBuf>, gone: &mut Vec<PathBuf>) -> String {
         match self {
             Refused::Changed(why) => {
                 changed.push(path.to_path_buf());
+                why
+            }
+            Refused::Gone(why) => {
+                gone.push(path.to_path_buf());
                 why
             }
             Refused::Other(why) => why,
@@ -530,11 +541,20 @@ impl From<&str> for Refused {
     }
 }
 
+/// Whether nothing is at `path`, for certain: one that cannot be looked at (no
+/// permission, a disk that fails) is not gone.
+fn gone(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+}
+
 fn undo_one(entry: &Entry) -> Result<(), Refused> {
     let path = &entry.original;
-    if !path.exists() {
-        return Err("the file is gone".into());
+    if gone(path) {
+        return Err(Refused::Gone("the file is gone".into()));
     }
+    // There, but not to be looked at now: tried again at the next Undo.
+    fs::symlink_metadata(path).map_err(|e| format!("cannot be read: {e}"))?;
     if let Some(p) = write_problem(path) {
         return Err(Refused::Changed(p));
     }

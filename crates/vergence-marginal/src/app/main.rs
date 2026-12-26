@@ -688,7 +688,7 @@ impl Marginal {
         }
     }
 
-    /// An Undo left files changed since that write: Skip, or leave it at that.
+    /// An Undo left files changed since that write, or gone: Skip, or leave it at that.
     fn ask_to_skip(&mut self, window: &mut Window) {
         // One question at a time: asked once the other is answered.
         if self.asking.is_some() {

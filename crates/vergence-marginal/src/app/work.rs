@@ -54,7 +54,7 @@ pub enum Event {
         undo: bool,
         problems: Vec<(String, String)>,
         albums: Vec<Album>,
-        /// What Undo left because it was changed since: the window offers to skip it.
+        /// What Undo left because it was changed since, or is gone: the window offers to skip it.
         refused: Option<Refused>,
     },
     /// What an Undo left was skipped, or why not.
@@ -70,11 +70,14 @@ pub enum Event {
     },
 }
 
-/// The files of a write that Undo leaves as they are, changed since that write.
+/// The files of a write that Undo leaves as they are, changed since that write
+/// or gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub folder: PathBuf,
     pub files: Vec<PathBuf>,
+    /// How many of them are gone.
+    pub gone: usize,
     pub then: Then,
 }
 
@@ -101,13 +104,12 @@ fn short(p: Option<&Path>) -> String {
 }
 
 impl Refused {
-    /// The files: one with its folder, two, or one and how many more.
+    /// The files: one with its folder, or one and how many more.
     fn names(&self) -> String {
-        let name = |k: usize| short(self.files.get(k).map(PathBuf::as_path));
+        let name = short(self.files.first().map(PathBuf::as_path));
         match self.files.len() {
-            1 => format!("“{}” in “{}”", name(0), short(self.files[0].parent())),
-            2 => format!("“{}” and “{}”", name(0), name(1)),
-            n => format!("“{}” and {} more", name(0), n.saturating_sub(1)),
+            1 => format!("“{name}” in “{}”", short(self.files[0].parent())),
+            n => format!("“{name}” and {} more", n.saturating_sub(1)),
         }
     }
 
@@ -125,18 +127,33 @@ impl Refused {
         let names = self.names();
         let then = self.then();
         if self.files.len() == 1 {
-            let detail = format!("It changed after the write, so Undo leaves it as it is. After Skip, {then}");
+            // Its drive may be out: Skip would then give up more than the person means to.
+            let why = if self.gone > 0 {
+                "It is gone: moved, deleted, or its drive is out."
+            } else {
+                "It changed after the write, so Undo leaves it as it is."
+            };
+            let detail = format!("{why} After Skip, {then}");
             (format!("Skip {names}?"), detail)
         } else {
-            let detail =
-                format!("{names} changed after the write, so Undo leaves them as they are. After Skip, {then}");
+            let why = match self.gone {
+                0 => "changed after the write, so Undo leaves them as they are.",
+                n if n == self.files.len() => "are gone: moved, deleted, or their drive is out.",
+                _ => "changed after the write or are gone.",
+            };
+            let detail = format!("{names} {why} After Skip, {then}");
             (format!("Skip {} files?", self.files.len()), detail)
         }
     }
 
     /// Said once they are skipped.
     pub fn skipped(&self) -> String {
-        let left = if self.files.len() == 1 { "is left as it is" } else { "are left as they are" };
+        let left = match (self.files.len(), self.gone) {
+            (1, 0) => "is left as it is",
+            (1, _) => "is gone",
+            (n, gone) if gone == n => "are gone",
+            _ => "are left as they are",
+        };
         format!("Skipped: {} {left}. Now {}", self.names(), self.then())
     }
 }
@@ -282,8 +299,8 @@ fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
                 let batch = root.as_deref().and_then(write::latest);
                 match batch {
                     Some(b) => {
-                        let (problems, changed) = write::undo_and_changed(&b);
-                        let refused = refused(root.as_deref(), &b.folder, changed);
+                        let (problems, changed, gone) = write::undo_and_changed(&b);
+                        let refused = refused(root.as_deref(), &b.folder, changed, gone);
                         let mut folders: Vec<PathBuf> =
                             b.paths().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
                         folders.sort();
@@ -311,20 +328,22 @@ fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
 }
 
 /// What the window offers to skip of the write in `folder`, whose manifest now
-/// holds what was not undone; None when nothing was `changed` since.
-fn refused(root: Option<&Path>, folder: &Path, changed: Vec<PathBuf>) -> Option<Refused> {
-    if changed.is_empty() {
+/// holds what was not undone; None when nothing was `changed` since or is
+/// `gone`.
+fn refused(root: Option<&Path>, folder: &Path, changed: Vec<PathBuf>, gone: Vec<PathBuf>) -> Option<Refused> {
+    let (gone, files) = (gone.len(), [changed, gone].concat());
+    if files.is_empty() {
         return None;
     }
     let left = write::read_batch(folder).map_or(0, |b| b.paths().count());
-    let then = if left > changed.len() {
+    let then = if left > files.len() {
         Then::Rest
     } else if root.is_some_and(|r| write::older(r, folder)) {
         Then::Older
     } else {
         Then::Nothing
     };
-    Some(Refused { folder: folder.to_path_buf(), files: changed, then })
+    Some(Refused { folder: folder.to_path_buf(), files, gone, then })
 }
 
 /// The backups folder's size, its writes, and whether the newest can be undone.
@@ -358,20 +377,39 @@ mod tests {
     #[test]
     fn the_question_names_the_files_and_says_what_comes_next() {
         let file = |n: &str| PathBuf::from("/music/Band/1999 - Album").join(n);
-        let mut r = Refused { folder: "/b".into(), files: vec![file("cover.jpg")], then: Then::Older };
+        let mut r = Refused { folder: "/b".into(), files: vec![file("cover.jpg")], gone: 0, then: Then::Older };
         assert_eq!(r.question().0, "Skip “cover.jpg” in “1999 - Album”?");
         assert_eq!(
             r.question().1,
             "It changed after the write, so Undo leaves it as it is. After Skip, Undo goes on to the older write."
         );
+        r.gone = 1;
+        r.then = Then::Rest;
+        assert_eq!(
+            r.question().1,
+            "It is gone: moved, deleted, or its drive is out. After Skip, Undo goes on with the rest of that write."
+        );
+        assert!(r.skipped().starts_with("Skipped: “cover.jpg” in “1999 - Album” is gone. Now"));
+        r.gone = 0;
         r.files.extend(["2.lrc", "3.lrc", "4.lrc", "5.lrc"].map(file));
         r.then = Then::Nothing;
         let (words, detail) = r.question();
         assert_eq!(words, "Skip 5 files?");
         assert!(detail.starts_with("“cover.jpg” and 4 more changed after the write"), "{detail}");
         assert!(r.skipped().ends_with("are left as they are. Now there is no older write to undo."));
+        r.gone = 5;
+        assert!(r.question().1.starts_with("“cover.jpg” and 4 more are gone: moved"), "{}", r.question().1);
+        r.gone = 2;
+        assert!(r.question().1.contains("changed after the write or are gone"), "{}", r.question().1);
         // The window has room for three lines under one, or two under two.
-        r.files = vec![file(&format!("{}.flac", "long name ".repeat(9)))];
-        assert!(r.question().0.chars().count() < 80 && r.question().1.chars().count() < 110);
+        let long = file(&format!("{}.flac", "long name ".repeat(9)));
+        for (files, gone) in [(1, 0), (1, 1), (2, 0), (2, 1), (2, 2)] {
+            for then in [Then::Older, Then::Rest, Then::Nothing] {
+                (r.files, r.gone, r.then) = (vec![long.clone(); files], gone, then);
+                let (words, detail) = r.question();
+                let (words, detail) = (words.chars().count(), detail.chars().count());
+                assert!(words < 80 && detail < if files == 1 { 110 } else { 160 }, "{:?}", r.question());
+            }
+        }
     }
 }

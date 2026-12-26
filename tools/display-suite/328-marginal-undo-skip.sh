@@ -2,7 +2,7 @@
 # file of the second changed by another program. Undo takes back the rest of
 # that write, leaves the changed file and asks: Escape changes nothing and
 # the same is asked at the next Undo; Skip changes no file either, and the
-# Undo after it takes back the write before.
+# Undo after it takes back the write before. Then the same with a file gone.
 scenario() {
     music=$OUT/music
     rm -rf "$music"
@@ -116,6 +116,22 @@ PY
     check "$(yes_if "wait_for 10 has 'Outcome: Undone'")" "Undo takes back the write before"
     check "$(yes_if "diff -r '$OUT/music-before/Aqua Group' '$music/Aqua Group' >/dev/null")" "every file of it as it was"
     check "$(yes_if "[ \"\$(sha256sum < \"\$f\")\" = '$sum' ]")" "the skipped file as the other program left it"
+
+    # A file of the newest write gone.
+    scheme light
+    genre 'Blue Lagoon' Pop funk
+    genre 'Night Sky' '2 values' swing
+    mv "$f" "$OUT/three.flac"
+    press 'Undo the last write'
+    check "$(yes_if "wait_for 10 asks")" "a file gone: Undo asks as well"
+    sleep 0.6; vctl tree "$(question)" > "$OUT/gone.tree.txt"
+    shot MEM-1 undo-gone >/dev/null
+    check "$(yes_if "grep -q 'It is gone: moved, deleted, or its drive is out' '$OUT/gone.tree.txt'")" "it says the file is gone"
+    n=$(vctl tree "$(question)" | sed -n 's/^[> ]*#\([0-9]*\) button "Skip".*/\1/p' | head -1)
+    vctl act "$(question)" "$n" press >/dev/null
+    check "$(yes_if "wait_for 10 has 'is gone. Now Undo goes on to the older write'")" "Skip: said"
+    sleep 0.8; press 'Undo the last write'
+    check "$(yes_if "wait_for 10 has 'Outcome: Undone' && diff -r '$OUT/music-before/Aqua Group' '$music/Aqua Group' >/dev/null && [ ! -e \"\$f\" ]")" "Undo takes back the write before, and makes nothing where the file was"
     spkill -x vergence-margin
     printf '%s\n' "$before" > "$HEADLESS_HOME/.config/vergence/desktop.toml"
 }
