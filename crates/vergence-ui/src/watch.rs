@@ -4,7 +4,8 @@
 //!
 //! On Linux, inotify, on each folder named and on the folder of each file
 //! named (an editor that saves by writing a new file and renaming it over
-//! the old one leaves a watch on the file itself watching nothing). Where
+//! the old one leaves a watch on the file itself watching nothing), and,
+//! for a link, on the folder of the file it leads to. Where
 //! nothing can tell (a network file system, where changes made on other
 //! machines go untold; a system without inotify, FreeBSD for now: kqueue
 //! needs a descriptor per file), [`Watch::start`] gives None, and the
@@ -43,7 +44,10 @@ impl Watch {
         if paths.is_empty() || paths.iter().any(|p| is_network(p)) {
             return None;
         }
-        imp::start(paths, Box::new(wake))
+        // A linked file is written where it is kept: nothing changes beside the link.
+        let linked = paths.iter().filter(|p| p.is_symlink() && !p.is_dir()).filter_map(|p| p.canonicalize().ok());
+        let paths: Vec<PathBuf> = paths.iter().cloned().chain(linked).collect();
+        imp::start(&paths, Box::new(wake))
     }
 
     /// Whether something watched changed since this was last asked.
@@ -152,7 +156,19 @@ mod imp {
             if wd < 0 {
                 return None;
             }
-            watched.insert(wd, f);
+            // The same folder by another name has the same number.
+            match (watched.remove(&wd), f) {
+                (Some(For::Names(mut had)), For::Names(more)) => {
+                    had.extend(more);
+                    watched.insert(wd, For::Names(had));
+                }
+                (Some(For::All), _) => {
+                    watched.insert(wd, For::All);
+                }
+                (_, f) => {
+                    watched.insert(wd, f);
+                }
+            }
         }
         let mut ends = [-1i32; 2];
         // SAFETY: pipe2(2) writes two descriptors into our array.
@@ -268,6 +284,28 @@ mod tests {
         std::fs::rename(d.join(".notes.tmp"), &f).unwrap();
         rx.recv_timeout(Duration::from_secs(2)).expect("replaced: told");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_linked_file_written_where_it_is_kept_is_told() {
+        let (d, kept) = (dir("link"), dir("link-kept"));
+        std::fs::write(kept.join("notes.txt"), "one").unwrap();
+        std::fs::write(kept.join("plain.txt"), "one").unwrap();
+        std::os::unix::fs::symlink(kept.join("notes.txt"), d.join("shown.txt")).unwrap();
+        // The folder it is kept in, by another name, for another file.
+        std::os::unix::fs::symlink(&kept, d.join("folder")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _w = Watch::start(&[d.join("folder/plain.txt"), d.join("shown.txt")], move || {
+            let _ = tx.send(());
+        })
+        .expect("a watch");
+        for name in ["notes.txt", "plain.txt"] {
+            std::fs::write(kept.join(name), "two").unwrap();
+            rx.recv_timeout(Duration::from_secs(2)).expect(name);
+            while rx.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&kept);
     }
 
     #[test]
