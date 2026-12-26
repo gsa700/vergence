@@ -3436,9 +3436,12 @@ fn listen() -> Result<(UnixListener, std::fs::File), String> {
     Ok((listener, lock))
 }
 
-/// Reads what a program sent; false: it hung up or broke the protocol.
+/// Reads what a program sent; false: it hung up or broke the protocol. What
+/// it sent before it hung up is done all the same: closing its window at once
+/// after a change does not lose the change.
 fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
     let mut requests = Vec::new();
+    let mut gone = false;
     {
         let mut s = service.borrow_mut();
         let Some(p) = s.programs.get_mut(&program) else { return false };
@@ -3447,11 +3450,17 @@ fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
         let mut buf = [0u8; 16384];
         for _ in 0..64 {
             match (&p.stream).read(&mut buf) {
-                Ok(0) => return false,
+                Ok(0) => {
+                    gone = true;
+                    break;
+                }
                 Ok(n) => p.reader.push(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return false,
+                Err(_) => {
+                    gone = true;
+                    break;
+                }
             }
         }
         loop {
@@ -3471,7 +3480,7 @@ fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
             return false;
         }
     }
-    true
+    !gone
 }
 
 /// Every message read from the server and not yet handled; false if the

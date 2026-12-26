@@ -1177,11 +1177,13 @@ type Tick = Box<dyn FnMut() -> bool>;
 
 /// Calls `f(true)` whenever `fd` is readable, or `f(false)` once when it hangs
 /// up or fails; the watch ends when `f` returns false (and after `f(false)`).
+/// One hung up with something still to read is readable first: what was sent
+/// last is not lost with the sender.
 pub fn watch(fd: std::os::fd::RawFd, f: Watch) {
     unsafe extern "C" fn ready(_: c_int, cond: c_uint, data: GPointer) -> ffi::Gboolean {
         // SAFETY: the box made below, alive until GLib calls drop_watch.
         let f = unsafe { &mut *(data as *mut Watch) };
-        let ok = cond & (ffi::G_IO_HUP | ffi::G_IO_ERR) == 0;
+        let ok = cond & ffi::G_IO_IN != 0 || cond & (ffi::G_IO_HUP | ffi::G_IO_ERR) == 0;
         (f(ok) && ok) as ffi::Gboolean
     }
     unsafe extern "C" fn drop_watch(data: GPointer) {
