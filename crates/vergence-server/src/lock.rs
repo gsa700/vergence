@@ -692,6 +692,9 @@ impl Server {
             }
             self.pointer_image.status = CursorImageStatus::default_named();
         }
+        if let Some(b) = self.backend.as_mut() {
+            b.lock_begins();
+        }
         self.redraw_all();
     }
 

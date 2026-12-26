@@ -3126,6 +3126,17 @@ impl Backend {
         }
     }
 
+    /// The session locks: a screen whose frames were refused, and which waits
+    /// for its next try, is drawn as soon as an idle one (wake_idle), so what
+    /// it shows of the session goes.
+    pub fn lock_begins(&mut self) {
+        let now = std::time::Instant::now();
+        for s in self.surfaces.values_mut() {
+            s.idle |= s.refusals.holds(now);
+            s.refusals.at_once();
+        }
+    }
+
     /// Every monitor's scan-out buffers let go (Surface::reset_buffers).
     fn reset_buffers(&mut self) {
         for s in self.surfaces.values_mut() {
