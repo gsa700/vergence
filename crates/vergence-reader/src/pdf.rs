@@ -1374,7 +1374,9 @@ impl Layout {
     pub fn show_thumb(&mut self, p: usize, r: Rect) {
         let Some(&t) = self.thumb_tops().get(p) else { return };
         let h = self.thumb_size(p).1;
-        if t < self.thumb_top + THUMB_GAP {
+        // A strip too short for it (or not shown: no height yet) begins at
+        // it: there "above" and "below" are both true, turn about.
+        if t < self.thumb_top + THUMB_GAP || r.h < h + 2.0 * THUMB_GAP {
             self.thumb_top = t - THUMB_GAP;
         } else if t + h > self.thumb_top + r.h - THUMB_GAP {
             self.thumb_top = t + h + THUMB_GAP - r.h;
@@ -1611,6 +1613,17 @@ mod tests {
         d.set_mode(Mode::Page, None, r);
         assert!((d.zoom(r) - 468.0 / 792.0).abs() < 1e-5);
         assert!(d.page_fits(r));
+    }
+
+    #[test]
+    fn a_hidden_strip_keeps_one_place_for_a_page() {
+        let mut d = Layout::sized(vec![LETTER; 9]);
+        let hidden = Rect::new(0.0, 0.0, 0.0, 0.0);
+        d.show_thumb(4, hidden);
+        let once = d.thumb_top;
+        d.show_thumb(4, hidden);
+        assert_eq!(d.thumb_top, once, "asked again, it stays");
+        assert_eq!(once, d.thumb_tops()[4] - THUMB_GAP);
     }
 
     #[test]
