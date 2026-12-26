@@ -173,6 +173,16 @@ fn in_place(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Into the desktop's recent files (while they are kept), by its real path.
+/// A test's files are no one's recent files, and the list is the person's own.
+pub fn note_recent(path: &Path) {
+    if !cfg!(test)
+        && let Ok(full) = fs::canonicalize(path)
+    {
+        vergence_widgets::files::note_recent(&full);
+    }
+}
+
 /// A file's name as shown: its last part.
 pub fn name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())

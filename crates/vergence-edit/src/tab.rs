@@ -115,10 +115,7 @@ impl EditWindow {
     pub(crate) fn file_tab(&mut self, path: &Path) -> Option<DocTab> {
         match files::load(path) {
             Ok(l) => {
-                // Into the desktop's recent files (while they are kept).
-                if let Ok(full) = std::fs::canonicalize(path) {
-                    vergence_widgets::files::note_recent(&full);
-                }
+                files::note_recent(path);
                 if l.notice.is_some() {
                     self.notice = l.notice.clone();
                 }
