@@ -564,6 +564,20 @@ impl Server {
         self.remote_left(c);
     }
 
+    /// The screen view `view` showed was unplugged: its viewer is told so and
+    /// let go (connecting again, it gets a screen that is there).
+    pub fn remote_screen_gone(&mut self, view: u32) {
+        let Some(c) = self.remote.conns.iter().find(|c| c.view == Some(view)) else {
+            // No viewer's (the control socket's).
+            crate::drm::remote_stop(self, view);
+            return;
+        };
+        let (conn, writer) = (c.id, c.writer.clone());
+        send(&writer, &ToViewer::Notice { text: "The screen was unplugged".into() });
+        send(&writer, &ToViewer::Bye { reason: "the screen was unplugged".into() });
+        self.remote_close(conn);
+    }
+
     /// What every end of a connection needs, whoever ended it (`c` is out of
     /// the list already).
     fn remote_left(&mut self, c: Conn) {

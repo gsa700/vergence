@@ -3531,24 +3531,42 @@ pub fn record_blit(
 
 /// The recording's view as it is now, read back whole (XRGB8888 in memory
 /// order BGRA, as the helper's pictures): the thumbnail of a recording that
-/// went through the ring. Waits for the GPU: once, at the end.
-pub fn record_picture(state: &mut Server, id: u32) -> Option<Vec<u8>> {
+/// went through the ring, and its size (view_size has none once the screen
+/// is unplugged). Waits for the GPU: once, at the end.
+pub fn record_picture(state: &mut Server, id: u32) -> Option<((u32, u32), Vec<u8>)> {
     use smithay::backend::renderer::{Bind, ExportMem};
     let b = state.backend.as_mut()?;
     let r = b.remotes.iter_mut().find(|r| r.id == id)?;
     let buf = smithay::utils::Size::<i32, smithay::utils::Buffer>::from((r.px.w, r.px.h));
+    let size = (r.px.w.max(0) as u32, r.px.h.max(0) as u32);
     let tex = r.tex.as_mut()?;
     let fb = b.renderer.bind(tex).ok()?;
     let mapping = b.renderer.copy_framebuffer(&fb, smithay::utils::Rectangle::from_size(buf), Fourcc::Argb8888).ok()?;
     drop(fb);
-    b.renderer.map_texture(&mapping).ok().map(<[u8]>::to_vec)
+    b.renderer.map_texture(&mapping).ok().map(|px| (size, px.to_vec()))
 }
 
-/// A view's size in pixels now (0x0 before its first frame); None if gone.
+/// A view's size in pixels now (0x0 before its first frame); None if it is
+/// gone, or its screen is (unplugged: no frame comes any more). A screen set
+/// up again in another mode goes and comes back within one turn of the event
+/// loop, so it is never missed here.
 pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
     let b = state.backend.as_ref()?;
     let r = b.remotes.iter().find(|r| r.id == id)?;
+    if !b.surfaces.values().any(|s| s.connector == r.source) {
+        return None;
+    }
     Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
+}
+
+/// The viewers of a screen that was unplugged told and let go: their views
+/// would stay frozen, and go on by themselves were it plugged in again.
+fn remote_unplugged(state: &mut Server) {
+    for id in remote_ids(state) {
+        if view_size(state, id).is_none() {
+            state.remote_screen_gone(id);
+        }
+    }
 }
 
 /// While there are remote views, every 16 ms: a view whose screen is not
@@ -3578,6 +3596,7 @@ fn remote_clock(state: &mut Server) {
             // once the window has kept a size for a moment (not at every step
             // of a drag).
             st.remote_follow_window();
+            remote_unplugged(st);
             // Frames to the viewers that may take one (remote.rs).
             st.remote_service();
             // And to a recording's helper, when it has a slot free (recording.rs).

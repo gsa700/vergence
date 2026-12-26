@@ -842,8 +842,7 @@ impl Server {
             && rec.ring
         {
             let (view, part, now) = (rec.view, rec.part, rec.now.clone());
-            let size = crate::drm::view_size(self, view).unwrap_or_default();
-            if let Some(xrgb) = crate::drm::record_picture(self, view) {
+            if let Some((size, xrgb)) = crate::drm::record_picture(self, view) {
                 let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
                 copy_into(&mut now, part, 0, 0, size.0, size.1, &xrgb);
             }
