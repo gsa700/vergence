@@ -65,7 +65,10 @@ pub struct WebView {
     /// (`behind`, its address) in place of the view's own history, and
     /// Forward along the pages stepped back from (`ahead`). `step`: a
     /// resume or step is under way, its entry not known yet.
+    /// `floor_uri`: the floor's page as the trail has it (it may have moved,
+    /// or been renamed by its own script).
     floor: GPointer,
+    floor_uri: String,
     step: Option<Step>,
     behind: Option<String>,
     ahead: Vec<String>,
@@ -90,8 +93,8 @@ pub struct Step {
     resume: bool,
     /// The entry of the view's history it began at.
     from: GPointer,
-    /// It leads to a place in the page shown.
-    same_page: bool,
+    /// The address it leaves, if it leads to another place in that page.
+    leaves: Option<String>,
     began: std::time::Instant,
 }
 
@@ -419,6 +422,7 @@ impl WebView {
             find_text: String::new(),
             size: (0.0, 0.0, 1.0),
             floor: std::ptr::null_mut(),
+            floor_uri: String::new(),
             step: None,
             over: 0,
             behind: None,
@@ -529,8 +533,6 @@ impl WebView {
             page.map(|p| p.title.clone()).unwrap_or_default()
         };
         let mut floor = (back && self.at_floor()).then_some(0);
-        // The address of the page at the floor, for the trail behind it.
-        let mut floor_uri = self.uri();
         let mut own = Vec::new();
         for n in 1..=most as i32 + 1 + self.over {
             let item = self.nth(if back { -n } else { n });
@@ -547,14 +549,13 @@ impl WebView {
             };
             if back && !self.floor.is_null() && item == self.floor {
                 floor = Some(n as usize);
-                floor_uri = uri.clone();
             }
             // One only passed through may have gone before its title came.
             let named = if name.is_empty() { title(&uri) } else { name };
             own.push((uri, named));
         }
         let mut out = if back {
-            let behind = trail.map(|t| t.led_to(&floor_uri, most + 1)).unwrap_or_default();
+            let behind = trail.map(|t| t.led_to(&self.floor_uri, most + 1)).unwrap_or_default();
             places::back(own, floor, self.over as usize, behind)
         } else {
             let ahead = if self.at_floor() { self.ahead.as_slice() } else { &[] };
@@ -694,7 +695,7 @@ impl WebView {
             ahead,
             resume,
             from: self.entry(),
-            same_page: same_page(&self.page_uri(), uri),
+            leaves: Some(self.page_uri()).filter(|from| same_page(from, uri)),
             began: std::time::Instant::now(),
         });
     }
@@ -728,10 +729,13 @@ impl WebView {
     }
 
     /// A step to another place in the page shown is there: such a one loads
-    /// nothing and only the address changes, so no page is told to have come
+    /// nothing and only the address changes (to another than asked for, where
+    /// the page renames its places), so no page is told to have come
     /// ([`WebView::committed`] is for the caller to call).
     pub fn moved(&self) -> bool {
-        self.step.as_ref().is_some_and(|s| s.same_page && !self.progress().1 && s.uri == self.uri())
+        let Some((s, from)) = self.step.as_ref().and_then(|s| Some((s, s.leaves.as_ref()?))) else { return false };
+        let at = self.uri();
+        !self.progress().1 && (at == s.uri || at != *from && same_page(&at, &s.uri))
     }
 
     /// A step along the trail: `uri` takes the place of the entry the view
@@ -758,6 +762,7 @@ impl WebView {
     pub fn committed(&mut self, behind: impl FnOnce(&str) -> Option<String>) {
         if let Some(s) = self.step.take() {
             self.floor = self.entry();
+            self.floor_uri = s.uri;
             self.ahead = s.ahead;
             if s.resume {
                 self.over = 0;
@@ -768,7 +773,7 @@ impl WebView {
             self.ahead.clear();
         }
         if self.at_floor() {
-            self.behind = behind(&self.uri());
+            self.behind = behind(&self.floor_uri);
         }
         let then = std::mem::take(&mut self.then);
         if self.at_floor() && !then.is_empty() {

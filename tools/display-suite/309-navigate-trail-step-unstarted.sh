@@ -2,7 +2,7 @@
 # taken for the step's. A page asks whether to leave it and is told no; the
 # page before is a file, which no page from the web may open; a page's script
 # keeps it busy past the time a load is waited for; the page is reloaded
-# instead. Back and Forward go on
+# instead; the place stepped to is renamed by the page. Back and Forward go on
 # working after each. Skipped where WebKit or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
@@ -179,5 +179,18 @@ EOF
     check "$(yes_if 'titled "again1 — Navigate"')" "and Back goes to the page before ($(nav_title))"
     close_nav
 
+    # A place the page gives another name as it is reached.
+    resumed "$site/places" top part two
+    press 'button "Back"'
+    check "$(yes_if 'titled "part — Navigate"')" "Back to a place its page renames ($(nav_title))"
+    sleep 0.5
+    press 'button "Forward"'
+    check "$(yes_if 'titled "two — Navigate"')" "and Forward ($(nav_title))"
+    sleep 0.5
+    press 'button "Back"'
+    titled "part — Navigate"; sleep 0.5
+    press 'button "Back"'
+    check "$(yes_if 'titled "top — Navigate"')" "and Back twice: the first place ($(nav_title))"
+    close_nav
     kill $srv 2>/dev/null
 }
