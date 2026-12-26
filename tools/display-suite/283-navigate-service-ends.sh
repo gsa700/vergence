@@ -2,8 +2,9 @@
 # takes every page with it). The window starts it again by itself: the tab in
 # front comes back with its history, the one in back when it is looked at. A
 # service that ends again soon after is not started over and over: the window
-# says so, and Reload, or an address, starts it. Skipped where WebKit or
-# python3 is missing.
+# says so, and Reload, or an address, starts it. One that ends before the page
+# is back takes nothing of its history, and of two windows both come back.
+# Skipped where WebKit or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -17,10 +18,21 @@ scenario() {
     for n in Two Plain Typed; do
         printf '<!doctype html><title>%s</title><p>%s</p>\n' $n $n >"$site/$(echo $n | tr TP tp).html"
     done
-    # Never from WebKit's cache: a page loaded again is asked for again.
+    printf '<!doctype html><title>Before</title><a href=slow.html style="position:fixed;inset:0">on</a>\n' >"$site/before.html"
+    printf '<!doctype html><title>Slow</title><p>slow</p>\n' >"$site/slow.html"
+    # Never from WebKit's cache: a page loaded again is asked for again. The
+    # slow page is slow the second time it is asked for.
     python3 -I -c "
-import functools, http.server
+import functools, http.server, time
+asked = []
 class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/slow.html':
+            asked.append(1)
+            self.log_message('asked for the slow page')
+            if len(asked) == 2:
+                time.sleep(6)
+        super().do_GET()
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
@@ -90,5 +102,43 @@ s.serve_forever()" >"$OUT/http.log" 2>&1 &
     vctl key Return >/dev/null
     check "$(yes_if 'titled "Typed — Navigate"')" "ended once more: an address typed opens ($(nav_title))"
     check "$(yes_if '! vctl tree | grep -qF "stopped working"')" "with no note left"
+
+    # Ended again before the page it brings back has come: Reload has its history.
+    fresh() {
+        spstop -f "$TARGET/vergence-browser"
+        spstop -f "$TARGET/vergence-web\$"
+        rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"*
+    }
+    asked() { i=0; while [ "$(grep -c 'asked for the slow page' "$OUT/http.log")" -lt "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ $i -lt 100 ]; }
+    fresh
+    vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $base/before.html" >/dev/null
+    titled "Before — Navigate"
+    sleep 1
+    vctl pointer 960 600 >/dev/null; vctl press left >/dev/null; vctl release left >/dev/null
+    check "$(yes_if 'titled "Slow — Navigate"')" "a page with one before it ($(nav_title))"
+    sleep 1
+    ended
+    asked 2
+    ended
+    check "$(yes_if 'said "The web service stopped working"')" "ended while the page was coming back"
+    key ctrl+r
+    asked 3
+    sleep 1
+    key alt+Left
+    check "$(yes_if 'titled "Before — Navigate"')" "after Reload, Back still goes to the page before ($(nav_title))"
+
+    # Two windows on the one service, each reaching for the next at once.
+    for n in 1 2 3 4; do
+        fresh
+        for w in a b; do
+            vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser --new-window $base/plain.html?$w$n" >/dev/null
+            loaded "plain.html?$w$n" 1
+        done
+        sleep 1
+        ended
+        back=0
+        for w in a b; do loaded "plain.html?$w$n" 2 && back=$((back + 1)); done
+        check "$(yes_if '[ $back = 2 ] && ! vctl tree | grep -qE "stopped working|could not be started"')" "two windows, time $n: both come back ($back did)"
+    done
     kill $srv 2>/dev/null
 }
