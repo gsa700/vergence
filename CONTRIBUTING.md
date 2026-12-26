@@ -66,9 +66,10 @@ replaces the binaries a running session uses.
 
 ## Install (Void: the package)
 
-On Void, Vergence installs as one xbps package, `vergence`, under `/usr`
-(packaging/void/srcpkgs/vergence; docs/packaging.md). The
-package enables nothing, Void's way; afterwards run `sudo vergence-setup`
+On Void, Vergence installs under `/usr` as the xbps package `vergence`, which
+brings in the core (`vergence-core`) and a package for each app
+(packaging/void/srcpkgs; docs/packaging.md). They
+enable nothing, Void's way; afterwards run `sudo vergence-setup`
 once: it enables seatd, vdm, the system bus and polkitd, Wi-Fi and a system
 log, adds you to the seat's group, listing every change and asking once. Then log out
 and back in, or reboot.
@@ -77,7 +78,7 @@ Until the project has a repository of its own, build the package yourself:
 
     git clone --depth 1 https://github.com/void-linux/void-packages
     cd void-packages && ./xbps-src binary-bootstrap
-    cp -r /path/to/vergence/packaging/void/srcpkgs/vergence srcpkgs/
+    cp -r /path/to/vergence/packaging/void/srcpkgs/* srcpkgs/
     ./xbps-src pkg vergence
     sudo xbps-install --repository=hostdir/binpkgs vergence
     sudo vergence-setup
@@ -92,7 +93,9 @@ until a reboot) and install again.
 
 To remove it: `sudo vergence-setup --undo` (vdm disabled, which ends the
 login screen and every Vergence session; automatic login and the login screen
-at boot off; acpid's handler as it was), then `sudo xbps-remove vergence`. Your
+at boot off; acpid's handler as it was), then the `sudo xbps-remove`
+line it prints, which names every Vergence package installed: `vergence`
+alone holds no files, and removing it leaves the core and the apps. Your
 settings under `~/.config/vergence` stay, as does the `_vdm` account (Void
 keeps system accounts). Members of the seat's group (`_seatd`) may mount,
 eject and power off removable drives and attach disk images (polkit's rule,
