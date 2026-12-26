@@ -458,7 +458,7 @@ unsafe extern "C" fn on_tls_errors(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
-    crate::loads::changed(web as usize, event);
+    let came_to_nothing = crate::loads::changed(web as usize, event);
     // VERGENCE_WEB_DEBUG=1: each load step, and the page's own timing
     // (Navigation and Paint Timing, epoch ms), for tools/lab/navi-timing.py.
     if crate::platform::debugging() {
@@ -503,7 +503,7 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
         push_change(Change::LoadStarted(web as usize));
     }
     if event == 3 {
-        push_change(Change::LoadEnded(web as usize));
+        push_change(Change::LoadEnded(web as usize, came_to_nothing));
     }
     if event == 2 {
         crate::scriptlets::committed(web as usize);

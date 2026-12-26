@@ -2918,7 +2918,7 @@ impl Service {
                 | Change::ResourceBegan(id, ..)
                 | Change::ResourceEnded(id, _)
                 | Change::Parsed(id)
-                | Change::LoadEnded(id)
+                | Change::LoadEnded(id, _)
                 | Change::LeftOut(id, _)
                 | Change::Committed(id)
                 | Change::Painted(id)
@@ -2945,6 +2945,11 @@ impl Service {
                         v.told.uri = uri.clone();
                         moved.push(v.web.id());
                         reached.push((v.web.id(), uri));
+                    }
+                    // A step of the trail to a place in the page shown: there.
+                    if v.web.moved() {
+                        let trail = v.trail.and_then(|t| self.trails.get(t));
+                        v.web.committed(|uri| trail?.led_to(uri, 1).pop().map(|(uri, _)| uri));
                     }
                     let progress = v.web.progress();
                     // Loaded: what was blocked collapsed once more, for the
@@ -3065,11 +3070,7 @@ impl Service {
                     // At a resumed trail's page, Back goes to the page of
                     // the trail that led to the one shown.
                     let trail = v.trail.and_then(|t| self.trails.get(t));
-                    v.web.committed(|uri| {
-                        let t = trail?;
-                        let from = t.pages.iter().find(|p| p.uri == uri)?.from?;
-                        t.pages.get(from).map(|p| p.uri.clone())
-                    });
+                    v.web.committed(|uri| trail?.led_to(uri, 1).pop().map(|(uri, _)| uri));
                     let history = v.web.history();
                     if v.told.history != Some(history) {
                         out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));
@@ -3098,9 +3099,17 @@ impl Service {
                     v.waits.parsed();
                     looked = true;
                 }
-                Change::LoadEnded(_) => {
+                Change::LoadEnded(_, came_to_nothing) => {
                     v.waits.load_ended();
                     looked = true;
+                    if came_to_nothing {
+                        v.web.came_to_nothing();
+                        let history = v.web.history();
+                        if v.told.history != Some(history) {
+                            out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));
+                            v.told.history = Some(history);
+                        }
+                    }
                     // Its history as it stands now, for its program to keep
                     // with its tabs (given back at the next start). Only a
                     // view whose pages are kept as history: where they are

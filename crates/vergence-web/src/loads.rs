@@ -34,7 +34,10 @@ impl Loads {
     }
 
     /// WebKit's load-changed: 0 started, 1 redirected, 2 committed, 3 finished.
-    fn changed(&mut self, web: usize, event: u32, now: Instant) {
+    /// True: a load the program asked for is over and its page never came
+    /// (stopped, refused, turned into a download), and no other is asked for.
+    fn changed(&mut self, web: usize, event: u32, now: Instant) -> bool {
+        let mut came_to_nothing = false;
         match event {
             0 => {
                 let l = self.0.entry(web).or_default();
@@ -42,14 +45,16 @@ impl Loads {
             }
             2 | 3 => {
                 if let Some(l) = self.0.get_mut(&web) {
-                    l.coming = None;
+                    let asked_for = l.coming.take() == Some(true);
                     if l.asked.is_none_or(|at| now.duration_since(at) >= ASKED) {
+                        came_to_nothing = event == 3 && asked_for;
                         self.0.remove(&web);
                     }
                 }
             }
             _ => {}
         }
+        came_to_nothing
     }
 
     fn coming(&self, web: usize) -> Option<bool> {
@@ -66,8 +71,9 @@ pub(crate) fn asked(web: usize) {
     LOADS.with(|l| l.borrow_mut().asked(web, Instant::now()));
 }
 
-pub(crate) fn changed(web: usize, event: u32) {
-    LOADS.with(|l| l.borrow_mut().changed(web, event, Instant::now()));
+/// As [`Loads::changed`].
+pub(crate) fn changed(web: usize, event: u32) -> bool {
+    LOADS.with(|l| l.borrow_mut().changed(web, event, Instant::now()))
 }
 
 /// View `web` is gone: another may come at its number.
@@ -111,6 +117,27 @@ mod tests {
         l.changed(1, 3, t);
         l.changed(1, 0, t);
         assert_eq!(l.coming(1), Some(true));
+    }
+
+    #[test]
+    fn a_load_asked_for_that_ends_without_its_page_came_to_nothing() {
+        let (mut l, t) = (Loads::default(), Instant::now());
+        l.asked(1, t);
+        assert!(!l.changed(1, 0, t));
+        assert!(l.changed(1, 3, t), "stopped before its page was there");
+        l.asked(1, t);
+        l.changed(1, 0, t);
+        assert!(!l.changed(1, 2, t));
+        assert!(!l.changed(1, 3, t), "its page came");
+        // Given up for another asked for since: that one is still to come.
+        l.asked(1, t);
+        l.changed(1, 0, t);
+        l.asked(1, t);
+        assert!(!l.changed(1, 3, t));
+        // The page's own is not the program's.
+        let mut l = Loads::default();
+        l.changed(1, 0, t);
+        assert!(!l.changed(1, 3, t));
     }
 
     #[test]
