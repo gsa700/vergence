@@ -83,9 +83,8 @@ impl EditWindow {
         let (said, waker) = (answer.clone(), self.waker.clone());
         let q = vergence_widgets::ask::Ask::choices(
             APP_ID,
-            &format!("Save over the newer “{name}”?"),
-            "The file changed on disk after it was opened or last saved here. \
-             If you save anyway, your text takes its place and what is in it now is lost.",
+            &format!("Save over the newer “{}”?", short(&name)),
+            "The file changed on disk since it was opened or saved here. Saving anyway loses those changes.",
             &["Save anyway", "Save as…"],
             "Cancel",
         )
@@ -353,4 +352,15 @@ pub(crate) fn suggested_name(t: &DocTab) -> String {
     }
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if name.is_empty() { format!("{}.txt", t.name()) } else { format!("{name}.txt") }
+}
+
+/// A name as a question shows it: a long one without its middle, as the
+/// question's window does not grow with its words.
+fn short(name: &str) -> String {
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= 40 {
+        return name.to_string();
+    }
+    let part = |c: &[char]| c.iter().collect::<String>();
+    format!("{}…{}", part(&c[..26]), part(&c[c.len() - 13..]))
 }

@@ -3,7 +3,9 @@
 # typed. A disk full for a moment only is not said.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    # scheme <light|dark>: the desktop's look from now on.
+    # scheme <light|dark>: the desktop's look from now on (as it was, at the end:
+    # the profile is the next scenario's too).
+    before=$(cat "$HEADLESS_HOME/.config/vergence/desktop.toml")
     scheme() {
         sed -i '/^\[appearance\]/,/^color-scheme/d' "$HEADLESS_HOME/.config/vergence/desktop.toml"
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$1" >> "$HEADLESS_HOME/.config/vergence/desktop.toml"
@@ -35,4 +37,5 @@ scenario() {
     check "$(yes_if "wait_for 8 not told")" "room again: it goes away by itself"
     check "$(yes_if "kept three")" "and what was typed is kept"
     kill -9 $(spgrep -x vergence-edit)
+    printf '%s\n' "$before" > "$HEADLESS_HOME/.config/vergence/desktop.toml"
 }

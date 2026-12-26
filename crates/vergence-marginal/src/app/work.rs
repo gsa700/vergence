@@ -88,51 +88,56 @@ pub enum Then {
     Nothing,
 }
 
+/// A name as the question shows it: a long one without its middle, as the
+/// question's window does not grow with its words.
+fn short(p: Option<&Path>) -> String {
+    let name = p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= 30 {
+        return name;
+    }
+    let part = |c: &[char]| c.iter().collect::<String>();
+    format!("{}…{}", part(&c[..18]), part(&c[c.len() - 11..]))
+}
+
 impl Refused {
-    /// The files by name and folder: three of them, and how many more.
+    /// The files: one with its folder, two, or one and how many more.
     fn names(&self) -> String {
-        let name = |p: Option<&Path>| p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
-        let mut names: Vec<String> =
-            self.files.iter().take(3).map(|p| format!("“{}” in “{}”", name(Some(p)), name(p.parent()))).collect();
-        if self.files.len() > 3 {
-            names.push(format!("{} more", self.files.len() - 3));
-        }
-        match names.pop() {
-            Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
-            last => last.unwrap_or_default(),
+        let name = |k: usize| short(self.files.get(k).map(PathBuf::as_path));
+        match self.files.len() {
+            1 => format!("“{}” in “{}”", name(0), short(self.files[0].parent())),
+            2 => format!("“{}” and “{}”", name(0), name(1)),
+            n => format!("“{}” and {} more", name(0), n.saturating_sub(1)),
         }
     }
 
-    /// The question: its words, and what each answer does.
+    /// What Undo does once they are skipped.
+    fn then(&self) -> &'static str {
+        match self.then {
+            Then::Older => "Undo goes on to the older write.",
+            Then::Rest => "Undo goes on with the rest of that write.",
+            Then::Nothing => "there is no older write to undo.",
+        }
+    }
+
+    /// The question and what is said under it.
     pub fn question(&self) -> (String, String) {
-        let one = self.files.len() == 1;
-        let words = match self.files.first().and_then(|p| p.file_name()) {
-            Some(n) if one => format!("Skip “{}”?", n.to_string_lossy()),
-            _ => format!("Skip {} files?", self.files.len()),
-        };
-        let (was, it, is) = if one { ("was", "it", "it is") } else { ("were", "them", "they are") };
-        let then = match self.then {
-            Then::Older => "Undo can then take back the write before it.",
-            Then::Rest => "Undo can then go on with the rest of that write.",
-            Then::Nothing => "There is no older write to undo.",
-        };
-        let detail = format!(
-            "{} {was} changed after the write, so Undo leaves {it} as {is} now. \
-             Skip gives up undoing {it}. {then} Skipping changes no file.",
-            self.names()
-        );
-        (words, detail)
+        let names = self.names();
+        let then = self.then();
+        if self.files.len() == 1 {
+            let detail = format!("It changed after the write, so Undo leaves it as it is. After Skip, {then}");
+            (format!("Skip {names}?"), detail)
+        } else {
+            let detail =
+                format!("{names} changed after the write, so Undo leaves them as they are. After Skip, {then}");
+            (format!("Skip {} files?", self.files.len()), detail)
+        }
     }
 
     /// Said once they are skipped.
     pub fn skipped(&self) -> String {
         let left = if self.files.len() == 1 { "is left as it is" } else { "are left as they are" };
-        let then = match self.then {
-            Then::Older => "Undo now takes back the write before it.",
-            Then::Rest => "Undo now goes on with the rest of that write.",
-            Then::Nothing => "There is no older write to undo.",
-        };
-        format!("Skipped: {} {left}. {then}", self.names())
+        format!("Skipped: {} {left}. Now {}", self.names(), self.then())
     }
 }
 
@@ -354,18 +359,19 @@ mod tests {
     fn the_question_names_the_files_and_says_what_comes_next() {
         let file = |n: &str| PathBuf::from("/music/Band/1999 - Album").join(n);
         let mut r = Refused { folder: "/b".into(), files: vec![file("cover.jpg")], then: Then::Older };
-        let (words, detail) = r.question();
-        assert_eq!(words, "Skip “cover.jpg”?");
+        assert_eq!(r.question().0, "Skip “cover.jpg” in “1999 - Album”?");
         assert_eq!(
-            detail,
-            "“cover.jpg” in “1999 - Album” was changed after the write, so Undo leaves it as it is now. \
-             Skip gives up undoing it. Undo can then take back the write before it. Skipping changes no file."
+            r.question().1,
+            "It changed after the write, so Undo leaves it as it is. After Skip, Undo goes on to the older write."
         );
         r.files.extend(["2.lrc", "3.lrc", "4.lrc", "5.lrc"].map(file));
         r.then = Then::Nothing;
         let (words, detail) = r.question();
         assert_eq!(words, "Skip 5 files?");
-        assert!(detail.contains("“3.lrc” in “1999 - Album” and 2 more were changed"), "{detail}");
-        assert!(r.skipped().ends_with("are left as they are. There is no older write to undo."));
+        assert!(detail.starts_with("“cover.jpg” and 4 more changed after the write"), "{detail}");
+        assert!(r.skipped().ends_with("are left as they are. Now there is no older write to undo."));
+        // The window has room for three lines under one, or two under two.
+        r.files = vec![file(&format!("{}.flac", "long name ".repeat(9)))];
+        assert!(r.question().0.chars().count() < 80 && r.question().1.chars().count() < 110);
     }
 }

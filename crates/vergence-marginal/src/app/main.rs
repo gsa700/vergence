@@ -698,7 +698,7 @@ impl Marginal {
         let answer = Rc::new(Cell::new(None));
         let (said, waker) = (answer.clone(), self.waker.clone());
         let (words, detail) = refused.question();
-        let q = ask::Ask::new(APP_ID, &words, &detail, "Skip", "Cancel").answer(move |a| {
+        let q = ask::Ask::choices(APP_ID, &words, &detail, &["Skip"], "Cancel").answer(move |a| {
             said.set(Some(a));
             if let Some(w) = &waker {
                 w.wake();
@@ -1710,7 +1710,7 @@ impl Program for Marginal {
         }
         if let Some(said) = self.skipping.as_ref().and_then(|(_, a)| a.take())
             && let Some((refused, _)) = self.skipping.take()
-            && said == Said::Go
+            && said == Said::Other(0)
             && let Some(w) = &self.work
         {
             self.writing = true;

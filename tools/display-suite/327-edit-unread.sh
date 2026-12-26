@@ -3,7 +3,9 @@
 # dismissed, and the copy stays there.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    # scheme <light|dark>: the desktop's look from now on.
+    # scheme <light|dark>: the desktop's look from now on (as it was, at the end:
+    # the profile is the next scenario's too).
+    before=$(cat "$HEADLESS_HOME/.config/vergence/desktop.toml")
     scheme() {
         sed -i '/^\[appearance\]/,/^color-scheme/d' "$HEADLESS_HOME/.config/vergence/desktop.toml"
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$1" >> "$HEADLESS_HOME/.config/vergence/desktop.toml"
@@ -39,4 +41,5 @@ scenario() {
     vctl type "again-" >/dev/null; sleep 2.5
     check "$(yes_if "grep -aq damaged '$aside'")" "and what was put aside stays"
     kill -9 $(spgrep -x vergence-edit)
+    printf '%s\n' "$before" > "$HEADLESS_HOME/.config/vergence/desktop.toml"
 }

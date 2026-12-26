@@ -4,7 +4,9 @@
 # the same before the logout goes on.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    # scheme <light|dark>: the desktop's look from now on.
+    # scheme <light|dark>: the desktop's look from now on (as it was, at the end:
+    # the profile is the next scenario's too).
+    before=$(cat "$HEADLESS_HOME/.config/vergence/desktop.toml")
     scheme() {
         sed -i '/^\[appearance\]/,/^color-scheme/d' "$HEADLESS_HOME/.config/vergence/desktop.toml"
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$1" >> "$HEADLESS_HOME/.config/vergence/desktop.toml"
@@ -38,6 +40,8 @@ scenario() {
     vctl tree "$(question 'Save over')" > "$OUT/question.tree.txt"
     shot MEM-1 save-newer >/dev/null
     check "$(yes_if "grep -q 'button \"Save anyway\"' '$OUT/question.tree.txt' && grep -q 'button \"Save as…\"' '$OUT/question.tree.txt' && grep -q 'button \"Cancel\"' '$OUT/question.tree.txt'")" "with three answers"
+    # The window is 150 high whatever it says.
+    check "$(yes_if "sed -n 's/.*button \"Cancel\" at [0-9]*,\([0-9]*\) [0-9]*x\([0-9]*\).*/\1 \2/p' '$OUT/question.tree.txt' | awk '{ n++; if (\$1 + \$2 > 150) bad = 1 } END { exit !(n && !bad) }'")" "its buttons are whole in its window"
     key "$(question 'Save over')" Escape
     check "$(yes_if "wait_for 5 not asks && is 'newer, from elsewhere'")" "Escape: the newer file as it was"
     check "$(yes_if "wait_for 5 says vergence-edit 'changed on disk'")" "and the window says it changed on disk"
@@ -66,4 +70,5 @@ scenario() {
     press 'Save over' 'Save anyway'
     i=0; while vctl windows >/dev/null 2>&1 && [ $i -lt 60 ]; do sleep 0.2; i=$((i + 1)); done
     check "$(yes_if "grep -q 'exit: every app closed' '$log' && is 'mine-last-first words'")" "answered, it is saved and the logout goes on ($(cat "$f"))"
+    printf '%s\n' "$before" > "$HEADLESS_HOME/.config/vergence/desktop.toml"
 }

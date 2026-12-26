@@ -51,7 +51,9 @@ for aa, artist, album, year, rgb, genres in albums:
 PY
     cp -a "$music" "$OUT/music-before"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    # scheme <light|dark>: the desktop's look from now on.
+    # scheme <light|dark>: the desktop's look from now on (as it was, at the end:
+    # the profile is the next scenario's too).
+    before=$(cat "$HEADLESS_HOME/.config/vergence/desktop.toml")
     scheme() {
         sed -i '/^\[appearance\]/,/^color-scheme/d' "$HEADLESS_HOME/.config/vergence/desktop.toml"
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$1" >> "$HEADLESS_HOME/.config/vergence/desktop.toml"
@@ -94,8 +96,10 @@ PY
     sleep 0.6
     vctl tree "$(question)" > "$OUT/question.tree.txt"
     shot MEM-1 undo-skip >/dev/null
-    check "$(yes_if "grep -q '“03 Three.flac” in “1995 - Night Sky” was changed after the write' '$OUT/question.tree.txt'")" "it says which file"
+    check "$(yes_if "grep -q 'Skip “03 Three.flac” in “1995 - Night Sky”?' '$OUT/question.tree.txt'")" "it says which file"
     check "$(yes_if "[ \"\$(diff -rq '$OUT/music-before' '$music' | grep -c 'Night Sky')\" = 1 ]")" "the rest of that write is undone"
+    # The window is 150 high whatever it says.
+    check "$(yes_if "sed -n 's/.*button \"Cancel\" at [0-9]*,\([0-9]*\) [0-9]*x\([0-9]*\).*/\1 \2/p' '$OUT/question.tree.txt' | awk '{ n++; if (\$1 + \$2 > 150) bad = 1 } END { exit !(n && !bad) }'")" "its buttons are whole in its window"
     find "$music" -type f -exec sha256sum {} + | sort > "$OUT/asked.sums"
     same() { find "$music" -type f -exec sha256sum {} + | sort | cmp -s - "$OUT/asked.sums"; }
     vctl focus "$(question)" >/dev/null; sleep 0.3; vctl key Escape >/dev/null
@@ -105,7 +109,7 @@ PY
     sleep 0.6; shot MEM-1 undo-skip-dark >/dev/null
     n=$(vctl tree "$(question)" | sed -n 's/^[> ]*#\([0-9]*\) button "Skip".*/\1/p' | head -1)
     vctl act "$(question)" "$n" press >/dev/null
-    check "$(yes_if "wait_for 10 has 'Undo now takes back the write before it'")" "Skip: said, with what Undo does now"
+    check "$(yes_if "wait_for 10 has 'Now Undo goes on to the older write'")" "Skip: said, with what Undo does now"
     shot MEM-1 undo-skipped >/dev/null
     check "$(yes_if "same")" "and no file changed"
     sleep 0.8; press 'Undo the last write'
@@ -113,4 +117,5 @@ PY
     check "$(yes_if "diff -r '$OUT/music-before/Aqua Group' '$music/Aqua Group' >/dev/null")" "every file of it as it was"
     check "$(yes_if "[ \"\$(sha256sum < \"\$f\")\" = '$sum' ]")" "the skipped file as the other program left it"
     spkill -x vergence-margin
+    printf '%s\n' "$before" > "$HEADLESS_HOME/.config/vergence/desktop.toml"
 }
