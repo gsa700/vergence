@@ -7,9 +7,9 @@
 //! user closes (after the save question) leaves it. Saved files are never
 //! touched: only the copies of unsaved text are here.
 
+use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -118,50 +118,71 @@ fn disk_of(text: &str) -> Option<Option<Stamp>> {
     Some(Some((time?, len.parse().ok()?)))
 }
 
-/// Writes what is kept, replacing what was.
+/// Writes what is kept, replacing what was: the texts first, each under a name
+/// no other text has, then the list that names them, and only then are the
+/// texts it no longer names removed. Where any of it cannot be written (a full
+/// disk), what was kept before stays, whole.
 pub fn save(windows: &[WindowSnap]) {
     let Some(d) = dir() else { return };
-    if fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).is_err() {
-        return;
+    let mut made = Vec::new();
+    match write_all(&d, windows, &mut made) {
+        Ok(named) => {
+            // The list on the disk before what the old one named goes.
+            let _ = fs::File::open(&d).and_then(|f| f.sync_all());
+            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with("text-") && !named.contains(&name) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("vergence-edit: unsaved work could not be kept ({e}); what was kept before stays");
+            for name in made {
+                let _ = fs::remove_file(d.join(name));
+            }
+        }
     }
-    let write = |name: &str, text: &str| -> bool {
-        let tmp = d.join(format!("{name}.new"));
-        let ok = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .and_then(|mut f| f.write_all(text.as_bytes()))
-            .is_ok();
-        ok && fs::rename(&tmp, d.join(name)).is_ok()
-    };
-    // The unsaved texts first, then the list that names them.
-    let mut n = 0;
+}
+
+/// The texts and the list, written; the texts named, and in `made` those that
+/// were not there before.
+fn write_all(d: &Path, windows: &[WindowSnap], made: &mut Vec<String>) -> std::io::Result<HashSet<String>> {
     let mut names: Vec<Vec<Option<String>>> = Vec::new();
-    let mut keep: Vec<String> = Vec::new();
     for w in windows {
         let mut ws = Vec::new();
         for t in &w.tabs {
-            ws.push(t.text.as_ref().and_then(|text| {
-                n += 1;
-                let name = format!("text-{n}");
-                write(&name, text).then(|| {
-                    keep.push(name.clone());
-                    name
-                })
-            }));
+            let Some(text) = &t.text else {
+                ws.push(None);
+                continue;
+            };
+            let (name, there) = name_for(d, text);
+            if !there {
+                vergence_config::write_private(&d.join(&name), text.as_bytes())?;
+                made.push(name.clone());
+            }
+            ws.push(Some(name));
         }
         names.push(ws);
     }
-    write("session", &render(windows, &names));
-    // Texts no longer named go.
-    if let Ok(rd) = fs::read_dir(&d) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("text-") && !keep.contains(&name) {
-                let _ = fs::remove_file(e.path());
-            }
+    vergence_config::write_private(&d.join("session"), render(windows, &names).as_bytes())?;
+    Ok(names.into_iter().flatten().flatten().collect())
+}
+
+/// The file a text is kept in, named by what it holds, and whether it is
+/// there already (a text not changed since the last time is not written again).
+fn name_for(d: &Path, text: &str) -> (String, bool) {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    let hash = h.finish();
+    let mut n = 0;
+    loop {
+        let name = format!("text-{hash:016x}-{n}");
+        match fs::read(d.join(&name)) {
+            Ok(there) if there == text.as_bytes() => return (name, true),
+            // Another text of the same hash.
+            Ok(_) => n += 1,
+            Err(_) => return (name, false),
         }
     }
 }
@@ -232,6 +253,29 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write of `text` that fails, as on a full disk: its place is taken.
+    fn no_room_for(d: &Path, text: &str) {
+        fs::create_dir(d.join(name_for(d, text).0)).unwrap();
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_written_leaves_what_was_kept() {
+        let one = |text: &str| WindowSnap {
+            token: "t".into(),
+            tabs: vec![TabSnap { untitled: 1, text: Some(text.into()), ..TabSnap::default() }],
+            ..WindowSnap::default()
+        };
+        let was = [one("kept before"), one("this too")];
+        save(&was);
+        assert_eq!(load(), was);
+        let d = dir().unwrap();
+        no_room_for(&d, "longer now");
+        save(&[one("longer now"), one("this too")]);
+        assert_eq!(load(), was, "the copies from before are still there");
+        assert_eq!(fs::read_dir(&d).unwrap().flatten().filter(|e| e.path().is_file()).count(), 3, "nothing half made");
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn what_is_kept_reads_back_and_a_bad_file_opens_little() {
