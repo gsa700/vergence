@@ -226,6 +226,8 @@ struct State {
     picture_damage: std::collections::VecDeque<(u64, Option<Vec<[i32; 4]>>)>,
     /// It attached a picture and waits to hear when to draw the next.
     frame_wanted: bool,
+    /// The scene being drawn has had its frame already (native_frames).
+    frame_early: bool,
     /// The pointer's shape over it, as it asked (step 4).
     cursor: smithay::input::pointer::CursorIcon,
     /// Its meaning as last sent (Contract 3): the focused widget, the caret, the tree.
@@ -305,6 +307,7 @@ impl State {
             picture: None,
             picture_damage: std::collections::VecDeque::new(),
             frame_wanted: false,
+            frame_early: false,
             cursor: smithay::input::pointer::CursorIcon::Default,
             meaning: None,
             menu: None,
@@ -1886,7 +1889,7 @@ impl Server {
     pub(crate) fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
         let show = {
             let mut s = n.state.lock().unwrap();
-            s.frame_wanted = true;
+            s.frame_wanted = !std::mem::take(&mut s.frame_early);
             let was_shown = std::mem::replace(&mut s.shown, true);
             !was_shown
         };
@@ -2210,6 +2213,26 @@ impl Server {
         out
     }
 
+    /// Whether window `n` is to hear of a frame now: its picture is in the one
+    /// just drawn, or its scene is still being drawn a refresh after it came.
+    /// Then its next scene is asked for ahead, to wait its turn (scenes.rs).
+    /// Asked for only once the picture was shown, a scene that takes a little
+    /// over a refresh was shown every second one, and the GPU, idle between
+    /// them, kept its clock too low to do better.
+    fn frame_due(&self, n: &NativeWindow) -> bool {
+        let behind = self.scenes.behind(n.client, n.id);
+        let mut s = n.state.lock().unwrap();
+        if std::mem::take(&mut s.frame_wanted) {
+            return true;
+        }
+        behind && !std::mem::replace(&mut s.frame_early, true)
+    }
+
+    /// A scene of the window's begins to be drawn: it is owed a frame.
+    pub(crate) fn native_scene_begun(&self, n: &NativeWindow) {
+        n.state.lock().unwrap().frame_early = false;
+    }
+
     /// `output` has been drawn: windows on it that wait for a frame hear so,
     /// and a window that has moved to a monitor of another scale is told it.
     pub fn native_frames(&mut self, output: &Output) {
@@ -2220,12 +2243,12 @@ impl Server {
             if !self.space.outputs_for_element(&w).contains(output) {
                 continue;
             }
-            if std::mem::take(&mut n.state.lock().unwrap().frame_wanted) {
+            if self.frame_due(n) {
                 self.bus_send(n.client, ServerMsg::Window(WinEvent::Frame { window: n.id, time_ms }));
             }
             // The windows in its regions go at its pace.
             for e in n.region_windows() {
-                if std::mem::take(&mut e.state.lock().unwrap().frame_wanted) {
+                if self.frame_due(&e) {
                     self.bus_send(e.client, ServerMsg::Window(WinEvent::Frame { window: e.id, time_ms }));
                 }
             }

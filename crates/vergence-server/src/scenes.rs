@@ -104,6 +104,12 @@ pub struct Scenes {
 }
 
 impl Scenes {
+    /// Whether a scene of the window's is being drawn and no newer one waits.
+    pub(crate) fn behind(&self, client: u32, window: u32) -> bool {
+        let key = (client, window);
+        self.drawing.contains(&key) && !self.waiting.contains(&key)
+    }
+
     /// Gives buffers back to the renderer (the server keeps its own hold on
     /// any it still shows).
     fn release(&mut self, bufs: Vec<GpuBuffer>) {
@@ -197,6 +203,7 @@ impl Server {
             return Err("the scenes thread is gone".into());
         }
         self.scenes.drawing.insert(key);
+        self.native_scene_begun(n);
         Ok(())
     }
 
