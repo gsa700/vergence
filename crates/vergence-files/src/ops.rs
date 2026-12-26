@@ -78,6 +78,22 @@ pub fn copy_name(name: &str, dir: &Path) -> String {
     free_name(&format!("{stem} copy{ext}"), |n| dir.join(n).symlink_metadata().is_ok())
 }
 
+/// `name` as the Trash keeps it: short enough for its info file's ending and a
+/// number beside it in the 255 bytes a name may have. The info has it whole.
+fn trash_name(name: &str) -> String {
+    const MOST: usize = 255 - ".trashinfo".len() - " 9999".len();
+    if name.len() <= MOST {
+        return name.to_string();
+    }
+    // The ending kept, if it is one and not most of the name.
+    let ext = name.rfind('.').map(|i| &name[i..]).filter(|e| e.len() <= 32).unwrap_or("");
+    let mut end = MOST - ext.len();
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ext}", &name[..end])
+}
+
 /// One item in the Trash: where its info says it came from, its name there, when.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trashed {
@@ -96,7 +112,7 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
     let (files, info) = (dir.join("files"), dir.join("info"));
     fs::create_dir_all(&files)?;
     fs::create_dir_all(&info)?;
-    let name = path.file_name().ok_or_else(|| io::Error::other("no name"))?.to_string_lossy().into_owned();
+    let name = trash_name(&path.file_name().ok_or_else(|| io::Error::other("no name"))?.to_string_lossy());
     let path = std::path::absolute(path)?;
     for _ in 0..50 {
         let n = free_name(&name, |n| {
@@ -1168,6 +1184,28 @@ pub(crate) mod tests {
         }
         assert_eq!(emptied(), None);
         assert_eq!((names(&d.join("data/Trash/files")).len(), trashed().len()), (0, 0));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_longest_names_go_to_the_trash_and_come_back() {
+        let d = tmp("long");
+        let _own = own_trash(&d);
+        // 255 bytes, the most a name can have; 254 of three-byte letters.
+        let long =
+            [format!("{}.txt", "a".repeat(251)), format!("{}.md", "山".repeat(83)), format!("x.{}", "b".repeat(253))];
+        for n in &long {
+            let f = d.join(n);
+            for what in ["first", "second"] {
+                fs::write(&f, what).unwrap();
+                throw(&f).unwrap();
+            }
+            for _ in 0..2 {
+                let name = trashed()[0].name.clone();
+                assert_eq!(back(&name).unwrap(), f);
+                fs::remove_file(&f).unwrap();
+            }
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 }
