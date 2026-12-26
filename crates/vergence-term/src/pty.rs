@@ -820,7 +820,8 @@ mod tests {
         let mut seen = String::new();
         let mut wait_for = |word: &str| {
             let started = std::time::Instant::now();
-            while !seen.contains(word) && started.elapsed() < std::time::Duration::from_secs(5) {
+            // (Long: a slow machine takes many seconds over the longest paste.)
+            while !seen.contains(word) && started.elapsed() < std::time::Duration::from_secs(60) {
                 if let Ok(b) = rx.recv_timeout(std::time::Duration::from_millis(100)) {
                     seen.push_str(&String::from_utf8_lossy(&b));
                 }
