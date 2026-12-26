@@ -1,8 +1,9 @@
 # Navigate: Go Back on a certificate's warning. The refused page never came,
 # so the page its link was on is still there behind the warning: Go Back
 # shows it, as it was left, and Back goes on from it. The same for an address
-# typed. Refused from the start page, the start page. Skipped where WebKit,
-# openssl or python3 is missing.
+# typed, and for the toolbar's Back and its key. Refused from the start page,
+# the start page, also with a page kept behind it for Forward. Skipped where
+# WebKit, openssl or python3 is missing.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -89,6 +90,17 @@ EOF
     check "$(yes_if '[ "$(loads second)" = 1 ]')" "as it was left, not loaded again ($(loads second) loads)"
     shot MEM-1 back-at-second >/dev/null
 
+    # The toolbar's Back, and its key, are the same.
+    click_page
+    check "$(yes_if warned)" "the link again: the warning"
+    press 'button "Back"'
+    check "$(yes_if 'unwarned && sleep 1 && titled "second — Navigate"')" "the toolbar's Back: the page the link was on ($(nav_title))"
+    click_page
+    check "$(yes_if warned)" "and again"
+    vctl focus "$(w)" >/dev/null; sleep 0.3
+    vctl key alt+Left >/dev/null
+    check "$(yes_if 'unwarned && sleep 1 && titled "second — Navigate"')" "Alt+Left: the page the link was on ($(nav_title))"
+
     # An address typed over the same page.
     vctl act "$(w)" "$(node 'field "Address"')" set "$bad" >/dev/null
     vctl act "$(w)" "$(node 'field "Address"')" press >/dev/null
@@ -99,6 +111,19 @@ EOF
     press 'button "Back"'
     check "$(yes_if 'titled "first — Navigate"')" "Back from it: the first page ($(nav_title))"
     sleep 0.5
+
+    # From the start page gone back to, that page kept behind it.
+    for how in "Go Back" "Back"; do
+        press 'button "Back"'
+        check "$(yes_if 'has "button \"bookmark Own\""')" "Back from the first page: the start page"
+        press 'button "bookmark Own"'
+        check "$(yes_if warned)" "the site's bookmark: the warning"
+        press "button \"$how\""
+        check "$(yes_if 'unwarned && sleep 1 && has "button \"bookmark Own\""')" "$how: the start page again"
+        press 'button "Forward"'
+        check "$(yes_if 'titled "first — Navigate" && gone "bookmark Own"')" "Forward: the page kept behind it ($(nav_title))"
+        sleep 0.5
+    done
 
     # From the start page, in a tab with no page yet.
     vctl focus "$(w)" >/dev/null; sleep 0.3

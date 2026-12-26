@@ -378,6 +378,9 @@ struct Tab {
     /// again (kept behind it), while `start_ahead`.
     from_start: bool,
     start_ahead: bool,
+    /// What was opened last was opened on the start page, and has not drawn:
+    /// refused, Back leads to the start page, whatever page is kept behind it.
+    left_start: bool,
     /// A page opened from the start page, since when: the view has nothing
     /// to show yet (or still holds the page left by Back), so the start page
     /// stays, the view kept hidden, until the new page has drawn, or
@@ -391,6 +394,7 @@ impl Tab {
     /// page opened on the start page reached by Back starts afresh there (no
     /// Forward to the page it replaced).
     fn leave_start(&mut self) {
+        self.left_start = self.start;
         if self.start {
             self.from_start = true;
             // The view shows nothing yet, or the page left by Back, until
@@ -402,6 +406,13 @@ impl Tab {
         }
         self.start = false;
         self.start_ahead = false;
+    }
+
+    /// A certificate's warning stands in front of a page the tab was on (its
+    /// address says so: none in a tab that has had no page).
+    fn page_behind_warning(&self) -> bool {
+        let uri = self.web.facts().uri;
+        self.refused.is_some() && !self.left_start && !uri.is_empty() && uri != "about:blank"
     }
 
     /// The start page is what it shows: its own, or still, while the page
@@ -563,6 +574,8 @@ struct Navigate {
     /// The mouse's forward button was pressed over the start page (acted on
     /// in saw_changed).
     side_forward: bool,
+    /// And its back button over a certificate's warning.
+    side_back: bool,
     /// The last right click's place, and the trail page whose menu is open.
     right_at: (f32, f32),
     page_menu: Option<(u64, String)>,
@@ -666,6 +679,7 @@ impl Navigate {
             kept_at: None,
             unload_armed: false,
             side_forward: false,
+            side_back: false,
             right_at: (0.0, 0.0),
             page_menu: None,
             link: settings::Link::new(),
@@ -996,6 +1010,7 @@ impl Navigate {
                 unloaded: None,
                 from_start: false,
                 start_ahead: false,
+                left_start: false,
                 arriving: None,
             },
         );
@@ -3245,7 +3260,7 @@ impl Navigate {
     /// Whether Back goes anywhere: the page's own history, or the start page
     /// it was opened from.
     fn can_back(&self) -> bool {
-        self.front_tab().is_some_and(|t| !t.start && (t.web.facts().back || t.from_start))
+        self.front_tab().is_some_and(|t| !t.start && (t.web.facts().back || t.from_start || t.page_behind_warning()))
     }
 
     /// Whether Forward goes anywhere: from the start page to the page kept
@@ -3260,6 +3275,21 @@ impl Navigate {
         let front = self.front;
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
         if t.start {
+            return;
+        }
+        // Off a certificate's warning: the refused page never came, so what
+        // it was to replace is still there, as it was left.
+        if t.refused.is_some() {
+            let page = t.page_behind_warning();
+            t.refused = None;
+            if page {
+                t.web.take_keys(true);
+            } else {
+                self.go_to_start();
+            }
+            if self.front_tab().is_some_and(|t| !t.start) {
+                self.show_front_address();
+            }
             return;
         }
         if t.web.facts().back {
@@ -3873,21 +3903,7 @@ impl Navigate {
                     t.web.take_keys(true);
                 }
             }
-            Msg::CertBack => {
-                // The refused page never came: the page it was to replace is
-                // still there, as it was left (its address says so; none in
-                // a tab that has had no page, which goes to its start page).
-                let front = self.front;
-                let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
-                t.refused = None;
-                let uri = t.web.facts().uri;
-                if uri.is_empty() || uri == "about:blank" {
-                    self.go_back();
-                } else {
-                    t.web.take_keys(true);
-                }
-                self.show_front_address();
-            }
+            Msg::CertBack => self.go_back(),
             Msg::MarkFolder(id) => self.mark_menu(id, window),
             Msg::MarkMore => {
                 // Those that didn't fit, as a menu of the Toolbar folder's
@@ -4881,6 +4897,12 @@ impl Program for Navigate {
             {
                 self.side_forward = true;
             }
+            // And Back over a certificate's warning, in the page's place.
+            Input::Button { button: vergence_ui::Button::Other(0x113), pressed: true, .. }
+                if self.front_tab().is_some_and(|t| !t.start && t.refused.is_some()) =>
+            {
+                self.side_back = true;
+            }
             // Where a right click was: a menu it opens is put there.
             Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
                 self.right_at = (*x, *y);
@@ -4965,6 +4987,10 @@ impl Program for Navigate {
     fn saw_changed(&mut self) -> bool {
         if std::mem::take(&mut self.side_forward) {
             self.go_forward();
+            return true;
+        }
+        if std::mem::take(&mut self.side_back) {
+            self.go_back();
             return true;
         }
         std::mem::take(&mut self.panel_closed)
@@ -5433,7 +5459,10 @@ impl Navigate {
                         told_places = Some((tab.id, back, list, places, more));
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
-                    WebEvent::Painted { .. } => tab.arriving = None,
+                    WebEvent::Painted { .. } => {
+                        tab.arriving = None;
+                        tab.left_start = false;
+                    }
                     // A pinch on the page, which the service passes on (the
                     // engine takes none): Navigate zooms the page in front.
                     WebEvent::Pinch { scale, phase, .. } if tab.id == front => pinches.push((scale as f32, phase)),
