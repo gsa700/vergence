@@ -265,7 +265,7 @@ fn extract_all(
     }
     let note = (skipped > 0).then(|| {
         format!(
-            "{skipped} item{} left out: names or links that would reach outside, or devices.",
+            "{skipped} item{} left out: names or links that would reach outside, launcher links to anything but a launcher, or devices.",
             if skipped == 1 { " was" } else { "s were" }
         )
     });

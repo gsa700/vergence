@@ -11,8 +11,9 @@
 //!   ever written through one. A symbolic link is made only when its target
 //!   stays inside the folder that will be placed and passes through none of
 //!   the archive's other links (it is resolved once more after placing);
-//!   a hard link only to a file made here. No link is named as a launcher
-//!   (.desktop): it would lend one the execute bit of the file it leads to.
+//!   a hard link only to a file made here. A link named as a launcher
+//!   (.desktop) is kept only when what it leads to in the end is a file
+//!   named as one: it would lend a launcher the execute bit of any other.
 //! - Names are kept as bytes: two names that are not UTF-8 never become one.
 //! - No more entries, and no more bytes, than the listing said, counted on
 //!   this side too (a compromised helper is not trusted to stop).
@@ -663,10 +664,12 @@ fn write_all(
         let ok = match h.kind {
             // The desktop runs a .desktop file that can be run without asking,
             // and through a link that is the mode of the file it leads to,
-            // which a program in the archive keeps.
-            _ if is_launcher(&path) => false,
+            // which a program in the archive keeps and a launcher does not.
             Kind::Hardlink => clean(&h.link).filter(|t| files.contains(t)).is_some_and(|t| {
-                real_parents(root, &parts) && real_parents(root, &t) && fs::hard_link(path_of(root, &t), &path).is_ok()
+                (!is_launcher(&path) || is_launcher(&path_of(root, &t)))
+                    && real_parents(root, &parts)
+                    && real_parents(root, &t)
+                    && fs::hard_link(path_of(root, &t), &path).is_ok()
             }),
             _ => {
                 let from_top = &parts[base..];
@@ -685,6 +688,22 @@ fn write_all(
             skipped += 1;
         }
     }
+    // A symbolic link named as a launcher, asked of the files themselves now
+    // that every link is made: it may lead through others, and a name the
+    // archive holds twice is whichever was made.
+    let placed = top.as_ref().map_or(root.to_path_buf(), |t| path_of(root, std::slice::from_ref(t)));
+    let made: Vec<Parts> = made
+        .into_iter()
+        .filter(|parts| {
+            let path = path_of(&placed, parts);
+            let kept = !is_launcher(&path) || fs::canonicalize(&path).is_ok_and(|p| is_launcher(&p) && p.is_file());
+            if !kept {
+                skipped += 1;
+                let _ = fs::remove_file(&path);
+            }
+            kept
+        })
+        .collect();
     Ok(Written { skipped, top, links: made })
 }
 

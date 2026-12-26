@@ -336,3 +336,60 @@ fn a_link_named_as_a_launcher_is_not_made() {
     assert!(out.made.join("hard").is_file() && out.made.join("soft").is_file());
     assert_eq!(out.skipped, 4, "and the ones left out are counted");
 }
+
+#[test]
+fn a_link_to_a_launcher_may_be_named_as_one() {
+    let d = scratch("launcher-to-launcher");
+    let a = d.join("app.tar.gz");
+    let runs =
+        |name: &str| Raw { name: name.into(), perm: 0o755, data: b"[Desktop Entry]\n".to_vec(), ..Default::default() };
+    let hard = |name: &str, to: &str| Raw { name: name.into(), hardlink: Some(to.into()), ..Default::default() };
+    make::write_raw(
+        &a,
+        Format::TarGz,
+        &[
+            // Made: the last name on the way is a launcher's, whose execute bit
+            // was taken away, wherever in the archive it comes.
+            symlink("app.desktop", "usr/share/applications/app.desktop"),
+            symlink("usr/share/applications/other.desktop", "app.desktop"),
+            symlink("chain.desktop", "middle"),
+            symlink("middle", "app.desktop"),
+            runs("usr/share/applications/app.desktop"),
+            hard("hard.desktop", "usr/share/applications/app.desktop"),
+            symlink("to-hard.desktop", "hard.desktop"),
+            // Left out: it is something else, or nothing.
+            runs("payload"),
+            hard("payload-hard", "payload"),
+            symlink("a.desktop", "b.desktop"),
+            symlink("b.desktop", "step"),
+            symlink("step", "payload"),
+            symlink("c.desktop", "payload-hard"),
+            symlink("gone.desktop", "not/here.desktop"),
+            symlink("round.desktop", "round-2.desktop"),
+            symlink("round-2.desktop", "round.desktop"),
+            dir("folder.desktop"),
+            symlink("d.desktop", "folder.desktop"),
+            // A name twice: what counts is the one that is there.
+            symlink("twice", "payload"),
+            symlink("twice", "app.desktop"),
+            symlink("e.desktop", "twice"),
+            runs("file-too"),
+            symlink("file-too", "app.desktop"),
+            symlink("f.desktop", "file-too"),
+        ],
+    )
+    .unwrap();
+    let out = run(&a, &d).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["app", "usr/share/applications/other", "chain", "hard", "to-hard"] {
+        let p = out.made.join(format!("{name}.desktop"));
+        let m = fs::metadata(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(m.permissions().mode() & 0o111, 0, "{name} would start without a question");
+    }
+    for name in ["a", "b", "c", "gone", "round", "round-2", "d", "e", "f"] {
+        assert!(out.made.join(format!("{name}.desktop")).symlink_metadata().is_err(), "{name} is left out");
+    }
+    assert_eq!(fs::metadata(out.made.join("step")).unwrap().permissions().mode() & 0o111, 0o111);
+    // The nine, and the second of each name there twice.
+    assert_eq!(out.skipped, 11);
+}
