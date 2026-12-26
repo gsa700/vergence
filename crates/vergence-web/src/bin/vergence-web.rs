@@ -171,8 +171,9 @@ struct View {
     asked: bool,
     reached: u64,
     /// The certificate its page was last refused for, with the address and
-    /// host: the person may accept it.
-    refused: Option<(String, String, certs::Cert)>,
+    /// host, and the step along a trail that led there if one did: the
+    /// person may accept it.
+    refused: Option<(String, String, certs::Cert, Option<vergence_web::Step>)>,
     /// The places last listed for its program.
     listed: Option<Listed>,
     /// How many lists it was told.
@@ -434,8 +435,11 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::PermissionRequested { view, ask, kind, origin } => {
             WebEvent::PermissionRequested { view, ask, kind: cut(&kind, 64), origin: cut(&origin, 1024) }
         }
-        WebEvent::Download { view, download, uri, name } => {
-            WebEvent::Download { view, download, uri: cut(&uri, 4096), name: cut(&name, 255) }
+        WebEvent::Download { view, download, uri, name, mark } => {
+            WebEvent::Download { view, download, uri: cut(&uri, 8192), name: cut(&name, 255), mark }
+        }
+        WebEvent::DownloadFailed { view, mark, error } => {
+            WebEvent::DownloadFailed { view, mark, error: cut(&error, 1000) }
         }
         WebEvent::SelectList { view, x, y, width, height, mut items } => {
             let mut used = 0;
@@ -519,6 +523,11 @@ fn read_export(path: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
+
+/// How long a page's answer whether it may be let go of is passed on. The
+/// program goes on to its next page long before; one busy for a while is let
+/// go of when it says so all the same.
+const UNLOAD_ANSWER: Duration = Duration::from_secs(60);
 
 /// Seconds since 1970.
 fn now_secs() -> u64 {
@@ -1290,10 +1299,17 @@ impl Service {
         // and the page loaded again.
         if let WebRequest::AcceptCertificate { .. } = r {
             let refused = self.views.get_mut(&window).and_then(|v| v.refused.take());
-            if let Some((uri, host, cert)) = refused {
+            if let Some((uri, host, cert, step)) = refused {
                 cert.allow(&host);
-                if let Some(v) = self.views.get(&window) {
-                    v.web.load(&uri);
+                if let Some(v) = self.views.get_mut(&window) {
+                    // Come to along a trail: the page takes its place there,
+                    // however long the warning was read.
+                    if step.is_some_and(|s| v.web.again(s)) {
+                        v.asked = false;
+                        v.reached = now_secs();
+                    } else {
+                        v.web.load(&uri);
+                    }
                 }
                 if self.certificates.accept(&host, &cert) {
                     self.save_certificates();
@@ -1354,7 +1370,7 @@ impl Service {
             WebRequest::AcceptCertificate { .. } => {}
             // Only a page on the web or a file: never a program's own page
             // (about:, data:) or a scheme WebKit would hand elsewhere.
-            WebRequest::Download { uri, .. } if vergence_web::trails::kept(&uri) => v.web.download(&uri),
+            WebRequest::Download { uri, mark, .. } if vergence_web::trails::kept(&uri) => v.web.download(&uri, mark),
             WebRequest::Download { .. } => {}
             WebRequest::ReloadFrame { uri, .. } => v.web.reload_frame(&uri),
             WebRequest::Stop { .. } => v.web.stop(),
@@ -1371,7 +1387,7 @@ impl Service {
                 } else {
                     let id = v.web.id();
                     v.web.run_isolated(&vergence_web::watches::typed_script(vergence_web::scriptlets::WATCH_HANDLER));
-                    self.unloading.retain(|u| u.3.elapsed() < Duration::from_secs(10) && u.0 != id);
+                    self.unloading.retain(|u| u.3.elapsed() < UNLOAD_ANSWER && u.0 != id);
                     self.unloading.push((id, program, view, Instant::now()));
                 }
             }
@@ -1404,7 +1420,13 @@ impl Service {
                         self.site_data_changed();
                     }
                 }
-                Some(Ask::Dialog(d)) => d.answer(yes, &text),
+                Some(Ask::Dialog(d)) => {
+                    let stays = d.kind == web::DialogKind::BeforeUnload && !yes;
+                    d.answer(yes, &text);
+                    if stays {
+                        v.web.stays();
+                    }
+                }
                 None => {}
             },
             WebRequest::Close { .. }
@@ -1952,7 +1974,12 @@ impl Service {
                     format!("{} → {}", w.before, w.after)
                 };
                 let (summary, body) = (format!("{name} changed"), body.chars().take(300).collect::<String>());
-                let _ = self.server.borrow_mut().request(|serial| ClientMsg::Notify {
+                // Its reply is not waited for: what else came meanwhile (a
+                // frame's turn to draw) would be set aside, and nothing
+                // would wake us for it.
+                let mut server = self.server.borrow_mut();
+                let serial = server.next_serial();
+                let _ = server.send(&ClientMsg::Notify {
                     serial,
                     replaces: 0,
                     summary,
@@ -1965,7 +1992,7 @@ impl Service {
             return;
         }
         if kind == "typed" {
-            if let Some(i) = self.unloading.iter().position(|u| u.0 == id && u.3.elapsed() < Duration::from_secs(10)) {
+            if let Some(i) = self.unloading.iter().position(|u| u.0 == id && u.3.elapsed() < UNLOAD_ANSWER) {
                 let (_, program, view, _) = self.unloading.remove(i);
                 if a == "0" {
                     for e in self.picture(id, view).into_iter().chain(self.saved_state(id, view)) {
@@ -2160,7 +2187,10 @@ impl Service {
             fd,
             Box::new(move |_| {
                 let _keep = &wake_r;
-                let Ok(answered) = rx.try_recv() else { return true };
+                let answered = match rx.try_recv() {
+                    Ok(a) => a,
+                    Err(e) => return e == std::sync::mpsc::TryRecvError::Empty,
+                };
                 if let Some(s) = me.upgrade() {
                     s.borrow_mut().probed(&host, answered);
                 }
@@ -2325,7 +2355,10 @@ impl Service {
             fd,
             Box::new(move |_| {
                 let _keep = &wake_r;
-                let Ok(r) = rx.try_recv() else { return true };
+                let r = match rx.try_recv() {
+                    Ok(r) => r,
+                    Err(e) => return e == std::sync::mpsc::TryRecvError::Empty,
+                };
                 if let Some(s) = me.upgrade() {
                     Service::refreshed(&s, r);
                 }
@@ -2918,8 +2951,9 @@ impl Service {
                 | Change::ResourceBegan(id, ..)
                 | Change::ResourceEnded(id, _)
                 | Change::Parsed(id)
-                | Change::LoadEnded(id)
+                | Change::LoadEnded(id, _)
                 | Change::LeftOut(id, _)
+                | Change::DownloadFailed(id, ..)
                 | Change::Committed(id)
                 | Change::Painted(id)
                 | Change::Stepped(id) => *id,
@@ -2945,6 +2979,11 @@ impl Service {
                         v.told.uri = uri.clone();
                         moved.push(v.web.id());
                         reached.push((v.web.id(), uri));
+                    }
+                    // A step of the trail to a place in the page shown: there.
+                    if v.web.moved() {
+                        let trail = v.trail.and_then(|t| self.trails.get(t));
+                        v.web.committed(|uri| trail?.led_to(uri, 1).pop().map(|(uri, _)| uri));
                     }
                     let progress = v.web.progress();
                     // Loaded: what was blocked collapsed once more, for the
@@ -3065,11 +3104,7 @@ impl Service {
                     // At a resumed trail's page, Back goes to the page of
                     // the trail that led to the one shown.
                     let trail = v.trail.and_then(|t| self.trails.get(t));
-                    v.web.committed(|uri| {
-                        let t = trail?;
-                        let from = t.pages.iter().find(|p| p.uri == uri)?.from?;
-                        t.pages.get(from).map(|p| p.uri.clone())
-                    });
+                    v.web.committed(|uri| trail?.led_to(uri, 1).pop().map(|(uri, _)| uri));
                     let history = v.web.history();
                     if v.told.history != Some(history) {
                         out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));
@@ -3098,9 +3133,17 @@ impl Service {
                     v.waits.parsed();
                     looked = true;
                 }
-                Change::LoadEnded(_) => {
+                Change::LoadEnded(_, came_to_nothing) => {
                     v.waits.load_ended();
                     looked = true;
+                    if came_to_nothing {
+                        v.web.came_to_nothing();
+                        let history = v.web.history();
+                        if v.told.history != Some(history) {
+                            out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));
+                            v.told.history = Some(history);
+                        }
+                    }
                     // Its history as it stands now, for its program to keep
                     // with its tabs (given back at the next start). Only a
                     // view whose pages are kept as history: where they are
@@ -3248,7 +3291,7 @@ impl Service {
                 Change::TlsError(_, uri, cert, problems) => {
                     let host = protection::host_of(&uri);
                     let info = cert.info();
-                    v.refused = Some((uri.clone(), host.clone(), cert));
+                    v.refused = Some((uri.clone(), host.clone(), cert, v.web.under_way()));
                     out.push((
                         program,
                         WebEvent::CertificateError {
@@ -3317,12 +3360,16 @@ impl Service {
                     // this start too): a download's number is its own there.
                     self.next_download = self.next_download.max(self.list.top()).wrapping_add(1).max(1);
                     let number = self.next_download;
-                    out.push((
-                        program,
-                        WebEvent::Download { view, download: number, uri: d.uri(), name: d.name.clone() },
-                    ));
+                    // One the program asked for bears its mark, and is named
+                    // as it asked (all an older program knows it by).
+                    let (uri, mark) = d.asked.clone().unwrap_or_else(|| (d.uri(), 0));
+                    let name = d.name.clone();
+                    out.push((program, WebEvent::Download { view, download: number, uri, name, mark }));
                     let (url, page) = (d.uri(), v.web.uri());
                     self.downloads.insert(d.id(), Saving { number, program, listed: false, download: d, url, page });
+                }
+                Change::DownloadFailed(_, mark, error) => {
+                    out.push((program, WebEvent::DownloadFailed { view, mark, error }))
                 }
                 Change::DownloadProgress(..) | Change::DownloadDone(..) | Change::WatchText(..) => {}
             }
@@ -3427,9 +3474,12 @@ fn listen() -> Result<(UnixListener, std::fs::File), String> {
     Ok((listener, lock))
 }
 
-/// Reads what a program sent; false: it hung up or broke the protocol.
+/// Reads what a program sent; false: it hung up or broke the protocol. What
+/// it sent before it hung up is done all the same: closing its window at once
+/// after a change does not lose the change.
 fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
     let mut requests = Vec::new();
+    let mut gone = false;
     {
         let mut s = service.borrow_mut();
         let Some(p) = s.programs.get_mut(&program) else { return false };
@@ -3438,11 +3488,17 @@ fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
         let mut buf = [0u8; 16384];
         for _ in 0..64 {
             match (&p.stream).read(&mut buf) {
-                Ok(0) => return false,
+                Ok(0) => {
+                    gone = true;
+                    break;
+                }
                 Ok(n) => p.reader.push(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return false,
+                Err(_) => {
+                    gone = true;
+                    break;
+                }
             }
         }
         loop {
@@ -3462,7 +3518,7 @@ fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
             return false;
         }
     }
-    true
+    !gone
 }
 
 /// Every message read from the server and not yet handled; false if the

@@ -330,10 +330,10 @@ struct Tab {
     /// The page it was going to, refused for its certificate: a warning
     /// shows in its place until the person goes back or accepts it.
     refused: Option<Refused>,
-    /// Downloads asked for from the page's menu, by address and when: to
-    /// be saved where the person says (Save As), or read in Edit (a source);
-    /// and the downloads of sources under way.
-    wanted: Vec<(Want, String, std::time::Instant)>,
+    /// Downloads asked for from the page's menu, by their marks: to be saved
+    /// where the person says (Save As), or read in Edit (a source); and the
+    /// downloads of sources under way.
+    wanted: Vec<(Want, u32)>,
     sources: Vec<u32>,
     page_host: String,
     /// It shows the start page: nothing has been opened in it yet (its view
@@ -344,8 +344,9 @@ struct Tab {
     shown: Cell<Option<bool>>,
     /// Since when it has been in back (None: in front).
     back_since: Cell<Option<std::time::Instant>>,
-    /// Its page was asked whether it may be unloaded, no answer yet.
-    asking_unload: Cell<bool>,
+    /// When its page was asked whether it may be unloaded, no answer yet
+    /// (waited for UNLOAD_ANSWER at most).
+    asking_unload: Cell<Option<std::time::Instant>>,
     /// When its page last said it may not (text typed and not sent): passed
     /// over for unload_after(), so the tabs behind it in line can go.
     kept_since: Cell<Option<std::time::Instant>>,
@@ -377,6 +378,9 @@ struct Tab {
     /// again (kept behind it), while `start_ahead`.
     from_start: bool,
     start_ahead: bool,
+    /// What was opened last was opened on the start page, and has not drawn:
+    /// refused, Back leads to the start page, whatever page is kept behind it.
+    left_start: bool,
     /// A page opened from the start page, since when: the view has nothing
     /// to show yet (or still holds the page left by Back), so the start page
     /// stays, the view kept hidden, until the new page has drawn, or
@@ -390,6 +394,7 @@ impl Tab {
     /// page opened on the start page reached by Back starts afresh there (no
     /// Forward to the page it replaced).
     fn leave_start(&mut self) {
+        self.left_start = self.start;
         if self.start {
             self.from_start = true;
             // The view shows nothing yet, or the page left by Back, until
@@ -401,6 +406,13 @@ impl Tab {
         }
         self.start = false;
         self.start_ahead = false;
+    }
+
+    /// A certificate's warning stands in front of a page the tab was on (its
+    /// address says so: none in a tab that has had no page).
+    fn page_behind_warning(&self) -> bool {
+        let uri = self.web.facts().uri;
+        self.refused.is_some() && !self.left_start && !uri.is_empty() && uri != "about:blank"
     }
 
     /// The start page is what it shows: its own, or still, while the page
@@ -562,6 +574,8 @@ struct Navigate {
     /// The mouse's forward button was pressed over the start page (acted on
     /// in saw_changed).
     side_forward: bool,
+    /// And its back button over a certificate's warning.
+    side_back: bool,
     /// The last right click's place, and the trail page whose menu is open.
     right_at: (f32, f32),
     page_menu: Option<(u64, String)>,
@@ -665,6 +679,7 @@ impl Navigate {
             kept_at: None,
             unload_armed: false,
             side_forward: false,
+            side_back: false,
             right_at: (0.0, 0.0),
             page_menu: None,
             link: settings::Link::new(),
@@ -981,7 +996,7 @@ impl Navigate {
                 page_host: String::new(),
                 shown: Cell::new(None),
                 back_since: Cell::new(None),
-                asking_unload: Cell::new(false),
+                asking_unload: Cell::new(None),
                 kept_since: Cell::new(None),
                 seen: Cell::new(false),
                 over_memory: false,
@@ -995,6 +1010,7 @@ impl Navigate {
                 unloaded: None,
                 from_start: false,
                 start_ahead: false,
+                left_start: false,
                 arriving: None,
             },
         );
@@ -3023,6 +3039,10 @@ fn unload_every() -> std::time::Duration {
     (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
 
+/// How long a page asked whether it may be let go of has to answer before the
+/// next in line is asked (a later answer still counts).
+const UNLOAD_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long a page's picture stays under it while it comes again: past the
 /// first, once it has loaded; never past the second.
 /// How long the start page stays for a page opened from it that draws
@@ -3123,9 +3143,6 @@ fn zoom_key(facts: &vergence_widgets::Facts) -> String {
         String::new()
     }
 }
-
-/// How long a download asked for from the page's menu is waited for.
-const WANTED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Where a page's source is kept to be read in Edit: a folder of Navigate's
 /// in the session's runtime directory (owner only, gone at logout), named
@@ -3240,7 +3257,7 @@ impl Navigate {
     /// Whether Back goes anywhere: the page's own history, or the start page
     /// it was opened from.
     fn can_back(&self) -> bool {
-        self.front_tab().is_some_and(|t| !t.start && (t.web.facts().back || t.from_start))
+        self.front_tab().is_some_and(|t| !t.start && (t.web.facts().back || t.from_start || t.page_behind_warning()))
     }
 
     /// Whether Forward goes anywhere: from the start page to the page kept
@@ -3255,6 +3272,21 @@ impl Navigate {
         let front = self.front;
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
         if t.start {
+            return;
+        }
+        // Off a certificate's warning: the refused page never came, so what
+        // it was to replace is still there, as it was left.
+        if t.refused.is_some() {
+            let page = t.page_behind_warning();
+            t.refused = None;
+            if page {
+                t.web.take_keys(true);
+            } else {
+                self.go_to_start();
+            }
+            if self.front_tab().is_some_and(|t| !t.start) {
+                self.show_front_address();
+            }
             return;
         }
         if t.web.facts().back {
@@ -3437,10 +3469,10 @@ impl Navigate {
         if let Some((w, uri)) = want
             && !uri.is_empty()
         {
+            let mark = web.download(&uri);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.wanted.push((w, uri.clone(), std::time::Instant::now()));
+                t.wanted.push((w, mark));
             }
-            web.download(&uri);
         }
     }
 
@@ -3701,6 +3733,8 @@ impl Navigate {
         t.inset.set(0.0);
         t.zoomed.set((1.0, false));
         t.shown.set(None);
+        // Its page is gone with any question to it.
+        t.asking_unload.set(None);
         t.asks.clear();
     }
 
@@ -3736,13 +3770,19 @@ impl Navigate {
     fn let_go_tabs(&mut self, m: vergence_widgets::web::Memory) {
         let live = |t: &&Tab| t.unloaded.is_none() && !t.start;
         let mine = self.tabs.iter().filter(live).count() as u32;
-        let asking = self.tabs.iter().filter(|t| t.asking_unload.get()).count() as u32;
+        // One that has not answered (its script never rests) stays, as one
+        // that said no, and does not hold up the tabs behind it.
+        for t in self.tabs.iter().filter(|t| t.asking_unload.get().is_some_and(|at| at.elapsed() >= UNLOAD_ANSWER)) {
+            t.asking_unload.set(None);
+            t.kept_since.set(Some(std::time::Instant::now()));
+        }
+        let asking = self.tabs.iter().filter(|t| t.asking_unload.get().is_some()).count() as u32;
         let n = vergence_protocol::web::let_go(m.used, m.budget, m.short, m.pages, mine).saturating_sub(asking);
         let mut back: Vec<(&Tab, std::time::Instant)> = self
             .tabs
             .iter()
             .filter(live)
-            .filter(|t| t.id != self.front && !t.asking_unload.get() && !t.web.facts().playing)
+            .filter(|t| t.id != self.front && t.asking_unload.get().is_none() && !t.web.facts().playing)
             .filter(|t| !t.kept_since.get().is_some_and(|at| at.elapsed() < unload_after()))
             .filter_map(|t| t.back_since.get().map(|at| (t, at)))
             .filter(|(t, at)| m.short || !t.seen.get() || at.elapsed() >= unload_after())
@@ -3756,7 +3796,7 @@ impl Navigate {
             );
         }
         for (t, _) in back.into_iter().take(n as usize) {
-            t.asking_unload.set(true);
+            t.asking_unload.set(Some(std::time::Instant::now()));
             t.web.may_unload();
         }
     }
@@ -3860,14 +3900,7 @@ impl Navigate {
                     t.web.take_keys(true);
                 }
             }
-            Msg::CertBack => {
-                let front = self.front;
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    t.refused = None;
-                }
-                self.go_back();
-                self.show_front_address();
-            }
+            Msg::CertBack => self.go_back(),
             Msg::MarkFolder(id) => self.mark_menu(id, window),
             Msg::MarkMore => {
                 // Those that didn't fit, as a menu of the Toolbar folder's
@@ -4861,6 +4894,12 @@ impl Program for Navigate {
             {
                 self.side_forward = true;
             }
+            // And Back over a certificate's warning, in the page's place.
+            Input::Button { button: vergence_ui::Button::Other(0x113), pressed: true, .. }
+                if self.front_tab().is_some_and(|t| !t.start && t.refused.is_some()) =>
+            {
+                self.side_back = true;
+            }
             // Where a right click was: a menu it opens is put there.
             Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
                 self.right_at = (*x, *y);
@@ -4945,6 +4984,10 @@ impl Program for Navigate {
     fn saw_changed(&mut self) -> bool {
         if std::mem::take(&mut self.side_forward) {
             self.go_forward();
+            return true;
+        }
+        if std::mem::take(&mut self.side_back) {
+            self.go_back();
             return true;
         }
         std::mem::take(&mut self.panel_closed)
@@ -5319,14 +5362,13 @@ impl Navigate {
                                 Some((format!("The source could not be read: {error}"), std::time::Instant::now()));
                         }
                     }
-                    // A download asked for from the page's menu (by its
-                    // address, else the one asked last, just now).
-                    WebEvent::Download { download, uri, name, .. }
-                        if tab.wanted.iter().any(|(_, _, at)| at.elapsed() < WANTED_FOR) =>
+                    // A download asked for from the page's menu, told by its
+                    // mark. Any other is the page's own.
+                    WebEvent::Download { download, uri, name, mark, .. }
+                        if tab.wanted.iter().any(|(_, m)| *m == mark) =>
                     {
-                        tab.wanted.retain(|(_, _, at)| at.elapsed() < WANTED_FOR);
-                        let i = tab.wanted.iter().position(|(_, u, _)| *u == uri).unwrap_or(tab.wanted.len() - 1);
-                        let (want, ..) = tab.wanted.remove(i);
+                        let Some(i) = tab.wanted.iter().position(|(_, m)| *m == mark) else { continue };
+                        let (want, _) = tab.wanted.remove(i);
                         match want {
                             Want::SaveAs => save_as.push((tab.id, download, name)),
                             Want::Source => {
@@ -5339,6 +5381,14 @@ impl Navigate {
                                 tab.web.save_unlisted(download, &path);
                             }
                         }
+                    }
+                    WebEvent::DownloadFailed { mark, error, .. } => {
+                        let Some(i) = tab.wanted.iter().position(|(_, m)| *m == mark) else { continue };
+                        let what = match tab.wanted.remove(i).0 {
+                            Want::SaveAs => "The page could not be saved",
+                            Want::Source => "The source could not be read",
+                        };
+                        tab.warning = Some((format!("{what}: {error}"), std::time::Instant::now()));
                     }
                     // History cleared (here or by another window): a start
                     // page shows its trails as they are now.
@@ -5413,7 +5463,10 @@ impl Navigate {
                         told_places = Some((tab.id, back, list, places, more));
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
-                    WebEvent::Painted { .. } => tab.arriving = None,
+                    WebEvent::Painted { .. } => {
+                        tab.arriving = None;
+                        tab.left_start = false;
+                    }
                     // A pinch on the page, which the service passes on (the
                     // engine takes none): Navigate zooms the page in front.
                     WebEvent::Pinch { scale, phase, .. } if tab.id == front => pinches.push((scale as f32, phase)),
@@ -5434,7 +5487,7 @@ impl Navigate {
                     // chosen or, in front, at Reload.
                     WebEvent::Crashed { .. } => crashed.push((tab.id, std::mem::take(&mut tab.over_memory))),
                     WebEvent::MayUnload { ok, .. } => {
-                        tab.asking_unload.set(false);
+                        tab.asking_unload.set(None);
                         if !ok {
                             tab.kept_since.set(Some(std::time::Instant::now()));
                         }
@@ -5709,14 +5762,15 @@ impl Navigate {
 
 fn main() -> std::io::Result<()> {
     // Addresses on the command line, each in a tab; a local path opens as a file.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let new_window = args.iter().any(|a| a == handoff::NEW_WINDOW);
     let urls: Vec<String> = args
         .iter()
         .filter(|a| *a != handoff::NEW_WINDOW)
-        .map(|a| match std::fs::canonicalize(a) {
-            Ok(p) if !a.contains("://") => format!("file://{}", p.display()),
-            _ => to_uri(a),
+        .map(|a| (a, a.to_string_lossy()))
+        .map(|(a, text)| match std::fs::canonicalize(a) {
+            Ok(p) if !text.contains("://") => vergence_protocol::web::file_address(&p),
+            _ => to_uri(&text),
         })
         .collect();
     // Something to open, and Navigate already running in this session: it opens them, as

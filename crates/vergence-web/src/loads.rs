@@ -34,7 +34,12 @@ impl Loads {
     }
 
     /// WebKit's load-changed: 0 started, 1 redirected, 2 committed, 3 finished.
-    fn changed(&mut self, web: usize, event: u32, now: Instant) {
+    /// True: a load is over and its page never came (stopped, refused, turned
+    /// into a download), and the program asked for no other since. Whoever
+    /// began it: a load asked for of a page too busy to begin it in time
+    /// counts as the page's own.
+    fn changed(&mut self, web: usize, event: u32, now: Instant) -> bool {
+        let mut came_to_nothing = false;
         match event {
             0 => {
                 let l = self.0.entry(web).or_default();
@@ -42,14 +47,16 @@ impl Loads {
             }
             2 | 3 => {
                 if let Some(l) = self.0.get_mut(&web) {
-                    l.coming = None;
+                    let under_way = l.coming.take().is_some();
                     if l.asked.is_none_or(|at| now.duration_since(at) >= ASKED) {
+                        came_to_nothing = event == 3 && under_way;
                         self.0.remove(&web);
                     }
                 }
             }
             _ => {}
         }
+        came_to_nothing
     }
 
     fn coming(&self, web: usize) -> Option<bool> {
@@ -66,8 +73,19 @@ pub(crate) fn asked(web: usize) {
     LOADS.with(|l| l.borrow_mut().asked(web, Instant::now()));
 }
 
-pub(crate) fn changed(web: usize, event: u32) {
-    LOADS.with(|l| l.borrow_mut().changed(web, event, Instant::now()));
+/// The load asked for of view `web` will not start (the page asked whether
+/// to leave it, and the answer was no).
+pub(crate) fn not_coming(web: usize) {
+    LOADS.with(|l| {
+        if let Some(l) = l.borrow_mut().0.get_mut(&web) {
+            l.asked = None;
+        }
+    });
+}
+
+/// As [`Loads::changed`].
+pub(crate) fn changed(web: usize, event: u32) -> bool {
+    LOADS.with(|l| l.borrow_mut().changed(web, event, Instant::now()))
 }
 
 /// View `web` is gone: another may come at its number.
@@ -111,6 +129,28 @@ mod tests {
         l.changed(1, 3, t);
         l.changed(1, 0, t);
         assert_eq!(l.coming(1), Some(true));
+    }
+
+    #[test]
+    fn a_load_that_ends_without_its_page_came_to_nothing() {
+        let (mut l, t) = (Loads::default(), Instant::now());
+        l.asked(1, t);
+        assert!(!l.changed(1, 0, t));
+        assert!(l.changed(1, 3, t), "stopped before its page was there");
+        l.asked(1, t);
+        l.changed(1, 0, t);
+        assert!(!l.changed(1, 2, t));
+        assert!(!l.changed(1, 3, t), "its page came");
+        // Given up for another asked for since: that one is still to come.
+        l.asked(1, t);
+        l.changed(1, 0, t);
+        l.asked(1, t);
+        assert!(!l.changed(1, 3, t));
+        // One counted as the page's own, begun long after it was asked for.
+        let mut l = Loads::default();
+        l.asked(1, t);
+        l.changed(1, 0, t + ASKED);
+        assert!(l.changed(1, 3, t + ASKED));
     }
 
     #[test]
