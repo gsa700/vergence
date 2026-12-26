@@ -581,6 +581,9 @@ pub enum Done {
     Made(PathBuf),
     /// Folders an extract made (undo puts them in the Trash).
     Extracted(Vec<PathBuf>),
+    /// A paste, and what it took the place of: (where that was, its name in
+    /// the Trash) (undo puts it back once its place is free again).
+    Replaced(Box<Done>, Vec<(PathBuf, String)>),
 }
 
 impl Done {
@@ -594,42 +597,101 @@ impl Done {
             Done::Copied(v) | Done::Extracted(v) => v.is_empty(),
             Done::Moved(v) => v.is_empty(),
             Done::Trashed(v) => v.is_empty(),
+            Done::Replaced(done, old) => done.is_nothing() && old.is_empty(),
             Done::Renamed(..) | Done::NewFolder(_) | Done::Made(_) => false,
         }
     }
 }
 
+/// Why a paste cannot be done as planned, before anything is touched: a
+/// target that is a source, or holds one, would take it along to the Trash,
+/// and a folder cannot go into itself. By what the paths lead to: links and
+/// mounts give one folder several.
+fn refused(plan: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // The sources, and every folder they are in.
+    let mut held = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    for (from, _) in plan {
+        held.extend(id(from));
+        let Some(dir) = from.parent().filter(|d| seen.insert(d.to_path_buf())) else { continue };
+        for d in dir.canonicalize().iter().flat_map(|d| d.ancestors()) {
+            held.extend(id(d));
+        }
+    }
+    for (from, to) in plan {
+        let there = id(to);
+        if there.is_some() && there == id(from) {
+            return Some(format!("“{}” is already there: it is the same one.", name(from)));
+        }
+        if there.is_some_and(|t| held.contains(&t)) {
+            return Some(format!("“{}” cannot be replaced: it holds what is being pasted.", name(to)));
+        }
+        if to.parent().is_some_and(|d| within(d, from)) {
+            return Some(format!("“{}” cannot go into itself.", name(from)));
+        }
+    }
+    None
+}
+
 /// Runs a paste's plan: each copied or moved, a replaced target first put
-/// in the Trash (so Replace can be undone too). Stops at the first error.
+/// in the Trash (so Replace can be undone too), and back if nothing took its
+/// place. Stops at the first error.
 pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress>) -> (Done, Option<String>) {
+    if let Some(why) = refused(plan) {
+        return (Done::nothing(), Some(why));
+    }
     let total: u64 = plan.iter().map(|(s, _)| tree_size(s)).sum();
     progress.total.store(total.max(1), Ordering::Relaxed);
-    let (mut copied, mut moved) = (Vec::new(), Vec::new());
+    let (mut copied, mut moved, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
     let mut error = None;
     for (from, to) in plan {
-        if to.symlink_metadata().is_ok()
-            && let Err(e) = trash(to, progress).and_then(|(_, left)| left.map_or(Ok(()), Err))
-        {
-            error = Some(format!("“{}” could not be replaced: {e}", to.display()));
-            break;
-        }
-        let r = if cut { move_item(from, to, progress) } else { copy_tree(from, to, progress).map(|()| None) };
-        if r.is_ok() {
-            if cut { moved.push((from.clone(), to.clone())) } else { copied.push(to.clone()) }
-        }
-        match r {
-            Ok(None) => {}
-            Ok(Some(e)) | Err(e) => {
+        let mut old = None;
+        if to.symlink_metadata().is_ok() {
+            let left = match trash(to, progress) {
+                Ok((name, left)) => {
+                    old = Some((to.clone(), name));
+                    left
+                }
+                Err(e) => Some(e),
+            };
+            if let Some(e) = left {
+                replaced.extend(old);
                 error = Some(if e.kind() == io::ErrorKind::Interrupted {
                     "Stopped.".into()
                 } else {
-                    format!("“{}”: {e}", from.file_name().unwrap_or_default().to_string_lossy())
+                    format!("“{}” could not be replaced: {e}", to.display())
                 });
                 break;
             }
         }
+        let r = if cut { move_item(from, to, progress) } else { copy_tree(from, to, progress).map(|()| None) };
+        let failed = r.is_err();
+        if !failed {
+            if cut { moved.push((from.clone(), to.clone())) } else { copied.push(to.clone()) }
+        }
+        if let Ok(Some(e)) | Err(e) = r {
+            let mut said = if e.kind() == io::ErrorKind::Interrupted {
+                "Stopped.".into()
+            } else {
+                format!("“{}”: {e}", from.file_name().unwrap_or_default().to_string_lossy())
+            };
+            // Nothing took its place: back it goes, whatever was stopped.
+            if failed && let Some((_, name)) = &old {
+                match restore(name, &Progress::default()) {
+                    Ok(_) => old = None,
+                    Err(e) => said.push_str(&format!(" What it was to replace is still in the Trash: {e}")),
+                }
+            }
+            error = Some(said);
+        }
+        replaced.extend(old);
+        if error.is_some() {
+            break;
+        }
     }
-    (if cut { Done::Moved(moved) } else { Done::Copied(copied) }, error)
+    let done = if cut { Done::Moved(moved) } else { Done::Copied(copied) };
+    (if replaced.is_empty() { done } else { Done::Replaced(Box::new(done), replaced) }, error)
 }
 
 /// Each of `items` undone, on its own: one that cannot be stays as it is and
@@ -697,6 +759,16 @@ pub fn undo(d: &Done, progress: &Progress) -> (Done, Option<String>) {
             let (rest, why) =
                 undo_each(items, |(from, _)| from, progress, |(_, name)| restore(name, progress).map(|_| ()));
             (Done::Trashed(rest), why)
+        }
+        Done::Replaced(done, old) => {
+            let (rest, why) = undo(done, progress);
+            if !rest.is_nothing() {
+                return (Done::Replaced(Box::new(rest), old.clone()), why);
+            }
+            // Where what replaced it could not be taken away, it stays in the Trash.
+            let free: Vec<_> = old.iter().filter(|(place, _)| place.symlink_metadata().is_err()).cloned().collect();
+            let (rest, not_back) = undo(&Done::Trashed(free), progress);
+            (rest, why.or(not_back))
         }
         Done::Renamed(from, to) => {
             let why = if from.symlink_metadata().is_ok() {
@@ -996,5 +1068,58 @@ pub(crate) mod tests {
         mode(&home.join("ro"), 0o755);
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn replace_never_trashes_what_is_to_take_the_place() {
+        let d = tmp("inside");
+        let _own = own_trash(&d);
+        let p = d.join("p");
+        fs::create_dir_all(p.join("foo/foo")).unwrap();
+        fs::write(p.join("foo/foo/deep.txt"), "deep").unwrap();
+        std::os::unix::fs::symlink(&p, d.join("link")).unwrap();
+        fs::write(p.join("one.txt"), "one").unwrap();
+        fs::create_dir_all(d.join("q/foo")).unwrap();
+        for cut in [true, false] {
+            for plan in [
+                vec![(p.join("foo/foo"), p.join("foo"))],
+                vec![(d.join("link/one.txt"), p.join("one.txt"))],
+                vec![(p.join("foo"), d.join("link/foo"))],
+                // The first takes the place of what holds the second.
+                vec![(d.join("q/foo"), p.join("foo")), (p.join("foo/foo/deep.txt"), p.join("deep.txt"))],
+            ] {
+                let (_, error) = run_paste(&plan, cut, &Arc::default());
+                assert!(error.is_some(), "{plan:?}");
+                assert_eq!(fs::read_to_string(p.join("foo/foo/deep.txt")).unwrap_or_default(), "deep", "{plan:?}");
+                assert_eq!(fs::read_to_string(p.join("one.txt")).unwrap_or_default(), "one");
+                assert!(d.join("q/foo").exists() && trashed().is_empty());
+            }
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_was_replaced_comes_back_when_the_paste_fails_and_with_undo() {
+        let d = tmp("replaced");
+        let _own = own_trash(&d);
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::create_dir_all(&b).unwrap();
+        if half_readable(&a.join("x")) {
+            fs::write(b.join("x"), "old").unwrap();
+            let (_, error) = run_paste(&[(a.join("x"), b.join("x"))], false, &Arc::default());
+            assert!(error.is_some());
+            assert_eq!(fs::read_to_string(b.join("x")).unwrap_or_default(), "old", "put back");
+            assert!(trashed().is_empty());
+        }
+        for cut in [false, true] {
+            fs::write(a.join("y"), "new").unwrap();
+            fs::write(b.join("y"), "old").unwrap();
+            let (done, error) = run_paste(&[(a.join("y"), b.join("y"))], cut, &Arc::default());
+            assert_eq!((error, fs::read_to_string(b.join("y")).unwrap().as_str()), (None, "new"));
+            assert_eq!(undone(&done), None);
+            assert_eq!(fs::read_to_string(b.join("y")).unwrap_or_default(), "old");
+            assert_eq!(fs::read_to_string(a.join("y")).unwrap(), "new");
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 }
