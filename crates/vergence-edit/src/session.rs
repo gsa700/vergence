@@ -83,7 +83,8 @@ impl Shared {
     /// Writes what every window keeps: those open, those made but not open
     /// yet, and those of the last run still to come. A tab on its way to
     /// another window is that window's already: it is never in neither.
-    pub(crate) fn keep(&self) {
+    pub(crate) fn keep(&mut self) {
+        let settled = std::mem::take(&mut self.settled);
         let mut all = self.snaps.clone();
         for (into, _, t) in &self.transfers {
             let Some(snap) = tab_snap(t) else { continue };
@@ -100,7 +101,7 @@ impl Shared {
             .filter(|w| !w.tabs.is_empty() || !w.token.is_empty())
             .collect();
         let windows: Vec<vergence_widgets::Waker> = self.windows.iter().map(|(_, w)| w.clone()).collect();
-        self.keeper.save(all, move || windows.iter().for_each(|w| w.wake()));
+        self.keeper.save(all, settled, move || windows.iter().for_each(|w| w.wake()));
     }
 }
 
@@ -145,6 +146,13 @@ impl EditWindow {
         } else if let Some(slot) = l.tabs.iter_mut().find(|(i, _)| *i == id) {
             slot.1 = tab_snap(&t).map(|s| keep::TabSnap { text: None, disk: None, loaded: None, ..s });
         }
+    }
+
+    /// Tab `id`'s unsaved text is answered for, saved or thrown away: what is
+    /// kept of it goes with the next `keep_now`, also with no room for a new list.
+    pub(crate) fn settle(&mut self, id: u32) {
+        let loaded = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.keeping.borrow().loaded.clone());
+        self.shared.borrow_mut().settled.push((id, loaded.map(|k| k.name)));
     }
 
     /// The closing asked for stops: what is still open stays open.

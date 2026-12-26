@@ -75,6 +75,8 @@ struct Shared {
     /// What windows made but not open yet keep, until they have a number and
     /// keep it themselves (session.rs `hold`).
     held: Vec<(u32, keep::WindowSnap)>,
+    /// The documents answered for since that was last written.
+    settled: Vec<keep::Settled>,
     /// Where all of it is written (keep.rs).
     keeper: keep::Keeper,
 }
@@ -782,6 +784,7 @@ fn main() {
         snaps: Vec::new(),
         pending: Vec::new(),
         held: Vec::new(),
+        settled: Vec::new(),
         keeper: keep::Keeper::new(keep::dir()),
     }));
     // The windows kept from the last run come back, the first here and the

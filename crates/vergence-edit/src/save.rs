@@ -130,6 +130,7 @@ impl EditWindow {
                     t.changed_on_disk = false;
                 }
                 // A crash now brings back the file, not the text from before.
+                self.settle(id);
                 self.keep_now();
                 true
             }
@@ -322,7 +323,10 @@ impl EditWindow {
                 let then_close = self.closing.contains(&asking.tab);
                 self.pick(Picking::SaveAs { tab: asking.tab, then_close }, window);
             }
-            Answer::Discard => self.saved_to_close(asking.tab, Saved::Yes, window),
+            Answer::Discard => {
+                self.settle(asking.tab);
+                self.saved_to_close(asking.tab, Saved::Yes, window);
+            }
         }
     }
 }

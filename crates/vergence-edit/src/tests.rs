@@ -25,6 +25,7 @@ fn shared() -> SharedRef {
         snaps: Vec::new(),
         pending: Vec::new(),
         held: Vec::new(),
+        settled: Vec::new(),
         keeper: keep::Keeper::new(keep::dir()),
     }))
 }
@@ -582,5 +583,50 @@ fn an_answer_at_an_exit_waits_for_a_slow_disk() {
     let texts = keep::load().windows.iter().flat_map(|w| &w.tabs).filter(|t| t.text.is_some()).count();
     assert_eq!(texts, 0, "what was thrown away does not come back");
     answers.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn with_no_room_at_all_an_answer_is_kept_all_the_same() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-noroom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = ["dropped.txt", "saved.txt", "open.txt", "twin.txt"].map(|n| dir.join(n));
+    paths.iter().for_each(|p| std::fs::write(p, "old\n").unwrap());
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    w.open_files(&paths);
+    for (i, words) in ["one ", "two ", "three ", "one "].iter().enumerate() {
+        w.tabs[i].doc.borrow_mut().insert(words);
+    }
+    w.keep_now();
+    assert_eq!(kept(&s)[0].tabs.iter().filter(|t| t.text.is_some()).count(), 4);
+    // The list cannot be replaced: another is in its place for the while.
+    let d = keep::dir().unwrap();
+    let list = std::fs::read(d.join("session")).unwrap();
+    std::fs::remove_file(d.join("session")).unwrap();
+    std::fs::create_dir(d.join("session")).unwrap();
+    std::fs::write(d.join("session/x"), "").unwrap();
+    let win = &mut Window::default();
+    w.close_tab(w.tabs[0].id, win);
+    answer(&mut w, Answer::Discard);
+    assert!(w.save(w.tabs[0].id));
+    s.borrow().keeper.wait(std::time::Duration::from_secs(20));
+    std::fs::remove_dir_all(d.join("session")).unwrap();
+    std::fs::write(d.join("session"), list).unwrap();
+    let now = keep::load().windows;
+    let texts: Vec<Option<&str>> = now[0].tabs.iter().map(|t| t.text.as_deref()).collect();
+    // The thrown away one's text is another document's too: that one's stays.
+    assert_eq!(texts, [Some("one old\n"), None, Some("three old\n"), Some("one old\n")]);
+    // That one answered for as well: it goes.
+    std::fs::remove_file(d.join("session")).unwrap();
+    std::fs::create_dir(d.join("session")).unwrap();
+    w.close_tab(w.tabs[2].id, win);
+    answer(&mut w, Answer::Discard);
+    w.keep_now();
+    s.borrow().keeper.wait(std::time::Duration::from_secs(20));
+    let left = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.path().is_file());
+    let left: Vec<String> = left.map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+    assert_eq!(left, ["three old\n"], "the open one's text alone");
+    std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }

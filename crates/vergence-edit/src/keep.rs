@@ -144,6 +144,10 @@ pub struct Failed {
     pub docs: Vec<u32>,
 }
 
+/// A document answered for, saved or its changes thrown away: its id, and the
+/// file its unsaved text was read back from, if it was.
+pub type Settled = (u32, Option<String>);
+
 /// The folder what is kept is in, and what is there.
 pub struct Store {
     dir: Option<PathBuf>,
@@ -155,6 +159,8 @@ pub struct Store {
     made: HashSet<String>,
     /// The list on the disk, once this has written it.
     list: Option<String>,
+    /// Answered for since the last list: it may name their texts still.
+    settled: Vec<Settled>,
     failing: bool,
 }
 
@@ -166,15 +172,21 @@ impl Store {
             unlisted: HashMap::new(),
             made: HashSet::new(),
             list: None,
+            settled: Vec::new(),
             failing: false,
         }
+    }
+
+    /// The next `save` is to forget these documents' texts, whatever else fails.
+    pub fn settle(&mut self, docs: Vec<Settled>) {
+        self.settled.extend(docs);
     }
 
     /// Writes what is kept, replacing what was: the texts first, each under a
     /// name no other text has, then the list that names them, and only then are
     /// the texts it no longer names removed. A text that cannot be written (a
     /// full disk) stays in the list as it was last kept; where the list cannot
-    /// be, everything stays as it was.
+    /// be, everything stays as it was, less the texts answered for.
     pub fn save(&mut self, windows: &[WindowSnap]) -> Result<(), Failed> {
         let Some(d) = self.dir.clone() else { return Ok(()) };
         let done = self.write(&d, windows);
@@ -220,7 +232,12 @@ impl Store {
         let named: HashSet<String> = files.iter().flatten().flatten().map(|k| k.name.clone()).collect();
         let list = render(windows, &files);
         if self.list.as_ref() != Some(&list) || !d.join("session").is_file() {
-            if let Err(error) = vergence_config::write_private(&d.join("session"), list.as_bytes()) {
+            let put = || vergence_config::write_private(&d.join("session"), list.as_bytes());
+            // With no room for a list, the texts answered for go without one:
+            // named still, but not there, they are read back as none. It may
+            // be the room the list needs.
+            let put_at_last = put().or_else(|e| if self.forget_settled(d, windows, &named) { put() } else { Err(e) });
+            if let Err(error) = put_at_last {
                 // What was made waits for the next try, less what it no longer needs.
                 self.made.retain(|name| named.contains(name) || fs::remove_file(d.join(name)).is_err());
                 self.unlisted = unlisted;
@@ -240,7 +257,26 @@ impl Store {
         self.listed = listed;
         self.unlisted.clear();
         self.made.clear();
+        self.settled.clear();
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Removes the texts of the documents answered for, less any that another
+    /// document may need: one the new list would name, one a window still to
+    /// open was read from, one the list on the disk names for a document not
+    /// answered for. Whether there was one.
+    fn forget_settled(&mut self, d: &Path, windows: &[WindowSnap], named: &HashSet<String>) -> bool {
+        let tabs = || windows.iter().flat_map(|w| &w.tabs);
+        // Changed again since: not answered for any more.
+        self.settled.retain(|(id, _)| !tabs().any(|t| t.id == *id && t.text.is_some()));
+        let settled = |id: &u32| self.settled.iter().any(|(s, _)| s == id);
+        let mut needed: HashSet<&String> = named.iter().collect();
+        needed.extend(tabs().filter_map(|t| t.loaded.as_ref()).map(|k| &k.name));
+        needed.extend(self.listed.iter().filter(|(id, _)| !settled(id)).map(|(_, k)| &k.name));
+        let listed = self.settled.iter().filter_map(|(id, _)| self.listed.get(id)).map(|k| &k.name);
+        let gone = listed.chain(self.settled.iter().filter_map(|(_, loaded)| loaded.as_ref()));
+        // Each tried, not only the first.
+        gone.filter(|name| !needed.contains(name)).filter(|name| fs::remove_file(d.join(name)).is_ok()).count() > 0
     }
 
     /// The document's text the list on the disk names, if it names one.
@@ -294,6 +330,8 @@ pub struct Keeper {
 #[derive(Default)]
 struct Work {
     next: Option<Vec<WindowSnap>>,
+    /// Answered for, up to `next`.
+    settled: Vec<Settled>,
     /// The thread is there, and it is writing.
     started: bool,
     writing: bool,
@@ -315,10 +353,12 @@ impl Keeper {
         Keeper { dir, work: Arc::default() }
     }
 
-    /// Has `windows` written, in place of any given before and not begun.
-    pub fn save(&self, windows: Vec<WindowSnap>, tell: impl Fn() + Send + 'static) {
+    /// Has `windows` written, in place of any given before and not begun, and
+    /// the texts of the documents answered for since the last call forgotten.
+    pub fn save(&self, windows: Vec<WindowSnap>, settled: Vec<Settled>, tell: impl Fn() + Send + 'static) {
         let mut w = lock(&self.work.0);
         w.next = Some(windows);
+        w.settled.extend(settled);
         w.tell = Some(Box::new(tell));
         if !w.started {
             let (work, store) = (self.work.clone(), Store::new(self.dir.clone()));
@@ -376,6 +416,7 @@ fn write_on((work, told): &(Mutex<Work>, Condvar), mut store: Store) {
     loop {
         if let Some(windows) = w.next.take() {
             w.writing = true;
+            store.settle(std::mem::take(&mut w.settled));
             drop(w);
             let done = store.save(&windows);
             drop(windows);
@@ -669,11 +710,11 @@ mod tests {
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         let keeper = Keeper::new(Some(d.clone()));
         let start = Instant::now();
-        keeper.save(vec![one(1, 1, Some("stuck"))], || {});
+        keeper.save(vec![one(1, 1, Some("stuck"))], Vec::new(), || {});
         keeper.wait(Duration::from_millis(100));
         assert!(start.elapsed() >= Duration::from_millis(100), "waited for");
-        keeper.save(vec![one(1, 2, Some("typed since"))], || {});
-        keeper.save(vec![one(1, 3, Some("and more"))], || {});
+        keeper.save(vec![one(1, 2, Some("typed since"))], Vec::new(), || {});
+        keeper.save(vec![one(1, 3, Some("and more"))], Vec::new(), || {});
         keeper.wait(Duration::from_secs(60));
         assert!(start.elapsed() < Duration::from_secs(20), "not a second time");
         // It answers: the newest is written.

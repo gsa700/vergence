@@ -28,5 +28,28 @@ scenario() {
     vctl type "now-" >/dev/null
     wait_for 5 kept "now"
     check "$(yes_if "kept now")" "room again: what is typed is kept"
+
+    # Full again, with no room for a new list either: an answer is kept all the same.
+    echo "plain words" > "$OUT/plain.txt"
+    vctl spawn "$run $OUT/plain.txt" >/dev/null; sleep 1.5
+    vctl focus "$(app_index vergence-edit)" >/dev/null
+    vctl type "unwanted-" >/dev/null
+    check "$(yes_if "wait_for 5 kept unwanted")" "a second document's change is kept"
+    sleep 1
+    dd if=/dev/zero of="$FAULTS/full/filler" bs=4k 2>/dev/null
+    vctl key ctrl+w >/dev/null
+    asks() { vctl windows | grep -q '"Save changes'; }
+    wait_for 5 asks
+    q=$(vctl windows | grep '"Save changes' | head -1 | cut -d' ' -f1)
+    n=$(vctl find "* > button:Don't save" | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
+    vctl act "$q" "$n" press >/dev/null
+    check "$(yes_if "wait_for 5 not kept unwanted")" "Don't save, the disk full: its copy goes"
+    check "$(yes_if "kept now")" "and the other document's stays"
+    kill -9 $(spgrep -x vergence-edit); wait_for 5 not win_up vergence-edit
+    vctl spawn "$run" >/dev/null
+    wait_for 10 win_up vergence-edit; sleep 1
+    app_tree vergence-edit > "$OUT/after.tree.txt"
+    check "$(yes_if "grep -q 'now-' '$OUT/after.tree.txt' && ! vctl windows | grep -q unwanted && ! kept unwanted")" "after a crash that one comes back, the other does not"
+    rm -f "$FAULTS/full/filler"
     kill -9 $(spgrep -x vergence-edit)
 }
