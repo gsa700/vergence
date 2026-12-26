@@ -545,6 +545,9 @@ const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_LAST: Duration = Duration::from_secs(3);
 /// Set up again, and its frames still refused: once more after this.
 const RESET_AGAIN: Duration = Duration::from_secs(30);
+/// But no more than this often in a run while another screen of the GPU takes
+/// its frames: it goes dark each time, and this one is not helped.
+const RESETS_SPARING: u32 = 3;
 
 /// A screen's run of refused frames (its drawing, copy or page flip failed);
 /// a good frame ends the run. Each try costs a whole frame on a second GPU,
@@ -560,6 +563,8 @@ struct Refusals {
     /// done again after it worked.
     reset: Option<bool>,
     reset_after: Option<std::time::Instant>,
+    /// How often it worked in this run, and did not help.
+    resets: u32,
 }
 
 /// What to do about a refused frame.
@@ -576,9 +581,12 @@ struct Refused {
 impl Refusals {
     /// `may_reset`: a failure that setting the displays up again may mend
     /// (any may, once that failed: the GPU was left switched off).
-    fn refused(&mut self, may_reset: bool, now: std::time::Instant) -> Refused {
+    /// `others`: another screen of its GPU takes its frames.
+    fn refused(&mut self, may_reset: bool, others: bool, now: std::time::Instant) -> Refused {
         self.run = self.run.saturating_add(1);
-        let reset = (may_reset || self.reset == Some(false))
+        let failed = self.reset == Some(false);
+        let reset = (may_reset || failed)
+            && (failed || !others || self.resets < RESETS_SPARING)
             && self.run >= FLIPS_REFUSED
             && self.reset_after.is_none_or(|t| now >= t);
         let wait = (RETRY_FIRST * (1 << self.run.saturating_sub(FLIPS_REFUSED).min(5))).min(RETRY_LAST);
@@ -590,6 +598,7 @@ impl Refusals {
     /// is news in this run: logged.
     fn was_reset(&mut self, worked: bool, now: std::time::Instant) -> bool {
         if worked {
+            self.resets += 1;
             self.reset_after = Some(now + RESET_AGAIN);
             // Dark until its next frame, which may well be taken now.
             self.until = Some(now + RETRY_FIRST);
@@ -607,9 +616,10 @@ impl Refusals {
     }
 
     /// A new start: drawn when asked, and a new run if that is refused (the
-    /// screens or the session came back, or the session locks).
+    /// screens or the session came back, or the session locks). That the GPU was
+    /// left switched off is kept: only setting its displays up mends it.
     fn at_once(&mut self) {
-        *self = Refusals::default();
+        *self = Refusals { reset: self.reset.filter(|worked| !worked), ..Refusals::default() };
     }
 }
 
@@ -1657,7 +1667,12 @@ impl Server {
 /// for a moment.
 fn reset_displays(b: &mut Backend) {
     for gpu in 0..b.devices.len() {
-        if let Err(e) = reset_gpu(b, gpu) {
+        let done = reset_gpu(b, gpu);
+        let now = std::time::Instant::now();
+        for (_, s) in b.surfaces.iter_mut().filter(|(k, _)| k.0 == gpu) {
+            s.refusals.was_reset(done.is_ok(), now);
+        }
+        if let Err(e) = done {
             tracing::error!("displays: {e}");
         }
     }
@@ -1682,9 +1697,10 @@ fn reset_gpu(b: &mut Backend, gpu: usize) -> Result<(), String> {
 /// state of its own; how often: Refusals). The GPU's other screens are drawn
 /// with it then: they went dark too.
 fn frame_refused(state: &mut Server, b: &mut Backend, key: Key, why: &str, may_reset: bool) {
+    let others = b.surfaces.iter().any(|(k, s)| k.0 == key.0 && *k != key && s.refusals.run == 0);
     let Some(s) = b.surfaces.get_mut(&key) else { return };
     s.relay_again();
-    let next = s.refusals.refused(may_reset, std::time::Instant::now());
+    let next = s.refusals.refused(may_reset, others, std::time::Instant::now());
     if next.first {
         tracing::warn!("{}: {why}; tried again until it is taken", s.connector);
     } else {
@@ -2282,7 +2298,7 @@ mod tests {
         for _ in 0..n {
             assert!(!r.holds(t + at));
             tries.push(at.as_millis());
-            let next = r.refused(true, t + at);
+            let next = r.refused(true, false, t + at);
             let mut wait = next.wait;
             if next.reset {
                 resets.push(at.as_millis());
@@ -2309,10 +2325,10 @@ mod tests {
         assert!(resets.windows(2).all(|w| (30_000..=33_000).contains(&(w[1] - w[0]))), "{resets:?}");
         // A good frame ends the run: the next starts from the beginning.
         r.good();
-        assert_eq!(r.refused(true, t), Refused { first: true, reset: false, wait: RETRY_FIRST });
+        assert_eq!(r.refused(true, false, t), Refused { first: true, reset: false, wait: RETRY_FIRST });
         // A failure no modeset mends asks for none, however long.
         let mut r = Refusals::default();
-        assert!((0..40).all(|_| !r.refused(false, t).reset));
+        assert!((0..40).all(|_| !r.refused(false, false, t).reset));
     }
 
     #[test]
@@ -2322,7 +2338,7 @@ mod tests {
         let (_, resets, at) = refuse(&mut r, t, Duration::ZERO, 11, false);
         assert_eq!(resets, [400, 500, 700, 1100, 1900, 3500, 6500]);
         // The GPU was left off: a drawing that fails for it asks too.
-        assert!(r.refused(false, t + at).reset);
+        assert!(r.refused(false, false, t + at).reset);
         // Then it works: news, and the next only after a long time.
         assert!(!r.was_reset(false, t + at));
         assert!(r.was_reset(true, t + at));
@@ -2331,11 +2347,56 @@ mod tests {
     }
 
     #[test]
+    fn resets_that_do_not_help_stop_after_three_while_another_screen_works() {
+        let t = std::time::Instant::now();
+        // Tried every 3 s for ten minutes; each reset works, none helps.
+        let resets = |r: &mut Refusals, others: bool| {
+            (0..200)
+                .map(|i| t + RETRY_LAST * i)
+                .filter(|at| {
+                    let reset = r.refused(true, others, *at).reset;
+                    if reset {
+                        r.was_reset(true, *at);
+                    }
+                    reset
+                })
+                .count()
+        };
+        let mut r = Refusals::default();
+        assert_eq!(resets(&mut r, true), 3);
+        // The other screen is refused too now: they go on.
+        assert!(r.refused(true, false, t + RETRY_LAST * 200).reset);
+        assert!(resets(&mut Refusals::default(), false) > 15);
+        // One that failed is always made again.
+        r.was_reset(false, t);
+        assert!(r.refused(true, true, t + RETRY_LAST * 300).reset);
+        // A good frame ends the count.
+        r.good();
+        assert_eq!(resets(&mut r, true), 3);
+    }
+
+    #[test]
+    fn a_lock_does_not_forget_that_the_gpu_was_left_switched_off() {
+        let t = std::time::Instant::now();
+        let mut r = Refusals::default();
+        r.was_reset(false, t);
+        r.at_once();
+        r.at_once();
+        // Even for a failed drawing, which no modeset mends otherwise.
+        let asked: Vec<bool> = (0..6).map(|_| r.refused(false, true, t).reset).collect();
+        assert_eq!(asked, [false, false, false, false, true, true]);
+        // Once it worked there is nothing to remember.
+        r.was_reset(true, t);
+        r.at_once();
+        assert!((0..40).all(|_| !r.refused(false, true, t).reset));
+    }
+
+    #[test]
     fn a_console_switch_or_a_lock_starts_the_tries_from_the_beginning() {
         let t = std::time::Instant::now();
         let mut r = Refusals::default();
         let (_, _, at) = refuse(&mut r, t, Duration::ZERO, 12, true);
-        r.refused(true, t + at);
+        r.refused(true, false, t + at);
         assert!(r.holds(t + at));
         r.at_once();
         assert!(!r.holds(t + at));
