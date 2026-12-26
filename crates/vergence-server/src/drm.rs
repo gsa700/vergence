@@ -395,6 +395,9 @@ enum Relayed {
     Nothing,
     /// A frame is drawn but its fence has not signaled: look again soon.
     Waiting,
+    /// A screen in memory whose viewers can take no frame yet: look again at
+    /// its next frame.
+    Held,
 }
 
 pub struct Backend {
@@ -1896,10 +1899,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
 
     let clear = state.background_color(&s.connector);
     // Remote views of this screen: drawn again at each viewer's scale.
-    let mut views_changed = false;
+    let mut views = Relayed::Nothing;
     if b.remotes.iter().any(|r| r.source == s.connector) {
-        views_changed =
-            remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
+        views = remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
     }
     if s.vrr_capable {
         s.follow_vrr(state.fullscreen_on(geo));
@@ -1908,7 +1910,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     let t_render = std::time::Instant::now();
     let mut on_cursor_plane = None;
     let outcome = if views_only {
-        Ok(if views_changed { Relayed::Shown } else { Relayed::Nothing })
+        Ok(views)
     } else if crtc.0 == MEMORY {
         memory_frame(&mut b.renderer, s, &elements, clear)
     } else if crtc.0 == 0 {
@@ -1964,6 +1966,12 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             state.latency.drawn(&name, &on);
             state.latency.shown(&name, interval);
             let _ = state.loop_handle.insert_source(Timer::from_duration(interval), move |_, _, st| {
+                render(st, crtc);
+                TimeoutAction::Drop
+            });
+        }
+        Ok(Relayed::Held) => {
+            let _ = state.loop_handle.insert_source(Timer::from_duration(s.frame_interval()), move |_, _, st| {
                 render(st, crtc);
                 TimeoutAction::Drop
             });
@@ -3289,6 +3297,11 @@ struct RemoteView {
     pending: Vec<Rectangle<i32, smithay::utils::Physical>>,
     whole: bool,
     frames: u64,
+    /// Its viewer can take no frame now (remote_hold), so it is not drawn;
+    /// `stale`: it would have been since; and when it last was.
+    hold: bool,
+    stale: bool,
+    drawn: Option<std::time::Instant>,
     /// What the viewer has (RGBA, the view's size): a pull sends only what
     /// differs from it, so damage that changed no pixel (the dock's tiles
     /// redrawn every frame) costs nothing on the network.
@@ -3385,7 +3398,9 @@ fn remote_fit(geo: smithay::utils::Size<i32, Logical>, want: (u32, u32)) -> f64 
 }
 
 /// The views of the screen `connector` drawn again, each at its scale;
-/// whether anything in any of them changed.
+/// whether anything in any of them changed. One whose viewer can take no
+/// frame yet is left as it is (`Held`, for a while: a link that stands still
+/// is not waited for at every frame), and drawn when it can (remote_hold).
 #[allow(clippy::too_many_arguments)]
 fn remote_frames(
     state: &mut Server,
@@ -3396,12 +3411,21 @@ fn remote_frames(
     geo: Rectangle<i32, Logical>,
     pointer_at: Point<f64, Logical>,
     clear: [f32; 4],
-) -> bool {
+) -> Relayed {
     use smithay::backend::renderer::{Bind, Offscreen};
-    let mut changed = false;
+    let mut did = Relayed::Nothing;
     // A recording takes nothing of the lock (it stops when the screen locks).
     let locked = state.session_locked() || crate::greeter();
     for r in remotes.iter_mut().filter(|r| r.source == connector && !(r.record && locked)) {
+        if r.hold {
+            r.stale = true;
+            if matches!(did, Relayed::Nothing) && r.drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                did = Relayed::Held;
+            }
+            continue;
+        }
+        r.stale = false;
+        r.drawn = Some(std::time::Instant::now());
         let scale = remote_fit(geo.size, r.want);
         let px = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
             (geo.size.w as f64 * scale).round() as i32,
@@ -3448,7 +3472,7 @@ fn remote_frames(
                     && !d.is_empty()
                 {
                     r.frames += 1;
-                    changed = true;
+                    did = Relayed::Shown;
                     if !r.whole {
                         for rect in d.iter() {
                             remote_add(&mut r.pending, *rect);
@@ -3464,7 +3488,7 @@ fn remote_frames(
             Err(e) => tracing::warn!("remote view {}: {e:?}", r.id),
         }
     }
-    changed
+    did
 }
 
 /// A changed rectangle added to those kept: nothing if one already covers
@@ -3583,6 +3607,9 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         pending: Vec::new(),
         whole: true,
         frames: 0,
+        hold: false,
+        stale: false,
+        drawn: None,
         sent: Vec::new(),
         record: false,
         no_pointer: false,
@@ -3635,6 +3662,9 @@ pub fn record_view_start(
         pending: Vec::new(),
         whole: true,
         frames: 0,
+        hold: false,
+        stale: false,
+        drawn: None,
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
@@ -4116,6 +4146,22 @@ fn remote_alone(state: &mut Server, key: Key) {
         }
     }
     state.backend = Some(b);
+}
+
+/// Whether view `id`'s viewer can take no frame now (remote.rs). Let go, what
+/// changed meanwhile is drawn at once.
+pub fn remote_hold(state: &mut Server, id: u32, hold: bool) {
+    let Some(b) = state.backend.as_mut() else { return };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return };
+    r.hold = hold;
+    if hold || !r.stale || b.paused {
+        return;
+    }
+    let source = r.source.clone();
+    let Some(key) = b.surfaces.iter().find(|(_, s)| s.connector == source).map(|(k, _)| *k) else { return };
+    remote_alone(state, key);
+    // Its screen may have gone idle on a link that stood still.
+    state.changed = true;
 }
 
 /// The view `id` resized for a viewer of `want` pixels.
