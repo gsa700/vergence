@@ -33,8 +33,9 @@ fn tab_snap(t: &DocTab) -> Option<keep::TabSnap> {
 }
 
 impl Shared {
-    /// Writes what every window keeps. A tab on its way to another window is
-    /// that window's already: it is never in neither.
+    /// Writes what every window keeps: those open, those made but not open
+    /// yet, and those of the last run still to come. A tab on its way to
+    /// another window is that window's already: it is never in neither.
     pub(crate) fn keep(&self) {
         let mut all = self.snaps.clone();
         for (into, _, t) in &self.transfers {
@@ -44,8 +45,13 @@ impl Shared {
                 None => all.push((*into, keep::WindowSnap { tabs: vec![snap], ..Default::default() })),
             }
         }
-        let all: Vec<keep::WindowSnap> =
-            all.into_iter().map(|(_, w)| w).filter(|w| !w.tabs.is_empty() || !w.token.is_empty()).collect();
+        let coming = self.held.iter().map(|(_, w)| w).chain(&self.pending).cloned();
+        let all: Vec<keep::WindowSnap> = all
+            .into_iter()
+            .map(|(_, w)| w)
+            .chain(coming)
+            .filter(|w| !w.tabs.is_empty() || !w.token.is_empty())
+            .collect();
         keep::save(&all);
     }
 }
@@ -105,12 +111,22 @@ impl EditWindow {
         self.keep_pending = false;
         let Some(me) = self.me else { return };
         let snap = self.snap();
+        let held = self.held.take();
         let mut s = self.shared.borrow_mut();
+        s.held.retain(|(k, _)| Some(*k) != held);
         match s.snaps.iter_mut().find(|(id, _)| *id == me) {
             Some(slot) => slot.1 = snap,
             None => s.snaps.push((me, snap)),
         }
         s.keep();
+    }
+
+    /// This window is made but has no number yet, so it cannot keep anything
+    /// itself: what it holds is kept for it until it does.
+    pub(crate) fn hold(&mut self) {
+        let key = self.new_tab_id();
+        self.shared.borrow_mut().held.push((key, self.snap()));
+        self.held = Some(key);
     }
 
     /// What is kept is written a second from now (once, however many changes).

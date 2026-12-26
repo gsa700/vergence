@@ -72,6 +72,9 @@ struct Shared {
     snaps: Vec<(u32, keep::WindowSnap)>,
     /// Windows kept from the last run still to open (the first window opens them).
     pending: Vec<keep::WindowSnap>,
+    /// What windows made but not open yet keep, until they have a number and
+    /// keep it themselves (session.rs `hold`).
+    held: Vec<(u32, keep::WindowSnap)>,
 }
 
 /// Timers of the editor's own.
@@ -167,6 +170,8 @@ struct EditWindow {
     /// The window's persistence token (the server's; kept for next time).
     token: String,
     keep_pending: bool,
+    /// Its entry in Shared's `held`, while it has one.
+    held: Option<u32>,
     watching: bool,
     /// The tabs' files watched (told of a change rather than looking on a
     /// timer: a window left alone wakes for nothing), and which they are.
@@ -221,6 +226,7 @@ impl EditWindow {
             goto: None,
             token: String::new(),
             keep_pending: false,
+            held: None,
             watching: false,
             watch: None,
             watched: Vec::new(),
@@ -612,6 +618,7 @@ impl Program for EditWindow {
         // Closed by the user (its questions answered): it is not kept.
         if !for_exit {
             s.snaps.retain(|(id, _)| Some(*id) != self.me);
+            s.held.retain(|(k, _)| Some(*k) != self.held);
             s.keep();
         }
         // Hand-overs go to another window now.
@@ -646,7 +653,8 @@ impl Program for EditWindow {
         // The other windows kept from the last run.
         let pending = std::mem::take(&mut self.shared.borrow_mut().pending);
         for snap in pending {
-            let w = EditWindow::from_snap(self.shared.clone(), &snap);
+            let mut w = EditWindow::from_snap(self.shared.clone(), &snap);
+            w.hold();
             window.open_window(vergence_widgets::window(w));
         }
         // The file dialog answered.
@@ -674,14 +682,15 @@ impl Program for EditWindow {
             s.transfers = rest;
             mine.into_iter().map(|(_, to, t)| (to, t)).collect()
         };
+        let joined = !mine.is_empty();
         for (to, t) in mine {
             self.front = t.id;
             self.tabs.insert((to as usize).min(self.tabs.len()), t);
             changed = true;
         }
         // An answer or a tab come changes what is kept. At an exit there may
-        // be no second to wait for.
-        if changed && vergence_widgets::session::ending(self.ending) {
+        // be no second to wait for; and a tab come is no other window's now.
+        if joined || changed && vergence_widgets::session::ending(self.ending) {
             self.keep_now();
         } else if changed {
             self.keep_soon(window);
@@ -745,6 +754,7 @@ fn main() {
         next_tab: 0,
         snaps: Vec::new(),
         pending: Vec::new(),
+        held: Vec::new(),
     }));
     // The windows kept from the last run come back, the first here and the
     // rest once it is open; files named on the command line join the first.
@@ -757,6 +767,7 @@ fn main() {
         EditWindow::from_snap(shared.clone(), &first)
     };
     w.open_files(&paths);
+    w.hold();
     if let Err(e) = vergence_widgets::run(w, (760, 560)) {
         eprintln!("vergence-edit: {e}");
         std::process::exit(1);

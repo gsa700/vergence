@@ -286,6 +286,8 @@ impl EditWindow {
                     let mut w = EditWindow::new(self.shared.clone(), vec![t]);
                     w.zoom = self.zoom;
                     w.apply_options();
+                    w.hold();
+                    self.keep_now();
                     window.open_window(vergence_widgets::window(w));
                 }
             }
@@ -296,6 +298,7 @@ impl EditWindow {
                         s.transfers.push((into, to, t));
                         s.windows.iter().find(|(id, _)| *id == into).map(|(_, w)| w.clone())
                     };
+                    self.keep_now();
                     if let Some(w) = waker {
                         w.wake();
                     }

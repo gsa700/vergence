@@ -24,6 +24,7 @@ fn shared() -> SharedRef {
         next_tab: 0,
         snaps: Vec::new(),
         pending: Vec::new(),
+        held: Vec::new(),
     }))
 }
 
@@ -255,5 +256,79 @@ fn a_tab_on_its_way_to_another_window_is_kept_all_the_way() {
     into.woken(&mut Window::default());
     assert_eq!(held(), 1, "taken by the other");
     assert_eq!(keep::load().len(), 1);
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}
+
+/// How many tabs with the text "unsaved" are kept on disk now.
+fn unsaved_kept() -> usize {
+    keep::load().iter().flat_map(|w| &w.tabs).filter(|t| t.text.as_deref() == Some("unsaved")).count()
+}
+
+#[test]
+fn windows_still_to_come_back_stay_kept() {
+    let one = |token: &str, text: &str| keep::WindowSnap {
+        token: token.into(),
+        tabs: vec![keep::TabSnap { untitled: 1, text: Some(text.into()), ..Default::default() }],
+        ..Default::default()
+    };
+    keep::save(&[one("a", "first"), one("b", "second"), one("c", "third")]);
+    let mut last = keep::load();
+    let s = shared();
+    let first = last.remove(0);
+    s.borrow_mut().pending = last;
+    let texts = || {
+        let mut t: Vec<String> =
+            keep::load().iter().flat_map(|w| &w.tabs).filter_map(|t| t.text.as_deref().map(String::from)).collect();
+        t.sort();
+        t
+    };
+    // The first window writes what it keeps before the others are open.
+    let mut w = EditWindow::from_snap(s.clone(), &first);
+    w.opened(1);
+    w.token_given("a");
+    assert_eq!(texts(), ["first", "second", "third"]);
+    // The others made, but without their numbers yet.
+    w.woken(&mut Window::default());
+    w.keep_now();
+    assert_eq!(texts(), ["first", "second", "third"]);
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}
+
+#[test]
+fn a_tab_taken_by_another_window_is_kept_at_once() {
+    let s = shared();
+    let (mut from, mut into) = (opened(&s, 1, "from"), opened(&s, 2, "into"));
+    let t = from.untitled_tab();
+    from.tabs.push(t);
+    from.tabs[0].doc.borrow_mut().insert("unsaved");
+    from.keep_now();
+    from.on_tab(TabEvent::Join { tab: from.tabs[0].id, into: 2, to: 0 }, &mut Window::default());
+    assert_eq!(unsaved_kept(), 1, "in one of them, not both");
+    into.woken(&mut Window::default());
+    // The window it left writes before the other's second is over.
+    from.keep_now();
+    assert_eq!(unsaved_kept(), 1);
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}
+
+#[test]
+fn a_tab_pulled_out_is_kept_before_its_window_opens() {
+    let s = shared();
+    let mut from = opened(&s, 1, "from");
+    let t = from.untitled_tab();
+    from.tabs.push(t);
+    from.tabs[0].doc.borrow_mut().insert("unsaved");
+    from.keep_now();
+    let out = TabEvent::Out { tab: from.tabs[0].id, place: vergence_ui::BarPlace::Anywhere };
+    from.on_tab(out, &mut Window::default());
+    from.keep_now();
+    assert_eq!(unsaved_kept(), 1);
+    // Its window has its number and keeps it itself: once, not twice.
+    let mut w = EditWindow::new(s.clone(), Vec::new());
+    w.tabs[0].doc.borrow_mut().insert("unsaved");
+    w.held = s.borrow().held.first().map(|(k, _)| *k);
+    w.opened(2);
+    w.token_given("out");
+    assert_eq!(unsaved_kept(), 1);
     std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
 }
