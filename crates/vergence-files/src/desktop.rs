@@ -553,15 +553,8 @@ impl Desktop {
             return Some(match f {
                 Fixed::Home => ("places", "home"),
                 Fixed::Volume => ("places", "usb"),
-                // Full while anything is in it (a few on the floor).
-                Fixed::Trash => (
-                    "places",
-                    if std::fs::read_dir(&e.path).is_ok_and(|mut d| d.next().is_some()) {
-                        "trash-full"
-                    } else {
-                        "trash"
-                    },
-                ),
+                // Full while any item is in it (a few on the floor).
+                Fixed::Trash => ("places", if ops::trash_count() > 0 { "trash-full" } else { "trash" }),
             });
         }
         if Desktop::launcher(e) {
