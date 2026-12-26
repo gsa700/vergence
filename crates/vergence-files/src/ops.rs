@@ -852,6 +852,14 @@ fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
     } else {
         let now = Seen::of(&m);
         match moved.seen.get(from) {
+            // Of a copy that something was taken from, the original is all there is.
+            Some(then)
+                if !copy
+                    .symlink_metadata()
+                    .is_ok_and(|c| c.file_type() == m.file_type() && (m.is_symlink() || c.len() == then.len)) =>
+            {
+                false
+            }
             Some(then) if *then == now => true,
             Some(then) if then.like(&now) && m.is_symlink() => fs::read_link(from)? == fs::read_link(copy)?,
             Some(then) if then.like(&now) => same_bytes(from, copy)?,
@@ -860,7 +868,7 @@ fn remove_moved(from: &Path, copy: &Path, moved: &Move) -> io::Result<()> {
     };
     if !still {
         let name = from.file_name().unwrap_or_default().to_string_lossy();
-        return Err(io::Error::other(format!("“{name}” is new or was changed meanwhile")));
+        return Err(io::Error::other(format!("“{name}” is new, or it or its copy was changed meanwhile")));
     }
     if !m.is_dir() {
         return fs::remove_file(from);
@@ -1893,6 +1901,27 @@ pub(crate) mod tests {
             (["0", "1", "2"].map(String::from).to_vec(), ["0", "after", "large", "socket"].map(String::from).to_vec())
         );
         drop(socket);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[test]
+    fn what_vanished_from_the_copy_is_not_removed_from_the_original() {
+        let (d, Some(o)) = (tmp("vanish"), other_disk("vanish")) else { return };
+        let (src, p, at) = (d.join("src"), Arc::new(Progress::default()), o.clone());
+        // From the hidden copy, while it is still being made: one file gone,
+        // one cut short.
+        let first = meanwhile(&src, &p, move |dir| {
+            let part = fs::read_dir(at).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+            let there = part.join(dir.file_name().unwrap());
+            fs::remove_file(there.join("note")).unwrap();
+            let big = fs::read_dir(there).unwrap().flatten().next().unwrap().path();
+            fs::OpenOptions::new().write(true).open(big).unwrap().set_len(10).unwrap();
+        });
+        let left = move_item(&src, &o.join("src"), &p).unwrap();
+        let first = first.join().unwrap();
+        assert!(left.is_some());
+        assert_eq!((names(&src).len(), names(&first).len()), (1, 2), "both originals stay");
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
     }
