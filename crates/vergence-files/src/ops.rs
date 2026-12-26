@@ -4,7 +4,7 @@
 //! where it cannot), and what undo needs to put things back. Plain functions
 //! on paths; the window (main.rs) runs the long ones on a worker.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -262,9 +262,17 @@ pub fn restore(name: &str, progress: &Progress) -> io::Result<PathBuf> {
     Ok(to)
 }
 
+/// Whether `name` in the Trash is a copy into it not whole yet, or never to
+/// be: no item, and not listed as one. One thrown there has its info.
+fn unfinished(trash: &Path, name: &str) -> bool {
+    name.starts_with(PART) && trash.join("info").join(format!("{name}.trashinfo")).symlink_metadata().is_err()
+}
+
 /// How many items the Trash holds.
 pub fn trash_count() -> usize {
-    trash_dir().and_then(|d| fs::read_dir(d.join("files")).ok()).map_or(0, |rd| rd.flatten().count())
+    let Some(dir) = trash_dir() else { return 0 };
+    let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
+    files.filter(|e| !unfinished(&dir, &e.file_name().to_string_lossy())).count()
 }
 
 /// Deletes one item for good; out of the Trash, its info goes too.
@@ -290,6 +298,9 @@ pub fn empty_trash(progress: &Progress) -> Option<String> {
             break;
         }
         let there = e.file_name().to_string_lossy().into_owned();
+        if unfinished(&dir, &there) {
+            continue;
+        }
         *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = there.clone();
         if let Err(e) = delete_forever(&e.path()) {
             // By the name it had, as the Trash's window lists it.
@@ -297,6 +308,7 @@ pub fn empty_trash(progress: &Progress) -> Option<String> {
             stay.push((had.map_or(there, |n| n.to_string_lossy().into_owned()), e));
         }
     }
+    clear_parts(&dir.join("files"), progress);
     // Infos whose file is long gone.
     for e in fs::read_dir(dir.join("info")).into_iter().flatten().flatten() {
         let info = e.file_name().to_string_lossy().into_owned();
@@ -320,6 +332,8 @@ pub struct Progress {
     /// Only what a rename does at once. What another file system holds is
     /// refused untouched (ErrorKind::CrossesDevices), for a worker to copy.
     pub rename_only: bool,
+    /// The folders already cleared of what killed programs left there.
+    cleared: Mutex<HashSet<PathBuf>>,
 }
 
 impl Progress {
@@ -355,6 +369,27 @@ fn within(dir: &Path, of: &Path) -> bool {
     dir.canonicalize().is_ok_and(|d| d.ancestors().any(|a| id(a) == Some(of)))
 }
 
+/// How the name of what is not whole yet begins; then the machine, the
+/// program's pid, and two numbers that make it one of a kind.
+const PART: &str = ".vergence-part-";
+
+/// This machine, as the names of parts have it (a share may be used by two),
+/// and where programs have pids of their own (a container) that place too.
+/// None where nothing tells it: then no part is known to be left over.
+fn machine() -> Option<&'static str> {
+    static MARK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| {
+        let ids = ["/etc/machine-id", "/var/lib/dbus/machine-id", "/var/db/dbus/machine-id", "/etc/hostid"];
+        let id = ids.iter().filter_map(|p| fs::read_to_string(p).ok()).find(|s| !s.trim().is_empty())?;
+        let pids = fs::read_link("/proc/self/ns/pid").unwrap_or_default();
+        // FNV-1a: the id itself is not for others to read on a share.
+        let of = format!("{}{}", id.trim(), pids.display());
+        let hash = of.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        Some(format!("{hash:016x}"))
+    })
+    .as_deref()
+}
+
 /// A name in `dir` for what is not whole yet: hidden, and never one there
 /// already (an earlier program's, ended before it could clean up).
 fn part_name(dir: &Path) -> PathBuf {
@@ -362,9 +397,41 @@ fn part_name(dir: &Path) -> PathBuf {
     loop {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let p = dir.join(format!(".vergence-part-{}-{n}-{now}", std::process::id()));
+        let p = dir.join(format!("{PART}{}-{}-{n}-{now}", machine().unwrap_or("0"), std::process::id()));
         if p.symlink_metadata().is_err() {
             return p;
+        }
+    }
+}
+
+/// Whether `name` is a part whose program is gone: one of this machine, for
+/// the pids of another say nothing here.
+fn left_over(name: &str) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Some(rest) = name.strip_prefix(PART) else { return false };
+    let f: Vec<&str> = rest.split('-').collect();
+    let [of, pid, n, nanos] = f[..] else { return false };
+    let (Ok(pid), Ok(_), Ok(_)) = (pid.parse::<i32>(), n.parse::<u64>(), nanos.parse::<u32>()) else { return false };
+    if machine() != Some(of) || pid <= 0 || pid as u32 == std::process::id() {
+        return false;
+    }
+    // SAFETY: signal 0 is sent to no one; only whether the pid is there is said.
+    let there = unsafe { kill(pid, 0) } == 0;
+    // Another user's program is there too, though it may not be asked.
+    !there && !matches!(io::Error::last_os_error().kind(), io::ErrorKind::PermissionDenied)
+}
+
+/// Removes what a program that was killed left half done in `dir`, once in a
+/// job. What cannot be removed is no reason to stop it.
+fn clear_parts(dir: &Path, progress: &Progress) {
+    if !progress.cleared.lock().unwrap_or_else(|e| e.into_inner()).insert(dir.to_path_buf()) {
+        return;
+    }
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if left_over(&e.file_name().to_string_lossy()) {
+            let _ = remove_tree(&e.path());
         }
     }
 }
@@ -486,6 +553,10 @@ fn copy_whole(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mu
     let dir = to.parent().ok_or_else(|| io::Error::other("no folder to copy into"))?;
     if to.starts_with(from) || within(dir, from) {
         return Err(io::Error::other("a folder cannot be copied into itself"));
+    }
+    clear_parts(dir, progress);
+    if let Some(from) = from.parent().filter(|_| moved.is_some()) {
+        clear_parts(from, progress);
     }
     // A move's copy is on the disk, all of it, before it gets its name, and
     // the name before anything is removed.
@@ -1521,6 +1592,53 @@ pub(crate) mod tests {
         let got = |n: &str| fs::read_to_string(d.join("c").join(n)).unwrap_or_default();
         assert_eq!((got("x.txt").as_str(), got("x 2.txt").as_str()), ("a", "b"));
         assert_eq!(trashed().len(), 1, "only what was there before");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_a_killed_copy_left_is_cleared_and_what_is_in_use_is_not() {
+        let d = tmp("parts");
+        let _own = own_trash(&d);
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let here = machine().unwrap();
+        let dead = format!("{PART}{here}-{}-0-5", ended.id());
+        // Of a program that runs (this one's parent, and one of another user),
+        // of this program, of another machine, and no part at all.
+        let kept = [
+            format!("{PART}{here}-{}-0-5", std::os::unix::process::parent_id()),
+            format!("{PART}{here}-1-0-5"),
+            format!("{PART}{here}-{}-999-5", std::process::id()),
+            format!("{PART}0123456789abcdef-{}-0-5", ended.id()),
+            format!("{PART}mine"),
+        ];
+        let fill = |dir: &Path| {
+            fs::create_dir_all(dir.join(&dead).join("sub")).unwrap();
+            fs::write(dir.join(&dead).join("sub/x"), "x").unwrap();
+            kept.iter().for_each(|n| fs::write(dir.join(n), "x").unwrap());
+        };
+        let to = d.join("to");
+        fill(&to);
+        fs::write(d.join("a.txt"), "a").unwrap();
+        let plan = [(d.join("a.txt"), to.join("a.txt"))];
+        assert_eq!(run_paste(&plan, false, &Arc::default()).1, None);
+        let mut want: Vec<String> = kept.to_vec();
+        want.push("a.txt".into());
+        want.sort();
+        assert_eq!(names(&to), want);
+
+        // In the Trash: not counted, cleared with it, and no word of those in
+        // use. One thrown there by hand is an item as any other.
+        throw(&d.join("a.txt")).unwrap();
+        throw(&to.join(&kept[3])).unwrap();
+        let files = trash_dir().unwrap().join("files");
+        fs::remove_file(files.join("a.txt")).unwrap();
+        fs::write(files.join("a.txt"), "a").unwrap();
+        fs::create_dir_all(files.join(&dead)).unwrap();
+        fs::write(files.join(&kept[0]), "x").unwrap();
+        assert_eq!(trash_count(), 2);
+        assert_eq!(empty_trash(&Progress::default()), None);
+        assert_eq!(names(&files), [kept[0].clone()]);
         fs::remove_dir_all(&d).unwrap();
     }
 }
