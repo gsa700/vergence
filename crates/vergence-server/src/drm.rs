@@ -181,6 +181,8 @@ struct Surface {
     /// when such a look last found a change no event announced (logged).
     by_watchdog: bool,
     unannounced_logged: Option<std::time::Instant>,
+    /// Its frames refused in a row, and when the next is tried.
+    refusals: Refusals,
 }
 
 /// How a screen's frames get out (headless milestone 1, step 1).
@@ -413,9 +415,6 @@ pub struct Backend {
     /// Remote views (remote milestone 1, step 1): screens drawn again at a
     /// viewer's size and scale, for Vergence Remote.
     remotes: Vec<RemoteView>,
-    /// Page flips refused in a row (any screen): past FLIPS_REFUSED, the
-    /// displays are set up again (reset_displays).
-    refused: u32,
 }
 
 /// A report every 2 s per screen of where its frames' time goes (building
@@ -526,8 +525,60 @@ impl FrameTimes {
     }
 }
 
-/// Page flips refused in a row before the displays are set up again.
+/// A screen's frames refused in a row before its GPU's displays are set up
+/// again; tried that often every RETRY_FIRST, then less and less often, down
+/// to every RETRY_LAST.
 const FLIPS_REFUSED: u32 = 5;
+const RETRY_FIRST: Duration = Duration::from_millis(100);
+const RETRY_LAST: Duration = Duration::from_secs(3);
+
+/// A screen's run of refused frames (its drawing, copy or page flip failed);
+/// a good frame ends the run. Each try costs a whole frame on a second GPU,
+/// and setting the displays up again turns every monitor of the GPU dark, so
+/// a screen that keeps failing is tried seldom and that is done once.
+#[derive(Default)]
+struct Refusals {
+    run: u32,
+    reset: bool,
+    until: Option<std::time::Instant>,
+}
+
+/// What to do about a refused frame.
+#[derive(Debug, PartialEq)]
+struct Refused {
+    /// The first of its run: logged.
+    first: bool,
+    /// Set the GPU's displays up again.
+    reset: bool,
+    /// Try again after this.
+    wait: Duration,
+}
+
+impl Refusals {
+    /// `may_reset`: a failure that setting the displays up again may mend.
+    fn refused(&mut self, may_reset: bool, now: std::time::Instant) -> Refused {
+        self.run = self.run.saturating_add(1);
+        let reset = may_reset && !self.reset && self.run >= FLIPS_REFUSED;
+        self.reset |= reset;
+        let wait = (RETRY_FIRST * (1 << self.run.saturating_sub(FLIPS_REFUSED).min(5))).min(RETRY_LAST);
+        self.until = Some(now + wait);
+        Refused { first: self.run == 1, reset, wait }
+    }
+
+    fn good(&mut self) {
+        *self = Refusals::default();
+    }
+
+    /// Not to be drawn yet, whatever asks: the try arranged is the next.
+    fn holds(&self, now: std::time::Instant) -> bool {
+        self.until.is_some_and(|t| now < t)
+    }
+
+    /// Tried again at the next draw (the screens or the session came back).
+    fn at_once(&mut self) {
+        self.until = None;
+    }
+}
 
 pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(), Box<dyn std::error::Error>> {
     let (session, notifier) = LibSeatSession::new()?;
@@ -656,7 +707,6 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         probed,
         remotes: Vec::new(),
         retired: None,
-        refused: 0,
     });
     state.session = Some(session.clone());
 
@@ -712,6 +762,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
                     // The other console drew on these screens too.
                     for s in b.surfaces.values_mut() {
                         s.relay_again();
+                        s.refusals.at_once();
                     }
                     b.surfaces.keys().copied().collect()
                 })
@@ -1385,6 +1436,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             renders: 0,
             times: FrameTimes::default(),
             by_watchdog: false,
+            refusals: Refusals::default(),
             unannounced_logged: None,
         },
     );
@@ -1491,7 +1543,9 @@ fn lay_out(state: &mut Server) {
 fn render(state: &mut Server, crtc: Key) {
     // The backend is taken out of the state for the frame, so the scene can be
     // built from the state with the backend's renderer.
-    if state.backend.as_ref().is_some_and(|b| b.paused) {
+    let now = std::time::Instant::now();
+    if state.backend.as_ref().is_some_and(|b| b.paused || b.surfaces.get(&crtc).is_some_and(|s| s.refusals.holds(now)))
+    {
         return;
     }
     let Some(mut backend) = state.backend.take() else { return };
@@ -1569,14 +1623,51 @@ impl Server {
 /// monitor left showing an old frame after a GPU reset. The screens go dark
 /// for a moment.
 fn reset_displays(b: &mut Backend) {
-    for d in &mut b.devices {
-        d.manager.pause();
-        if let Err(e) = d.manager.lock().activate(true) {
-            tracing::error!("displays: {} could not be set up again: {e:?}", d.path);
-        }
+    for gpu in 0..b.devices.len() {
+        reset_gpu(b, gpu);
     }
     b.reset_buffers();
     tracing::warn!("displays: set up again from scratch (modeset)");
+}
+
+/// `reset_displays` for one GPU's displays.
+fn reset_gpu(b: &mut Backend, gpu: usize) {
+    let Some(d) = b.devices.get_mut(gpu) else { return };
+    d.manager.pause();
+    if let Err(e) = d.manager.lock().activate(true) {
+        tracing::error!("displays: {} could not be set up again: {e:?}", d.path);
+    }
+    for (_, s) in b.surfaces.iter_mut().filter(|(k, _)| k.0 == gpu) {
+        s.reset_buffers();
+    }
+}
+
+/// Screen `key`'s frame was refused: tried again, for no VBlank comes without
+/// a frame and drawing would stop for good; and past FLIPS_REFUSED its GPU's
+/// displays set up again, once (EBUSY after a GPU reset, a CRTC the kernel
+/// left in a state of its own). The GPU's other screens are drawn with it
+/// then: they went dark too.
+fn frame_refused(state: &mut Server, b: &mut Backend, key: Key, why: &str, may_reset: bool) {
+    let Some(s) = b.surfaces.get_mut(&key) else { return };
+    s.relay_again();
+    let next = s.refusals.refused(may_reset, std::time::Instant::now());
+    if next.first {
+        tracing::warn!("{}: {why}; tried again until it is taken", s.connector);
+    } else {
+        tracing::debug!("{}: {why}", s.connector);
+    }
+    let mut again = vec![key];
+    if next.reset {
+        tracing::warn!("{}: {FLIPS_REFUSED} frames refused in a row; its GPU's displays set up again", s.connector);
+        reset_gpu(b, key.0);
+        again.extend(b.surfaces.keys().filter(|k| k.0 == key.0 && **k != key));
+    }
+    let _ = state.loop_handle.insert_source(Timer::from_duration(next.wait), move |_, _, st| {
+        for k in &again {
+            render(st, *k);
+        }
+        TimeoutAction::Drop
+    });
 }
 
 /// Replace the renderer with one on a new EGL context, and draw every monitor in full.
@@ -1786,6 +1877,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             // after a frame's time, as a VBlank would.
             let name = s.connector.clone();
             let interval = s.frame_interval();
+            s.refusals.good();
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
             state.lock_frame_shown(&name, screens);
@@ -1806,25 +1898,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
                 let on = state.natives_on(&output);
                 state.latency.drawn(&name, &on);
                 state.lock_frame_queued(name);
-                b.refused = 0;
+                s.refusals.good();
             }
             if let Err(e) = queued {
-                tracing::warn!("queue frame: {e:?}");
-                s.relay_again();
-                // Refused again and again (EBUSY after a GPU reset, a CRTC
-                // the kernel left in a state of its own): set up from scratch.
-                b.refused += 1;
-                if b.refused >= FLIPS_REFUSED {
-                    b.refused = 0;
-                    reset_displays(b);
-                }
-                let _ = state.loop_handle.insert_source(
-                    Timer::from_duration(Duration::from_millis(100)),
-                    move |_, _, st| {
-                        render(st, crtc);
-                        TimeoutAction::Drop
-                    },
-                );
+                frame_refused(state, b, crtc, &format!("queue frame: {e}"), true);
             }
         }
         Ok(Relayed::Nothing) => {
@@ -1832,15 +1909,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             s.idle = true;
         }
         Err(e) => {
-            // Try again shortly: without a frame no VBlank comes, and drawing
-            // would stop for good.
-            tracing::warn!("render {}: {e}", s.connector);
-            s.relay_again();
-            let _ =
-                state.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, st| {
-                    render(st, crtc);
-                    TimeoutAction::Drop
-                });
+            // On the primary the drawing failed, not the display: no modeset
+            // mends that.
+            frame_refused(state, b, crtc, &format!("render: {e}"), crtc.0 != 0 && crtc.0 != MEMORY);
         }
     }
 
@@ -2058,7 +2129,6 @@ pub fn run_headless(
         probed,
         remotes: Vec::new(),
         retired: None,
-        refused: 0,
     });
     state.session = None;
     watchdog(event_loop)?;
@@ -2126,6 +2196,32 @@ pub fn fake_screen_edid(px: (u32, u32), mm: (u32, u32), name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_that_keeps_refusing_frames_is_tried_seldom_and_reset_once() {
+        let t = std::time::Instant::now();
+        let mut r = Refusals::default();
+        let run: Vec<Refused> = (0..12).map(|_| r.refused(true, t)).collect();
+        let waits: Vec<u128> = run.iter().map(|x| x.wait.as_millis()).collect();
+        assert_eq!(waits, [100, 100, 100, 100, 100, 200, 400, 800, 1600, 3000, 3000, 3000]);
+        assert_eq!(run.iter().position(|x| x.reset), Some(4));
+        assert_eq!(run.iter().filter(|x| x.reset).count(), 1);
+        assert_eq!(run.iter().map(|x| x.first).collect::<Vec<_>>(), [vec![true], vec![false; 11]].concat());
+        // Nothing else draws it before the try arranged, unless the screens
+        // or the session came back; the run goes on.
+        assert!(r.holds(t + Duration::from_millis(2999)));
+        assert!(!r.holds(t + Duration::from_secs(3)));
+        r.at_once();
+        assert!(!r.holds(t));
+        assert_eq!(r.refused(true, t).wait, RETRY_LAST);
+        // A good frame ends it: the next run starts from the beginning.
+        r.good();
+        assert!(!r.holds(t));
+        assert_eq!(r.refused(true, t), Refused { first: true, reset: false, wait: RETRY_FIRST });
+        // A failure no reset mends asks for none, however long.
+        let mut r = Refusals::default();
+        assert!((0..40).all(|_| !r.refused(false, t).reset));
+    }
 
     #[test]
     fn a_screen_is_unplugged_only_once_gone_ten_seconds_with_the_screens_on() {
@@ -2233,6 +2329,8 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
                 b.surfaces
                     .iter()
                     .filter(|(_, s)| !s.idle && s.last.elapsed() > Duration::from_secs(2))
+                    // Its frames are refused, and the next try is arranged.
+                    .filter(|(_, s)| s.refusals.until.is_none_or(|t| t.elapsed() > Duration::from_secs(1)))
                     .map(|(c, s)| (*c, s.connector.clone(), s.last.elapsed().as_millis()))
                     .collect()
             })
@@ -2479,6 +2577,7 @@ pub fn add_memory_screen(
             renders: 0,
             times: FrameTimes::default(),
             by_watchdog: false,
+            refusals: Refusals::default(),
             unannounced_logged: None,
         },
     );
@@ -2910,6 +3009,7 @@ impl Backend {
     fn reset_buffers(&mut self) {
         for s in self.surfaces.values_mut() {
             s.reset_buffers();
+            s.refusals.at_once();
         }
     }
 
