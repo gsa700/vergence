@@ -1029,7 +1029,6 @@ impl Layout {
         wide: Option<Bar>,
     ) {
         scene.push_clip(r, 0.0);
-        scene.fill(r, ground);
         let z = self.zoom(r);
         let turn = self.turn;
         let look = self.look();
@@ -1045,12 +1044,26 @@ impl Layout {
         let mut tile_jobs = Vec::new();
         let mut keep_tiles: Vec<TileKey> = Vec::new();
         let middle = self.current(r);
+        // Under a page's picture nothing shows but at its edges, and each
+        // layer painted there costs the GPU as much as it: the ground, the shadow and the
+        // paper are left out where a picture covers them.
+        let pictured = |p: usize| done.get(&p).is_some_and(|d| d.1 == look);
+        let covered: Vec<Rect> =
+            (first..=last).filter(|&p| pictured(p)).map(|p| within(self.dest(r, z, &spots, p))).collect();
+        for part in around_all(r, &covered) {
+            scene.fill(part, ground);
+        }
         for p in first..=last {
             let (pw, ph) = self.pages[p];
             let (sw, sh) = self.sizes[p];
             let dest = self.dest(r, z, &spots, p);
-            scene.fill(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), Color::rgba(0, 0, 0, 0x50));
-            scene.fill(dest, paper);
+            let under: &[Rect] = if pictured(p) { &[within(dest)] } else { &[] };
+            for part in around_all(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), under) {
+                scene.fill(part, Color::rgba(0, 0, 0, 0x50));
+            }
+            for part in around_all(dest, under) {
+                scene.fill(part, paper);
+            }
             if crate::times::on() {
                 blank_for(p, done.get(&p).is_some_and(|d| d.1 == look));
             }
@@ -1594,9 +1607,61 @@ pub mod places {
     }
 }
 
+/// The part of a page's place its picture surely covers: whole pixels in from
+/// the edges, which are drawn part over what is under them.
+fn within(dest: Rect) -> Rect {
+    let (x0, y0) = ((dest.x + 2.0).ceil(), (dest.y + 2.0).ceil());
+    Rect::new(x0, y0, (dest.x + dest.w - 2.0).floor() - x0, (dest.y + dest.h - 2.0).floor() - y0)
+}
+
+/// `r` without `holes`, in rectangles that do not overlap.
+fn around_all(r: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let mut parts = vec![r];
+    for h in holes {
+        parts = parts
+            .into_iter()
+            .flat_map(|p| {
+                let (x0, y0) = (h.x.max(p.x), h.y.max(p.y));
+                let (x1, y1) = ((h.x + h.w).min(p.x + p.w), (h.y + h.h).min(p.y + p.h));
+                if x1 <= x0 || y1 <= y0 {
+                    return vec![p];
+                }
+                let (right, bottom) = (p.x + p.w, p.y + p.h);
+                [
+                    Rect::new(p.x, p.y, p.w, y0 - p.y),
+                    Rect::new(p.x, y0, x0 - p.x, y1 - y0),
+                    Rect::new(x1, y0, right - x1, y1 - y0),
+                    Rect::new(p.x, y1, p.w, bottom - y1),
+                ]
+                .into_iter()
+                .filter(|q| q.w > 0.0 && q.h > 0.0)
+                .collect()
+            })
+            .collect();
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_around_the_holes_is_all_of_it_once() {
+        let r = Rect::new(0.0, 0.0, 100.0, 80.0);
+        let holes = [Rect::new(10.0, -5.0, 30.0, 40.0), Rect::new(50.0, 20.0, 200.0, 30.0)];
+        let parts = around_all(r, &holes);
+        let inside = |q: &Rect, x: f32, y: f32| x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h;
+        for y in 0..80 {
+            for x in 0..100 {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let hole = holes.iter().any(|h| inside(h, x, y));
+                assert_eq!(parts.iter().filter(|q| inside(q, x, y)).count(), usize::from(!hole), "{x} {y}");
+            }
+        }
+        assert_eq!(around_all(r, &[]), vec![r]);
+        assert!(around_all(r, &[r]).is_empty());
+    }
 
     const LETTER: (f32, f32) = (612.0, 792.0);
 
