@@ -173,7 +173,7 @@ fn unlisten(state: &mut Server) {
         let _ = std::fs::remove_file(&path);
     }
     while let Some(c) = state.remote.conns.pop() {
-        send(&c.writer, &ToViewer::Bye { reason: "Vergence Remote was turned off on this computer".into() });
+        send(&c.writer, &ToViewer::Bye { reason: TURNED_OFF.into() });
         state.remote_left(c);
     }
     if state.lock.curtain {
@@ -181,6 +181,22 @@ fn unlisten(state: &mut Server) {
     }
     tracing::info!("remote: off (Privacy > Remote)");
 }
+
+/// What a socket's threads say, unless Remote was turned off since. A
+/// connection can have waited for vdm until then, unknown to unlisten: its
+/// viewer is told and never let in. Nor is anything it says taken for a
+/// connection of the next socket's, which counts from 1 again.
+fn still_open(e: Event, open: &std::sync::atomic::AtomicBool) -> Option<Event> {
+    if open.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(e);
+    }
+    if let Event::Opened { writer, .. } = &e {
+        send(writer, &ToViewer::Bye { reason: TURNED_OFF.into() });
+    }
+    None
+}
+
+const TURNED_OFF: &str = "Vergence Remote was turned off on this computer";
 
 pub fn listen(state: &mut Server) {
     if !enabled() {
@@ -200,8 +216,12 @@ pub fn listen(state: &mut Server) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let (tx, rx) = channel::channel::<Event>();
-    let res = state.loop_handle.insert_marked(rx, |ev, _, state| {
-        if let channel::Event::Msg(e) = ev {
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listening = open.clone();
+    let res = state.loop_handle.insert_marked(rx, move |ev, _, state| {
+        if let channel::Event::Msg(e) = ev
+            && let Some(e) = still_open(e, &listening)
+        {
             state.remote_event(e);
         }
     });
@@ -209,7 +229,6 @@ pub fn listen(state: &mut Server) {
         return tracing::warn!("remote: {e}");
     }
     let ours = crate::control::our_uid();
-    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     state.remote.open = Some(open.clone());
     std::thread::spawn(move || {
         let mut next = 1u32;
@@ -226,10 +245,12 @@ pub fn listen(state: &mut Server) {
                 .and_then(vergence_dm::elevate::program_path)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "?".into());
+            // Its start too, before it can say anything: a later process with
+            // the same number is not the one that connected.
+            let peer = pid.and_then(|p| Some((p, vergence_sysinfo::procs::identity(p)?.started)));
             let (conn, tx) = (next, tx.clone());
             next = next.wrapping_add(1).max(1);
-            // On its own thread: vdm may take its time to answer.
-            std::thread::spawn(move || serve(conn, stream, program, pid.and_then(through_ssh), tx));
+            std::thread::spawn(move || serve(conn, stream, program, peer, tx));
         }
     });
     tracing::info!("remote {}", path.display());
@@ -241,15 +262,17 @@ pub fn listen(state: &mut Server) {
 /// one beside this server) with the system's sshd among its parents; "SSH" if
 /// its environment does not say the address (its own word: sshd set it, but
 /// the login may have changed it since).
-fn through_ssh(pid: u32) -> Option<String> {
+fn through_ssh((pid, started): (u32, u64)) -> Option<String> {
     let ours = std::env::current_exe().ok()?.parent()?.join("vergence-remote");
     let theirs = vergence_dm::elevate::program_path(pid)?;
     if std::fs::canonicalize(&theirs).ok()? != std::fs::canonicalize(&ours).ok()? {
         return None;
     }
     let identity = vergence_sysinfo::procs::identity;
-    let started = identity(pid)?.started;
     let (above, sshd) = under_sshd(pid, std::process::id(), identity)?;
+    if identity(pid)?.started.abs_diff(started) > 1 {
+        return None;
+    }
     // Whether that is sshd and not something else of root's called so (sudo
     // through a link), only root can see: vdm, where it runs.
     let q = vergence_dm::sshd::Question { pid, started, above, above_started: sshd.started };
@@ -267,12 +290,13 @@ fn through_ssh(pid: u32) -> Option<String> {
     Some(from.unwrap_or_else(|| "SSH".into()))
 }
 
-/// Root's sshd among the parents of `pid`, by its name, if there is one. Its process that runs
-/// as the user who logged in does not count, nor any other of that user's:
-/// a process's name is its file's, so any program can be called sshd. Each
-/// connection has one of root's above that one. A program started in this
-/// session (`ours`, the server, is above it) is no login, whatever is above
-/// the session: one with no monitors was itself started by an SSH login.
+/// Root's sshd among the parents of `pid`, by its name, if there is one. Its
+/// process that runs as the user who logged in does not count, nor any other
+/// of that user's: a process's name is its file's, so any program can be
+/// called sshd. Each connection has one of root's above that one. A program
+/// started in this session (`ours`, the server, is above it) is no login,
+/// whatever is above the session: one with no monitors was itself started by
+/// an SSH login.
 fn under_sshd(pid: u32, ours: u32, identity: impl Fn(u32) -> Option<Identity>) -> Option<(u32, Identity)> {
     let mut p = pid;
     for _ in 0..16 {
@@ -317,13 +341,16 @@ fn clean_name(name: &str) -> String {
     if s.is_empty() { "Remote viewer".into() } else { s }
 }
 
-fn serve(conn: u32, stream: UnixStream, program: String, ssh: Option<String>, tx: channel::Sender<Event>) {
+fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)>, tx: channel::Sender<Event>) {
     let Ok(mut w) = stream.try_clone() else { return };
     let mut r = std::io::BufReader::new(stream);
     if let Err(e) = proto::write_opening(&mut w).map_err(proto::Error::Io).and_then(|_| proto::read_opening(&mut r)) {
         let _ = tx.send(Event::Closed { conn, why: e.to_string() });
         return;
     }
+    // Only for one that speaks: vergence-remote looks for the session by
+    // connecting, several times, and vdm need not be asked about those.
+    let ssh = peer.and_then(through_ssh);
     let (wtx, wrx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         for bytes in wrx {
@@ -736,6 +763,23 @@ mod tests {
         assert!(c.takes(&key(29, false), true) && c.takes(&button(0x110, false), true));
         assert_eq!((c.keys_down.as_slice(), c.buttons_down.as_slice()), (&[42][..], &[][..]));
         assert!(c.takes(&key(42, false), false) && c.takes(&ToHost::Pointer { x: 1.0, y: 1.0 }, false));
+    }
+
+    #[test]
+    fn a_viewer_that_waited_past_turning_off_is_not_let_in() {
+        let open = std::sync::atomic::AtomicBool::new(true);
+        let (writer, sent) = mpsc::channel();
+        let opened =
+            || Event::Opened { conn: 1, writer: writer.clone(), program: String::new(), ssh: Some("SSH".into()) };
+        assert!(matches!(still_open(opened(), &open), Some(Event::Opened { conn: 1, .. })));
+        assert!(sent.try_recv().is_err());
+        open.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(still_open(opened(), &open).is_none());
+        let told = ToViewer::read(&mut &sent.try_recv().unwrap()[..]).unwrap();
+        assert!(matches!(told, ToViewer::Bye { reason } if reason == TURNED_OFF));
+        // Nor is what it says after that another connection's.
+        assert!(still_open(Event::Message { conn: 1, msg: ToHost::Bye }, &open).is_none());
+        assert!(still_open(Event::Closed { conn: 1, why: String::new() }, &open).is_none());
     }
 
     #[test]
