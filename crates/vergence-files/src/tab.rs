@@ -380,6 +380,9 @@ impl Viewer {
 
     /// Closes a tab; the window with it, if it was the last.
     pub(crate) fn close_tab(&mut self, id: u32, window: &mut Window) {
+        if self.tabs.iter().all(|t| t.id == id) && !self.may_close(window) {
+            return;
+        }
         self.remove_tab(id);
         if self.tabs.is_empty() {
             window.close();
@@ -563,6 +566,10 @@ impl Viewer {
                     w.take_tab(t, 0);
                     window.open_window(vergence_widgets::window(w));
                 }
+            }
+            // The last tab takes the window with it, and a job would go too.
+            TabEvent::Join { .. } if self.tabs.len() == 1 && self.job.is_some() => {
+                self.notice = Some("A copy is still going on.".into());
             }
             TabEvent::Join { tab, into, to } => {
                 if let Some(t) = self.remove_tab(tab) {

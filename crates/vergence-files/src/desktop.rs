@@ -27,9 +27,10 @@
 //!   their own in front: this window is under every other, where a question
 //!   could wait unseen.
 //! - **Launchers**: a desktop entry that is executable (the dock's "Add to
-//!   desktop" makes them so) starts at once; any other (a download, a copy)
-//!   asks first, once ("Allow this launcher to start a program?"), as GNOME
-//!   does: a file from the web must not start a program by a double click.
+//!   desktop" makes them so) starts at once; any other (a download, or one
+//!   copied or moved here from another disk: ops.rs) asks first, once ("Allow
+//!   this launcher to start a program?"), as GNOME does: a file from the web
+//!   must not start a program by a double click.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -552,15 +553,8 @@ impl Desktop {
             return Some(match f {
                 Fixed::Home => ("places", "home"),
                 Fixed::Volume => ("places", "usb"),
-                // Full while anything is in it (a few on the floor).
-                Fixed::Trash => (
-                    "places",
-                    if std::fs::read_dir(&e.path).is_ok_and(|mut d| d.next().is_some()) {
-                        "trash-full"
-                    } else {
-                        "trash"
-                    },
-                ),
+                // Full while any item is in it (a few on the floor).
+                Fixed::Trash => ("places", if ops::trash_count() > 0 { "trash-full" } else { "trash" }),
             });
         }
         if Desktop::launcher(e) {
@@ -828,7 +822,7 @@ impl Desktop {
             && self.going.is_none()
             && began.elapsed() >= going::SHOW_AFTER
         {
-            let w = going::Going::new(APP_ID, &words, progress);
+            let w = going::Going::new(crate::APP_ID, &words, progress);
             self.going = Some((began, w.shown()));
             window.open_window(vergence_widgets::window(w));
         }

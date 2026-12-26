@@ -63,16 +63,19 @@ pub(crate) fn tell(s: &ShownRef, over: bool) {
     }
 }
 
-/// The window: closed by the person, the work goes on without it.
+/// The window. It asks before it closes with the work going on, as FileView's
+/// does: the desktop's own window is not asked at a logout, which would end
+/// the work without a word.
 pub(crate) struct Going {
     app_id: String,
     shown: ShownRef,
+    pub(crate) closing: crate::asking::Closing,
 }
 
 impl Going {
     pub(crate) fn new(app_id: &str, words: &str, progress: Arc<Progress>) -> Going {
         let shown = Shown { words: words.into(), progress, over: false, waker: None };
-        Going { app_id: app_id.into(), shown: Rc::new(RefCell::new(shown)) }
+        Going { app_id: app_id.into(), shown: Rc::new(RefCell::new(shown)), closing: crate::asking::Closing::or_hide() }
     }
 
     pub(crate) fn shown(&self) -> ShownRef {
@@ -96,15 +99,34 @@ impl Program for Going {
         self.app_id.clone()
     }
 
+    /// Named, so that the dock has it (a dialog without is nobody's there),
+    /// with FileView's windows.
+    fn role(&self) -> String {
+        "going".into()
+    }
+
     fn waker(&mut self, waker: Waker) {
         self.shown.borrow_mut().waker = Some(waker);
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
-        if self.shown.borrow().over {
+        if self.closing.agreed() {
+            self.shown.borrow().progress.stop.store(true, Relaxed);
+        }
+        // Put away, not closed: it is asked again when the session ends.
+        if self.closing.hidden() {
+            window.minimize();
+        }
+        // Over with the question still open: that one is answered first.
+        if self.shown.borrow().over && !self.closing.asking() {
             window.close();
         }
         true
+    }
+
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        let s = self.shown.borrow();
+        s.over || self.closing.may(&self.app_id, &s.words, &s.waker, window)
     }
 
     fn view(&self, _: &Theme) -> Element<Msg> {

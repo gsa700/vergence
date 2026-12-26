@@ -323,3 +323,107 @@ fn icons_to_a_row_from_the_folder_s_width() {
     assert_eq!(icons_per_row(50.0), 1);
     assert_eq!(icons_per_row(0.0), 1);
 }
+
+/// A job of the window's, waited for.
+fn job_done(v: &mut Viewer) {
+    for _ in 0..1000 {
+        if !v.job_ended() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the job did not end");
+}
+
+#[test]
+fn trash_and_undo_across_disks_are_work_the_window_does_not_wait_for() {
+    use crate::ops::tests::{other_disk, own_trash, tmp};
+    let (d, Some(o)) = (tmp("far-job"), other_disk("far-job")) else { return };
+    let _own = own_trash(&d);
+    let (near, far) = (d.join("near"), o.join("far"));
+    std::fs::write(&near, "near").unwrap();
+    std::fs::write(&far, "far").unwrap();
+    let mut v = Viewer::new(shared());
+    v.open_paths(std::slice::from_ref(&d));
+    let mut w = Window::default();
+    // On the Trash's own disk it is there at once.
+    v.trash_these(std::slice::from_ref(&near));
+    assert!(v.job.is_none() && !near.exists());
+    v.run(cmd::UNDO, &mut w);
+    assert!(v.job.is_none() && near.exists());
+    // From another, both in one: a job, and one undo for the two.
+    v.trash_these(&[near.clone(), far.clone()]);
+    assert!(v.job.is_some(), "copied by a worker");
+    job_done(&mut v);
+    assert_eq!((v.notice.clone(), near.exists(), far.exists()), (None, false, false));
+    v.run(cmd::UNDO, &mut w);
+    assert!(v.job.is_some(), "and back by one");
+    job_done(&mut v);
+    assert_eq!(v.notice, None);
+    assert_eq!(std::fs::read_to_string(&far).unwrap(), "far");
+    assert!(near.exists() && ops::trashed().is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+    std::fs::remove_dir_all(&o).unwrap();
+}
+
+#[test]
+fn a_window_with_work_going_on_asks_before_it_closes() {
+    let dir = std::env::temp_dir().join(format!("vergence-files-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = Viewer::new(shared());
+    v.open_paths(std::slice::from_ref(&dir));
+    let mut w = Window::default();
+    assert!(v.close_asked(&mut w), "nothing going on: it closes");
+    let going = |v: &mut Viewer| {
+        v.start_job("Copying 1 item".into(), |p| {
+            while !p.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            (ops::Done::nothing(), Some("Stopped.".into()))
+        })
+    };
+    going(&mut v);
+    assert!(!v.close_asked(&mut w), "the copy would end with the window");
+    let stopped = |v: &Viewer| v.job.as_ref().unwrap().progress.stop.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!stopped(&v), "asked, not stopped");
+    // Its last tab closed is the window closed.
+    let tab = v.front;
+    v.close_tab(tab, &mut w);
+    assert_eq!(v.tabs.len(), 1);
+    // Told to stop, it is given a while to clean up, then not waited for.
+    v.closing.say_go();
+    v.close_when_stopped(&mut w);
+    assert!(stopped(&v));
+    assert!(!v.close_asked(&mut w), "a second close waits for the job");
+    v.closing.long_ago();
+    assert!(v.close_asked(&mut w), "but not for ever");
+    job_done(&mut v);
+    v.close_when_stopped(&mut w);
+    going(&mut v);
+    assert!(!v.close_asked(&mut w), "the next job is asked about again");
+    v.job.as_ref().unwrap().progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    job_done(&mut v);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The desktop's own window is never asked to close, so the progress window
+/// speaks for its work: at a logout too.
+#[test]
+fn the_progress_window_asks_before_it_closes() {
+    let p = Arc::new(ops::Progress::default());
+    let mut g = going::Going::new("vergence-desktop", "Copying 1 item", p.clone());
+    let mut w = Window::default();
+    assert!(!g.close_asked(&mut w), "the copy goes on");
+    assert!(!p.stop.load(std::sync::atomic::Ordering::Relaxed));
+    // Put away, it goes on, and is asked about again.
+    g.closing.say(vergence_widgets::ask::Said::Other(1));
+    g.woken(&mut w);
+    assert!(!p.stop.load(std::sync::atomic::Ordering::Relaxed), "hidden, the copy goes on");
+    assert!(!g.close_asked(&mut w), "and the next close asks");
+    g.closing.say_go();
+    g.woken(&mut w);
+    assert!(p.stop.load(std::sync::atomic::Ordering::Relaxed), "Stop and Close stops it");
+    assert!(!g.close_asked(&mut w), "and waits for it");
+    going::tell(&g.shown(), true);
+    assert!(g.close_asked(&mut w), "over, it closes");
+}
