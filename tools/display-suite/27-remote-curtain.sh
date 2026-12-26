@@ -40,4 +40,24 @@ scenario() {
     # The probe reads the host's messages after its script: checked once it ended.
     check "$(yes_if "grep -q 'privacy: on' '$OUT/probe.txt'")" "the viewer was told the desk is blanked"
     check "$(yes_if "grep -q 'notice: Ended from the desk' '$OUT/probe.txt' || grep -q 'bye: ended from the desk' '$OUT/probe.txt'")" "unlocking at the desk ended the connection"
+
+    # Ended (the tile's End) while the desk is blanked: the desk stays locked,
+    # and the next viewer meets that lock, not the session.
+    vctl remote list >/dev/null
+    env XDG_RUNTIME_DIR="$run" "$TARGET/vergence-remote-probe" --size 1920x1080 --frames 1000 --seconds 8 --name Control \
+        --script "pointer $cx $cy; press left; release left; wait 300; privacy on; wait 6000" \
+        -- "$TARGET/vergence-remote" > "$OUT/probe-2.txt" 2>&1 &
+    p=$!
+    i=0; while ! vctl lock curtain | grep -q '^curtain' && [ $i -lt 60 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if "vctl lock curtain | grep -q '^curtain'")" "blanked again by a second viewer"
+    vctl remote end >/dev/null; sleep 0.5
+    check "$(yes_if "vctl lock | grep -q '^locked' && vctl lock curtain | grep -q '^no curtain'")" "ended from the tile, the desk stays locked and the curtain is gone"
+    i=0; while kill -0 $p 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    env XDG_RUNTIME_DIR="$run" "$TARGET/vergence-remote-probe" --size 1920x1080 --frames 1000 --seconds 5 --name Next \
+        --script "pointer $cx $cy; press left; release left; wait 300; type nobody let me in; wait 500" \
+        -- "$TARGET/vergence-remote" > "$OUT/probe-3.txt" 2>&1
+    check "$(yes_if "vctl lock | grep -q '^locked'")" "still locked with the next viewer there"
+    vctl lock test-unlock >/dev/null; sleep 1
+    vctl tree > "$OUT/tree-3.txt"
+    check "$(yes_if "grep -q 'behind the curtain' '$OUT/tree-3.txt' && ! grep -q 'nobody let me in' '$OUT/tree-3.txt'")" "the next viewer's keys did not reach the session"
 }

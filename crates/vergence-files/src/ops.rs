@@ -305,6 +305,10 @@ pub fn move_item(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
     if to.starts_with(from) && from != to {
         return Err(io::Error::other("a folder cannot be moved into itself"));
     }
+    // A rename would take the place of a file there without a word.
+    if to.symlink_metadata().is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there"));
+    }
     match fs::rename(from, to) {
         Ok(()) => {
             progress.done.fetch_add(tree_size(to), Ordering::Relaxed);
@@ -431,10 +435,23 @@ pub fn undo(d: &Done) -> Result<String, String> {
             Ok(format!("The copies ({}) are in the Trash.", made.len()))
         }
         Done::Moved(moves) => {
+            // Each on its own: one that cannot go back (its old name is taken
+            // since) stays where it was moved, and the others still go.
+            let mut stay = Vec::new();
             for (from, to) in moves.iter().rev() {
-                move_item(to, from, &p).map_err(|e| e.to_string())?;
+                if let Err(e) = move_item(to, from, &p) {
+                    let name = from.file_name().unwrap_or_default().to_string_lossy();
+                    stay.push(match e.kind() {
+                        io::ErrorKind::AlreadyExists => format!("there is another “{name}” in its old place"),
+                        _ => format!("“{name}”: {e}"),
+                    });
+                }
             }
-            Ok(format!("Moved back ({}).", moves.len()))
+            match stay.len() {
+                0 => Ok(format!("Moved back ({}).", moves.len())),
+                1 => Err(format!("{}.", stay[0])),
+                n => Err(format!("{n} of {} stay where they were moved: {}.", moves.len(), stay[0])),
+            }
         }
         Done::Trashed(items) => {
             for (_, name) in items {
@@ -508,6 +525,25 @@ mod tests {
         let stop = Progress::default();
         stop.stop.store(true, Ordering::Relaxed);
         assert!(copy_tree(&src, &d.join("never"), &stop).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_move_never_takes_a_newer_files_place() {
+        let d = tmp("undo-move");
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("one.txt"), "old").unwrap();
+        fs::write(b.join("two.txt"), "two").unwrap();
+        // One of that name was made in the old place since.
+        fs::write(a.join("one.txt"), "new").unwrap();
+        let moved = Done::Moved(vec![(a.join("one.txt"), b.join("one.txt")), (a.join("two.txt"), b.join("two.txt"))]);
+        let why = undo(&moved).unwrap_err();
+        assert!(why.contains("one.txt"), "{why}");
+        assert_eq!(fs::read_to_string(a.join("one.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(b.join("one.txt")).unwrap(), "old", "and the old one is where it was");
+        assert_eq!(fs::read_to_string(a.join("two.txt")).unwrap(), "two", "the other went back");
         fs::remove_dir_all(&d).unwrap();
     }
 

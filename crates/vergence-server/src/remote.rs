@@ -136,11 +136,9 @@ fn unlisten(state: &mut Server) {
         let _ = UnixStream::connect(&path);
         let _ = std::fs::remove_file(&path);
     }
-    for c in std::mem::take(&mut state.remote.conns) {
+    while let Some(c) = state.remote.conns.pop() {
         send(&c.writer, &ToViewer::Bye { reason: "Vergence Remote was turned off on this computer".into() });
-        if let Some(v) = c.view {
-            crate::drm::remote_stop(state, v);
-        }
+        state.remote_left(c);
     }
     if state.lock.curtain {
         state.lock.curtain = false;
@@ -562,6 +560,13 @@ impl Server {
         self.remote_question_forget(conn);
         let Some(i) = self.remote.conns.iter().position(|c| c.id == conn) else { return };
         let c = self.remote.conns.remove(i);
+        tracing::info!("remote: connection {} ({}) ended", c.id, c.program);
+        self.remote_left(c);
+    }
+
+    /// What every end of a connection needs, whoever ended it (`c` is out of
+    /// the list already).
+    fn remote_left(&mut self, c: Conn) {
         // Every key and button it left down, let go (before its view goes:
         // the release is still a remote viewer's, passing the curtain).
         if let Some(v) = c.view {
@@ -588,7 +593,6 @@ impl Server {
             self.lock.curtain = false;
             tracing::info!("remote: the curtain stays as a lock (its viewer left)");
         }
-        tracing::info!("remote: connection {} ({}) ended", c.id, c.program);
     }
 
     /// Each connection that may take a frame gets what changed (a pull of
@@ -625,6 +629,7 @@ impl Server {
             if let Some(i) = self.remote.conns.iter().position(|c| c.id == conn) {
                 let c = self.remote.conns.remove(i);
                 tracing::info!("remote: connection {} ended from the desk", c.id);
+                self.remote_left(c);
             }
         }
         let ready: Vec<(u32, u32)> =

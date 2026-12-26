@@ -3084,7 +3084,7 @@ impl Service {
                 Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
                 // What the page has begun and not ended (waiting.rs).
                 Change::ResourceBegan(_, resource, uri, form) => {
-                    if form && uri == v.web.uri() {
+                    if form && uri == v.web.coming_uri() {
                         v.waits.form_sent();
                     }
                     v.waits.began(resource, &uri, Instant::now());
@@ -3127,7 +3127,7 @@ impl Service {
                 Change::LoadStarted(_) => {
                     // A new page: what the last one waited for and was
                     // refused is gone with it, and what it played.
-                    v.waits.load_started(&v.web.uri(), false);
+                    v.waits.load_started(&v.web.coming_uri(), false);
                     if !v.left_out.is_empty() || !v.blocked_hosts.is_empty() {
                         v.left_out.clear();
                         v.blocked_hosts.clear();
@@ -3288,7 +3288,8 @@ impl Service {
                     out.push((program, WebEvent::SelectList { view, x, y, width, height, items }));
                 }
                 Change::Permission(_, request, kind) => {
-                    let uri = v.web.uri();
+                    // The page that asks, never one that is only coming.
+                    let uri = v.web.page_uri();
                     let site = protection::permission_key(&uri);
                     // Answered before for this origin: the same answer, not asked again.
                     if !site.is_empty()
