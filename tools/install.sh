@@ -119,6 +119,16 @@ ownicons=$destdir$prefix/share/vergence/icons
 # Vergence's pointers, an Xcursor theme (vergence-harness cursors).
 cursortheme=$destdir$prefix/share/icons/Vergence
 
+# The package that has vdm, its PAM files and its service, where it is
+# installed: vergence-core, which any one app's package brings in without
+# `vergence`; `vergence` itself before the core was a package of its own.
+package=
+if [ -z "$destdir" ] && command -v xbps-query >/dev/null 2>&1; then
+    for p in vergence-core vergence; do
+        if xbps-query "$p" >/dev/null 2>&1; then package=$p; break; fi
+    done
+fi
+
 if [ -n "$uninstall" ]; then
     for p in $programs vctl vergence-session vergence; do rm -f "$bin/$p"; done
     rm -f "$sbin/vdm" "$sbin/vergence-setup"
@@ -127,14 +137,15 @@ if [ -n "$uninstall" ]; then
     # Only the files install.sh itself wrote (they say "tools/install.sh"):
     # a package's own copies of them are never removed (removing the
     # package's PAM files locked people out).
+    # Where the package is installed too, its PAM files stay even when they were
+    # written over (they check passwords as well as the package's own do), and
+    # so does the choice of a login screen.
     ours() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q 'tools/install.sh' "$1"; }
-    if [ -z "$destdir" ]; then
+    if [ -z "$destdir" ] && [ -z "$package" ]; then
         for f in /etc/pam.d/vdm /etc/pam.d/vdm-unlock /etc/pam.d/vdm-greeter /etc/pam.d/vdm-autologin /etc/pam.d/vdm-elevate; do
             ours "$f" && rm -f "$f"
         done
-        if ! command -v xbps-query >/dev/null 2>&1 || ! xbps-query vergence >/dev/null 2>&1; then
-            rm -f /var/lib/vdm/login-screen /var/db/vdm/login-screen /var/lib/vdm/autologin /var/db/vdm/autologin
-        fi
+        rm -f /var/lib/vdm/login-screen /var/db/vdm/login-screen /var/lib/vdm/autologin /var/db/vdm/autologin
     fi
     rm -f "$sessions/vergence.desktop"
     for t in $tools; do rm -f "$applications/$t.desktop" "$icons/$t.svg"; done
@@ -163,6 +174,9 @@ if [ -n "$uninstall" ]; then
     rmdir "$libexec/bin" "$libexec/web-extension" "$libexec" 2>/dev/null || true
     rmdir "$docs" 2>/dev/null || true
     echo "removed Vergence from $destdir$prefix (user settings and logs kept)"
+    if [ -n "$package" ]; then
+        echo "the $package package is installed here: put back any of its files this install wrote over with sudo xbps-install -f $package"
+    fi
     exit 0
 fi
 
@@ -194,8 +208,8 @@ for p in $programs; do
 done
 # A machine has the package or a checkout's install, not both: installing over
 # the package would rewrite its PAM files and service to point at /usr/local.
-if [ -z "$destdir" ] && command -v xbps-query >/dev/null 2>&1 && xbps-query vergence >/dev/null 2>&1; then
-    echo "install.sh: the vergence package is installed here; remove it first (sudo xbps-remove vergence) or use it" >&2
+if [ -n "$package" ]; then
+    echo "install.sh: the $package package is installed here; remove Vergence's packages first (xbps-query -s vergence lists them; sudo xbps-remove) or use them" >&2
     exit 1
 fi
 if [ -z "$destdir" ] && [ "$(id -u)" -ne 0 ]; then
