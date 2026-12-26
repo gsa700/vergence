@@ -1952,7 +1952,12 @@ impl Service {
                     format!("{} → {}", w.before, w.after)
                 };
                 let (summary, body) = (format!("{name} changed"), body.chars().take(300).collect::<String>());
-                let _ = self.server.borrow_mut().request(|serial| ClientMsg::Notify {
+                // Its reply is not waited for: what else came meanwhile (a
+                // frame's turn to draw) would be set aside, and nothing
+                // would wake us for it.
+                let mut server = self.server.borrow_mut();
+                let serial = server.next_serial();
+                let _ = server.send(&ClientMsg::Notify {
                     serial,
                     replaces: 0,
                     summary,
