@@ -460,6 +460,9 @@ pub struct Picture {
     /// Declared opaque to the renderer (an Xrgb picture of a window that is
     /// not frosted): a picture made otherwise is made again, not reused.
     opaque: bool,
+    /// A scene drawn by the server through which nothing shows (scenes.rs):
+    /// what is behind it is not drawn (decor.rs).
+    pub solid: bool,
 }
 
 #[derive(Clone)]
@@ -527,6 +530,13 @@ pub fn points_of(px: i32, scale: f64) -> i32 {
 static PICTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl NativeWindow {
+    /// Whether nothing shows through the picture just attached.
+    pub(crate) fn picture_solid(&self, solid: bool) {
+        if let Some(p) = self.state.lock().unwrap().picture.as_mut() {
+            p.solid = solid;
+        }
+    }
+
     /// The scale the window was last told (its screen's).
     pub fn scale(&self) -> f64 {
         self.state.lock().unwrap().scale
@@ -1868,6 +1878,7 @@ impl Server {
                 logical: Size::default(),
                 format,
                 opaque: declared,
+                solid: false,
             });
         }
         let scale = s.scale;
@@ -1926,7 +1937,8 @@ impl Server {
         let buffer = MemoryRenderBuffer::from_slice(rgba, Fourcc::Abgr8888, px, 1, Transform::Normal, None);
         let mut s = n.state.lock().unwrap();
         let logical = (points_of(px.w, s.scale), points_of(px.h, s.scale)).into();
-        s.picture = Some(Picture { content: Content::Memory(buffer), px, logical, format: 0, opaque: false });
+        s.picture =
+            Some(Picture { content: Content::Memory(buffer), px, logical, format: 0, opaque: false, solid: false });
         // Not a GPU picture: the history of what changed starts again.
         s.picture_damage.clear();
         Ok(())
@@ -1979,8 +1991,14 @@ impl Server {
         let gpu = GpuPicture { dmabuf, texture: None, gles: None, failed: false, ctx: None, serial };
         // A picture of another size changed all of it.
         let same_size = s.picture.as_ref().is_some_and(|p| p.px == px);
-        s.picture =
-            Some(Picture { content: Content::Gpu(Arc::new(Mutex::new(gpu))), px, logical, format, opaque: false });
+        s.picture = Some(Picture {
+            content: Content::Gpu(Arc::new(Mutex::new(gpu))),
+            px,
+            logical,
+            format,
+            opaque: false,
+            solid: false,
+        });
         s.picture_damage.push_back((serial, damage.filter(|_| same_size)));
         while s.picture_damage.len() > 8 {
             s.picture_damage.pop_front();

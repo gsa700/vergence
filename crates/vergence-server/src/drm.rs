@@ -410,6 +410,26 @@ struct FrameTimes {
     elements: usize,
     cursor_plane: u32,
     cursor_drawn: u32,
+    /// The GPU's time as of the last report ([`gpu_used`]).
+    gpu: std::collections::BTreeMap<u64, u64>,
+}
+
+/// The time each of this process's GPU contexts has kept the GPU's drawing
+/// engine busy, in ns by the kernel's number for it (i915 and amdgpu count
+/// it in fdinfo): the screens' and the windows' scenes' are two of them.
+fn gpu_used() -> std::collections::BTreeMap<u64, u64> {
+    let mut used = std::collections::BTreeMap::new();
+    for f in std::fs::read_dir("/proc/self/fdinfo").into_iter().flatten().flatten() {
+        let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
+        let number =
+            |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
+        if let (Some(id), Some(ns)) =
+            (number("drm-client-id:"), number("drm-engine-render:").or_else(|| number("drm-engine-gfx:")))
+        {
+            used.insert(id, ns);
+        }
+    }
+    used
 }
 
 impl FrameTimes {
@@ -436,9 +456,17 @@ impl FrameTimes {
             return;
         }
         let n = self.frames as u64;
+        let used = gpu_used();
+        let gpu: Vec<String> = used
+            .iter()
+            .filter_map(|(id, ns)| {
+                let ms = ns.saturating_sub(*self.gpu.get(id)?) as f64 / 1e6;
+                (ms >= 0.1).then(|| format!("context {id} {ms:.0} ms"))
+            })
+            .collect();
         tracing::info!(
             "frames {name}: {} looked, {} shown in {:.1} s; build avg {:.1} max {:.1} ms; render avg {:.1} max {:.1} ms; \
-             up to {} elements; pointer on the cursor plane {} of {}",
+             up to {} elements; pointer on the cursor plane {} of {}; GPU busy: {}",
             self.frames,
             self.shown,
             since.elapsed().as_secs_f64(),
@@ -449,8 +477,9 @@ impl FrameTimes {
             self.elements,
             self.cursor_plane,
             self.cursor_plane + self.cursor_drawn,
+            if gpu.is_empty() { "not known".into() } else { gpu.join(", ") },
         );
-        *self = FrameTimes::default();
+        *self = FrameTimes { gpu: used, ..FrameTimes::default() };
     }
 }
 
