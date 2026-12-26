@@ -549,6 +549,33 @@ fn sync_disk(f: &fs::File) -> io::Result<()> {
     synced(f.sync_all())
 }
 
+/// What kind of file system `f` is on, as statfs(2) numbers them.
+#[cfg(target_os = "linux")]
+fn fs_kind(f: &fs::File) -> Option<i64> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fstatfs(fd: i32, buf: *mut std::ffi::c_long) -> i32;
+    }
+    // The kind is the first word of the answer, which is some 15 words.
+    let mut buf = [0 as std::ffi::c_long; 64];
+    // SAFETY: a descriptor held open here, and more room than the answer takes.
+    let r = unsafe { fstatfs(f.as_raw_fd(), buf.as_mut_ptr()) };
+    (r == 0).then_some(buf[0] as i64)
+}
+
+/// Whether [`sync_disk`] reaches the disk `f` is on: a program behind a FUSE
+/// mount is told of a file's sync, not of the whole disk's.
+#[cfg(target_os = "linux")]
+fn syncs_whole(f: &fs::File) -> bool {
+    const FUSE: i64 = 0x6573_5546;
+    fs_kind(f).is_some_and(|k| k != FUSE)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn syncs_whole(_: &fs::File) -> bool {
+    false
+}
+
 /// `p` opened to be synced; None if it may not be read, which is no failure
 /// of the disk.
 fn to_sync(p: &Path) -> io::Result<Option<fs::File>> {
@@ -720,7 +747,7 @@ impl Group {
         if let Some(from) = from.parent() {
             clear_parts(from, progress);
         }
-        let each = self.disk.is_none() || !cfg!(target_os = "linux");
+        let each = !self.disk.as_ref().is_some_and(syncs_whole);
         let mut moved = Move { each, ..Default::default() };
         let part = self.parts.next();
         let before = progress.done.load(Ordering::Relaxed);
@@ -2092,5 +2119,11 @@ pub(crate) mod tests {
         assert_eq!((names(&o).len(), f.exists()), (0, true));
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_systems_kind_is_read() {
+        assert_eq!(fs_kind(&fs::File::open("/proc").unwrap()), Some(0x9fa0));
     }
 }
