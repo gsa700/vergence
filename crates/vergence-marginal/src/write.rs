@@ -44,6 +44,7 @@ use crate::verify::verify;
 pub const TEMP_PREFIX: &str = ".marginal-";
 const MANIFEST: &str = "manifest.tsv";
 const MANIFEST_UNDONE: &str = "manifest.undone.tsv";
+const MANIFEST_SKIPPED: &str = "manifest.skipped.tsv";
 
 /// One file's backup: where the original's head and tail are kept, the
 /// hashes Undo checks against, and the list of pictures left out.
@@ -255,16 +256,16 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
 /// Puts back what was beside the tracks: the old file, or no file where
 /// there was none. Only while the new one is still what was written: one
 /// changed since is nowhere else.
-fn undo_side(side: &Side) -> Result<(), String> {
+fn undo_side(side: &Side) -> Result<(), Refused> {
     if let Ok(m) = fs::symlink_metadata(&side.path)
         && (m.file_type().is_symlink() || !m.is_file())
     {
-        return Err("is no longer a plain file, so it is left as it is".into());
+        return Err(Refused::Changed("is no longer a plain file, so it is left as it is".into()));
     }
     let now = match fs::read(&side.path) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(e.to_string().into()),
     };
     let old = match &side.old {
         Some(old) => Some(fs::read(old).map_err(|_| "the backup is gone".to_string())?),
@@ -275,7 +276,7 @@ fn undo_side(side: &Side) -> Result<(), String> {
         return Ok(());
     }
     if now.is_some_and(|b| hex_sha256(&b) != side.sha256) {
-        return Err("it has changed since the write, so it is left as it is".into());
+        return Err(Refused::Changed("it has changed since the write, so it is left as it is".into()));
     }
     match old {
         Some(bytes) => {
@@ -430,56 +431,121 @@ pub fn read_batch(dir: &Path) -> Option<Batch> {
 /// Rebuilds every original of `batch` in place: its old head and tail around
 /// the file's audio as it is now, checked against the original's hash
 /// before it replaces anything. What fails stays in the manifest, so the
-/// next Undo tries it again.
+/// next Undo tries it again, unless it is skipped ([`skip`]).
 pub fn undo(batch: &Batch) -> Vec<(String, String)> {
+    undo_and_changed(batch).0
+}
+
+/// [`undo`], and which of the files not undone were changed since the write:
+/// trying again changes nothing for those.
+pub fn undo_and_changed(batch: &Batch) -> (Vec<(String, String)>, Vec<PathBuf>) {
+    let mut changed = Vec::new();
     let mut problems = Vec::new();
     let mut failed = Vec::new();
     for entry in &batch.files {
         if let Err(e) = caught(|| undo_one(entry)) {
-            problems.push((name_of(&entry.original), e));
+            problems.push((name_of(&entry.original), e.told(&entry.original, &mut changed)));
             failed.push(entry.clone());
         }
     }
     let mut failed_sides = Vec::new();
     for side in &batch.sides {
         if let Err(e) = caught(|| undo_side(side)) {
-            problems.push((name_of(&side.path), e));
+            problems.push((name_of(&side.path), e.told(&side.path, &mut changed)));
             failed_sides.push(side.clone());
         }
     }
     let marked = if failed.is_empty() && failed_sides.is_empty() {
         fs::rename(batch.folder.join(MANIFEST), batch.folder.join(MANIFEST_UNDONE))
     } else if failed.len() + failed_sides.len() < batch.files.len() + batch.sides.len() {
-        let text: String = failed_sides
-            .iter()
-            .map(|s| side_line(s) + "\n")
-            .chain(failed.iter().map(|e| entry_line(e) + "\n"))
-            .collect();
-        let temp = batch.folder.join(format!("{MANIFEST}.new"));
-        put(&temp, text.as_bytes(), 0o600).and_then(|_| fs::rename(&temp, batch.folder.join(MANIFEST)))
+        replace_manifest(&batch.folder, &failed, &failed_sides)
     } else {
         Ok(())
     };
     if let Err(e) = marked {
         problems.push(("backup".into(), format!("could not be marked: {e}")));
     }
-    problems
+    (problems, changed)
 }
 
-fn undo_one(entry: &Entry) -> Result<(), String> {
+/// Gives up undoing `paths` of the write in `folder`: they leave its manifest,
+/// and with nothing left in it the write before it is the next to undo. Only
+/// the manifest changes; the backup stays.
+pub fn skip(folder: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let Some(mut batch) = read_batch(folder) else { return Err(io::ErrorKind::NotFound.into()) };
+    batch.files.retain(|e| !paths.contains(&e.original));
+    batch.sides.retain(|s| !paths.contains(&s.path));
+    if batch.files.is_empty() && batch.sides.is_empty() {
+        fs::rename(folder.join(MANIFEST), folder.join(MANIFEST_SKIPPED))
+    } else {
+        replace_manifest(folder, &batch.files, &batch.sides)
+    }
+}
+
+/// Whether a write made before the one in `folder` can be undone.
+pub fn older(root: &Path, folder: &Path) -> bool {
+    fs::read_dir(root)
+        .is_ok_and(|d| d.flatten().any(|e| e.path().as_path() < folder && read_batch(&e.path()).is_some()))
+}
+
+fn replace_manifest(folder: &Path, files: &[Entry], sides: &[Side]) -> io::Result<()> {
+    let text: String =
+        sides.iter().map(|s| side_line(s) + "\n").chain(files.iter().map(|e| entry_line(e) + "\n")).collect();
+    let temp = folder.join(format!("{MANIFEST}.new"));
+    // One a crash left behind.
+    let _ = fs::remove_file(&temp);
+    put(&temp, text.as_bytes(), 0o600)?;
+    fs::rename(&temp, folder.join(MANIFEST))
+}
+
+/// Why a file was not undone.
+enum Refused {
+    /// It was changed since the write: it stays as it is.
+    Changed(String),
+    Other(String),
+}
+
+impl Refused {
+    /// The words, the file noted in `changed` if that is why.
+    fn told(self, path: &Path, changed: &mut Vec<PathBuf>) -> String {
+        match self {
+            Refused::Changed(why) => {
+                changed.push(path.to_path_buf());
+                why
+            }
+            Refused::Other(why) => why,
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused::Other(why)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Refused {
+        Refused::Other(why.into())
+    }
+}
+
+fn undo_one(entry: &Entry) -> Result<(), Refused> {
     let path = &entry.original;
     if !path.exists() {
         return Err("the file is gone".into());
     }
     if let Some(p) = write_problem(path) {
-        return Err(p);
+        return Err(Refused::Changed(p));
     }
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     let kind = format::format_of(path)?;
     let now = fs::read(path).map_err(|e| e.to_string())?;
-    let audio = format::audio_range(kind, &now)?;
+    let audio = format::audio_range(kind, &now).map_err(Refused::Changed)?;
     if hex_sha256(&now[audio.clone()]) != entry.audio_sha256 {
-        return Err("its audio has changed since the write, so there is nothing to go back to".into());
+        return Err(Refused::Changed(
+            "its audio has changed since the write, so there is nothing to go back to".into(),
+        ));
     }
     let read = |p: &Path| fs::read(p).map_err(|_| "the backup is gone".to_string());
     let (mut head, mut tail) = (read(&entry.head)?, read(&entry.tail)?);
@@ -499,7 +565,7 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
     (|| {
         put(&temp, &rebuilt, meta.permissions().mode() & 0o7777).map_err(|e| e.to_string())?;
         if fs::read(&temp).map(|b| hex_sha256(&b)).ok().as_deref() != Some(entry.sha256.as_str()) {
-            return Err("the rebuilt copy did not read back".to_string());
+            return Err("the rebuilt copy did not read back".into());
         }
         fs::rename(&temp, path).map_err(|e| format!("could not be put back: {e}"))?;
         sync_dir(path);
@@ -511,7 +577,7 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
 
 /// `work` on one file, a fault in it (a panic) said as that file's problem: the
 /// other files are still done, and the window that waits gets its answer.
-fn caught<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+fn caught<T, E: From<&'static str>>(work: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err("Marginal met a fault of its own in it".into()))
 }
@@ -775,7 +841,7 @@ mod tests {
 
     #[test]
     fn a_fault_in_one_file_is_its_problem() {
-        assert_eq!(caught(|| Ok(1)), Ok(1));
+        assert_eq!(caught(|| Ok::<_, String>(1)), Ok(1));
         assert!(caught(|| -> Result<(), String> { panic!("a fault") }).unwrap_err().contains("fault"));
     }
 

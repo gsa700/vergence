@@ -54,6 +54,13 @@ pub enum Event {
         undo: bool,
         problems: Vec<(String, String)>,
         albums: Vec<Album>,
+        /// What Undo left because it was changed since: the window offers to skip it.
+        refused: Option<Refused>,
+    },
+    /// What an Undo left was skipped, or why not.
+    Skipped {
+        refused: Refused,
+        problem: Option<String>,
     },
     /// The backups: their size in bytes, the writes kept, whether one can be undone.
     Backups {
@@ -63,10 +70,77 @@ pub enum Event {
     },
 }
 
+/// The files of a write that Undo leaves as they are, changed since that write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub folder: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub then: Then,
+}
+
+/// What Undo takes back once those files are skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    /// The write made before.
+    Older,
+    /// What else of the same write could not be undone yet.
+    Rest,
+    Nothing,
+}
+
+impl Refused {
+    /// The files by name and folder: three of them, and how many more.
+    fn names(&self) -> String {
+        let name = |p: Option<&Path>| p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        let mut names: Vec<String> =
+            self.files.iter().take(3).map(|p| format!("“{}” in “{}”", name(Some(p)), name(p.parent()))).collect();
+        if self.files.len() > 3 {
+            names.push(format!("{} more", self.files.len() - 3));
+        }
+        match names.pop() {
+            Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
+            last => last.unwrap_or_default(),
+        }
+    }
+
+    /// The question: its words, and what each answer does.
+    pub fn question(&self) -> (String, String) {
+        let one = self.files.len() == 1;
+        let words = match self.files.first().and_then(|p| p.file_name()) {
+            Some(n) if one => format!("Skip “{}”?", n.to_string_lossy()),
+            _ => format!("Skip {} files?", self.files.len()),
+        };
+        let (was, it, is) = if one { ("was", "it", "it is") } else { ("were", "them", "they are") };
+        let then = match self.then {
+            Then::Older => "Undo can then take back the write before it.",
+            Then::Rest => "Undo can then go on with the rest of that write.",
+            Then::Nothing => "There is no older write to undo.",
+        };
+        let detail = format!(
+            "{} {was} changed after the write, so Undo leaves {it} as {is} now. \
+             Skip gives up undoing {it}. {then} Skipping changes no file.",
+            self.names()
+        );
+        (words, detail)
+    }
+
+    /// Said once they are skipped.
+    pub fn skipped(&self) -> String {
+        let left = if self.files.len() == 1 { "is left as it is" } else { "are left as they are" };
+        let then = match self.then {
+            Then::Older => "Undo now takes back the write before it.",
+            Then::Rest => "Undo now goes on with the rest of that write.",
+            Then::Nothing => "There is no older write to undo.",
+        };
+        format!("Skipped: {} {left}. {then}", self.names())
+    }
+}
+
 enum Job {
     Art(Art),
     Write(Vec<Change>),
     Undo,
+    Skip(Refused),
     Backups,
 }
 
@@ -109,6 +183,10 @@ impl Work {
 
     pub fn undo(&self) {
         let _ = self.jobs.send(Job::Undo);
+    }
+
+    pub fn skip(&self, refused: Refused) {
+        let _ = self.jobs.send(Job::Skip(refused));
     }
 
     pub fn backups(&self) {
@@ -192,32 +270,56 @@ fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
                     None => vec![("Write".into(), "there is no home folder to keep backups in".into())],
                 };
                 let albums = read_again(&folders, &mut lengths);
-                Event::Written { undo: false, problems, albums }
+                Event::Written { undo: false, problems, albums, refused: None }
             }
             Job::Undo => {
-                let batch = write::backup_root().and_then(|r| write::latest(&r));
+                let root = write::backup_root();
+                let batch = root.as_deref().and_then(write::latest);
                 match batch {
                     Some(b) => {
-                        let problems = write::undo(&b);
+                        let (problems, changed) = write::undo_and_changed(&b);
+                        let refused = refused(root.as_deref(), &b.folder, changed);
                         let mut folders: Vec<PathBuf> =
                             b.paths().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
                         folders.sort();
                         folders.dedup();
                         let albums = read_again(&folders, &mut lengths);
-                        Event::Written { undo: true, problems, albums }
+                        Event::Written { undo: true, problems, albums, refused }
                     }
                     None => Event::Written {
                         undo: true,
                         problems: vec![("Undo".into(), "there is no write to undo".into())],
                         albums: Vec::new(),
+                        refused: None,
                     },
                 }
+            }
+            Job::Skip(refused) => {
+                let problem = write::skip(&refused.folder, &refused.files).err();
+                Event::Skipped { refused, problem: problem.map(|e| vergence_widgets::words::io_write_problem(&e)) }
             }
             Job::Backups => backups(),
         };
         let _ = out.send(event);
         waker.wake();
     }
+}
+
+/// What the window offers to skip of the write in `folder`, whose manifest now
+/// holds what was not undone; None when nothing was `changed` since.
+fn refused(root: Option<&Path>, folder: &Path, changed: Vec<PathBuf>) -> Option<Refused> {
+    if changed.is_empty() {
+        return None;
+    }
+    let left = write::read_batch(folder).map_or(0, |b| b.paths().count());
+    let then = if left > changed.len() {
+        Then::Rest
+    } else if root.is_some_and(|r| write::older(r, folder)) {
+        Then::Older
+    } else {
+        Then::Nothing
+    };
+    Some(Refused { folder: folder.to_path_buf(), files: changed, then })
 }
 
 /// The backups folder's size, its writes, and whether the newest can be undone.
@@ -242,4 +344,28 @@ fn backups() -> Event {
         }
     }
     Event::Backups { bytes, writes, undoable: write::latest(&root).is_some() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_names_the_files_and_says_what_comes_next() {
+        let file = |n: &str| PathBuf::from("/music/Band/1999 - Album").join(n);
+        let mut r = Refused { folder: "/b".into(), files: vec![file("cover.jpg")], then: Then::Older };
+        let (words, detail) = r.question();
+        assert_eq!(words, "Skip “cover.jpg”?");
+        assert_eq!(
+            detail,
+            "“cover.jpg” in “1999 - Album” was changed after the write, so Undo leaves it as it is now. \
+             Skip gives up undoing it. Undo can then take back the write before it. Skipping changes no file."
+        );
+        r.files.extend(["2.lrc", "3.lrc", "4.lrc", "5.lrc"].map(file));
+        r.then = Then::Nothing;
+        let (words, detail) = r.question();
+        assert_eq!(words, "Skip 5 files?");
+        assert!(detail.contains("“3.lrc” in “1999 - Album” and 2 more were changed"), "{detail}");
+        assert!(r.skipped().ends_with("are left as they are. There is no older write to undo."));
+    }
 }

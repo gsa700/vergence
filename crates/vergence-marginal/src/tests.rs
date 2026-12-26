@@ -420,6 +420,34 @@ fn a_replaced_side_file_changed_since_is_left_on_undo() {
 }
 
 #[test]
+fn what_undo_leaves_can_be_skipped_for_the_write_before() {
+    let s = Scratch::new("skipped");
+    let dir = s.0.join("album");
+    let (cover, lrc) = (dir.join("cover.jpg"), dir.join("01 Song.lrc"));
+    let side = |p: &PathBuf, b: Vec<u8>| Change::write_file(p, b, None, "x".into());
+    let first = write::write(&[side(&cover, jpeg(1, 400))], &s.root()).batch.unwrap();
+    let w = write::write(&[side(&cover, jpeg(2, 500)), side(&lrc, b"[00:01.00] a\n".to_vec())], &s.root());
+    let second = w.batch.unwrap();
+    assert!(write::older(&s.root(), &second.folder) && !write::older(&s.root(), &first.folder));
+    fs::write(&lrc, "[00:01.00] by hand\n").unwrap();
+    let (problems, changed) = write::undo_and_changed(&latest(&s.root()).unwrap());
+    assert_eq!((problems.len(), &changed), (1, &vec![lrc.clone()]));
+    let files = || (fs::read(&cover).unwrap(), fs::read(&lrc).unwrap());
+    let before = files();
+    assert_eq!(before.0, jpeg(1, 400), "the other file of that write is undone");
+    write::skip(&second.folder, &changed).unwrap();
+    assert_eq!(files(), before, "skipping changes no file");
+    assert_eq!(latest(&s.root()).unwrap().folder, first.folder, "the write before is next");
+    assert!(undo(&first).is_empty());
+    assert!(!cover.exists() && lrc.exists());
+    // One of two skipped: the other is still there to undo.
+    let w = write::write(&[side(&cover, jpeg(3, 400)), side(&dir.join("back.jpg"), jpeg(4, 400))], &s.root());
+    let b = w.batch.unwrap();
+    write::skip(&b.folder, std::slice::from_ref(&cover)).unwrap();
+    assert_eq!(latest(&s.root()).unwrap().sides, b.sides[1..]);
+}
+
+#[test]
 fn only_pictures_by_their_names_are_saved_beside_the_tracks() {
     let s = Scratch::new("side-refused");
     let dir = s.0.join("album");
