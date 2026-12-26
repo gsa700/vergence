@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use vergence_widgets::{TextDoc, Window};
 
-use crate::{DocTab, EditWindow, KEEP_AFTER, KEEP_TIMER, Shared, SharedRef, keep, stamp};
+use crate::{DocTab, EditWindow, KEEP_AFTER, KEEP_TIMER, RETRY_TIMER, Shared, SharedRef, keep, stamp};
 
 /// What a window closing for an exit keeps: its tabs as they were when it was
 /// asked to close, though each goes from the window as its question is answered.
@@ -75,7 +75,8 @@ impl Shared {
             .chain(coming)
             .filter(|w| !w.tabs.is_empty() || !w.token.is_empty())
             .collect();
-        self.keeper.save(all);
+        let windows: Vec<vergence_widgets::Waker> = self.windows.iter().map(|(_, w)| w.clone()).collect();
+        self.keeper.save(all, move || windows.iter().for_each(|w| w.wake()));
     }
 }
 
@@ -142,6 +143,41 @@ impl EditWindow {
             None => s.snaps.push((me, snap)),
         }
         s.keep();
+    }
+
+    /// While keeping fails, one window (the first) tries again every few
+    /// seconds: nothing else would, with nothing typed. True if what this
+    /// window says of it changed.
+    pub(crate) fn watch_keeping(&mut self, window: &mut Window) -> bool {
+        let s = self.shared.borrow();
+        let first = s.windows.first().is_some_and(|(id, _)| Some(*id) == self.me);
+        if first && !self.retrying && s.keeper.failing() {
+            self.retrying = true;
+            window.wake_at(RETRY_TIMER, std::time::Instant::now() + keep::RETRY);
+        }
+        drop(s);
+        let words = self.not_kept_words();
+        let changed = words != self.not_kept_said;
+        self.not_kept_said = words;
+        changed
+    }
+
+    /// The strip for unsaved work in this window that is not being kept.
+    pub(crate) fn not_kept_words(&self) -> Option<String> {
+        let (why, docs) = self.shared.borrow().keeper.not_kept()?;
+        let lost = self.tabs.iter().filter(|t| t.modified() && docs.contains(&t.id));
+        let mut names: Vec<String> = lost.map(|t| format!("“{}”", t.name())).collect();
+        let more = names.len().saturating_sub(3);
+        names.truncate(3);
+        if more > 0 {
+            names.push(format!("{more} more"));
+        }
+        let last = names.pop()?;
+        let names = if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) };
+        Some(format!(
+            "Edit cannot keep a copy of the unsaved changes in {names}. {why} \
+             A crash or a power cut would lose them, so save them soon."
+        ))
     }
 
     /// This window is made but has no number yet, so it cannot keep anything

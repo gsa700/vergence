@@ -12,7 +12,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The most windows and tabs read back (a broken file opens no more).
 const MAX_WINDOWS: usize = 32;
@@ -270,6 +270,18 @@ impl Store {
 /// disk that never answers does not hold up a logout.
 pub const WAIT: Duration = Duration::from_secs(2);
 
+/// How long after a try that failed there is another, and how long it has to go
+/// on before the window says so: a failure the next try mends is not worth it.
+pub const RETRY: Duration = Duration::from_secs(3);
+
+/// Unsaved work that is not being kept.
+pub struct Failing {
+    since: Instant,
+    /// Since `RETRY` ago or longer.
+    lasting: bool,
+    last: Failed,
+}
+
 /// Writes what is kept on a thread of its own: waiting for the disk to have it
 /// is felt in the typing. The newest snapshot is the one written; the thread
 /// sleeps until there is one.
@@ -287,6 +299,9 @@ struct Work {
     /// Waited for in vain: not again before it has written something.
     stuck: bool,
     stop: bool,
+    failing: Option<Failing>,
+    /// Told when a try failed, and when one worked again.
+    tell: Option<Box<dyn Fn() + Send>>,
 }
 
 fn lock(work: &Mutex<Work>) -> MutexGuard<'_, Work> {
@@ -299,15 +314,37 @@ impl Keeper {
     }
 
     /// Has `windows` written, in place of any given before and not begun.
-    pub fn save(&self, windows: Vec<WindowSnap>) {
+    pub fn save(&self, windows: Vec<WindowSnap>, tell: impl Fn() + Send + 'static) {
         let mut w = lock(&self.work.0);
         w.next = Some(windows);
+        w.tell = Some(Box::new(tell));
         if !w.started {
             let (work, store) = (self.work.clone(), Store::new(self.dir.clone()));
             let made = std::thread::Builder::new().name("keep".into()).spawn(move || write_on(&work, store));
             w.started = made.is_ok();
         }
         self.work.1.notify_all();
+    }
+
+    /// Whether the last try failed: it is to be tried again.
+    pub fn failing(&self) -> bool {
+        lock(&self.work.0).failing.is_some()
+    }
+
+    /// Why unsaved work is not being kept and which documents' it is, once
+    /// that has gone on long enough to say.
+    pub fn not_kept(&self) -> Option<(String, Vec<u32>)> {
+        let w = lock(&self.work.0);
+        let f = w.failing.as_ref().filter(|f| f.lasting)?;
+        Some((vergence_widgets::words::io_write_problem(&f.last.error), f.last.docs.clone()))
+    }
+
+    /// A failure as if it had begun long ago.
+    #[cfg(test)]
+    pub fn failing_for_long(&self) {
+        if let Some(f) = &mut lock(&self.work.0).failing {
+            f.since -= RETRY;
+        }
     }
 
     /// Waits until all of it is written, `limit` at most.
@@ -336,10 +373,19 @@ fn write_on((work, told): &(Mutex<Work>, Condvar), mut store: Store) {
         if let Some(windows) = w.next.take() {
             w.writing = true;
             drop(w);
-            let _ = store.save(&windows);
+            let done = store.save(&windows);
             drop(windows);
             w = lock(work);
             (w.writing, w.stuck) = (false, false);
+            let before = w.failing.take();
+            let told_of = before.is_some() || done.is_err();
+            w.failing = done.err().map(|last| {
+                let since = before.map_or_else(Instant::now, |f| f.since);
+                Failing { since, lasting: since.elapsed() >= RETRY, last }
+            });
+            if let Some(tell) = w.tell.as_ref().filter(|_| told_of) {
+                tell();
+            }
             told.notify_all();
         } else if w.stop {
             return;
@@ -588,12 +634,12 @@ mod tests {
         let pipe = d.join(name_for(&d, "stuck").0);
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         let keeper = Keeper::new(Some(d.clone()));
-        let start = std::time::Instant::now();
-        keeper.save(vec![one(1, 1, Some("stuck"))]);
+        let start = Instant::now();
+        keeper.save(vec![one(1, 1, Some("stuck"))], || {});
         keeper.wait(Duration::from_millis(100));
         assert!(start.elapsed() >= Duration::from_millis(100), "waited for");
-        keeper.save(vec![one(1, 2, Some("typed since"))]);
-        keeper.save(vec![one(1, 3, Some("and more"))]);
+        keeper.save(vec![one(1, 2, Some("typed since"))], || {});
+        keeper.save(vec![one(1, 3, Some("and more"))], || {});
         keeper.wait(Duration::from_secs(60));
         assert!(start.elapsed() < Duration::from_secs(20), "not a second time");
         // It answers: the newest is written, and waited for again.

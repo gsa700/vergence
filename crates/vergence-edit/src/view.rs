@@ -36,6 +36,9 @@ impl EditWindow {
         if let Some(n) = &self.notice {
             parts.push(strip(n.clone(), true));
         }
+        if let Some(words) = self.not_kept_words() {
+            parts.push(strip(words, false));
+        }
         if let Some(r) = &tab.read_only {
             parts.push(strip(r.clone(), false));
         }

@@ -477,3 +477,50 @@ fn one_question_at_a_time_and_a_closing_goes_on_after_it() {
     assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "newer\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn unsaved_work_that_cannot_be_kept_is_said_until_it_can() {
+    let s = shared();
+    let mut w = opened(&s, 1, "tok");
+    let place = keep::dir().unwrap();
+    kept(&s);
+    // A file where the folder goes: nothing can be written there.
+    let block = || {
+        std::fs::remove_dir_all(&place).unwrap();
+        std::fs::write(&place, "").unwrap();
+    };
+    let tried = |w: &mut EditWindow| {
+        w.keep_now();
+        kept(&s);
+    };
+    let win = &mut Window::default();
+    block();
+    w.tabs[0].doc.borrow_mut().insert("unsaved");
+    tried(&mut w);
+    assert!(s.borrow().keeper.failing());
+    assert_eq!(w.not_kept_words(), None, "failed once: tried again first");
+    // Mended by the next try: never said.
+    std::fs::remove_file(&place).unwrap();
+    tried(&mut w);
+    assert!(!s.borrow().keeper.failing());
+    // Failing still, some seconds on: said, with what and why.
+    block();
+    w.tabs[0].doc.borrow_mut().insert(" more");
+    tried(&mut w);
+    s.borrow().keeper.failing_for_long();
+    tried(&mut w);
+    let words = w.not_kept_words().expect("said");
+    assert!(words.starts_with("Edit cannot keep a copy of the unsaved changes in “Untitled”. "), "{words}");
+    assert!(w.watch_keeping(win), "the window is drawn with it");
+    assert!(!w.watch_keeping(win), "once");
+    // Another window has nothing to say, its own work not being in danger.
+    assert_eq!(opened(&s, 2, "other").not_kept_words(), None);
+    // Tried again by the timer, with nothing typed: gone.
+    std::fs::remove_file(&place).unwrap();
+    w.timer(RETRY_TIMER, win);
+    let now = kept(&s);
+    assert!(w.watch_keeping(win));
+    assert_eq!(w.not_kept_words(), None);
+    assert_eq!(now[0].tabs[0].text.as_deref(), Some("unsaved more"));
+    std::fs::remove_dir_all(&place).unwrap();
+}

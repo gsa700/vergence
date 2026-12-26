@@ -84,6 +84,8 @@ const KEEP_TIMER: u64 = 1;
 const WATCH_TIMER: u64 = 2;
 /// The Markdown preview read again after a change (preview.rs).
 const PREVIEW_TIMER: u64 = 3;
+/// Keeping unsaved work tried again after it failed (session.rs).
+const RETRY_TIMER: u64 = 4;
 /// How long after a change what is kept is written.
 const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often open files are looked at for changes on disk where nothing
@@ -172,6 +174,9 @@ struct EditWindow {
     /// The window's persistence token (the server's; kept for next time).
     token: String,
     keep_pending: bool,
+    /// Keeping failed and is to be tried again; what the window says of it.
+    retrying: bool,
+    not_kept_said: Option<String>,
     /// Its entry in Shared's `held`, while it has one.
     held: Option<u32>,
     watching: bool,
@@ -228,6 +233,8 @@ impl EditWindow {
             goto: None,
             token: String::new(),
             keep_pending: false,
+            retrying: false,
+            not_kept_said: None,
             held: None,
             watching: false,
             watch: None,
@@ -555,6 +562,14 @@ impl Program for EditWindow {
                 self.keep_now();
                 false
             }
+            RETRY_TIMER => {
+                self.retrying = false;
+                if self.shared.borrow().keeper.failing() {
+                    self.keep_now();
+                }
+                // Woken with what came of it.
+                false
+            }
             PREVIEW_TIMER => self.preview_due(),
             WATCH_TIMER => {
                 if self.watch.is_none() {
@@ -723,7 +738,7 @@ impl Program for EditWindow {
             }
         }
         self.rewatch(window);
-        changed
+        self.watch_keeping(window) || changed
     }
 
     fn style(&self) -> vergence_ui::Style {
