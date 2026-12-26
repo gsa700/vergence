@@ -42,20 +42,26 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// `text` in place of the file at `path`, whole or not at all: written beside it under a name
-/// no other change has, for the owner alone, then renamed over it.
+/// no other change has, for the owner alone, then renamed over it. A link (a file kept by a
+/// dotfiles tool) stays one: the file it names is the one replaced.
 fn replace(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     static N: AtomicU32 = AtomicU32::new(0);
     let said = |e: std::io::Error| format!("{} could not be written ({e})", path.display());
-    let beside = beside(path, &format!("{}.{}.new", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let real = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)
+            .map_err(|_| format!("{} is a link to nothing; it was not changed", path.display()))?,
+        _ => path.to_path_buf(),
+    };
+    let beside = beside(&real, &format!("{}.{}.new", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&beside)
         .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&beside, path));
+        .and_then(|()| std::fs::rename(&beside, &real));
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
@@ -469,6 +475,32 @@ mod tests {
         assert_eq!(split_displays(&p), Ok(true));
         let own: Table = std::fs::read_to_string(&d).unwrap().parse().unwrap();
         assert!(own["primary"].as_str() == Some("c") && own["screen"][0]["id"].as_str() == Some("a"));
+    }
+
+    /// Kept in a dotfiles folder and linked to from here: the link stays, and the file it
+    /// names has the change.
+    #[test]
+    fn a_link_to_the_file_stays_a_link() {
+        let p = file("linked");
+        let repo = p.parent().unwrap().join("dotfiles");
+        std::fs::create_dir(&repo).unwrap();
+        let real = repo.join("my-desktop.toml");
+        std::fs::write(&real, "[network]\nbluetooth = \"off\"\n").unwrap();
+        // By a path from the link's own folder, as a dotfiles tool makes it.
+        std::os::unix::fs::symlink("dotfiles/my-desktop.toml", &p).unwrap();
+        change_text(&p, |old| Some(set_key(old, "[network]", "bluetooth", Some("\"on\"")))).unwrap();
+        change_table(&p, |t| {
+            t.insert("reader".into(), Table::new().into());
+        })
+        .unwrap();
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert!(text.contains("bluetooth = \"on\"") && text.contains("[reader]"), "{text}");
+        assert_eq!(std::fs::read_dir(&repo).unwrap().count(), 1, "nothing left beside it");
+        // Its folder gone (a drive not mounted): said, and the link is left for when it is back.
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(change_text(&p, |_| Some("[a]\n".into())).unwrap_err().contains("link to nothing"));
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
     }
 
     /// The fault this guards against: a word that is no table's header added at the file's
