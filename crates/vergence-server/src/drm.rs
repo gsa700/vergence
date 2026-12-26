@@ -2857,6 +2857,15 @@ pub fn resize_memory_screen(state: &mut Server, name: &str, px: (u32, u32)) -> R
     Ok(())
 }
 
+/// A screen in memory of `px` pixels at `scale` from now on.
+pub fn memory_screen_as(state: &mut Server, name: &str, px: (u32, u32), scale: f64) -> Result<(), String> {
+    // As at its start (run_headless): its scale is given, not worked out.
+    if state.scale_test.insert(name.to_string(), scale) != Some(scale) {
+        displays_changed(state);
+    }
+    resize_memory_screen(state, name, px)
+}
+
 /// Take a screen in memory away, as a monitor unplugged.
 pub fn remove_memory_screen(state: &mut Server, name: &str) -> Result<(), String> {
     let key = state
@@ -3310,6 +3319,8 @@ struct RemoteView {
     hold: bool,
     stale: bool,
     drawn: Option<std::time::Instant>,
+    /// Never drawn larger than its screen: the viewer enlarges it.
+    no_larger: bool,
     /// What the viewer has (RGBA, the view's size): a pull sends only what
     /// differs from it, so damage that changed no pixel (the dock's tiles
     /// redrawn every frame) costs nothing on the network.
@@ -3434,7 +3445,10 @@ fn remote_frames(
         }
         r.stale = false;
         r.drawn = Some(std::time::Instant::now());
-        let scale = remote_fit(geo.size, r.want);
+        let mut scale = remote_fit(geo.size, r.want);
+        if r.no_larger {
+            scale = scale.min(output.current_scale().fractional_scale());
+        }
         let px = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
             (geo.size.w as f64 * scale).round() as i32,
             (geo.size.h as f64 * scale).round() as i32,
@@ -3618,6 +3632,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         hold: false,
         stale: false,
         drawn: None,
+        no_larger: false,
         sent: Vec::new(),
         record: false,
         no_pointer: false,
@@ -3673,6 +3688,7 @@ pub fn record_view_start(
         hold: false,
         stale: false,
         drawn: None,
+        no_larger: false,
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
@@ -4154,6 +4170,13 @@ fn remote_alone(state: &mut Server, key: Key) {
         }
     }
     state.backend = Some(b);
+}
+
+/// View `id` never drawn larger than its screen.
+pub fn remote_no_larger(state: &mut Server, id: u32) {
+    if let Some(r) = state.backend.as_mut().and_then(|b| b.remotes.iter_mut().find(|r| r.id == id)) {
+        r.no_larger = true;
+    }
 }
 
 /// Whether view `id`'s viewer can take no frame now (remote.rs). Let go, what

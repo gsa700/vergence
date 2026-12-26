@@ -211,6 +211,13 @@ pub enum ToHost {
         caps: bool,
         num: bool,
     },
+    /// The size of the desktop in a session with no monitors, in place of the
+    /// viewer's window: said before Hello, by `vergence-remote` for its
+    /// `--desktop`, never by a viewer (an older host's would refuse it).
+    Desktop {
+        width: u32,
+        height: u32,
+    },
 }
 
 /// What the host sends.
@@ -378,6 +385,11 @@ impl ToHost {
                 b.push(*num as u8);
                 10
             }
+            ToHost::Desktop { width, height } => {
+                b.extend(width.to_be_bytes());
+                b.extend(height.to_be_bytes());
+                11
+            }
         };
         frame_out(w, kind, &b)
     }
@@ -415,6 +427,10 @@ impl ToHost {
             8 => ToHost::Bye,
             9 => ToHost::Privacy { on: f.u8()? != 0 },
             10 => ToHost::Locks { caps: f.u8()? != 0, num: f.u8()? != 0 },
+            11 => {
+                let (width, height) = size(&mut f)?;
+                ToHost::Desktop { width, height }
+            }
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -527,6 +543,7 @@ mod tests {
             ToHost::Bye,
             ToHost::Privacy { on: true },
             ToHost::Locks { caps: true, num: false },
+            ToHost::Desktop { width: 1920, height: 1080 },
         ];
         let mut b = Vec::new();
         for m in &to_host {

@@ -6,7 +6,7 @@
 //! `--out FILE` the last picture is written as a PPM.
 //!
 //! vergence-remote-probe [--size WxH] [--frames N] [--seconds S] [--name N]
-//!     [--screen NAME] [--out FILE] [--script "CMD; CMD; ..."] -- COMMAND [ARGS...]
+//!     [--screen NAME] [--scale S] [--out FILE] [--script "CMD; CMD; ..."] -- COMMAND [ARGS...]
 //!
 //! The script runs after the first frame, as a viewer's input: `pointer X Y`
 //! (the view's pixels), `press|release left|right|middle`, `key CODE` (an evdev
@@ -102,6 +102,7 @@ fn main() -> ExitCode {
     let seconds: u64 = flag("--seconds").and_then(|v| v.parse().ok()).unwrap_or(10);
     let name = flag("--name").unwrap_or_else(|| "Probe".into());
     let screen = flag("--screen").unwrap_or_default();
+    let own: f32 = flag("--scale").and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let script = flag("--script");
     let Some(cmd_at) = args.iter().position(|a| a == "--") else {
         eprintln!("usage: vergence-remote-probe [--size WxH] [--frames N] [--seconds S] [--out FILE] -- COMMAND ...");
@@ -124,7 +125,7 @@ fn main() -> ExitCode {
     let result = (|| -> Result<Got, String> {
         proto::write_opening(&mut w).map_err(|e| e.to_string())?;
         proto::read_opening(&mut r).map_err(|e| e.to_string())?;
-        ToHost::Hello { name, width, height, screen, scale: 1.0 }
+        ToHost::Hello { name, width, height, screen, scale: own }
             .write(&mut w)
             .and_then(|_| w.flush())
             .map_err(|e| e.to_string())?;

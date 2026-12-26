@@ -74,6 +74,7 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Bye,
         ToHost::Privacy { on: true },
         ToHost::Locks { caps: true, num: false },
+        ToHost::Desktop { width: 1920, height: 1080 },
     ]
     .iter()
     .map(bytes_of_host)

@@ -15,6 +15,11 @@
 //! but with the desktop): `vergence-session --monitorless`, at the viewer's
 //! size and scale, in a session of its own so it stays when the viewer goes
 //! (a remote station's apps need to stay running). SSH has already said who the person is.
+//!
+//! `--desktop=1920x1080`: the desktop of a session with no monitors is that
+//! size, at scale 1, instead of following the viewer's window, and its picture
+//! is never drawn larger (the viewer enlarges it): less for a small graphics
+//! chip to draw and for the network to carry. A session on monitors is as it is.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::process::CommandExt;
@@ -108,6 +113,7 @@ fn main() -> ExitCode {
         println!("vergence-remote, protocol version {}", proto::VERSION);
         return ExitCode::SUCCESS;
     }
+    let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     // The viewer first: its Hello says the size and scale a session started
     // for it should have.
     let mut viewer_r = BufReader::new(std::io::stdin());
@@ -129,7 +135,10 @@ fn main() -> ExitCode {
         0 if !enabled() => Err("Vergence Remote is off on this computer (Settings, Privacy, Remote)".into()),
         0 => {
             let ToHost::Hello { width, height, scale, .. } = hello else { unreachable!() };
-            start_session((width, height), scale)
+            match desktop {
+                Some(px) => start_session(px, 1.0),
+                None => start_session((width, height), scale),
+            }
         }
         _ => vergence_remote::find_socket(),
     };
@@ -147,6 +156,10 @@ fn main() -> ExitCode {
     if let Err(e) = proto::write_opening(&mut local_w)
         .map_err(proto::Error::Io)
         .and_then(|_| proto::read_opening(&mut local_r))
+        .and_then(|_| match desktop {
+            Some((width, height)) => ToHost::Desktop { width, height }.write(&mut local_w).map_err(proto::Error::Io),
+            None => Ok(()),
+        })
         .and_then(|_| hello.write(&mut local_w).and_then(|_| local_w.flush()).map_err(proto::Error::Io))
     {
         return bye(&mut viewer_w, &format!("the session: {e}"));

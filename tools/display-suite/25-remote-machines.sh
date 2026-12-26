@@ -13,6 +13,7 @@ scenario() {
     w=$(vctl windows | grep '"Vergence Remote"' | head -1 | cut -d' ' -f1)
     vctl tree "$w" > "$OUT/list.txt"
     check "$(yes_if "grep -q 'button \"Open localhost\"' '$OUT/list.txt' && grep -q 'field \"Computer\"' '$OUT/list.txt'")" "the saved computer, and a field to add one"
+    check "$(yes_if "grep -q 'Desktop size on localhost' '$OUT/list.txt'")" "and the size of the desktop there"
     shot MEM-1 list >/dev/null
     n=$(vctl find '* > button:Open localhost' | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
     vctl act "$w" "$n" press >/dev/null
