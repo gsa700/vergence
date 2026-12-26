@@ -345,6 +345,8 @@ struct RelayTurn {
     drawn: bool,
     /// A frame is drawn and not copied yet.
     pending: bool,
+    /// How often the session had locked when it was drawn (lock.rs `times`).
+    locks: u64,
 }
 
 impl RelayTurn {
@@ -357,6 +359,16 @@ impl RelayTurn {
         usize::from(self.drawn)
     }
 
+    /// A turn begins, the session having locked `locks` times: a frame drawn
+    /// before the last lock is never copied after it (it shows the session,
+    /// and would count as the lock's own frame).
+    fn begin(&mut self, locks: u64) {
+        if self.locks != locks {
+            self.again();
+            self.locks = locks;
+        }
+    }
+
     /// The primary drew a frame into the buffer.
     fn drew(&mut self) {
         self.drawn = true;
@@ -365,7 +377,7 @@ impl RelayTurn {
 
     /// The next frame drawn and copied whole, whatever changed.
     fn again(&mut self) {
-        *self = RelayTurn::default();
+        (self.drawn, self.pending) = (false, false);
     }
 }
 
@@ -1845,7 +1857,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             None => Err("not a monitor".to_string()),
         }
     } else {
-        relay_frame(&mut b.renderer, b.devices[crtc.0].renderer.as_mut(), s, &elements, clear)
+        relay_frame(&mut b.renderer, b.devices[crtc.0].renderer.as_mut(), s, &elements, clear, state.lock.times)
     };
     if frame_times_on() {
         s.times.add(built, t_render.elapsed(), elements.len(), on_cursor_plane, matches!(outcome, Ok(Relayed::Shown)));
@@ -1966,6 +1978,7 @@ fn relay_frame(
     s: &mut Surface,
     elements: &[OutputElements],
     clear: [f32; 4],
+    locks: u64,
 ) -> Result<Relayed, String> {
     use smithay::backend::renderer::{
         Bind, ImportDma,
@@ -1978,6 +1991,7 @@ fn relay_frame(
     let copier = copier.ok_or("no renderer on the showing GPU")?;
     let relay = s.relay.as_mut().ok_or("no relay buffer")?;
     let t0 = std::time::Instant::now();
+    relay.turn.begin(locks);
     if !relay.turn.pending {
         // Draw any change; its damage goes to the copy.
         let age = relay.turn.age();
@@ -2196,6 +2210,27 @@ pub fn fake_screen_edid(px: (u32, u32), mm: (u32, u32), name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relay_frame_drawn_before_the_lock_is_never_copied_after_it() {
+        let mut t = RelayTurn::default();
+        t.begin(3);
+        t.drew();
+        // Still waiting for its fence, nothing locked: it goes on.
+        t.begin(3);
+        assert!(t.pending && t.drawn);
+        // The session locks: drawn again, whole.
+        t.begin(4);
+        assert!(!t.pending);
+        assert_eq!(t.age(), 0);
+        // The lock's own frame is copied, and the next drawn over it.
+        t.drew();
+        t.begin(4);
+        assert!(t.pending);
+        t.pending = false;
+        t.begin(4);
+        assert_eq!(t.age(), 1);
+    }
 
     #[test]
     fn a_screen_that_keeps_refusing_frames_is_tried_seldom_and_reset_once() {

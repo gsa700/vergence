@@ -103,6 +103,9 @@ struct Talk {
 #[derive(Default)]
 pub struct Lock {
     pub on: bool,
+    /// How often it has locked: a frame drawn before the last time is not the
+    /// lock's (drm.rs RelayTurn).
+    pub times: u64,
     /// The lock is Vergence Remote's curtain (remote milestone 1): the desk's
     /// monitors show it and the desk's keys reach only its password field,
     /// while a remote viewer's view draws the session and its input passes.
@@ -631,6 +634,7 @@ impl Server {
 
     fn lock_now_keeping(&mut self, keep_keyboard: bool) {
         self.lock.on = true;
+        self.lock.times += 1;
         self.lock.presented = false;
         self.lock.queued.clear();
         self.lock.shown.clear();
