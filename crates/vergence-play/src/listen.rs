@@ -72,6 +72,9 @@ fn wave_wanted(slices: u32, info: &Info) -> bool {
     slices > 0 && info.frames <= WAVE_MOST * info.rate.max(1) as u64
 }
 
+/// Opens the output: at this rate and with this many channels, if it takes them.
+pub type Output = Box<dyn Fn(u32, u32) -> std::io::Result<Box<dyn vergence_sound::Stream>> + Send>;
+
 /// The worker for one file: dropped, it stops (and the helper with it).
 pub struct Listen {
     pub state: Arc<Mutex<State>>,
@@ -89,11 +92,16 @@ impl Listen {
     /// many slices of waveform to draw (0: none). `name`: what the sound
     /// server lists the playing as ("Media Player").
     pub fn start(path: PathBuf, slices: u32, waker: Option<Wake>, name: &'static str) -> Listen {
+        Listen::start_on(path, slices, waker, Box::new(move |rate, ch| vergence_sound::named_stream(rate, ch, name)))
+    }
+
+    /// As [`Listen::start`], played to the output `output` opens.
+    pub fn start_on(path: PathBuf, slices: u32, waker: Option<Wake>, output: Output) -> Listen {
         let state: Arc<Mutex<State>> = Arc::default();
         state.lock().unwrap_or_else(|e| e.into_inner()).path = path.clone();
         let nudge = Arc::new(Condvar::new());
         let (s, n) = (state.clone(), nudge.clone());
-        std::thread::spawn(move || work(path, slices, s, n, waker, name));
+        std::thread::spawn(move || work(path, slices, s, n, waker, output));
         Listen { state, nudge }
     }
 
@@ -134,7 +142,7 @@ fn work(
     state: Arc<Mutex<State>>,
     nudge: Arc<Condvar>,
     waker: Option<Wake>,
-    name: &'static str,
+    output: Output,
 ) {
     let wake = || {
         if let Some(w) = &waker {
@@ -160,6 +168,11 @@ fn work(
     // place does not begin where the old one left off, and begun at full
     // level it clicks.
     let mut fade: Option<(u32, u32)> = None;
+    // What the output has taken since it last failed. One that fails is opened
+    // again (the sound server was started again); one that fails before it has
+    // taken a second of sound is no output, and tried without end it would run
+    // through the file unheard.
+    let mut taken = u64::MAX;
     // The file to follow: asked for, and opened ahead once this one plays.
     let mut next_path: Option<PathBuf> = None;
     let mut next: Option<(PathBuf, Sound)> = None;
@@ -188,7 +201,12 @@ fn work(
                         let _ = sound.seek(0);
                         state.lock().unwrap_or_else(|e| e.into_inner()).at = 0;
                     }
-                    state.lock().unwrap_or_else(|e| e.into_inner()).ended = false;
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    s.ended = false;
+                    // Tried again: what stopped it says so itself if it still does.
+                    s.error = None;
+                    drop(s);
+                    taken = u64::MAX;
                     playing = true;
                 }
                 Ask::Seek(f) => {
@@ -206,6 +224,7 @@ fn work(
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         s.at = f;
                         s.ended = false;
+                        s.error = None;
                         drop(s);
                         // Told at once, paused or not: the window shows the new place.
                         wake();
@@ -222,7 +241,7 @@ fn work(
             }
         }
         if playing && out.is_none() {
-            match vergence_sound::named_stream(info.rate, info.channels as u32, name) {
+            match output(info.rate, info.channels as u32) {
                 Ok(st) => {
                     let r = Resample::new(info.rate, info.channels as usize, st.rate(), st.channels() as usize);
                     out = Some((st, r));
@@ -309,9 +328,22 @@ fn work(
                     *v = (*v as f32 * volume) as i16;
                 }
             }
-            if st.write(&pcm).is_err() {
+            if let Err(e) = st.write(&pcm) {
                 out = None;
+                // The piece it refused is played again.
+                let at = state.lock().unwrap_or_else(|e| e.into_inner()).at;
+                let _ = sound.seek(at);
+                if taken < info.rate as u64 {
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    s.error = Some(format!("No sound output: {e}"));
+                    s.playing = false;
+                    drop(s);
+                    wake();
+                }
+                taken = 0;
+                continue;
             }
+            taken = taken.saturating_add(frames);
             state.lock().unwrap_or_else(|e| e.into_inner()).at += frames;
             // The file to follow is opened while this one plays, so it can
             // begin on the sample after the last (a file that will not open
