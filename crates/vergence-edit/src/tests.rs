@@ -136,3 +136,36 @@ fn closing_removes_tabs_and_moves_the_front() {
     w.step_tab(1);
     assert_eq!(w.front, w.tabs[0].id, "and round");
 }
+
+#[test]
+fn unsaved_work_put_back_over_a_file_changed_since_says_so() {
+    let dir = std::env::temp_dir().join(format!("vergence-edit-newer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (p, same) = (dir.join("notes.txt"), dir.join("same.txt"));
+    std::fs::write(&p, "first\n").unwrap();
+    std::fs::write(&same, "same\n").unwrap();
+    // Named, but not there yet: another program makes it before the next start.
+    let made = dir.join("made.txt");
+    let mut w = EditWindow::new(shared(), Vec::new());
+    w.open_files(&[p.clone(), same, made.clone()]);
+    for t in &w.tabs {
+        t.doc.borrow_mut().insert("mine ");
+    }
+    keep::save(&[w.snap()]);
+    std::fs::write(&p, "newer, from elsewhere\n").unwrap();
+    std::fs::write(&made, "made elsewhere\n").unwrap();
+    let mut back = EditWindow::from_snap(shared(), &keep::load()[0]);
+    assert_eq!(back.tabs[0].doc.borrow().text(), "mine first\n");
+    assert!(back.tabs[0].changed_on_disk, "the newer file is asked about");
+    assert!(!back.tabs[1].changed_on_disk, "a file as it was is not");
+    assert!(back.tabs[2].changed_on_disk, "a file made since is asked about");
+    // Ended again before an answer: still asked about.
+    let again = EditWindow::from_snap(shared(), &back.snap());
+    assert!(again.tabs[0].changed_on_disk);
+    // Answered (saved over it): no longer.
+    assert!(back.save(back.tabs[0].id));
+    back.tabs[0].doc.borrow_mut().insert("more ");
+    assert!(!EditWindow::from_snap(shared(), &back.snap()).tabs[0].changed_on_disk);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(keep::dir().unwrap()).unwrap();
+}

@@ -20,6 +20,7 @@ impl EditWindow {
                     path: t.path.clone(),
                     untitled: t.untitled,
                     text: t.modified().then(|| d.text()),
+                    disk: (t.modified() && t.path.is_some()).then_some(t.disk),
                     caret: (c.line, c.col),
                     encoding: t.encoding.key().to_string(),
                     preview: t.preview,
@@ -65,6 +66,9 @@ impl EditWindow {
                 // Unsaved work: its text, marked as not saved.
                 (Some(text), path) => {
                     let doc = TextDoc::new(text);
+                    // Changed since that text was made from it: asked about, as while open.
+                    let now = path.as_deref().and_then(stamp);
+                    let disk = t.disk.unwrap_or(now);
                     doc.borrow_mut().mark_unsaved();
                     let spaces = doc.borrow().buffer().uses_tabs().map(|tabs| !tabs);
                     let lang = crate::tab::language_of(path.as_deref(), &doc);
@@ -77,8 +81,8 @@ impl EditWindow {
                         encoding: crate::encoding::Encoding::from_key(&t.encoding).unwrap_or_default(),
                         spaces,
                         tab_width: None,
-                        disk: path.as_deref().and_then(stamp),
-                        changed_on_disk: false,
+                        disk,
+                        changed_on_disk: now.is_some() && now != disk,
                         lang,
                         lang_chosen: false,
                         preview: false,
