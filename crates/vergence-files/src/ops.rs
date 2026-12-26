@@ -557,7 +557,7 @@ fn fs_kind(f: &fs::File) -> Option<i64> {
         fn fstatfs(fd: i32, buf: *mut std::ffi::c_long) -> i32;
     }
     // The kind is the first word of the answer, which is some 15 words.
-    let mut buf = [0 as std::ffi::c_long; 64];
+    let mut buf: [std::ffi::c_long; 64] = [0; 64];
     // SAFETY: a descriptor held open here, and more room than the answer takes.
     let r = unsafe { fstatfs(f.as_raw_fd(), buf.as_mut_ptr()) };
     (r == 0).then_some(buf[0] as i64)
