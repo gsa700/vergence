@@ -347,6 +347,8 @@ struct Tab {
     /// When its page was asked whether it may be unloaded, no answer yet
     /// (waited for UNLOAD_ANSWER at most).
     asking_unload: Cell<Option<std::time::Instant>>,
+    /// When it was last asked, answered or not.
+    asked_unload: Cell<Option<std::time::Instant>>,
     /// When its page last said it may not (text typed and not sent): passed
     /// over for unload_after(), so the tabs behind it in line can go.
     kept_since: Cell<Option<std::time::Instant>>,
@@ -997,6 +999,7 @@ impl Navigate {
                 shown: Cell::new(None),
                 back_since: Cell::new(None),
                 asking_unload: Cell::new(None),
+                asked_unload: Cell::new(None),
                 kept_since: Cell::new(None),
                 seen: Cell::new(false),
                 over_memory: false,
@@ -3043,6 +3046,12 @@ fn unload_every() -> std::time::Duration {
 /// next in line is asked (a later answer still counts).
 const UNLOAD_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Whether a tab in back since `back` (None: in front) was so already when
+/// it was asked, at `asked`.
+fn in_back_since(back: Option<std::time::Instant>, asked: Option<std::time::Instant>) -> bool {
+    back.zip(asked).is_some_and(|(back, asked)| back <= asked)
+}
+
 /// How long a page's picture stays under it while it comes again: past the
 /// first, once it has loaded; never past the second.
 /// How long the start page stays for a page opened from it that draws
@@ -3736,6 +3745,8 @@ impl Navigate {
         // Its page is gone with any question to it.
         t.asking_unload.set(None);
         t.asks.clear();
+        // So are the downloads asked of it: the new view's marks begin again.
+        t.wanted.clear();
     }
 
     /// The look at tabs long in back, due in unload_every(), if any could be
@@ -3796,7 +3807,9 @@ impl Navigate {
             );
         }
         for (t, _) in back.into_iter().take(n as usize) {
-            t.asking_unload.set(Some(std::time::Instant::now()));
+            let now = Some(std::time::Instant::now());
+            t.asking_unload.set(now);
+            t.asked_unload.set(now);
             t.web.may_unload();
         }
     }
@@ -5491,7 +5504,10 @@ impl Navigate {
                         if !ok {
                             tab.kept_since.set(Some(std::time::Instant::now()));
                         }
-                        if ok && tab.id != front && tab.unloaded.is_none() {
+                        // Late, it may be about a page used again since.
+                        let still =
+                            !tab.web.facts().playing && in_back_since(tab.back_since.get(), tab.asked_unload.get());
+                        if ok && still && tab.id != front && tab.unloaded.is_none() {
                             unload.push(tab.id);
                         }
                     }
@@ -5912,6 +5928,16 @@ mod handoff {
 mod tests {
     use super::*;
     use vergence_look::Rgb;
+
+    #[test]
+    fn a_tab_in_front_since_it_was_asked_is_not_let_go_of() {
+        let asked = std::time::Instant::now();
+        let later = asked + std::time::Duration::from_secs(20);
+        assert!(in_back_since(Some(asked), Some(asked)), "in back all along");
+        assert!(!in_back_since(Some(later), Some(asked)), "in front in between");
+        assert!(!in_back_since(None, Some(asked)), "in front now");
+        assert!(!in_back_since(Some(asked), None), "never asked");
+    }
 
     #[test]
     fn a_fade_is_drawn_when_its_color_steps_and_at_its_end() {
