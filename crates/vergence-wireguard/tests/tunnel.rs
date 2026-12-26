@@ -125,7 +125,15 @@ fn a_tunnel_for_everything_sets_its_rules_and_takes_them_away() {
         assert!(text.contains("not from all fwmark 0xca6c lookup 51820"), "{text}");
         assert!(text.contains("suppress_prefixlength 0"), "{text}");
     }
-    // A second one for everything is refused, and leaves the first as it was.
+    let routes = || {
+        std::process::Command::new("ip")
+            .args(["route", "show", "table", "51820"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let before = (rules().ok(), routes().ok());
+    // A second one for everything is refused, and leaves the first as it was:
+    // its rules and its route too, or all would go out past it.
     let second = conf::parse(&settings(&private, "10.9.2.3/32", 51006, &peer, "0.0.0.0/0", Some(51004))).unwrap();
     let why = vergence_wireguard::up("vgall2", &second).unwrap_err();
     assert!(why.contains("already carries all"), "{why}");
@@ -134,6 +142,14 @@ fn a_tunnel_for_everything_sets_its_rules_and_takes_them_away() {
         vec![(link::find(&mut route, "vgall").unwrap().unwrap().0, "vgall".to_string())]
     );
     assert_eq!(vergence_wireguard::status("vgall").unwrap().unwrap().fwmark, vergence_wireguard::MARK);
+    assert_eq!((rules().ok(), routes().ok()), before);
+    if let Some(text) = &before.1 {
+        assert!(text.contains("dev vgall"), "{text}");
+    }
+
+    // The first one again, over itself, is no second one.
+    vergence_wireguard::up("vgall", &all).unwrap();
+    assert_eq!((rules().ok(), routes().ok()), before);
 
     assert_eq!(vergence_wireguard::down("vgall"), Ok(true));
     if let Ok(text) = rules() {

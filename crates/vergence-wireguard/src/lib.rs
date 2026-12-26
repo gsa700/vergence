@@ -76,11 +76,15 @@ mod tunnel {
         }
     }
 
+    /// One change at a time: what is looked at first must still hold after.
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Brings a tunnel up as the interface `name` ([`link::name_ok`]): made, given its keys
     /// and peers, its addresses, brought up, and routed. An interface of ours with that name
     /// is replaced; anything else with that name is an error. If any step fails the
     /// interface is removed again, so a tunnel is up whole or not at all.
     pub fn up(name: &str, c: &Config) -> Result<(), String> {
+        let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
         if !link::name_ok(name) {
             return Err("not a name for an interface".into());
         }
@@ -97,6 +101,13 @@ mod tunnel {
         }
         let mut route = Socket::open(ROUTE).map_err(|e| said("the kernel's network settings", e))?;
         let mut generic = Socket::open(GENERIC).map_err(|e| said("the kernel's network settings", e))?;
+        let everything = c.takes_everything();
+        // One at a time: its rules and its table are the same for any tunnel,
+        // so a second one would take them from the first, or on failing take
+        // them away, and all would go out unprotected.
+        if everything && other_for_everything(&mut route, &mut generic, name)? {
+            return Err("another tunnel already carries all of this computer's traffic".to_string());
+        }
         match link::find(&mut route, name).map_err(|e| said("looking for the interface", e))? {
             Some((index, kind)) if kind == link::KIND => {
                 take_down(&mut route, &mut generic, index);
@@ -105,7 +116,10 @@ mod tunnel {
             None => {}
         }
         let index = link::create(&mut route, name, c.mtu).map_err(|e| said("making the tunnel's interface", e))?;
-        let everything = c.takes_everything();
+        if everything {
+            // None carries everything, so any such rule was left by one that is gone.
+            remove_rules(&mut route);
+        }
         let rest = (|| -> Result<(), String> {
             let family = device::family(&mut generic).map_err(|e| said("WireGuard", e))?;
             let mark = if everything { MARK } else { 0 };
@@ -127,11 +141,7 @@ mod tunnel {
                     }
                     link::add_rule(&mut route, v6, Rule::NotMarked { mark: MARK, table: TABLE }, RULE_NOT_MARKED)
                         .and_then(|()| link::add_rule(&mut route, v6, Rule::MainWithoutDefault, RULE_MAIN_FIRST))
-                        .map_err(|e| match e.raw_os_error() {
-                            // EEXIST
-                            Some(17) => "another tunnel already carries all of this computer's traffic".to_string(),
-                            _ => said("the rules that send everything through the tunnel", e),
-                        })?;
+                        .map_err(|e| said("the rules that send everything through the tunnel", e))?;
                 }
             }
             Ok(())
@@ -143,6 +153,22 @@ mod tunnel {
             let _ = link::delete(&mut route, index);
         }
         rest
+    }
+
+    /// Whether a tunnel other than `name` carries everything (its mark says).
+    fn other_for_everything(route: &mut Socket, generic: &mut Socket, name: &str) -> Result<bool, String> {
+        let tunnels = link::list(route, link::KIND).map_err(|e| said("looking for other tunnels", e))?;
+        if tunnels.iter().all(|(_, n)| n == name) {
+            return Ok(false);
+        }
+        let family = device::family(generic).map_err(|e| said("WireGuard", e))?;
+        for (index, _) in tunnels.iter().filter(|(_, n)| n != name) {
+            // One gone since it was listed carries nothing.
+            if device::get(generic, family, *index).is_ok_and(|s| s.fwmark == MARK) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn remove_rules(route: &mut Socket) {
@@ -166,6 +192,7 @@ mod tunnel {
     /// Takes the tunnel `name` down. Ok(false) when it was not up; an interface of another
     /// kind with that name is never touched.
     pub fn down(name: &str) -> Result<bool, String> {
+        let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
         let mut route = Socket::open(ROUTE).map_err(|e| said("the kernel's network settings", e))?;
         let mut generic = Socket::open(GENERIC).map_err(|e| said("the kernel's network settings", e))?;
         match link::find(&mut route, name).map_err(|e| said("looking for the interface", e))? {
