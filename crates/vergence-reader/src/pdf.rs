@@ -1049,7 +1049,7 @@ impl Layout {
         // paper are left out where a picture covers them.
         let pictured = |p: usize| done.get(&p).is_some_and(|d| d.1 == look);
         let covered: Vec<Rect> =
-            (first..=last).filter(|&p| pictured(p)).map(|p| within(self.dest(r, z, &spots, p))).collect();
+            (first..=last).filter(|&p| pictured(p)).map(|p| within(self.dest(r, z, &spots, p), scale)).collect();
         for part in around_all(r, &covered) {
             scene.fill(part, ground);
         }
@@ -1057,7 +1057,7 @@ impl Layout {
             let (pw, ph) = self.pages[p];
             let (sw, sh) = self.sizes[p];
             let dest = self.dest(r, z, &spots, p);
-            let under: &[Rect] = if pictured(p) { &[within(dest)] } else { &[] };
+            let under: &[Rect] = if pictured(p) { &[within(dest, scale)] } else { &[] };
             for part in around_all(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), under) {
                 scene.fill(part, Color::rgba(0, 0, 0, 0x50));
             }
@@ -1607,11 +1607,15 @@ pub mod places {
     }
 }
 
-/// The part of a page's place its picture surely covers: whole pixels in from
-/// the edges, which are drawn part over what is under them.
-fn within(dest: Rect) -> Rect {
-    let (x0, y0) = ((dest.x + 2.0).ceil(), (dest.y + 2.0).ceil());
-    Rect::new(x0, y0, (dest.x + dest.w - 2.0).floor() - x0, (dest.y + dest.h - 2.0).floor() - y0)
+/// The part of a page's place its picture surely covers, a pixel or more in
+/// from the edges, which are drawn part over what is under them. Its own
+/// edges are between two pixels of the screen (`scale` pixels to the point):
+/// parts that met inside a pixel would let what is under both show, a line.
+fn within(dest: Rect, scale: f32) -> Rect {
+    let (x0, y0) = (((dest.x * scale).ceil() + 1.0) / scale, ((dest.y * scale).ceil() + 1.0) / scale);
+    let x1 = (((dest.x + dest.w) * scale).floor() - 1.0) / scale;
+    let y1 = (((dest.y + dest.h) * scale).floor() - 1.0) / scale;
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
 /// `r` without `holes`, in rectangles that do not overlap.
@@ -1645,6 +1649,22 @@ fn around_all(r: Rect, holes: &[Rect]) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_page_covers_ends_between_pixels() {
+        for scale in [1.0, 1.25, 1.333, 1.6667, 2.5] {
+            for at in [0.0, 7.3, -412.77] {
+                let dest = Rect::new(9.4, at, 600.3, 801.9);
+                let w = within(dest, scale);
+                for edge in [w.x, w.y, w.x + w.w, w.y + w.h] {
+                    let px = edge * scale;
+                    assert!((px - px.round()).abs() < 1e-3, "{scale} {at}: {px}");
+                }
+                assert!(w.x > dest.x && w.y > dest.y);
+                assert!(w.x + w.w < dest.x + dest.w && w.y + w.h < dest.y + dest.h);
+            }
+        }
+    }
 
     #[test]
     fn what_is_around_the_holes_is_all_of_it_once() {
