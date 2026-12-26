@@ -45,6 +45,21 @@ pub fn to_uri(typed: &str) -> String {
     format!("{SEARCH}{}", encode_query(t))
 }
 
+/// The address of the file at `path`: every byte of its name that an address
+/// gives a meaning of its own ('#', '?', '%') or cannot hold as %XX.
+pub fn file_address(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Words as a URL query's value: letters, digits and `-_.~` as they are,
 /// spaces as `+`, every other byte as `%XX`.
 pub fn encode_query(s: &str) -> String {
@@ -620,6 +635,18 @@ pub fn fingerprint_lines(f: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_files_address_names_that_file() {
+        use super::file_address;
+        use std::os::unix::ffi::OsStrExt;
+        let at = |p: &[u8]| file_address(std::path::Path::new(std::ffi::OsStr::from_bytes(p)));
+        assert_eq!(at(b"/home/u/a-b_c.html"), "file:///home/u/a-b_c.html");
+        assert_eq!(at(b"/d/Report #3.html"), "file:///d/Report%20%233.html");
+        assert_eq!(at(b"/d/what?.html"), "file:///d/what%3F.html");
+        assert_eq!(at(b"/d/100%25.html"), "file:///d/100%2525.html");
+        assert_eq!(at(b"/d/\xc3\xa9\xff"), "file:///d/%C3%A9%FF", "bytes, whatever they spell");
+    }
+
     #[test]
     fn a_parts_words_cut_at_a_word() {
         use super::first_words;

@@ -5729,14 +5729,15 @@ impl Navigate {
 
 fn main() -> std::io::Result<()> {
     // Addresses on the command line, each in a tab; a local path opens as a file.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let new_window = args.iter().any(|a| a == handoff::NEW_WINDOW);
     let urls: Vec<String> = args
         .iter()
         .filter(|a| *a != handoff::NEW_WINDOW)
-        .map(|a| match std::fs::canonicalize(a) {
-            Ok(p) if !a.contains("://") => format!("file://{}", p.display()),
-            _ => to_uri(a),
+        .map(|a| (a, a.to_string_lossy()))
+        .map(|(a, text)| match std::fs::canonicalize(a) {
+            Ok(p) if !text.contains("://") => vergence_browser::file_address(&p),
+            _ => to_uri(&text),
         })
         .collect();
     // Something to open, and Navigate already running in this session: it opens them, as
