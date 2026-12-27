@@ -15,7 +15,7 @@ is not tested now (its code paths remain; a port is welcome).
 ## In progress
 
 - **Vergence Remote** (remote milestone 1, for a later release): steps 1
-  to 4 and the first part of step 6 built; next in the order of work (below).
+  to 4 and the first part of step 6 built, and the far computer's sound; next in the order of work (below).
   Left: clipboard and files (step 5), the desk login taking the monitorless
   session onto the monitors, and full screen for every app (proposed).
 
@@ -37,7 +37,8 @@ The order after 0.7.1:
    pixels, input, clipboard, files by SFTP, the login screen, the
    Dockworker's "viewing" tile, no prompt for the same user. The Vergence
    viewer first, then the Mac through the toolkit's portable build. Sound
-   and video later, with the recording milestone's encoder.
+   compressed for slow links, and video, later, with the recording
+   milestone's encoder.
 3. **The Vergence system** (live ISO milestone 1, answered): try Vergence
    live from a USB stick, our own installer (LUKS2 root), which also
    decides what a base install holds.

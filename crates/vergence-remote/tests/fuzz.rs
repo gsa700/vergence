@@ -75,6 +75,7 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Privacy { on: true },
         ToHost::Locks { caps: true, num: false },
         ToHost::Desktop { width: 1920, height: 1080 },
+        ToHost::Listen,
     ]
     .iter()
     .map(bytes_of_host)
@@ -238,4 +239,38 @@ fn a_lying_length_costs_what_was_sent() {
     assert!(ToViewer::read(&mut m.as_slice()).is_err());
     assert!(ToHost::read(&mut m.as_slice()).is_err());
     assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+}
+
+#[test]
+fn damaged_sound_fails_cleanly() {
+    use vergence_remote::sound::{FromHost, FromViewer, Held};
+    let samples: Vec<Vec<u8>> = [
+        FromHost::Block { seq: 3, samples: (0..960).map(|i| i * 30).collect() },
+        FromHost::Quiet,
+        FromHost::Bye { reason: "the viewer left".into() },
+    ]
+    .iter()
+    .map(|m| {
+        let mut b = Vec::new();
+        m.write(&mut b).unwrap();
+        b
+    })
+    .collect();
+    let mut rng = Rng::new(5);
+    let mut held = Held::new(Duration::from_millis(30));
+    for _ in 0..iters(20_000) {
+        let k = rng.below(samples.len());
+        let data = mutate(&mut rng, &samples[k]);
+        trying("remote-sound", &data);
+        let _ = FromViewer::read(&mut data.as_slice());
+        match FromHost::read(&mut data.as_slice()) {
+            Ok(FromHost::Block { samples, .. }) => held.put(&samples),
+            Ok(FromHost::Quiet) => held.quiet(),
+            _ => {}
+        }
+        if let Some(b) = held.take() {
+            assert_eq!(b.len(), 960, "a block is always 10 ms");
+        }
+        assert!(held.frames() < 48_000, "never more than a second held");
+    }
 }

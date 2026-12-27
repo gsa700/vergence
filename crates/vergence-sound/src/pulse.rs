@@ -55,6 +55,7 @@ const ERROR: u32 = 0;
 const REPLY: u32 = 2;
 const CREATE_PLAYBACK_STREAM: u32 = 3;
 const DELETE_PLAYBACK_STREAM: u32 = 4;
+const CREATE_RECORD_STREAM: u32 = 5;
 const AUTH: u32 = 8;
 const SET_CLIENT_NAME: u32 = 9;
 const DRAIN_PLAYBACK_STREAM: u32 = 12;
@@ -67,6 +68,7 @@ const CORK_PLAYBACK_STREAM: u32 = 41;
 const FLUSH_PLAYBACK_STREAM: u32 = 42;
 const SET_DEFAULT_SINK: u32 = 44;
 const REQUEST: u32 = 61;
+const RECORD_STREAM_KILLED: u32 = 65;
 const GET_CARD_INFO_LIST: u32 = 89;
 const SET_CARD_PROFILE: u32 = 90;
 const SET_SINK_PORT: u32 = 96;
@@ -502,7 +504,11 @@ impl Pulse {
     /// server's lists and mixers call its streams ("AlbumWall", not "Vergence").
     fn connect_as(name: &str, id: &str) -> io::Result<Pulse> {
         let path = socket_path().ok_or_else(|| bad("no socket named"))?;
-        let sock = UnixStream::connect(&path)?;
+        Pulse::connect_at(&path, name, id)
+    }
+
+    fn connect_at(path: &std::path::Path, name: &str, id: &str) -> io::Result<Pulse> {
+        let sock = UnixStream::connect(path)?;
         sock.set_read_timeout(Some(Duration::from_secs(3)))?;
         sock.set_write_timeout(Some(Duration::from_secs(3)))?;
         let mut p = Pulse { sock, tag: 0, server: String::new() };
@@ -530,19 +536,25 @@ impl Pulse {
         self.sock.write_all(&all)
     }
 
-    /// The next control packet's payload (sound sent to us, which we never
-    /// ask for, is read and dropped).
+    /// The next packet: its channel and payload.
+    fn read_packet(&mut self) -> io::Result<(u32, Vec<u8>)> {
+        let mut head = [0u8; 20];
+        self.sock.read_exact(&mut head)?;
+        let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+        let channel = u32::from_be_bytes(head[4..8].try_into().unwrap());
+        if len > 16 << 20 {
+            return Err(bad("a packet too large"));
+        }
+        let mut body = vec![0; len];
+        self.sock.read_exact(&mut body)?;
+        Ok((channel, body))
+    }
+
+    /// The next control packet's payload (sound sent to us meanwhile, a
+    /// [`PulseCapture`]'s first, is read and dropped).
     fn read_control(&mut self) -> io::Result<Vec<u8>> {
         loop {
-            let mut head = [0u8; 20];
-            self.sock.read_exact(&mut head)?;
-            let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
-            let channel = u32::from_be_bytes(head[4..8].try_into().unwrap());
-            if len > 16 << 20 {
-                return Err(bad("a packet too large"));
-            }
-            let mut body = vec![0; len];
-            self.sock.read_exact(&mut body)?;
+            let (channel, body) = self.read_packet()?;
             if channel == CONTROL {
                 return Ok(body);
             }
@@ -1138,5 +1150,83 @@ impl Drop for PulseStream {
         let _ = self.p.ask(DELETE_PLAYBACK_STREAM, |t| {
             t.u32(channel);
         });
+    }
+}
+
+/// A sound server answers where this session's would be.
+pub(crate) fn answers() -> bool {
+    socket_path().is_some_and(|p| UnixStream::connect(p).is_ok())
+}
+
+/// What the default output plays (its monitor), on a connection of its own.
+struct PulseCapture {
+    p: Pulse,
+    channel: u32,
+    frame: usize,
+    /// Bytes of a frame whose rest is in the next packet.
+    part: Vec<u8>,
+}
+
+pub(crate) fn capture(
+    runtime: &std::path::Path,
+    rate: u32,
+    channels: u32,
+    piece: Duration,
+    name: &str,
+) -> io::Result<Box<dyn crate::Capture>> {
+    let id = name.to_lowercase().replace(' ', "-");
+    let mut p = Pulse::connect_at(&runtime.join("pulse/native"), name, &id)?;
+    let ch = channels.clamp(1, 8) as u8;
+    let frame = ch as usize * 2;
+    let bytes = ((rate as f64 * piece.as_secs_f64()) as u32).max(1) * frame as u32;
+    let r = p.ask(CREATE_RECORD_STREAM, |t| {
+        t.spec(ch, rate).map(ch).u32(INVALID).str(Some("@DEFAULT_MONITOR@"));
+        // The most it keeps for us (a quarter of a second: older sound is of
+        // no use), started at once, how much at a time.
+        t.u32(rate / 4 * frame as u32).bool(false).u32(bytes);
+        // (12) no remap, no remix, fix format, rate, channels, no move, variable rate.
+        for _ in 0..7 {
+            t.bool(false);
+        }
+        // (13) peaks only, adjust latency, properties; of no one stream.
+        t.bool(false).bool(true).props(&[("media.name", name)]).u32(INVALID);
+        // (14) early requests; (15) no auto suspend, fail on suspend.
+        t.bool(false).bool(false).bool(false);
+        // (22) formats, volume, muted, volume set, muted set, relative, passthrough.
+        t.u8(0).cvolume(ch, NORM);
+        for _ in 0..5 {
+            t.bool(false);
+        }
+    })?;
+    let channel = Get::new(&r).u32()?;
+    // Silence may be no packets at all, for as long as it lasts.
+    p.sock.set_read_timeout(None)?;
+    Ok(Box::new(PulseCapture { p, channel, frame, part: Vec::new() }))
+}
+
+impl crate::Capture for PulseCapture {
+    fn read(&mut self) -> io::Result<Vec<i16>> {
+        loop {
+            let (channel, body) = self.p.read_packet()?;
+            if channel == CONTROL {
+                let mut g = Get::new(&body);
+                let (command, _) = (g.u32()?, g.u32()?);
+                if command == RECORD_STREAM_KILLED && g.u32()? == self.channel {
+                    return Err(io::Error::other("the sound server ended the recording"));
+                }
+                continue;
+            }
+            if channel != self.channel {
+                continue;
+            }
+            self.part.extend(body);
+            let whole = self.part.len() / self.frame * self.frame;
+            if whole > 0 {
+                let rest = self.part.split_off(whole);
+                let samples = self.part.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                self.part = rest;
+                return Ok(samples);
+            }
+        }
     }
 }

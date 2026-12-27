@@ -55,6 +55,8 @@ export ROOT
 TARGET=$ROOT/target-check/release
 echo "building into target-check"
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-ui --example testpattern || exit 2
+# What a sound server plays, summed up (Remote's sound: 337).
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-sound --example heard || exit 2
 # The toolkit's web view beside widgets (web milestone 2, step 4).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vwebview || exit 2
 # The toolkit's shared parts in one window (uniformity milestone 1).

@@ -8,6 +8,7 @@ description = "Vergence Remote's viewer on Vergence (remote milestone 1, step 4)
 
 [dependencies]
 vergence-remote.workspace = true
+vergence-sound.workspace = true
 vergence-ui.workspace = true
 vergence-scene.workspace = true
 vergence-render.workspace = true

@@ -11,7 +11,9 @@
 // ends, since a PipeWire that outlives its session bus loses its outputs
 // (WirePlumber's device reservation goes with the bus). Only for a session
 // on the real monitors, never at the login screen or in a headless test
-// session (it would take the sound card from the person's session). Off with
+// session (it would take the sound card from the person's session). A session
+// with no monitors has one too, of its own: no device in it, but one output
+// that Vergence Remote carries to the viewer (vergence-remote --sound). Off with
 // desktop.toml `[sound] pipewire = false`; nothing is started when a sound
 // server already runs for the user or PipeWire is not installed. FreeBSD
 // keeps OSS (PipeWire there is the user's choice).
@@ -81,7 +83,7 @@ pub fn start() {
     if !cfg!(target_os = "linux") || crate::greeter() || forced == "off" {
         return;
     }
-    if forced != "on" && !std::env::args().any(|a| a == "--drm") {
+    if forced != "on" && !crate::monitorless() && !std::env::args().any(|a| a == "--drm") {
         return;
     }
     let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
@@ -101,7 +103,14 @@ pub fn start() {
         if STOPPING.load(Ordering::Relaxed) {
             return;
         }
-        keep("pipewire", Vec::new());
+        // A session with no monitors: a sound server of its own, with one
+        // output that is no device, for Vergence Remote to take the sound from.
+        let own = match crate::monitorless().then(|| own_sound(&dir)) {
+            Some(Err(e)) => return tracing::warn!("sound server: this session's configuration not written: {e}"),
+            Some(Ok(env)) => Some(env),
+            None => None,
+        };
+        keep("pipewire", own.clone().unwrap_or_default());
         // The companions once PipeWire answers, unless its own configuration
         // starts them (Void's documented setup links them into
         // pipewire.conf.d, and PipeWire then runs them itself).
@@ -117,9 +126,13 @@ pub fn start() {
         let pipewire = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).first().copied();
         let since = pipewire.and_then(started).unwrap_or(0);
         let wanted: Rules = (fixed_digital(&text), rates(&text));
-        let rules = session_rules(&dir, &wanted);
-        let any = wanted.0 || !wanted.1.is_empty();
-        *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(wanted);
+        // Rules are for a card's outputs.
+        let (mut rules, mut any) = (None, false);
+        if own.is_none() {
+            rules = session_rules(&dir, &wanted);
+            any = wanted.0 || !wanted.1.is_empty();
+            *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(wanted);
+        }
         for program in ["wireplumber", "pipewire-pulse"] {
             let found = running_here(program, &dir);
             if found.iter().any(|s| *s >= since) {
@@ -130,6 +143,7 @@ pub fn start() {
             } else if which(program).is_some() {
                 // Its rules' folder always, so rules set later reach it too.
                 let env = match (program, &rules) {
+                    _ if own.is_some() => own.clone().unwrap_or_default(),
                     ("wireplumber", Some(d)) => vec![("XDG_CONFIG_DIRS", config_dirs(d))],
                     _ => Vec::new(),
                 };
@@ -151,10 +165,64 @@ pub fn start() {
                 tracing::warn!("sound server: {program} is not installed");
             }
         }
-        if native_rates(&text) {
+        if own.is_none() && native_rates(&text) {
             allow_rates();
         }
     });
+}
+
+/// The one output of a session with no monitors, as the person sees it named.
+const REMOTE_OUTPUT: &str = r#"# Written by Vergence for this session, which has no monitors.
+context.objects = [
+  { factory = adapter
+    args = {
+      factory.name = support.null-audio-sink
+      node.name = "vergence_remote"
+      node.description = "Vergence Remote"
+      media.class = "Audio/Sink"
+      audio.position = [ FL FR ]
+      audio.rate = 48000
+      monitor.channel-volumes = true
+      object.linger = true
+    }
+  }
+]
+"#;
+
+/// WirePlumber opens nothing of this computer's: its card, and what is
+/// plugged into it or paired with it, belong to whoever sits at it.
+const NO_DEVICES: &str = r#"# Written by Vergence for this session, which has no monitors.
+wireplumber.profiles = {
+  main = {
+    monitor.alsa = disabled
+    monitor.alsa-midi = disabled
+    monitor.bluez = disabled
+    monitor.bluez-midi = disabled
+    monitor.libcamera = disabled
+    monitor.v4l2 = disabled
+  }
+}
+"#;
+
+/// The configuration of a session with no monitors' own sound server, in its
+/// runtime directory, and the environment that has the three programs read it.
+/// The person's own configuration and saved volumes are for the desk's outputs,
+/// and are neither read nor written.
+fn own_sound(runtime: &std::path::Path) -> std::io::Result<Vec<(&'static str, String)>> {
+    let dir = runtime.join("vergence/sound");
+    let parts = [
+        ("config", "pipewire/pipewire.conf.d", REMOTE_OUTPUT),
+        ("config", "wireplumber/wireplumber.conf.d", NO_DEVICES),
+    ];
+    for (base, folder, text) in parts {
+        let folder = dir.join(base).join(folder);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("50-vergence-remote.conf"), text)?;
+    }
+    Ok(vec![
+        ("XDG_CONFIG_HOME", dir.join("config").display().to_string()),
+        ("XDG_STATE_HOME", dir.join("state").display().to_string()),
+    ])
 }
 
 /// Every process started here, stopped (the server is ending).
@@ -471,6 +539,20 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_with_no_monitors_has_no_devices() {
+        let dir = std::env::temp_dir().join(format!("vergence-own-sound-{}", std::process::id()));
+        let env = own_sound(&dir).unwrap();
+        let config = &env.iter().find(|(k, _)| *k == "XDG_CONFIG_HOME").unwrap().1;
+        let read = |p: &str| std::fs::read_to_string(std::path::Path::new(config).join(p)).unwrap();
+        assert!(read("pipewire/pipewire.conf.d/50-vergence-remote.conf").contains("support.null-audio-sink"));
+        let rules = read("wireplumber/wireplumber.conf.d/50-vergence-remote.conf");
+        for m in ["alsa", "bluez", "v4l2", "libcamera"] {
+            assert!(rules.contains(&format!("monitor.{m} = disabled")), "{m}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn on_unless_switched_off() {

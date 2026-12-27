@@ -134,6 +134,10 @@ pub fn open() -> Option<Box<dyn Sound>> {
         if pipewire_running() {
             return pulse::Pulse::open().map(|p| Box::new(p) as Box<dyn Sound>);
         }
+        // This computer's card is not this session's (switched_off).
+        if std::env::var("VERGENCE_SOUND_OFF").as_deref() == Ok("card") {
+            return None;
+        }
         alsa::Alsa::open().map(|a| Box::new(a) as Box<dyn Sound>)
     }
     #[cfg(not(any(target_os = "freebsd", target_os = "linux")))]
@@ -175,29 +179,90 @@ pub const BUFFER: std::time::Duration = std::time::Duration::from_millis(200);
 /// A stream to the default output as [`stream`], under `name` (what the
 /// sound server lists it as: "AlbumWall"), buffering about [`BUFFER`].
 pub fn named_stream(rate: u32, channels: u32, name: &str) -> io::Result<Box<dyn Stream>> {
-    match std::env::var("VERGENCE_SOUND_OFF").as_deref() {
-        Ok("pace") => return Ok(Box::new(Paced { rate, channels: channels.max(1) })),
-        Ok(_) => return Err(io::Error::other("sound is off (VERGENCE_SOUND_OFF)")),
-        Err(_) => {}
+    buffered_stream(rate, channels, name, BUFFER)
+}
+
+/// [`named_stream`], buffering about `buffer` where a sound server plays it
+/// (a card of our own buffers what it does).
+pub fn buffered_stream(
+    rate: u32,
+    channels: u32,
+    name: &str,
+    buffer: std::time::Duration,
+) -> io::Result<Box<dyn Stream>> {
+    if let Some(off) = switched_off(rate, channels) {
+        return off;
     }
     #[cfg(target_os = "linux")]
     if pipewire_running() {
-        return pulse::stream_as(rate, channels, name, Some(BUFFER));
+        return pulse::stream_as(rate, channels, name, Some(buffer));
     }
-    let _ = name;
+    let _ = (name, buffer);
     stream(rate, channels)
+}
+
+/// No sound may be made here but through [`stream`]'s kinds: for a program that
+/// plays by other means (the player's GStreamer). `Some(true)`: only through
+/// the session's sound server; `Some(false)`: not at all; None: as it likes.
+pub fn only_through_server() -> Option<bool> {
+    match std::env::var("VERGENCE_SOUND_OFF").as_deref() {
+        #[cfg(target_os = "linux")]
+        Ok("card") => Some(pulse::answers()),
+        Err(std::env::VarError::NotPresent) => None,
+        _ => Some(false),
+    }
+}
+
+/// What `VERGENCE_SOUND_OFF` puts in place of a stream, if it is set: `pace`,
+/// one that takes samples at their rate and plays them nowhere (tests);
+/// `card`, the same unless a sound server answers, so that a session with no
+/// monitors plays to its own (soundserver.rs) and never to this computer's
+/// sound card; anything else, a refusal.
+fn switched_off(rate: u32, channels: u32) -> Option<io::Result<Box<dyn Stream>>> {
+    let paced = || Some(Ok(Box::new(Paced { rate, channels: channels.max(1) }) as Box<dyn Stream>));
+    match std::env::var("VERGENCE_SOUND_OFF").as_deref() {
+        Ok("pace") => paced(),
+        #[cfg(target_os = "linux")]
+        Ok("card") if pulse::answers() => None,
+        Ok("card") => paced(),
+        Ok(_) => Some(Err(io::Error::other("sound is off (VERGENCE_SOUND_OFF)"))),
+        Err(_) => None,
+    }
+}
+
+/// What the default output of the sound server in the runtime directory
+/// `runtime` plays, as it plays it (vergence-remote's `--sound`).
+pub trait Capture: Send {
+    /// The next samples, interleaved, a whole number of frames; waits for them.
+    fn read(&mut self) -> io::Result<Vec<i16>>;
+}
+
+/// [`Capture`] at `rate` and `channels`, in pieces of about `piece`, as the
+/// program `name`.
+pub fn capture(
+    runtime: &std::path::Path,
+    rate: u32,
+    channels: u32,
+    piece: std::time::Duration,
+    name: &str,
+) -> io::Result<Box<dyn Capture>> {
+    #[cfg(target_os = "linux")]
+    {
+        pulse::capture(runtime, rate, channels, piece, name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (runtime, rate, channels, piece, name);
+        Err(io::Error::other("no sound server here"))
+    }
 }
 
 /// A stream to the default output, at `rate` and `channels` if it takes them.
 /// `VERGENCE_SOUND_OFF=1` refuses it (the display suite presses Play
 /// without making a sound on the machine it runs on).
 pub fn stream(rate: u32, channels: u32) -> io::Result<Box<dyn Stream>> {
-    match std::env::var("VERGENCE_SOUND_OFF").as_deref() {
-        // Taken at the real rate and heard nowhere: the display suite plays
-        // without making a sound.
-        Ok("pace") => return Ok(Box::new(Paced { rate, channels: channels.max(1) })),
-        Ok(_) => return Err(io::Error::other("sound is off (VERGENCE_SOUND_OFF)")),
-        Err(_) => {}
+    if let Some(off) = switched_off(rate, channels) {
+        return off;
     }
     #[cfg(target_os = "freebsd")]
     {

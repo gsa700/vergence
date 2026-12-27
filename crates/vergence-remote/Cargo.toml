@@ -11,6 +11,7 @@ description = "Vergence Remote's protocol (remote milestone 1): messages between
 # the portable core (proto, lz, client) uses none of them.
 vergence-config.workspace = true
 vergence-protocol.workspace = true
+vergence-sound.workspace = true
 toml = "0.8"
 
 [dev-dependencies]

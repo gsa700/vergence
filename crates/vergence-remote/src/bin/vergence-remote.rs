@@ -20,14 +20,20 @@
 //! size, at scale 1, instead of following the viewer's window, and its picture
 //! is never drawn larger (the viewer enlarges it): less for a small graphics
 //! chip to draw and for the network to carry. A session on monitors is as it is.
+//!
+//! `--sound`: the session's sound in place of its picture, on a connection of
+//! its own beside the picture's (sound.rs), only while a viewer is looking.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use vergence_remote::proto::{self, Rect, ToHost, ToViewer};
+use vergence_remote::sound::{self, FromHost, FromViewer};
 
 /// Bye to a viewer that has had the opening already.
 fn bye(out: &mut impl Write, why: &str) -> ExitCode {
@@ -132,10 +138,109 @@ fn greet(path: &std::path::Path, hello: &ToHost, desktop: Option<(u32, u32)>) ->
     Ok((r, w))
 }
 
+/// How long a session's sound server is waited for: one just started takes a
+/// few seconds, and one started again as long.
+const SOUND_COMES: Duration = Duration::from_secs(15);
+
+/// `--sound`: what the session plays, sent to the viewer until it goes or the
+/// session says that nobody looks any more (sound.rs, and remote.rs in the
+/// server). The threads end the program: each may be waiting when it is over.
+fn sound() -> ExitCode {
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let say = |m: &FromHost| m.write(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
+    let no = |why: &str| {
+        let _ = say(&FromHost::Bye { reason: why.to_string() });
+        eprintln!("vergence-remote: {why}");
+        ExitCode::from(1)
+    };
+    let mut viewer = BufReader::new(std::io::stdin());
+    if sound::write_opening(&mut *out.lock().unwrap_or_else(|e| e.into_inner())).is_err() {
+        return ExitCode::from(1);
+    }
+    if let Err(e) = sound::read_opening(&mut viewer) {
+        eprintln!("vergence-remote: the viewer: {e}");
+        return ExitCode::from(1);
+    }
+    let path = match vergence_remote::find_socket() {
+        Ok(p) => p,
+        Err(e) => return no(&e),
+    };
+    let asked = greet(&path, &ToHost::Listen, None).and_then(|(mut r, w)| match ToViewer::read(&mut r) {
+        Ok(ToViewer::Welcome { .. }) => Ok((r, w)),
+        Ok(ToViewer::Bye { reason }) => Err(reason),
+        // A server from before there was sound hangs up at the question.
+        _ => Err("the session there is an older one, which sends no sound until it is started again".into()),
+    });
+    let (mut session, _asked) = match asked {
+        Ok(s) => s,
+        Err(e) => return no(&e),
+    };
+    let heard = Arc::new(AtomicU32::new(0));
+    let up = heard.clone();
+    std::thread::spawn(move || {
+        while let Ok(FromViewer::Heard { seq }) = FromViewer::read(&mut viewer) {
+            up.store(seq, Ordering::Relaxed);
+        }
+        std::process::exit(0);
+    });
+    let last = out.clone();
+    std::thread::spawn(move || {
+        let reason = loop {
+            match ToViewer::read(&mut session) {
+                Ok(ToViewer::Bye { reason }) => break reason,
+                Ok(_) => {}
+                Err(_) => break "the session ended".into(),
+            }
+        };
+        let _ = FromHost::Bye { reason }.write(&mut *last.lock().unwrap_or_else(|e| e.into_inner()));
+        std::process::exit(0);
+    });
+    let Some(runtime) = path.parent() else { return no("the session has no folder") };
+    let piece = Duration::from_millis(10);
+    let (mut seq, mut silent, mut held) = (0u32, u32::MAX, Vec::new());
+    let mut since = Instant::now();
+    loop {
+        let mut from =
+            match vergence_sound::capture(runtime, sound::RATE, sound::CHANNELS as u32, piece, "Vergence Remote") {
+                Ok(c) => c,
+                Err(e) if since.elapsed() > SOUND_COMES => return no(&format!("no sound to send: {e}")),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
+            };
+        while let Ok(samples) = from.read() {
+            held.extend(samples);
+            while held.len() >= sound::BLOCK * sound::CHANNELS {
+                let rest = held.split_off(sound::BLOCK * sound::CHANNELS);
+                let samples = std::mem::replace(&mut held, rest);
+                // A fifth of a second of silence, and it is said once.
+                silent = if samples.iter().all(|s| *s == 0) { silent.saturating_add(1) } else { 0 };
+                let sent = match silent {
+                    0..20 if seq.wrapping_sub(heard.load(Ordering::Relaxed)) >= sound::FLIGHT => Ok(()),
+                    0..20 => {
+                        seq = seq.wrapping_add(1);
+                        say(&FromHost::Block { seq, samples })
+                    }
+                    20 => say(&FromHost::Quiet),
+                    _ => Ok(()),
+                };
+                if sent.is_err() {
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        since = Instant::now();
+    }
+}
+
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("vergence-remote, protocol version {}", proto::VERSION);
         return ExitCode::SUCCESS;
+    }
+    if std::env::args().skip(1).any(|a| a == "--sound") {
+        return sound();
     }
     let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     // The viewer first: its Hello says the size and scale a session started

@@ -172,9 +172,10 @@ while :; do
     started=$(date +%s)
     [ -s "$LOG" ] && mv "$LOG" "$LOG.1"
     if [ -n "$monitorless" ]; then
-        # No sound at a desk no one is at, until Vergence Remote carries it
-        # (the sound step): our player plays nowhere, at the real rate.
-        VERGENCE_SOUND_OFF=${VERGENCE_SOUND_OFF:-pace} VERGENCE_CLEAN=$clean \
+        # Never this computer's own sound card: Vergence's programs play to
+        # the session's own sound server, which Vergence Remote listens to
+        # (soundserver.rs), or without one nowhere, at the real rate.
+        VERGENCE_SOUND_OFF=${VERGENCE_SOUND_OFF:-card} VERGENCE_CLEAN=$clean \
             "$BIN" --headless --monitorless --screen "$monitorless" > "$LOG" 2>&1
     else
         VERGENCE_CLEAN=$clean "$BIN" --drm > "$LOG" 2>&1

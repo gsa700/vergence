@@ -12,8 +12,10 @@
 //! [`proto::Frame::apply`] (where the viewer meets untrusted input).
 
 pub mod client;
+pub mod ear;
 pub mod lz;
 pub mod proto;
+pub mod sound;
 
 /// The host's socket for Vergence Remote, beside the session's bus: the
 /// server listens on it, `vergence-remote` connects to it.
