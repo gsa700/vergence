@@ -25,6 +25,19 @@ use vergence_ui::{App, Bar, BarButton, BarRow, Button, Frame, Input, Waker, Wind
 
 /// A tile's side in pixels.
 const TILE: u32 = 256;
+
+/// The pixels tile `n` along one side of a picture `size` long shows, from and
+/// to; and those its image holds: one more to each side that has one, for
+/// the blending at its edges when the picture is enlarged.
+fn span(n: u32, size: u32) -> ((u32, u32), (u32, u32)) {
+    let (from, to) = (n * TILE, ((n + 1) * TILE).min(size));
+    ((from, to), (from.saturating_sub(1), (to + 1).min(size)))
+}
+
+/// `v` on a whole device pixel.
+fn snap(v: f32, scale: f32) -> f32 {
+    (v * scale).round() / scale
+}
 const GROUND: Color = Color::rgb(14, 14, 16);
 const INK: Color = Color::rgb(226, 230, 235);
 const SOFT: Color = Color::rgb(150, 156, 164);
@@ -133,8 +146,9 @@ impl Viewer {
         let dirty = std::mem::take(&mut sh.dirty);
         let mut touched = vec![false; self.tiles.len()];
         for (x, y, w, h) in dirty {
-            for ty in y / TILE..(y + h).div_ceil(TILE).min(self.rows) {
-                for tx in x / TILE..(x + w).div_ceil(TILE).min(self.cols) {
+            // A pixel more all round: a tile's image holds its neighbors' edges.
+            for ty in y.saturating_sub(1) / TILE..(y + h + 1).div_ceil(TILE).min(self.rows) {
+                for tx in x.saturating_sub(1) / TILE..(x + w + 1).div_ceil(TILE).min(self.cols) {
                     touched[(ty * self.cols + tx) as usize] = true;
                 }
             }
@@ -145,10 +159,10 @@ impl Viewer {
                 continue;
             }
             let (tx, ty) = (i as u32 % self.cols, i as u32 / self.cols);
-            let (x0, y0) = (tx * TILE, ty * TILE);
-            let (w, h) = (TILE.min(self.size.0 - x0), TILE.min(self.size.1 - y0));
+            let ((_, (x0, x1)), (_, (y0, y1))) = (span(tx, self.size.0), span(ty, self.size.1));
+            let (w, h) = (x1 - x0, y1 - y0);
             let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-            for y in y0..y0 + h {
+            for y in y0..y1 {
                 let at = y as usize * stride + x0 as usize * 4;
                 rgba.extend_from_slice(&sh.picture[at..at + w as usize * 4]);
             }
@@ -301,20 +315,23 @@ impl App for Viewer {
         let k = (aw / self.size.0 as f32).min(ah / self.size.1 as f32);
         // On whole device pixels: a tile at a fraction of a pixel is blended
         // at its edges, and the seams show as a faint grid.
-        let snap = |v: f32| (v * frame.scale).round() / frame.scale;
+        let snap = |v: f32| snap(v, frame.scale);
         let (ox, oy) =
             (snap((aw - self.size.0 as f32 * k) / 2.0), snap(frame.top + (ah - self.size.1 as f32 * k) / 2.0));
         self.at = (ox, oy, k);
         for (i, t) in self.tiles.iter().enumerate() {
             let (tx, ty) = (i as u32 % self.cols, i as u32 / self.cols);
             let id = scene.image(t.clone());
-            let r = Rect::new(
-                ox + (tx * TILE) as f32 * k,
-                oy + (ty * TILE) as f32 * k,
-                t.width as f32 * k,
-                t.height as f32 * k,
-            );
+            // Each tile's image where its pixels belong, at a fraction of a
+            // pixel when enlarged, and cut at the whole device pixels it and
+            // its neighbors meet at.
+            let (((ax, bx), (ix, _)), ((ay, by), (iy, _))) = (span(tx, self.size.0), span(ty, self.size.1));
+            let (left, right) = (snap(ox + ax as f32 * k), snap(ox + bx as f32 * k));
+            let (top, bottom) = (snap(oy + ay as f32 * k), snap(oy + by as f32 * k));
+            let r = Rect::new(ox + ix as f32 * k, oy + iy as f32 * k, t.width as f32 * k, t.height as f32 * k);
+            scene.push_clip(Rect::new(left, top, right - left, bottom - top), 0.0);
             scene.draw_image(id, r, 1.0);
+            scene.pop_clip();
         }
         scene
     }
@@ -448,5 +465,25 @@ impl App for Viewer {
             s.close();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_cover_the_picture_once_and_hold_their_neighbors_edges() {
+        for size in [1u32, 255, 256, 257, 1080, 1920] {
+            let mut at = 0;
+            for n in 0..size.div_ceil(TILE) {
+                let ((from, to), (held, held_to)) = span(n, size);
+                assert_eq!(from, at);
+                assert!(to > from && to <= size);
+                assert_eq!((held, held_to), (from.max(1) - 1, (to + 1).min(size)));
+                at = to;
+            }
+            assert_eq!(at, size);
+        }
     }
 }
