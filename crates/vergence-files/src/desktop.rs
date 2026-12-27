@@ -1451,7 +1451,13 @@ impl Program for Desktop {
             }
             Input::Paste(text) => {
                 let at = self.menu_cell;
-                if let Some((paths, cut)) = clip::if_still(text) {
+                if clip::elsewhere(&self.viewer.clip_kinds) {
+                    let path = |l: &str| l.starts_with('/') || vergence_types::path_of_link(l).is_some();
+                    if !text.lines().any(|l| path(l.trim())) {
+                        return false;
+                    }
+                    self.notice = Some(clip::ELSEWHERE.into());
+                } else if let Some((paths, cut)) = clip::if_still(text) {
                     self.put(paths, self.dir.clone(), cut, at);
                 } else {
                     let paths: Vec<PathBuf> = text
@@ -2319,6 +2325,12 @@ mod tests {
         let both = vec![from.join("a.txt"), from.join("c.txt")];
         clip::set(Some((both.clone(), true)));
         d.menu_cell = Some((4, 1));
+        // The same paths copied on another computer are not these files.
+        d.viewer.clip_kinds = vec!["text/plain".into(), vergence_protocol::window::COPY_ELSEWHERE.into()];
+        d.input(&Input::Paste(clip::text(&both)), &mut w);
+        assert!(d.viewer.job.is_none() && from.join("c.txt").exists());
+        assert!(matches!(d.asking.pop(), Some((Ask::Told(_), _))), "and it is said");
+        d.viewer.clip_kinds = vec!["text/plain".into()];
         d.input(&Input::Paste(clip::text(&both)), &mut w);
         assert!(d.viewer.job.is_none() && from.join("c.txt").exists(), "asked first");
         let (what, _) = d.asking.last().cloned().expect("a question");

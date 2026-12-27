@@ -82,6 +82,9 @@ pub const MAX_KINDS: usize = 32;
 /// is known. Not a kind to paste. A program that hands a copy on offers its
 /// mark with it; the server marks any other (bus v73).
 pub const COPY_MARK: &str = "x-vergence-copy/";
+/// Beside the mark of a copy made on another computer (Vergence Remote). A path
+/// in it is a file there: one of the same path here is not what was copied.
+pub const COPY_ELSEWHERE: &str = "x-vergence-copy/elsewhere";
 pub const MAX_NODES: usize = 4096;
 pub const MAX_STATES: usize = 16;
 /// The most items a node lists (a choice's), and the most room they take

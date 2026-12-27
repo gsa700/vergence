@@ -220,6 +220,8 @@ struct State {
     /// Where it goes when its first picture comes, and whether memory had it maximized.
     place: Point<i32, Logical>,
     place_maximized: bool,
+    /// Put in the center, below a bar this tall: its own, asked for since, may be taller.
+    centered_under: Option<i32>,
     shown: bool,
     picture: Option<Picture>,
     /// The last GPU pictures' serials and what each changed from the one
@@ -305,6 +307,7 @@ impl State {
             pending: None,
             place: Point::default(),
             place_maximized: false,
+            centered_under: None,
             shown: false,
             picture: None,
             picture_damage: std::collections::VecDeque::new(),
@@ -896,11 +899,14 @@ impl Server {
                         _ => r,
                     }
                 });
+                let mut centered_under = None;
                 let (rect, maximized) = match remembered.or(asked_place.map(|r| (r, false))) {
                     Some(r) => r,
                     None => {
                         let out = self.output_at_pointer().unwrap_or_default();
-                        let area = crate::place::content_area(self.work_area(out), self.title_h_in(&w, out));
+                        let top = self.title_h_in(&w, out);
+                        centered_under = Some(top);
+                        let area = crate::place::content_area(self.work_area(out), top);
                         let size = crate::place::fit(asked, area.size, Some((MIN_SIDE, MIN_SIDE).into()));
                         // Not exactly on another window of its program.
                         (self.clear_of_siblings(&w, Rectangle::new(crate::place::center(area, size), size), out), false)
@@ -916,6 +922,7 @@ impl Server {
                     let mut s = n.state.lock().unwrap();
                     (s.size, s.scale, s.text, s.place, s.place_maximized) =
                         (rect.size, scale, text, rect.loc, maximized);
+                    s.centered_under = centered_under;
                 }
                 self.natives.insert((client, window), w.clone());
                 let _ = self.window_identity(&w);
@@ -1910,10 +1917,17 @@ impl Server {
             !was_shown
         };
         if show {
-            let (place, maximized) = {
+            let (mut place, maximized, under, tall) = {
                 let s = n.state.lock().unwrap();
-                (s.place, s.place_maximized)
+                (s.place, s.place_maximized, s.centered_under, s.size.h)
             };
+            let screen = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).find(|g| g.contains(place));
+            if let (Some(under), Some(screen)) = (under, screen) {
+                let top = self.title_h_in(w, screen);
+                if top + tall <= self.work_area(screen).size.h {
+                    place.y += (top - under) / 2;
+                }
+            }
             self.put(w.clone(), place, true);
             if maximized {
                 self.toggle_maximize(w);
@@ -3029,13 +3043,15 @@ impl Server {
     /// (empty: nothing), and the copy's mark (COPY_MARK): the one it came
     /// with, or a new one.
     pub fn native_clipboard_offer(&mut self, kinds: Vec<String>) {
-        use vergence_protocol::window::{COPY_MARK, MAX_KINDS};
+        use vergence_protocol::window::{COPY_ELSEWHERE, COPY_MARK, MAX_KINDS};
+        let elsewhere = kinds.iter().any(|k| k == COPY_ELSEWHERE);
         let mark = vergence_remote::clip::copy_mark(&kinds).unwrap_or_else(vergence_remote::clip::new_mark);
         let mut kinds = offerable(kinds);
         kinds.retain(|k| !k.starts_with(COPY_MARK));
         if !kinds.is_empty() {
-            kinds.truncate(MAX_KINDS - 1);
+            kinds.truncate(MAX_KINDS - 2);
             kinds.push(format!("{COPY_MARK}{mark:x}"));
+            kinds.extend(elsewhere.then(|| COPY_ELSEWHERE.into()));
         }
         self.native_input.clip_kinds = (!kinds.is_empty()).then(|| kinds.clone());
         let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();

@@ -62,6 +62,10 @@ pub fn tls() -> Option<Arc<dyn vergence_http::Connector>> {
     vergence_tls::Tls::system().map(|t| Arc::new(t) as Arc<dyn vergence_http::Connector>)
 }
 const APP_ID: &str = "vergence-albumwall";
+/// The content size to open at, Deadwax's too: the Avalonia window's width, and
+/// a height that leaves room above and below on a 1920×1080 screen. The server
+/// centers it, and fits it to a smaller screen.
+const OPENING: (u32, u32) = (1444, 968);
 
 /// Starts another program, waited for on a thread of its own so it leaves
 /// nothing behind when it ends.
@@ -431,7 +435,7 @@ impl AlbumWall {
             folding: None,
             wall_offset: 0.0,
             glide: None,
-            size: (1444.0, 1080.0),
+            size: (OPENING.0 as f32, OPENING.1 as f32),
             fades: Rc::default(),
             text: std::cell::Cell::new(1.0),
             player: None,
@@ -2983,7 +2987,7 @@ fn main() {
         }
     }
     // The Avalonia app's default size.
-    if let Err(e) = vergence_widgets::run(AlbumWall::new(), (1444, 1080)) {
+    if let Err(e) = vergence_widgets::run(AlbumWall::new(), OPENING) {
         eprintln!("vergence-albumwall: {e}");
         std::process::exit(1);
     }
