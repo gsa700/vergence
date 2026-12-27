@@ -28,6 +28,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use crate::panes::Node;
+
 /// What one window keeps: its token, its tabs' working directories in
 /// order, and the keeper's shell for each tab that has one (by the tab's
 /// place): after a restart a tab attaches to it again.
@@ -40,6 +42,19 @@ pub struct WindowState {
     /// attaches at the size its output was drawn for. At any other, the
     /// lines a wide program drew are broken up in the scrollback for good.
     pub sizes: Vec<(usize, (u16, u16))>,
+    /// The tabs of split panes: each pane is one of `tabs` above, and these
+    /// say which of them, in a row, share a tab. Read without them (an older
+    /// Terminal, a broken line) each pane is a tab, and no shell is lost.
+    pub splits: Vec<Split>,
+}
+
+/// A tab of split panes: its first pane's place among the window's, how its
+/// room is divided (its panes numbered from 0), and which has the keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Split {
+    pub first: usize,
+    pub active: usize,
+    pub tree: Node,
 }
 
 impl WindowState {
@@ -54,10 +69,10 @@ impl WindowState {
     }
 }
 
-/// The most windows and tabs a state file is read with (a bad file opens no
+/// The most windows and tabs (each pane counted) a state file is read with (a bad file opens no
 /// more than this), and the longest directory kept.
 const MAX_WINDOWS: usize = 64;
-const MAX_TABS: usize = 64;
+const MAX_TABS: usize = 256;
 const MAX_PATH: usize = 4096;
 
 pub fn state_path() -> Option<PathBuf> {
@@ -70,6 +85,7 @@ pub fn state_path() -> Option<PathBuf> {
 /// The windows a state file keeps: "`window <token>`" lines, each followed by
 /// "`tab <directory>`" lines, each of those followed by a "`keep <id>`" line
 /// and a "`size <columns> <rows>`" line if the keeper holds its shell;
+/// "`split <active> <tree>`" ([`Node::words`]) makes one tab of the last ones;
 /// anything else is passed over (a broken file opens no more than it can
 /// make sense of).
 pub fn parse(text: &str) -> Vec<WindowState> {
@@ -104,6 +120,19 @@ pub fn parse(text: &str) -> Vec<WindowState> {
             && w.size_of(at).is_none()
         {
             w.sizes.push((at, (cols, rows)));
+        } else if let Some((active, tree)) = line.strip_prefix("split ").and_then(|v| v.trim().split_once(' '))
+            && let (Ok(active), Some(tree)) = (active.parse::<usize>(), Node::from_words(tree, MAX_TABS))
+            && let Some(w) = windows.last_mut()
+        {
+            let panes = tree.leaves().len();
+            let free = w.splits.last().map_or(0, |s| s.first + s.tree.leaves().len());
+            if let Some(first) = w.tabs.len().checked_sub(panes)
+                && first >= free
+                && panes > 1
+                && active < panes
+            {
+                w.splits.push(Split { first, active, tree });
+            }
         }
     }
     windows
@@ -111,7 +140,7 @@ pub fn parse(text: &str) -> Vec<WindowState> {
 
 pub fn render(windows: &[WindowState]) -> String {
     let mut out = String::from(
-        "# vergence-term's windows: each one's persistence token (the server remembers\n# where it was by it), its tabs' working directories, and the keeper's shell for\n# each with its size. No titles or text.\n",
+        "# vergence-term's windows: each one's persistence token (the server remembers\n# where it was by it), its tabs' working directories, and the keeper's shell for\n# each with its size; split: the last ones share a tab. No titles or text.\n",
     );
     for w in windows {
         out += &format!("window {}\n", w.token);
@@ -122,6 +151,9 @@ pub fn render(windows: &[WindowState]) -> String {
             }
             if let Some((cols, rows)) = w.size_of(i) {
                 out += &format!("size {cols} {rows}\n");
+            }
+            if let Some(s) = w.splits.iter().find(|s| s.first + s.tree.leaves().len() == i + 1) {
+                out += &format!("split {} {}\n", s.active, s.tree.words());
             }
         }
     }
@@ -394,6 +426,7 @@ mod tests {
                 tabs: vec!["/home/d".into(), "/tmp".into()],
                 keeps: vec![(1, 42)],
                 sizes: vec![(1, (149, 41))],
+                ..Default::default()
             },
             WindowState { token: "b".repeat(32), tabs: vec![], ..Default::default() },
         ];
@@ -415,6 +448,39 @@ mod tests {
         let many: String = (0..100).map(|i| format!("window t{i}\n")).collect();
         assert_eq!(parse(&many).len(), MAX_WINDOWS);
         assert_eq!(parse("window aa\ntab /with spaces/ok\n")[0].tabs, ["/with spaces/ok"]);
+    }
+
+    #[test]
+    fn a_split_tab_round_trips_and_a_broken_one_is_plain_tabs() {
+        let tree = Node::from_words("side 0.3 . stack 0.625 . .", 9).unwrap();
+        let dirs = |n: usize| (0..n).map(|i| format!("/{i}")).collect::<Vec<_>>();
+        let w = WindowState {
+            token: "t".into(),
+            tabs: dirs(6),
+            keeps: (0..6).map(|i| (i, i as u64 + 10)).collect(),
+            splits: vec![
+                Split { first: 1, active: 2, tree },
+                Split { first: 4, active: 0, tree: Node::from_words("stack 0.5 . .", 9).unwrap() },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(parse(&render(std::slice::from_ref(&w))), [w]);
+        for bad in [
+            "split 0 side 0.5 . . .",          // more than a tree
+            "split 0 side 0.5 .",              // less than one
+            "split 2 side 0.5 . .",            // no such pane
+            "split 0 .",                       // not split
+            "split 0 side nan . .",            // no share
+            "split 0 side 0.5 . up 1 . .",     // no such way
+            "split 0 side 0.5 . side 0.5 . .", // more panes than there are
+            "split",
+        ] {
+            let got = parse(&format!("window aa\ntab /x\nkeep 1\ntab /y\nkeep 2\n{bad}\n"));
+            assert_eq!((got[0].tabs.len(), got[0].keeps.len(), got[0].splits.len()), (2, 2, 0), "{bad}");
+        }
+        let twice = parse("window aa\ntab /x\ntab /y\nsplit 0 side 0.5 . .\nsplit 0 side 0.5 . .\n");
+        assert_eq!(twice[0].splits.len(), 1, "a pane is in one tab");
+        assert!(Node::from_words(&"side 0.5 ".repeat(100_000), 256).is_none(), "no deeper than there are panes");
     }
 
     #[test]
@@ -443,6 +509,7 @@ mod tests {
                 tabs: tabs.clone(),
                 keeps: vec![(0, 7), (2, 9)],
                 sizes: vec![(0, (80, 24)), (2, (149, 41))],
+                ..Default::default()
             },
         );
         p.forget_shells(a, |id| id == 9);
@@ -452,7 +519,8 @@ mod tests {
                 token: "t".repeat(32),
                 tabs: tabs.clone(),
                 keeps: vec![(2, 9)],
-                sizes: vec![(2, (149, 41))]
+                sizes: vec![(2, (149, 41))],
+                ..Default::default()
             }]
         );
         p.forget_shells(a, |_| false);

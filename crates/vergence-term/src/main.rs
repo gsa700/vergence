@@ -84,7 +84,7 @@ use std::{
 use draw::Metrics;
 use menu::{Item, Menu};
 use palette::{Palette, palette};
-use panes::{Axis, Node};
+use panes::Axis;
 use select::Pos;
 use session::{NEWS_DRAW, NEWS_STATE, Tab, lock};
 use settings::{CursorShape, Settings, config, scrollback_of, set_scroll_on_output, term_flag, watch_settings};
@@ -187,6 +187,8 @@ struct Terminal {
     start_keeps: Vec<Option<u64>>,
     /// And the size each had (program.rs).
     start_sizes: Vec<Option<(u16, u16)>>,
+    /// Which of them share a tab, split.
+    start_splits: Vec<program::Split>,
     /// The terminals' sizes changed since they were last kept, and a timer
     /// is set to keep them (once, not at every step of a drag).
     resized: bool,
@@ -405,6 +407,7 @@ impl Terminal {
             start_dirs: Vec::new(),
             start_keeps: Vec::new(),
             start_sizes: Vec::new(),
+            start_splits: Vec::new(),
             resized: false,
             resized_timer: false,
             start_cwd: None,
@@ -796,18 +799,15 @@ impl App for Terminal {
             self.tabs = std::mem::take(&mut self.moved);
             self.open_with = 0;
         }
+        let mut opened = Vec::new();
         for _ in 0..self.open_with {
             match self.start(self.fits.0, self.fits.1) {
-                Some((id, session)) => self.tabs.push(Tab {
-                    id: NEXT_TAB.fetch_add(1, Ordering::SeqCst),
-                    tree: Node::Leaf(id),
-                    panes: vec![(id, session)],
-                    active: id,
-                    bell: false,
-                }),
+                Some(terminal) => opened.push(terminal),
                 None => std::process::exit(1),
             }
         }
+        let splits = std::mem::take(&mut self.start_splits);
+        self.tabs.extend(Terminal::tabs_of(opened, splits));
         // The first tab divided: side by side, then each new pane the other way.
         for n in 1..self.open_panes {
             self.split_active(if n % 2 == 1 { Axis::Side } else { Axis::Stack });
@@ -1127,7 +1127,7 @@ fn main() {
                         token: String::new(),
                         tabs: vec![String::new(); left.len()],
                         keeps: left.into_iter().enumerate().collect(),
-                        sizes: Vec::new(),
+                        ..Default::default()
                     });
                 }
             }
@@ -1136,6 +1136,7 @@ fn main() {
                 terminal.open_with = first.tabs.len().max(1);
                 terminal.start_keeps = (0..first.tabs.len()).map(|i| first.keep_of(i)).collect();
                 terminal.start_sizes = (0..first.tabs.len()).map(|i| first.size_of(i)).collect();
+                terminal.start_splits = first.splits;
                 terminal.present = first.token;
                 terminal.start_dirs = first.tabs;
                 terminal.program.borrow_mut().restore = kept;
