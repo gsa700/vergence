@@ -39,9 +39,10 @@ use vergence_widgets::{Element, Program, Theme, Window};
 
 use bar::bar_for;
 
-/// The content size to open at: with the bar the server draws above it, the
-/// Avalonia window's 1444 by 1080. The server fits it to a smaller screen.
-const OPENING: (u32, u32) = (1444, 1044);
+/// The content size to open at: the Avalonia window's width, and a height that
+/// leaves room above and below on a 1920×1080 screen (AlbumWall's too). The
+/// server centers it, and fits it to a smaller screen.
+const OPENING: (u32, u32) = (1444, 968);
 /// Small enough that the window, its bar and the dock still fit on a
 /// 1920×1080 screen at 1.25 (1536×864 points).
 const MIN: (f64, f64) = (1000.0, 640.0);
@@ -409,14 +410,16 @@ impl Program for Deadwax {
         if name != "Tracks" {
             return;
         }
-        self.track_offset = offset;
+        let before = std::mem::replace(&mut self.track_offset, offset);
         if let Some(want) = self.placed {
             if (want - offset).abs() < 1.0 {
                 self.placed = None;
             }
             return;
         }
-        if offset < 0.5 && self.hand_at.is_none() && self.tracks_index.is_none() {
+        // Where it was already: a list's first place is told too, and no hand
+        // put it there. (Taken for one, the list stopped following.)
+        if (offset - before).abs() < 0.5 {
             return;
         }
         self.hand_at = Some(Instant::now());
@@ -707,6 +710,19 @@ mod tests {
         app.scrolled("Tracks", at - 30.0);
         app.scroll_span("Tracks", short);
         assert!(app.scroll_to().is_empty());
+    }
+
+    /// A list that fits is told of at its top; the log then takes its room.
+    #[test]
+    fn the_first_place_told_is_not_a_hand() {
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("reread"));
+        let fits = vergence_widgets::ScrollSpan { content: 384.0, view: 473.0, across: 1120.0 };
+        app.scroll_span("Tracks", fits);
+        assert!(app.scroll_to().is_empty());
+        app.scrolled("Tracks", 0.0);
+        app.scroll_span("Tracks", vergence_widgets::ScrollSpan { view: 305.0, ..fits });
+        assert!((app.scroll_to()[0].1 - 79.0).abs() < 0.5);
     }
 
     #[test]
