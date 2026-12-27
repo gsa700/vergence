@@ -5,6 +5,9 @@
 #   FAR_HOST=box   the far session on another computer, over a real SSH: its
 #                  programs in the same folder there ($TARGET), what the test
 #                  makes there in the same $base. Empty: on this one.
+#   FAR_LINK=...   it is on this one, but reached by ssh with these options and
+#                  host (shared-link.sh sets it).
+#   PICTURE_TAP=1  the picture's times there in $base/tap.log (picture-tap.py).
 #   FAR_BIN=dir    its programs from there: an older version.
 #   VIEWER_BIN=dir the Remote window's program from there: likewise.
 #   FAR_DESK=1     it is one with a desk, which can be locked (here in memory).
@@ -54,11 +57,15 @@ EOF
     # vergence-remote there, in an environment as a login's own.
     cat >"$base/far.sh" <<EOF
 #!/bin/sh
+tap=
+case "${PICTURE_TAP:-} \$*" in
+1*--clipboard*) tap="python3 $ROOT/tools/display-suite/picture-tap.py $base/tap.log" ;;
+esac
 exec env -u WAYLAND_DISPLAY -u VERGENCE_BUS -u VCTL_SOCKET XDG_RUNTIME_DIR="$login" HOME="$base/home" \\
     VERGENCE_MONITORLESS_DIR="$mrun" VERGENCE_REMOTE_LOCAL=allow \\
     VERGENCE_SESSION="$base/session.sh" VERGENCE_SERVER="$bin/vergence-server" \\
     VERGENCE_DEFAULTS=none VERGENCE_CONTROL=1 VERGENCE_SOUND_OFF=pace PATH="$bin:/usr/local/bin:/usr/bin:/bin" \\
-    "$bin/vergence-remote" "\$@"
+    \$tap "$bin/vergence-remote" "\$@"
 EOF
     log=$base/ssh.log
     : >"$log"
@@ -71,7 +78,7 @@ while [ "\$1" != -- ]; do options="\$options \$1"; shift; done
 shift 3
 echo "\$\$ \$*" >>"$log"
 set -- "$base/far.sh" "\$@"
-[ -z "${FAR_HOST:-}" ] || set -- /usr/bin/ssh \$options "${FAR_HOST:-}" "\$@"
+[ -z "${FAR_LINK:-${FAR_HOST:-}}" ] || set -- /usr/bin/ssh \$options ${FAR_LINK:-${FAR_HOST:-}} "\$@"
 case "\$*" in
 *--files*) exec ${FILES_LINK:+python3 "$ROOT/tools/display-suite/slow-link.py" $FILES_LINK} "\$@" ;;
 esac
