@@ -1063,6 +1063,8 @@ impl AlbumWall {
     fn send(&self, c: Command) {
         if matches!(c, Command::Play { .. } | Command::Load { .. } | Command::Shuffle { .. }) {
             self.bar_coming.set(Some(std::time::Instant::now()));
+        } else if matches!(c, Command::Stop) {
+            self.bar_coming.set(None);
         }
         if let Some(p) = &self.player {
             p.send(c);
@@ -1089,6 +1091,12 @@ impl AlbumWall {
             let mut s = p.state.lock().unwrap_or_else(|e| e.into_inner());
             s.ended.take()
         };
+        // The play bar has been and gone, however soon: no room is kept for
+        // it (what plays next asks for its own). Kept its three seconds, a
+        // short track's end left the wall scrolling clear of a bar not there.
+        if ended.is_some() {
+            self.bar_coming.set(None);
+        }
         let (Some(tag), Some((_, albums, _))) = (ended, &self.shown) else { return };
         // The albums the wall shows: with a search in the box, only those.
         let order = self.order_of(albums);
