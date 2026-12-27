@@ -80,7 +80,10 @@ impl SelectionHandler for Server {
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        let kinds = source.map(|s| s.mime_types());
+        let mut kinds = source.map(|s| s.mime_types());
+        if let Some(k) = &mut kinds {
+            k.retain(|k| !vergence_protocol::window::own_kind(k));
+        }
         self.native_selection_offer(ty, kinds.clone().unwrap_or_default());
         if let Some(xwm) = self.xwm.as_mut()
             && let Err(e) = xwm.new_selection(ty, kinds)
@@ -99,6 +102,10 @@ impl SelectionHandler for Server {
         _seat: Seat<Self>,
         owner: &crate::native::ClipOwner,
     ) {
+        // (Not offered to it, but it may ask all the same.)
+        if vergence_protocol::window::own_kind(&mime_type) {
+            return;
+        }
         match owner {
             crate::native::ClipOwner::Native(client) => self.native_selection_send(ty, *client, mime_type, fd),
             crate::native::ClipOwner::Server(text) => crate::native::write_clip_text(text.clone(), fd),

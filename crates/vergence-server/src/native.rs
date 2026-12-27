@@ -2731,9 +2731,8 @@ impl Server {
     /// The clipboard becomes one the server holds for `owner`, for every kind
     /// of client.
     pub fn server_holds(&mut self, kinds: Vec<String>, owner: ClipOwner) {
-        // (The mark is between the server and native clients: no kind to paste.)
         let mut plain = kinds.clone();
-        plain.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+        plain.retain(|k| !vergence_protocol::window::own_kind(k));
         self.selection_set(SelectionTarget::Clipboard, plain.clone(), owner);
         if let Some(xwm) = self.xwm.as_mut() {
             let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(plain));

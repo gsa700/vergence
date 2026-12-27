@@ -110,6 +110,12 @@ enum Ask {
         dir: PathBuf,
         names: Vec<String>,
     },
+    /// Hidden items are among what was copied there (far.rs).
+    HiddenFar {
+        list: far::List,
+        dir: PathBuf,
+        names: Vec<String>,
+    },
     /// Delete these for good.
     Forever(Vec<PathBuf>),
     EmptyTrash,
@@ -350,6 +356,8 @@ enum Msg {
     /// A box pulled over the files, or a click on the ground between them.
     Boxing(vergence_widgets::Boxing),
     Answer(Option<ops::Clash>),
+    /// Hidden items copied on another computer: too, or only the rest.
+    Hidden(bool),
     Confirm(bool),
     NameTyped(String),
     NameDone,
@@ -985,6 +993,12 @@ impl Program for Viewer {
                 }
                 _ => {}
             },
+            Msg::Hidden(too) => {
+                if let Some(Ask::HiddenFar { list, dir, .. }) = self.ask.take() {
+                    self.far_hidden(dir, list, too);
+                    self.far_goes_on(window);
+                }
+            }
             Msg::Confirm(yes) => match self.ask.take() {
                 Some(Ask::Extract { archives, into, seen, .. }) if yes => {
                     self.start_extract(archives, into, Some(seen))

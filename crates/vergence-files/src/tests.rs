@@ -479,7 +479,7 @@ fn a_paste_is_of_the_files_only_while_the_clipboard_is_still_theirs() {
 fn files_copied_elsewhere_are_listed_asked_about_and_made_here() {
     use crate::ops::tests::tmp;
     use vergence_protocol::window::{COPY_ELSEWHERE, COPY_FILES, COPY_FILES_LIST};
-    let d = tmp("far");
+    let d = tmp("from-far");
     let (there, here) = (d.join("there"), d.join("here"));
     std::fs::create_dir_all(there.join("tree/in")).unwrap();
     std::fs::create_dir(&here).unwrap();
@@ -529,6 +529,30 @@ fn files_copied_elsewhere_are_listed_asked_about_and_made_here() {
     assert_eq!(std::fs::read_to_string(here.join("one")).unwrap(), "old");
     assert!(v.notice.take().is_some_and(|n| n.contains("originals")), "a cut says that it was a copy");
     assert_eq!(std::fs::read_dir(&here).unwrap().count(), 3, "nothing hidden stays");
+    // Hidden items are asked about before anything else, and left out if so said.
+    let _ = std::fs::write(there.join(".profile"), "run me");
+    let items = [there.join(".profile"), there.join("one")];
+    let list = || {
+        let (read, write) = vergence_protocol::sock::pipe().unwrap();
+        far::write_list(&items, &mut std::fs::File::from(write)).unwrap();
+        Some(read)
+    };
+    for too in [false, true] {
+        v.run(cmd::PASTE, &mut w);
+        v.clipboard_comes(COPY_FILES_LIST, list());
+        while !v.far_goes_on(&mut w) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(&v.ask, Some(Ask::HiddenFar { names, .. }) if names == &[".profile"]));
+        v.update(Msg::Hidden(too), &mut w);
+        // Then the names taken here, of what is still to come.
+        assert!(
+            matches!(&v.ask, Some(Ask::ClashFar { list, names, .. }) if names == &["one"] && list.len() == 1 + too as usize)
+        );
+        v.update(Msg::Answer(None), &mut w);
+        assert!(v.far.is_none());
+    }
+    assert!(!here.join(".profile").exists());
     // Not to be had any more, or an end that only closes: a word, and no more.
     v.run(cmd::PASTE, &mut w);
     v.clipboard_comes(COPY_FILES_LIST, None);

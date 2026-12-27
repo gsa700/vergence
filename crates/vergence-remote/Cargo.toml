@@ -7,6 +7,8 @@ publish.workspace = true
 description = "Vergence Remote's protocol (remote milestone 1): messages between a viewer and a Vergence host over SSH, frames of compressed rectangles, input; everything from the other side is untrusted"
 
 [dependencies]
+# Files' names and words from the other side, made plain (no dependencies).
+vergence-types.workspace = true
 # The host's side only (is Vergence Remote on here? whose socket is it?);
 # the portable core (proto, lz, client) uses none of them.
 vergence-config.workspace = true

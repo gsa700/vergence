@@ -65,6 +65,9 @@ pub struct Clip {
     /// Files to be pasted here, until the host has them ready: as what, the
     /// ticket, and where they go.
     fetching: Vec<(u32, u64, OwnedFd)>,
+    /// The person stopped files going there: that copy is not given again,
+    /// however often it is asked for, until something is copied anew.
+    refused: bool,
     /// The copies under way. They go on when the keyboard is elsewhere.
     pub carried: Carrying,
     /// What the last list of files taken said, and the last given.
@@ -100,6 +103,7 @@ impl Clip {
             files: false,
             through: None,
             fetching: Vec::new(),
+            refused: false,
             carried: Carrying::default(),
             listed,
             word: Arc::default(),
@@ -127,11 +131,16 @@ impl Clip {
         let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner())[gives as usize];
         let carry = Carry::start(command, ticket, pipe, gives, move |r| {
             if let Err(why) = r {
-                eprintln!("vergence-remote-viewer: files not all copied: {why}");
+                eprintln!("vergence-remote-viewer: files not all copied: {why:?}");
                 say(failed);
             }
         });
         self.carried.add(carry, listed);
+    }
+
+    /// Stop was pressed on copy `id`'s line.
+    pub fn stop_copy(&mut self, id: u64) {
+        self.refused |= self.carried.stop(id);
     }
 
     /// What is under way ends, and files with it.
@@ -193,6 +202,7 @@ impl Clip {
             return;
         }
         self.theirs = None;
+        self.refused = false;
         self.news = !kinds.is_empty() || !self.here.is_empty();
         self.here = kinds.to_vec();
         self.tell();
@@ -256,7 +266,7 @@ impl Clip {
                 }
             }
             Msg::AskFiles { id, offer, ticket } => {
-                let current = self.live() && self.theirs.is_none() && offer == self.ours && self.files;
+                let current = self.live() && self.theirs.is_none() && offer == self.ours && self.files && !self.refused;
                 let room = self.asked.len() < 4 && self.carried.going() < MOST_CARRIED;
                 if current && room && Files::of(&self.here) != Files::None {
                     self.asked.push((id, Asked::Files(ticket), FILES_KIND.into()));
@@ -295,6 +305,11 @@ impl Clip {
         };
         let what = match what {
             Asked::What(what) => what,
+            // (Stopped since: those asked for before are not given either.)
+            Asked::Files(_) if self.refused => {
+                self.traffic.say(Msg::End { id, why: Why::Gone });
+                return;
+            }
             Asked::Files(ticket) => return self.carry(id, ticket, pipe, true),
         };
         let word = self.word.clone();
@@ -331,6 +346,7 @@ impl Clip {
         self.on = on;
         self.traffic.say(self.share_word());
         if on {
+            self.refused = false;
             self.news = !self.here.is_empty();
             self.tell();
             return None;
@@ -534,6 +550,37 @@ mod tests {
             c.focus(false);
             assert_eq!(c.hear(Msg::AskFiles { id: 2, offer: 1, ticket: 6 }), None, "the person is elsewhere");
         }
+    }
+
+    #[test]
+    fn files_stopped_are_not_given_again_until_something_is_copied() {
+        let (mut c, rx) = clip(true);
+        c.files_through(Some(vec!["sleep".into(), "20".into()]));
+        c.focus(true);
+        c.hear(Msg::Share { on: true, files: true });
+        let copied = |n: u8| kinds(&[&FILES[..], &[["x-vergence-copy/1", "x-vergence-copy/2"][n as usize]]].concat());
+        c.changed(&copied(0));
+        let ask = |id, offer| Msg::AskFiles { id, offer, ticket: 5 };
+        // One under way, and one this desktop has not handed over yet.
+        assert!(c.hear(ask(1, 1)).is_some() && c.hear(ask(2, 1)).is_some());
+        let (r, _w) = std::io::pipe().unwrap();
+        c.data(FILES_KIND, Some(r.into()), || {});
+        assert_eq!(c.carried.going(), 1);
+        let id = c.carried.lines("desk")[0].1.unwrap();
+        c.stop_copy(id);
+        let (r, _w2) = std::io::pipe().unwrap();
+        c.data(FILES_KIND, Some(r.into()), || {});
+        assert_eq!(c.carried.going(), 0, "nor the one asked for before");
+        assert_eq!(c.hear(ask(3, 1)), None);
+        // Named to it again, as a crossing offer has it: still that copy.
+        c.hear(Msg::Offer { offer: 9, text: false, picture: false, files: Files::None, copy: 0, seen: 77 });
+        let last =
+            rx.try_iter().filter_map(|m| if let Msg::Offer { offer, .. } = m { Some(offer) } else { None }).last();
+        assert_eq!(c.hear(ask(4, last.unwrap())), None);
+        c.changed(&copied(1));
+        let last =
+            rx.try_iter().filter_map(|m| if let Msg::Offer { offer, .. } = m { Some(offer) } else { None }).last();
+        assert!(c.hear(ask(5, last.unwrap())).is_some());
     }
 
     #[test]

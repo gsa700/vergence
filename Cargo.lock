@@ -2553,6 +2553,7 @@ dependencies = [
  "vergence-fuzz",
  "vergence-protocol",
  "vergence-sound",
+ "vergence-types",
 ]
 
 [[package]]

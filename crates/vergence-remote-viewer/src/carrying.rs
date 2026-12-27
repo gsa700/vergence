@@ -64,7 +64,8 @@ fn words(gives: bool, how: How, listed: Option<Listed>, bytes: u64, host: &str) 
         How::Going => {
             let verb = if gives { "Sending" } else { "Receiving" };
             // (What goes is a little more than the files: their names too.)
-            let far = match listed {
+            // Far more than was said: only what is so.
+            let far = match listed.filter(|l| bytes <= l.bytes.saturating_add(l.bytes / 10).saturating_add(64 << 20)) {
                 Some(l) => format!("{} of {}", size_words(bytes.min(l.bytes)), size_words(l.bytes)),
                 None => size_words(bytes),
             };
@@ -76,6 +77,8 @@ fn words(gives: bool, how: How, listed: Option<Listed>, bytes: u64, host: &str) 
 }
 
 struct One {
+    /// Which it is, however the lines have moved since they were drawn.
+    id: u64,
     carry: Carry,
     listed: Option<Listed>,
     /// Since when it is over.
@@ -84,7 +87,10 @@ struct One {
 
 /// The copies under way, and those just over.
 #[derive(Default)]
-pub struct Carrying(Vec<One>);
+pub struct Carrying(Vec<One>, u64);
+
+/// A line to draw: its words, and the copy that Stop ends, if it can be.
+pub type Line = (String, Option<u64>);
 
 impl Carrying {
     pub fn add(&mut self, carry: Carry, listed: Option<Listed>) {
@@ -93,7 +99,8 @@ impl Carrying {
         {
             self.0.remove(i);
         }
-        self.0.push(One { carry, listed, over: None });
+        self.1 += 1;
+        self.0.push(One { id: self.1, carry, listed, over: None });
     }
 
     /// How many are under way.
@@ -105,10 +112,15 @@ impl Carrying {
         self.0.clear();
     }
 
-    pub fn stop(&self, n: usize) {
-        if let Some(o) = self.0.get(n) {
-            o.carry.stop();
+    /// Stop pressed on copy `id`'s line. Of one that goes from here, every
+    /// copy of it ends (true): the far side may have asked for it many times.
+    pub fn stop(&self, id: u64) -> bool {
+        let Some(o) = self.0.iter().find(|o| o.id == id) else { return false };
+        o.carry.stop();
+        if o.carry.gives {
+            self.0.iter().filter(|o| o.carry.gives).for_each(|o| o.carry.stop());
         }
+        o.carry.gives
     }
 
     /// Those over for long enough go. Whether any are left to show.
@@ -120,31 +132,37 @@ impl Carrying {
         !self.0.is_empty()
     }
 
-    /// Each line's words, and whether it can be stopped.
-    pub fn lines(&self, host: &str) -> Vec<(String, bool)> {
+    /// The lines, those that can be stopped first: a low window has no room
+    /// for all.
+    pub fn lines(&self, host: &str) -> Vec<Line> {
         let line = |o: &One| {
             let how = match (o.carry.over(), o.carry.whole()) {
                 (false, _) => How::Going,
                 (true, true) => How::Whole,
                 (true, false) => How::Short,
             };
-            (words(o.carry.gives, how, o.listed, o.carry.bytes.load(Ordering::Relaxed), host), how == How::Going)
+            (
+                words(o.carry.gives, how, o.listed, o.carry.bytes.load(Ordering::Relaxed), host),
+                (how == How::Going).then_some(o.id),
+            )
         };
-        self.0.iter().map(line).collect()
+        let mut all: Vec<Line> = self.0.iter().map(line).collect();
+        all.sort_by_key(|l| l.1.is_none());
+        all
     }
 }
 
 /// Where the lines were drawn, for the pointer.
 #[derive(Default)]
 pub struct Drawn {
-    lines: Vec<(Rect, Option<Rect>)>,
+    lines: Vec<(Rect, Option<(u64, Rect)>)>,
 }
 
 /// What is under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Line,
-    Stop(usize),
+    Stop(u64),
 }
 
 const HIGH: f32 = 36.0;
@@ -153,8 +171,8 @@ const STEP: f32 = HIGH + 6.0;
 impl Drawn {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let within = |r: &Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-        let n = self.lines.iter().position(|(r, _)| within(r))?;
-        Some(if self.lines[n].1.as_ref().is_some_and(within) { Hit::Stop(n) } else { Hit::Line })
+        let (_, stop) = self.lines.iter().find(|(r, _)| within(r))?;
+        Some(stop.as_ref().filter(|(_, r)| within(r)).map_or(Hit::Line, |(id, _)| Hit::Stop(*id)))
     }
 
     /// How far down the lines reach.
@@ -171,12 +189,27 @@ pub struct Look {
     pub lit: Color,
 }
 
+/// The start of `words` that is no wider than `room`, as `measure` says.
+fn fitted(words: &str, room: f32, mut measure: impl FnMut(&str) -> f32) -> String {
+    if measure(words) <= room {
+        return words.to_string();
+    }
+    let start = |n: usize| words.chars().take(n).collect::<String>().trim_end().to_string() + "…";
+    // The most characters that fit: at least `some`, fewer than `all`.
+    let (mut some, mut all) = (0, words.chars().count());
+    while some + 1 < all {
+        let half = (some + all) / 2;
+        *(if measure(&start(half)) <= room { &mut some } else { &mut all }) = half;
+    }
+    if some == 0 { String::new() } else { start(some) }
+}
+
 /// The lines drawn, centered in `width` from `top` down; `over`: what the
 /// pointer is on.
 pub fn draw(
     scene: &mut Scene,
     fonts: &mut Fonts,
-    lines: &[(String, bool)],
+    lines: &[Line],
     (width, top): (f32, f32),
     look: &Look,
     over: Option<Hit>,
@@ -188,15 +221,19 @@ pub fn draw(
     };
     let stop_w = measure(scene, fonts, "Stop") + 24.0;
     for (n, (words, going)) in lines.iter().enumerate() {
+        // Stop is always in the window, whatever becomes of the words.
+        let rest = 16.0 + if going.is_some() { 12.0 + stop_w + 6.0 } else { 16.0 };
+        let room = (width - 8.0 - rest).max(0.0);
+        let words = fitted(words, room, |s| measure(scene, fonts, s));
         // In steps, so that it does not shake as the numbers change.
-        let w = (measure(scene, fonts, words) / 24.0).ceil() * 24.0;
-        let all = 16.0 + w + if *going { 12.0 + stop_w + 6.0 } else { 16.0 };
+        let w = ((measure(scene, fonts, &words) / 24.0).ceil() * 24.0).min(room);
+        let all = rest + w;
         let r = Rect::new(((width - all) / 2.0).round().max(4.0), top + n as f32 * STEP, all, HIGH);
         scene.fill_rounded(r, HIGH / 2.0, look.ground);
-        text(scene, fonts, face, 13.0, look.ink, Point::new(r.x + 16.0, r.y + 23.0), words);
-        let stop = going.then(|| Rect::new(r.x + r.w - 6.0 - stop_w, r.y + 6.0, stop_w, HIGH - 12.0));
-        if let Some(b) = stop {
-            let fill = if over == Some(Hit::Stop(n)) { look.lit } else { look.button };
+        text(scene, fonts, face, 13.0, look.ink, Point::new(r.x + 16.0, r.y + 23.0), &words);
+        let stop = going.map(|id| (id, Rect::new(r.x + r.w - 6.0 - stop_w, r.y + 6.0, stop_w, HIGH - 12.0)));
+        if let Some((id, b)) = stop {
+            let fill = if over == Some(Hit::Stop(id)) { look.lit } else { look.button };
             scene.fill_rounded(b, b.h / 2.0, fill);
             text(scene, fonts, face, 13.0, look.ink, Point::new(b.x + 12.0, r.y + 23.0), "Stop");
         }
@@ -247,16 +284,53 @@ mod tests {
         }
         assert_eq!(c.going(), 0);
         assert!(c.follow());
-        assert_eq!(c.lines("desk"), [("Not all of the files came from desk".to_string(), false)]);
+        assert_eq!(c.lines("desk"), [("Not all of the files came from desk".to_string(), None)]);
         c.0[0].over = Instant::now().checked_sub(AFTER);
         assert!(!c.follow());
     }
 
     #[test]
+    fn stop_is_in_the_window_whatever_the_words_and_its_width() {
+        let ink = Color::rgb(0, 0, 0);
+        let look = Look { ground: ink, ink, button: ink, lit: ink };
+        let mut fonts = Fonts::system();
+        if fonts.face("sans-serif", 400, false).is_none() {
+            return;
+        }
+        let long = format!("Sending 3 items to {}", "W".repeat(4000));
+        for (width, words) in [(1200.0, long.as_str()), (200.0, long.as_str()), (96.0, "Sending"), (900.0, "Sending")] {
+            let d =
+                draw(&mut Scene::new(width, 200.0), &mut fonts, &[(words.into(), Some(3))], (width, 20.0), &look, None);
+            let (line, Some((3, stop))) = &d.lines[0] else { panic!("no Stop") };
+            assert!(line.x >= 0.0 && line.x + line.w <= width, "{width}: {line:?}");
+            assert!(stop.x >= line.x && stop.x + stop.w <= line.x + line.w, "{width}: {stop:?}");
+        }
+    }
+
+    #[test]
+    fn stop_ends_the_copy_it_was_drawn_for_and_every_one_of_what_goes_out() {
+        let mut c = Carrying::default();
+        let mut pipes = Vec::new();
+        for gives in [false, true, true, false] {
+            let (r, w) = std::io::pipe().unwrap();
+            let (end, kept): (std::os::fd::OwnedFd, std::os::fd::OwnedFd) =
+                if gives { (r.into(), w.into()) } else { (w.into(), r.into()) };
+            pipes.push(kept);
+            c.add(Carry::start(&["sleep".into(), "20".into()], 1, end, gives, |_| {}), None);
+        }
+        assert!(!c.stop(1));
+        assert_eq!(c.going(), 3);
+        c.0.remove(0);
+        assert!(c.stop(2), "the lines moved, the copy is the same");
+        assert_eq!(c.going(), 1);
+        assert_eq!(c.lines("desk")[0].1, Some(4), "what can be stopped is first");
+    }
+
+    #[test]
     fn the_pointer_finds_stop_and_the_line_around_it() {
-        let line = (Rect::new(100.0, 20.0, 200.0, 36.0), Some(Rect::new(240.0, 26.0, 54.0, 24.0)));
+        let line = (Rect::new(100.0, 20.0, 200.0, 36.0), Some((7, Rect::new(240.0, 26.0, 54.0, 24.0))));
         let d = Drawn { lines: vec![line] };
-        assert_eq!(d.hit(250.0, 30.0), Some(Hit::Stop(0)));
+        assert_eq!(d.hit(250.0, 30.0), Some(Hit::Stop(7)));
         assert_eq!(d.hit(120.0, 30.0), Some(Hit::Line));
         assert_eq!(d.hit(250.0, 60.0), None);
     }

@@ -242,6 +242,21 @@ fn sound() -> ExitCode {
     }
 }
 
+/// The viewer's side of the files' stream. With its computer gone the whole
+/// program ends: what it was to write may be stuck on its way there for good.
+struct OrOut(vergence_remote::files::Patient);
+
+impl std::io::Read for OrOut {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(b).inspect_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                eprintln!("vergence-remote: the files: {e}");
+                std::process::exit(1);
+            }
+        })
+    }
+}
+
 /// `--files`: what a viewer or somebody here pastes, carried between the
 /// viewer and the program here that the session names, until it is whole or
 /// the session says that it is to stop.
@@ -253,7 +268,7 @@ fn files() -> ExitCode {
     let (Ok(r), Ok(mut w)) = (ours(std::io::stdin().as_fd()), ours(std::io::stdout().as_fd())) else {
         return ExitCode::from(1);
     };
-    let mut r = BufReader::with_capacity(4 * files::PIECE, r);
+    let mut r = BufReader::with_capacity(4 * files::PIECE, OrOut(files::Patient::new(r.into())));
     let asked = files::write_opening(&mut w)
         .map_err(proto::Error::Io)
         .and_then(|()| files::read_opening(&mut r))
@@ -288,6 +303,7 @@ fn files() -> ExitCode {
         return ExitCode::from(1);
     }
     let count = std::sync::atomic::AtomicU64::new(0);
+    let mut w = files::Steady::new(w);
     let went = if gives { files::take(pipe, &mut r, &mut w, &count) } else { files::give(pipe, r, &mut w, &count) };
     match went {
         Ok(()) => ExitCode::SUCCESS,

@@ -179,6 +179,19 @@ impl Viewer {
                     b("Replace", Msg::Answer(Some(ops::Clash::Replace)), true),
                 ]));
             }
+            Some(Ask::HiddenFar { list, names, .. }) => {
+                let all = names.len() == list.len();
+                let (question, why) = crate::far::hidden_words(names, all);
+                let mut line = vec![
+                    label(format!("{question} {why}")).size(12.0).weight(600).wrap().width(Length::FILL),
+                    b("Cancel", Msg::Answer(None), all),
+                ];
+                if !all {
+                    line.push(b("Leave out", Msg::Hidden(false), true));
+                }
+                line.push(b("Copy", Msg::Hidden(true), false));
+                out.push(strip(line));
+            }
             Some(Ask::Extract { why, .. }) => {
                 out.push(strip(vec![
                     label(format!("{why} Extract it anyway?")).size(12.0).weight(600).wrap().width(Length::FILL),

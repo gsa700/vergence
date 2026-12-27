@@ -15,6 +15,10 @@
 //! are, fewer as soon as a line forms: the picture waits in the same line,
 //! though on another connection.
 //!
+//! A side with nothing to send says so now and then ([`Msg::Still`]), and one
+//! that hears nothing at all gives up ([`Patient`]): a computer that is gone
+//! closes no connection, and TCP waits many minutes for it.
+//!
 //! Everything from the other side is untrusted, as in proto.rs.
 
 use std::io::{self, BufReader, Read, Write};
@@ -22,7 +26,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::clip::{Flow, POLLIN, STEP, ready};
 use crate::proto::Error;
@@ -31,6 +35,10 @@ pub const MAGIC: &[u8; 4] = b"VRMF";
 pub const VERSION: u32 = 1;
 /// The most bytes in one piece, and in any message.
 pub const PIECE: usize = 32 << 10;
+/// How often a side says that it is still there, and how long one that hears
+/// nothing waits: a few of those lost, or late behind a full line.
+const STILL: Duration = Duration::from_secs(15);
+const GONE: Duration = Duration::from_secs(60);
 /// The most pieces on their way: 4 MiB, a fast link's worth at 30 ms.
 const MOST_AHEAD: usize = 128;
 
@@ -50,6 +58,8 @@ pub enum Msg {
     End,
     /// Over before the end, and why.
     Bye { reason: String },
+    /// Still there, with nothing to send.
+    Still,
 }
 
 pub fn write_opening(w: &mut impl Write) -> io::Result<()> {
@@ -87,6 +97,7 @@ impl Msg {
             Msg::Heard => (4, &[]),
             Msg::End => (5, &[]),
             Msg::Bye { reason } => (6, &reason.as_bytes()[..reason.len().min(PIECE)]),
+            Msg::Still => (7, &[]),
         };
         let mut b = Vec::with_capacity(5 + body.len());
         b.push(kind);
@@ -114,13 +125,75 @@ impl Msg {
             (3, 1..) => Ok(Msg::Piece(body)),
             (4, 0) => Ok(Msg::Heard),
             (5, 0) => Ok(Msg::End),
-            (6, _) => Ok(Msg::Bye { reason: String::from_utf8_lossy(&body).into_owned() }),
+            (6, _) => Ok(Msg::Bye { reason: vergence_types::plain(&String::from_utf8_lossy(&body), 200) }),
+            (7, 0) => Ok(Msg::Still),
             _ => Err(Error::Bad("an unknown message, or one of the wrong length")),
         }
     }
 }
 
 const BROKE: &str = "the other side broke the protocol";
+
+/// The other side's stream, whose reads fail once nothing at all has come for
+/// [`GONE`].
+pub struct Patient(std::fs::File, Duration);
+
+impl Patient {
+    pub fn new(from: OwnedFd) -> Patient {
+        Patient(from.into(), GONE)
+    }
+}
+
+impl Read for Patient {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        if !ready(self.0.as_raw_fd(), POLLIN, self.1) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the other computer is gone"));
+        }
+        self.0.read(b)
+    }
+}
+
+/// The way to the other side, on which it is told every [`STILL`] that this
+/// one is there, until this is dropped.
+pub struct Steady<W> {
+    to: Arc<Mutex<W>>,
+    /// Its thread ends with this.
+    _going: std::sync::mpsc::Sender<()>,
+}
+
+impl<W: Write + Send + 'static> Steady<W> {
+    pub fn new(w: W) -> Steady<W> {
+        Steady::every(w, STILL)
+    }
+
+    fn every(w: W, often: Duration) -> Steady<W> {
+        let (to, (going, over)) = (Arc::new(Mutex::new(w)), std::sync::mpsc::channel());
+        let same = to.clone();
+        std::thread::spawn(move || {
+            while over.recv_timeout(often) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                if Msg::Still.write(&mut *same.lock().unwrap_or_else(|e| e.into_inner())).is_err() {
+                    return;
+                }
+            }
+        });
+        Steady { to, _going: going }
+    }
+}
+
+impl<W: Write> Write for Steady<W> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.to.lock().unwrap_or_else(|e| e.into_inner()).write(b)
+    }
+
+    /// A message whole, with no other in the middle of it.
+    fn write_all(&mut self, b: &[u8]) -> io::Result<()> {
+        self.to.lock().unwrap_or_else(|e| e.into_inner()).write_all(b)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.lock().unwrap_or_else(|e| e.into_inner()).flush()
+    }
+}
 
 /// All a program writes to `pipe`, sent as fast as the other side hears it:
 /// `sent` counts it. Ok once the other side has passed on all of it. (The
@@ -137,6 +210,7 @@ pub fn give(
     std::thread::spawn(move || {
         loop {
             let over = match Msg::read(&mut r) {
+                Ok(Msg::Still) => continue,
                 Ok(Msg::Heard) => None,
                 Ok(Msg::End) => Some(Ok(())),
                 Ok(Msg::Bye { reason }) => Some(Err(reason)),
@@ -205,14 +279,17 @@ pub fn give(
 /// counts it. Cut short, the pipe closes all the same: what goes through it
 /// says itself where it ends.
 pub fn take(pipe: OwnedFd, r: &mut impl Read, w: &mut impl Write, came: &AtomicU64) -> Result<(), String> {
+    fn stopped(w: &mut impl Write) -> Result<(), String> {
+        let reason = "it was stopped where it was pasted".to_string();
+        let _ = Msg::Bye { reason: reason.clone() }.write(w);
+        Err(reason)
+    }
     let mut to = std::fs::File::from(pipe);
     loop {
         match Msg::read(r).map_err(|e| e.to_string())? {
             Msg::Piece(data) => {
                 if to.write_all(&data).is_err() {
-                    let reason = "it was stopped where it was pasted".to_string();
-                    let _ = Msg::Bye { reason: reason.clone() }.write(w);
-                    return Err(reason);
+                    return stopped(w);
                 }
                 came.fetch_add(data.len() as u64, Ordering::Relaxed);
                 Msg::Heard.write(w).map_err(|_| "the connection closed")?;
@@ -220,6 +297,13 @@ pub fn take(pipe: OwnedFd, r: &mut impl Read, w: &mut impl Write, came: &AtomicU
             Msg::End => {
                 drop(to);
                 return Msg::End.write(w).map_err(|_| "the connection closed".into());
+            }
+            // Nothing to write that would show it: asked of the pipe instead
+            // (with no event named, only that its reader is gone is one).
+            Msg::Still => {
+                if ready(to.as_raw_fd(), 0, Duration::ZERO) {
+                    return stopped(w);
+                }
             }
             Msg::Bye { reason } => return Err(reason),
             _ => return Err(BROKE.into()),
@@ -329,6 +413,7 @@ fn carry(
         Msg::Bye { reason } => return Err(reason),
         _ => return Err(BROKE.into()),
     }
+    let mut w = Steady::new(w);
     if gives { give(pipe, r, &mut w, bytes) } else { take(pipe, &mut r, &mut w, bytes) }
 }
 
@@ -371,6 +456,33 @@ mod tests {
             assert_eq!(taker.join().unwrap(), (Ok(()), n as u64));
             assert!(pasted.join().unwrap() == data, "{n} bytes");
         }
+    }
+
+    #[test]
+    fn a_side_that_is_gone_is_given_up_and_a_quiet_one_is_not() {
+        let quick = Duration::from_millis(400);
+        // Quiet, but there: nothing to send for longer than that.
+        let ((paste_r, paste_w), (down_r, down_w)) = (pipe().unwrap(), pipe().unwrap());
+        let there = Steady::every(std::fs::File::from(down_w), quick / 8);
+        let taker = std::thread::spawn(move || {
+            let mut r = Patient(down_r.into(), quick);
+            let begun = Instant::now();
+            (take(paste_w, &mut r, &mut Vec::new(), &AtomicU64::new(0)), begun.elapsed())
+        });
+        std::thread::sleep(quick * 2);
+        assert!(!taker.is_finished());
+        // Stopped where it was pasted: known with nothing to write.
+        drop(paste_r);
+        let (r, _) = taker.join().unwrap();
+        assert!(r.unwrap_err().contains("stopped"));
+        drop(there);
+        // Gone: nothing comes, and nothing says that it closed.
+        let ((_paste_r, paste_w), (down_r, _down_w)) = (pipe().unwrap(), pipe().unwrap());
+        let r = take(paste_w, &mut Patient(down_r.into(), quick), &mut Vec::new(), &AtomicU64::new(0));
+        assert!(r.unwrap_err().contains("gone"));
+        let ((copy_r, _copy_w), (up_r, _up_w)) = (pipe().unwrap(), pipe().unwrap());
+        let r = give(copy_r, Patient(up_r.into(), quick), &mut Vec::new(), &AtomicU64::new(0));
+        assert!(r.unwrap_err().contains("gone"));
     }
 
     #[test]
@@ -425,9 +537,14 @@ mod tests {
 
     #[test]
     fn hostile_messages_are_refused() {
-        for bad in
-            [&[3u8, 0, 0, 0x80, 1][..], &[3, 0, 0, 0, 0], &[2, 0, 0, 0, 1, 0], &[1, 0, 0, 0, 2, 0, 0], &[9, 0, 0, 0, 0]]
-        {
+        for bad in [
+            &[3u8, 0, 0, 0x80, 1][..],
+            &[3, 0, 0, 0, 0],
+            &[2, 0, 0, 0, 1, 0],
+            &[1, 0, 0, 0, 2, 0, 0],
+            &[9, 0, 0, 0, 0],
+            &[7, 0, 0, 0, 1, 0],
+        ] {
             assert!(matches!(Msg::read(&mut &bad[..]), Err(Error::Bad(_))), "{bad:?}");
         }
     }

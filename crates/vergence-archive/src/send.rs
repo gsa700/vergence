@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::stream::{self, Header, Kind};
+use crate::unpack::MAX_DEPTH;
 
 /// Writes `items` and all in them to `w`, to the end mark. An error is the
 /// reader's (it went away) or a stop: what cannot be read is said in the stream.
@@ -29,9 +31,20 @@ pub fn send(items: &[PathBuf], w: &mut impl Write, stop: &AtomicBool) -> io::Res
     stream::write_end(w)
 }
 
+/// The way to what is in `dir`, opened at `path`: through the open folder
+/// where the system has that, so that a link put in its place by someone else
+/// who may write there is not followed while the copy goes on.
+fn held(dir: &fs::File, path: &Path) -> PathBuf {
+    let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    if at.is_dir() { at } else { path.to_path_buf() }
+}
+
 fn one(path: &Path, name: &[u8], w: &mut impl Write, stop: &AtomicBool) -> io::Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    }
+    if name.iter().filter(|b| **b == b'/').count() >= MAX_DEPTH {
+        return stream::write_left(w, name, "it is inside too many folders");
     }
     let m = match path.symlink_metadata() {
         Ok(m) => m,
@@ -53,22 +66,27 @@ fn one(path: &Path, name: &[u8], w: &mut impl Write, stop: &AtomicBool) -> io::R
         };
     }
     if m.is_dir() {
-        let list = match fs::read_dir(path) {
-            Ok(l) => l,
+        let (dir, list) = match vergence_types::open_same(path, &m)
+            .map(|(f, _)| (held(&f, path), f))
+            .and_then(|(at, f)| Ok((fs::read_dir(&at)?, at, f)))
+        {
+            Ok((list, at, f)) => ((at, f), list),
             Err(e) => return stream::write_left(w, name, &e.to_string()),
         };
         stream::write_entry(w, &head(Kind::Dir, 0, Vec::new()))?;
         for e in list {
             match e {
-                Ok(e) => one(&e.path(), &[name, b"/", e.file_name().as_bytes()].concat(), w, stop)?,
+                Ok(e) => one(&dir.0.join(e.file_name()), &[name, b"/", e.file_name().as_bytes()].concat(), w, stop)?,
                 Err(e) => stream::write_left(w, name, &e.to_string())?,
             }
         }
         return Ok(());
     }
     // (A pipe or a device is not opened: that alone can wait for ever.)
-    let opened = vergence_types::open_regular(path).and_then(|f| f.metadata().map(|m| (f, m)));
-    let (mut f, now) = match opened {
+    if !m.is_file() {
+        return stream::write_left(w, name, "it is not a file or a folder");
+    }
+    let (mut f, now) = match vergence_types::open_same(path, &m) {
         Ok(f) => f,
         Err(e) => return stream::write_left(w, name, &e.to_string()),
     };
@@ -100,6 +118,27 @@ fn one(path: &Path, name: &[u8], w: &mut impl Write, stop: &AtomicBool) -> io::R
 mod tests {
     use super::*;
     use crate::stream::{Message, read_message};
+
+    #[test]
+    fn a_link_put_in_a_files_place_is_not_followed() {
+        let d = std::env::temp_dir().join(format!("vergence-send-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("other")).unwrap();
+        fs::write(d.join("a"), "a").unwrap();
+        fs::write(d.join("secret"), "s").unwrap();
+        fs::create_dir(d.join("in")).unwrap();
+        for (name, to) in [("a", "secret"), ("in", "other")] {
+            let was = d.join(name).symlink_metadata().unwrap();
+            assert!(vergence_types::open_same(&d.join(name), &was).is_ok());
+            fs::rename(d.join(name), d.join(format!("{name}.old"))).unwrap();
+            std::os::unix::fs::symlink(to, d.join(name)).unwrap();
+            assert!(vergence_types::open_same(&d.join(name), &was).is_err(), "the link");
+            fs::remove_file(d.join(name)).unwrap();
+            fs::rename(d.join(to), d.join(name)).unwrap();
+            assert!(vergence_types::open_same(&d.join(name), &was).is_err(), "another in its place");
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn a_tree_goes_with_its_links_and_what_is_missing_is_named() {

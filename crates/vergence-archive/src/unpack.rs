@@ -26,6 +26,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -414,7 +415,9 @@ pub fn extract_with(
 pub(crate) fn hidden_folder(into: &Path) -> Result<PathBuf, Error> {
     for n in 0..1000 {
         let p = into.join(format!(".vergence-unpack-{}-{n}", std::process::id()));
-        match fs::create_dir(&p) {
+        // Nobody else's to look into while it fills: a file has its own mode
+        // only once it is whole.
+        match fs::DirBuilder::new().mode(0o700).create(&p) {
             Ok(()) => return Ok(p),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
@@ -439,6 +442,12 @@ fn place(hidden: &Path, into: &Path, archive: &Path, top: Option<&[u8]>) -> Resu
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
+        }
+        // (The hidden folder itself was closed to others until now.)
+        if from == hidden
+            && let Ok(m) = to.metadata()
+        {
+            let _ = fs::set_permissions(&from, m.permissions());
         }
         if let Err(e) = fs::rename(&from, &to) {
             let _ = fs::remove_dir(&to);
@@ -510,6 +519,11 @@ fn walk_inside(root: &Path, parts: &[Vec<u8>], target: &Path) -> bool {
     true
 }
 
+/// A name's parts as one again (no part has a slash in it).
+fn joined(parts: &[Vec<u8>]) -> Vec<u8> {
+    parts.join(&b'/')
+}
+
 /// What a [`Maker`] made: how many were skipped, the one folder at the
 /// top (what will be placed, if that is how it is made), and the symbolic
 /// links made (their parts from what is placed).
@@ -526,7 +540,8 @@ pub(crate) struct Maker {
     /// The archive's mark of where it came from, for every file out of it.
     mark: Option<vergence_types::origin::Mark>,
     skipped: u64,
-    files: HashSet<Parts>,
+    /// By their whole names ([`joined`]): there may be a great many.
+    files: HashSet<Vec<u8>>,
     links: Vec<(Parts, Header)>,
     /// The file being written, if the last entry is one being made.
     open: Option<(fs::File, PathBuf, Header)>,
@@ -577,7 +592,7 @@ impl Maker {
             // A hard link carrying contents (cpio's newc puts them with
             // the last link): written into the file it links to, if made
             // here, and linked after (the review's second pass).
-            Kind::File if !h.link.is_empty() => match clean(&h.link).filter(|t| self.files.contains(t)) {
+            Kind::File if !h.link.is_empty() => match clean(&h.link).filter(|t| self.files.contains(&joined(t))) {
                 Some(t) => {
                     let target = path_of(&self.root, &t);
                     match fs::OpenOptions::new().write(true).truncate(true).open(&target) {
@@ -600,12 +615,12 @@ impl Maker {
                 let path = path_of(&self.root, &parts);
                 // The same name again (a tar may hold a file twice):
                 // the later one wins, if the first was a file made here.
-                if self.files.contains(&parts) {
+                if self.files.contains(&joined(&parts)) {
                     fs::remove_file(&path)?;
                 }
                 match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                     Ok(f) => {
-                        self.files.insert(parts);
+                        self.files.insert(joined(&parts));
                         self.open = Some((f, path, h));
                     }
                     Err(_) => self.skipped += 1,
@@ -656,7 +671,7 @@ impl Maker {
                 // The desktop runs a .desktop file that can be run without asking,
                 // and through a link that is the mode of the file it leads to,
                 // which a program in the archive keeps and a launcher does not.
-                Kind::Hardlink => clean(&h.link).filter(|t| files.contains(t)).is_some_and(|t| {
+                Kind::Hardlink => clean(&h.link).filter(|t| files.contains(&joined(t))).is_some_and(|t| {
                     (!is_launcher(&path) || is_launcher(&path_of(root, &t)))
                         && real_parents(root, &parts)
                         && real_parents(root, &t)

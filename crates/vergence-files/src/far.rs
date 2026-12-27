@@ -11,7 +11,7 @@ use std::io::{self, BufReader, BufWriter, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,14 @@ const MOST_ITEMS: usize = 100_000;
 const LIST_WAIT: Duration = Duration::from_secs(60);
 /// What may come past the sizes listed: a file may have grown since.
 const SLACK: u64 = 64 << 20;
+
+/// The most copies and lists written at a time: whoever asks may ask again
+/// and never read.
+const MOST_OUT: usize = 8;
+static OUT: AtomicUsize = AtomicUsize::new(0);
+
+/// How much of a name from the other computer is shown.
+const NAME: usize = 60;
 
 const GONE: &str = "These files are not to be had any more: copy them again.";
 const KEPT: &str = "They were copied, not moved: the originals are still on the other computer.";
@@ -71,7 +79,20 @@ pub(crate) fn give(kind: &str, pipe: OwnedFd) {
     }
     // (Used up by a paste of what was cut: nothing, which the other end says.)
     let Some((items, _)) = clip::get() else { return };
+    /// One of those at a time, until it is dropped.
+    struct One;
+    impl Drop for One {
+        fn drop(&mut self) {
+            OUT.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let before = OUT.fetch_add(1, Ordering::Relaxed);
+    let one = One;
+    if before >= MOST_OUT {
+        return;
+    }
     let _ = std::thread::Builder::new().name("files out".into()).spawn(move || {
+        let _one = one;
         let mut w = BufWriter::with_capacity(1 << 18, std::fs::File::from(pipe));
         // An error is the reader's, who went away.
         let _ = if list { write_list(&items, &mut w) } else { send::send(&items, &mut w, &AtomicBool::new(false)) }
@@ -90,12 +111,40 @@ pub(crate) fn write_list(items: &[PathBuf], w: &mut impl io::Write) -> io::Resul
     stream::write_end(w)
 }
 
+/// A name from the other computer as it is shown here.
+fn shown(name: &OsStr) -> String {
+    vergence_types::plain(&name.to_string_lossy(), NAME)
+}
+
+/// The items among `list` that are hidden here, for the question about them.
+/// FileView would not show that they came, and some are run or obeyed with no
+/// word (a shell's startup files): the other computer names what is copied.
+fn hidden(list: &List) -> Vec<String> {
+    list.iter().filter(|(n, _)| n.as_bytes().starts_with(b".")).map(|(n, _)| shown(n)).collect()
+}
+
+/// The question about them, and what it is about.
+pub(crate) fn hidden_words(names: &[String], all: bool) -> (String, String) {
+    let first = names.iter().take(3).map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
+    let more = names.len().saturating_sub(3);
+    let named = if more == 0 { first } else { format!("{first} and {more} more") };
+    let is = if names.len() == 1 { "is a hidden item" } else { "are hidden items" };
+    let asks = if all { "Copy anyway?" } else { "Copy them too?" };
+    let asks = if names.len() == 1 && !all { "Copy it too?" } else { asks };
+    (format!("{named} {is}. {asks}"), "FileView does not show hidden items, and some change how programs start.".into())
+}
+
 fn read_list(r: &mut impl Read) -> Option<List> {
-    let mut out = List::new();
+    let (mut out, mut came) = (List::new(), 0);
     loop {
         match stream::read_message(r).ok()? {
-            Message::Entry(h) if out.len() < MOST_ITEMS => {
-                let one = !h.name.is_empty() && !h.name.contains(&b'/') && h.name != b"." && h.name != b"..";
+            Message::Entry(h) if came < MOST_ITEMS => {
+                came += 1;
+                let one = h.name.len() <= 255
+                    && !h.name.is_empty()
+                    && !h.name.contains(&b'/')
+                    && h.name != b"."
+                    && h.name != b"..";
                 out.extend(one.then(|| (OsString::from_vec(h.name), h.size.unwrap_or(0))));
             }
             Message::End => return (!out.is_empty()).then_some(out),
@@ -138,7 +187,7 @@ struct Put<'a> {
 
 impl receive::Places for Put<'_> {
     fn wanted(&mut self, name: &OsStr) -> bool {
-        *self.progress.now.lock().unwrap_or_else(|e| e.into_inner()) = name.to_string_lossy().into_owned();
+        *self.progress.now.lock().unwrap_or_else(|e| e.into_inner()) = shown(name);
         let taken = self.dir.join(name).symlink_metadata().is_ok();
         self.names.contains(name) && !(taken && self.clash == ops::Clash::Skip)
     }
@@ -193,7 +242,7 @@ fn run(
         (None, Some((name, why))) => {
             let more = got.left_count - 1;
             let more = if more == 0 { String::new() } else { format!(" (and {more} more)") };
-            Some(format!("“{}” was not all copied: {why}{more}.", name.to_string_lossy()))
+            Some(format!("“{}” was not all copied: {why}{more}.", shown(name)))
         }
         (None, None) => (cut && !got.made.is_empty()).then(|| KEPT.into()),
     };
@@ -213,6 +262,27 @@ impl Viewer {
             self.notice = None;
             self.far = Some(Far::Listing { dir, at: Instant::now(), answer: Arc::default() });
             window.paste_as(COPY_FILES_LIST);
+        }
+    }
+
+    /// The question about hidden items was answered: `too`, or only the rest.
+    pub(crate) fn far_hidden(&mut self, dir: PathBuf, mut list: List, too: bool) {
+        if !too {
+            list.retain(|(n, _)| !n.as_bytes().starts_with(b"."));
+        }
+        if !list.is_empty() {
+            self.far_names(dir, list);
+        }
+    }
+
+    /// What is to come is settled: names taken here are asked about.
+    fn far_names(&mut self, dir: PathBuf, list: List) {
+        let taken = |n: &OsString| dir.join(n).symlink_metadata().is_ok();
+        let names: Vec<String> = list.iter().filter(|(n, _)| taken(n)).map(|(n, _)| shown(n)).collect();
+        if names.is_empty() {
+            self.far_agreed(dir, list, ops::Clash::KeepBoth);
+        } else {
+            self.ask = Some(Ask::ClashFar { list, dir, names });
         }
     }
 
@@ -268,13 +338,11 @@ impl Viewer {
             match answered.flatten().filter(|_| !late) {
                 None => self.notice = Some(GONE.into()),
                 Some(list) => {
-                    let taken = |n: &OsString| dir.join(n).symlink_metadata().is_ok();
-                    let names: Vec<String> =
-                        list.iter().filter(|(n, _)| taken(n)).map(|(n, _)| n.to_string_lossy().into_owned()).collect();
+                    let names = hidden(&list);
                     if names.is_empty() {
-                        self.far_agreed(dir, list, ops::Clash::KeepBoth);
+                        self.far_names(dir, list);
                     } else {
-                        self.ask = Some(Ask::ClashFar { list, dir, names });
+                        self.ask = Some(Ask::HiddenFar { list, dir, names });
                     }
                 }
             }

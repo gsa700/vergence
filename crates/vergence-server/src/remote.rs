@@ -115,7 +115,7 @@ pub struct Conn {
     /// gone when the last of those goes.
     listens: bool,
     /// It carries files for this viewer's connection, and goes with it.
-    carries: Option<u32>,
+    pub carries: Option<u32>,
     stream: Option<UnixStream>,
     /// Its Hello, kept while the person is asked.
     waiting: Option<ToHost>,
@@ -361,15 +361,7 @@ fn viewed_from(conns: &[Conn], place: &Option<String>) -> bool {
 /// A viewer's name as the tile shows it: no control or format characters
 /// (bidi overrides, invisible ones), at most 40 characters.
 fn clean_name(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(*c as u32, 0x00AD | 0x061C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB)
-        })
-        .take(40)
-        .collect();
-    let s = s.trim().to_string();
+    let s = vergence_types::plain(name, 40);
     if s.is_empty() { "Remote viewer".into() } else { s }
 }
 

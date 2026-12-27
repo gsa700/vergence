@@ -121,9 +121,14 @@ pub fn copy_mark(kinds: &[String]) -> Option<u64> {
     kinds.iter().find_map(|k| u64::from_str_radix(k.strip_prefix(COPY_MARK)?, 16).ok())
 }
 
-/// A mark for a copy that has none yet.
+/// A mark for a copy that has none yet; and a ticket, which nobody may guess
+/// from the marks they were told.
 pub fn new_mark() -> u64 {
     use std::hash::{BuildHasher, Hasher};
+    let mut b = [0u8; 8];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok() {
+        return u64::from_ne_bytes(b);
+    }
     std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 

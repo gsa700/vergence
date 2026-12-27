@@ -179,6 +179,11 @@ are asked for with AskFiles, whose ticket is a random number of the asker's:
 
 What is asked for is given by the clipboard's rules above: the viewer's only
 while its window has the keyboard, the host's not while its session is locked.
+At most 4 are agreed on or under way for one viewer, and a ticket whose
+connection has not come after 2 minutes is good no more. The viewer passes on
+no Clip before it has a first Frame to show, says of each copy that it is going
+on, and once the person has stopped one of what was copied there, answers End
+to every AskFiles until something else is copied.
 A copy that has begun goes on when that changes; it ends when sharing is turned
 off and with the picture's connection.
 
@@ -193,6 +198,11 @@ messages as above, at most 32,768 bytes long:
 | the other | 4 | Heard | none: one more Piece was passed on |
 | the side that gives, then the other | 5 | End | none: that was all; and in answer, all of it was passed on |
 | either | 6 | Bye | the reason, UTF-8 to the message's end: over before the end |
+| either | 7 | Still | none: still there; every 15 seconds once Go was said, whatever else goes |
+
+A computer that is gone closes no connection. The host ends the copy once
+nothing at all has come from the viewer for 60 seconds; the viewer leaves the
+same to its `ssh` (`ServerAliveInterval`).
 
 The bytes are the stream of entries that crates/vergence-archive's stream.rs
 describes. It says itself where it ends, and is checked by the program that

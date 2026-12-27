@@ -16,7 +16,9 @@
 
 use std::os::fd::OwnedFd;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::wayland::selection::SelectionTarget;
 use vergence_protocol::window::COPY_FILES;
 use vergence_remote::clip::{self, Files, Msg, Queue, Traffic, What, Why};
@@ -24,9 +26,17 @@ use vergence_remote::proto::ToViewer;
 
 use crate::Server;
 use crate::native::ClipOwner;
+use crate::wake::InsertMarked;
 
-/// The most pastes of files agreed on and not begun, for one viewer.
+/// The most copies of files for one viewer, agreed on or under way.
 const MOST_LINES: usize = 4;
+/// How long one agreed on waits for its connection, which the viewer opens at
+/// once. Never begun, it would leave the program here waiting, and what was
+/// copied to be had long after.
+const LINE_WAIT: Duration = Duration::from_secs(120);
+/// How long one begun or given up still counts, so that a viewer cannot ask
+/// again and again of a program that does not answer.
+const LINE_RESTS: Duration = Duration::from_secs(3);
 
 /// A paste of files agreed on, until the connection for it comes.
 struct Line {
@@ -34,7 +44,21 @@ struct Line {
     ticket: u64,
     /// They come from the viewer, for a program here.
     comes: bool,
-    pipe: OwnedFd,
+    /// None once it was handed over or given up.
+    pipe: Option<OwnedFd>,
+    until: Instant,
+}
+
+impl Line {
+    fn new(id: u32, ticket: u64, comes: bool, pipe: OwnedFd) -> Line {
+        Line { id, ticket, comes, pipe: Some(pipe), until: Instant::now() + LINE_WAIT }
+    }
+
+    fn end(&mut self) -> Option<OwnedFd> {
+        let pipe = self.pipe.take()?;
+        self.until = Instant::now() + LINE_RESTS;
+        Some(pipe)
+    }
 }
 
 /// One connection's part in it.
@@ -80,8 +104,20 @@ impl Clip {
 
     /// The pipe of the paste that `ticket` was given for, once.
     pub fn line(&mut self, ticket: u64, comes: bool) -> Option<OwnedFd> {
-        let i = self.lines.iter().position(|l| l.ticket == ticket && l.comes == comes)?;
-        Some(self.lines.remove(i).pipe)
+        self.lines_late(Instant::now());
+        self.lines.iter_mut().find(|l| l.pipe.is_some() && l.ticket == ticket && l.comes == comes)?.end()
+    }
+
+    /// Those whose time is over go.
+    fn lines_late(&mut self, now: Instant) {
+        self.lines.retain(|l| now < l.until);
+    }
+
+    /// Whether another may be agreed on, with `carried` under way.
+    fn line_free(&mut self, carried: usize) -> bool {
+        self.lines_late(Instant::now());
+        let waiting = self.lines.iter().filter(|l| l.pipe.is_some()).count();
+        waiting + carried < MOST_LINES && self.lines.len() < 2 * MOST_LINES
     }
 }
 
@@ -97,6 +133,8 @@ impl Server {
         }
         let id = conn.id;
         let its_own = owner == Some(ClipOwner::Remote(id));
+        let carried = self.remote.conns.iter().filter(|o| o.carries == Some(id)).count();
+        let conn = &mut self.remote.conns[c];
         if let Msg::Offer { offer, .. } = m {
             conn.clip.seen = offer;
         }
@@ -147,29 +185,43 @@ impl Server {
                 }
             }
             Msg::AskFiles { id: ask, offer, ticket } => {
-                let current = offer == conn.clip.ours && !shut && !its_own && conn.clip.lines.len() < MOST_LINES;
+                let current = offer == conn.clip.ours && !shut && !its_own && conn.clip.line_free(carried);
                 let has = current && Files::of(self.clipboard_kinds()) != Files::None;
                 let from = has.then(|| self.remote_clip_read(COPY_FILES)).flatten();
                 let clip = &mut self.remote.conns[c].clip;
                 let answer = match from {
                     Some(pipe) => {
-                        clip.lines.push(Line { id: ask, ticket, comes: false, pipe });
+                        clip.lines.push(Line::new(ask, ticket, false, pipe));
+                        self.remote_lines_end_in_time();
                         Msg::Ready { id: ask }
                     }
                     None => Msg::End { id: ask, why: Why::Gone },
                 };
-                clip.traffic.say(answer);
+                self.remote.conns[c].clip.traffic.say(answer);
             }
             // (Of a paste of files, if it is one: no connection is to come.)
             m => {
-                match m {
-                    Msg::End { id, .. } => conn.clip.lines.retain(|l| !(l.comes && l.id == id)),
-                    Msg::Stop { id } => conn.clip.lines.retain(|l| l.comes || l.id != id),
-                    _ => {}
+                let over = match m {
+                    Msg::End { id, .. } => Some((id, true)),
+                    Msg::Stop { id } => Some((id, false)),
+                    _ => None,
+                };
+                for l in conn.clip.lines.iter_mut().filter(|l| Some((l.id, l.comes)) == over) {
+                    l.end();
                 }
                 conn.clip.traffic.hear(m);
             }
         }
+    }
+
+    /// Pastes of files whose connection never comes end by themselves.
+    fn remote_lines_end_in_time(&mut self) {
+        let _ = self.loop_handle.insert_marked(Timer::from_duration(LINE_WAIT), |_, _, st| {
+            for c in &mut st.remote.conns {
+                c.clip.lines_late(Instant::now());
+            }
+            TimeoutAction::Drop
+        });
     }
 
     /// The clipboard as `kind`, to be read.
@@ -181,11 +233,13 @@ impl Server {
 
     /// Someone here pastes what connection `conn`'s viewer holds.
     pub fn remote_clip_paste(&mut self, conn: u32, kind: &str, to: OwnedFd) {
+        let carried = self.remote.conns.iter().filter(|o| o.carries == Some(conn)).count();
         let Some(c) = self.remote.conns.iter_mut().find(|c| c.id == conn) else { return };
         if kind == COPY_FILES {
-            if c.clip.files && c.clip.lines.len() < MOST_LINES {
+            if c.clip.files && c.clip.line_free(carried) {
                 let (id, ticket) = c.clip.traffic.ask_files(c.clip.theirs);
-                c.clip.lines.push(Line { id, ticket, comes: true, pipe: to });
+                c.clip.lines.push(Line::new(id, ticket, true, to));
+                self.remote_lines_end_in_time();
             }
         } else if let Some(what) = What::of(kind) {
             c.clip.traffic.take(c.clip.theirs, what, to);
@@ -227,5 +281,34 @@ impl Server {
             self.server_lets_go();
             self.remote.clip_from = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_is_good_once_and_not_for_long_and_only_so_many_are_given() {
+        let mut c = Clip::new(mpsc::channel().0, Queue::default());
+        let pipe = || vergence_protocol::sock::pipe().unwrap().0;
+        for t in 0..MOST_LINES as u64 {
+            assert!(c.line_free(0));
+            c.lines.push(Line::new(1, t, false, pipe()));
+        }
+        assert!(!c.line_free(0));
+        assert!(c.line(0, true).is_none() && c.line(9, false).is_none());
+        assert!(c.line(0, false).is_some() && c.line(0, false).is_none(), "once");
+        assert!(c.line_free(0) && !c.line_free(1), "the one under way counts");
+        // Given up at once each time, they still count for a while.
+        for t in 10..10 + MOST_LINES as u64 {
+            c.lines.push(Line::new(1, t, false, pipe()));
+            c.line(t, false).unwrap();
+        }
+        assert!(!c.line_free(0));
+        c.lines_late(Instant::now() + LINE_RESTS);
+        assert!(c.line_free(0));
+        c.lines_late(Instant::now() + LINE_WAIT);
+        assert!(c.lines.is_empty() && c.line(1, false).is_none(), "too late");
     }
 }

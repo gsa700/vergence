@@ -92,6 +92,14 @@ pub const COPY_FILES: &str = "x-vergence-files/1";
 pub const COPY_FILES_LIST: &str = "x-vergence-files/list";
 /// Beside them: they were cut, not copied. Not a kind to paste.
 pub const COPY_FILES_CUT: &str = "x-vergence-files/cut";
+
+/// Whether a kind is between the desktop and its own programs: never told to a
+/// Wayland or X11 program, nor taken from one, nor from a page. One of them
+/// may be sandboxed: it would read the files it was only to be told the names
+/// of, or pass its own off as copied on another computer.
+pub fn own_kind(kind: &str) -> bool {
+    kind.starts_with(COPY_MARK) || kind.starts_with("x-vergence-files/")
+}
 pub const MAX_NODES: usize = 4096;
 pub const MAX_STATES: usize = 16;
 /// The most items a node lists (a choice's), and the most room they take

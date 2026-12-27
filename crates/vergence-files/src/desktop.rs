@@ -1087,6 +1087,12 @@ impl Desktop {
                 let detail = format!("If you replace, {what} to the Trash.");
                 ask::Ask::choices(APP_ID, &words, &detail, &["Skip", "Keep both", "Replace"], "Cancel")
             }
+            Ask::Work(crate::Ask::HiddenFar { list, names, .. }) => {
+                let all = names.len() == list.len();
+                let (question, why) = crate::far::hidden_words(names, all);
+                let answers: &[&str] = if all { &["Copy"] } else { &["Copy", "Leave out"] };
+                ask::Ask::choices(APP_ID, &question, &why, answers, "Cancel")
+            }
             Ask::Work(crate::Ask::Extract { why, .. }) => {
                 ask::Ask::new(APP_ID, "Extract it anyway?", why, "Extract anyway", "Cancel")
             }
@@ -1152,6 +1158,9 @@ impl Desktop {
                         if let Some(clash) = answers.get(i) {
                             self.viewer.far_agreed(dir, list, *clash);
                         }
+                    }
+                    (crate::Ask::HiddenFar { list, dir, .. }, Said::Other(i)) => {
+                        self.viewer.far_hidden(dir, list, i == 0)
                     }
                     (crate::Ask::Extract { archives, into, seen, .. }, Said::Go) => {
                         self.viewer.start_extract(archives, into, Some(seen))

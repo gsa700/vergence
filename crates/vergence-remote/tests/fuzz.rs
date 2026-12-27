@@ -331,7 +331,7 @@ fn damaged_file_streams_fail_cleanly() {
     // and it always ends.
     use vergence_remote::files::{self, Msg};
     let mut sample = Vec::new();
-    for m in [Msg::Piece(vec![7; 300]), Msg::Piece(vec![8; 40]), Msg::End] {
+    for m in [Msg::Piece(vec![7; 300]), Msg::Still, Msg::Piece(vec![8; 40]), Msg::End] {
         m.write(&mut sample).unwrap();
     }
     let opening = [Msg::Open { ticket: 5, gives: false }, Msg::Go, Msg::Heard, Msg::Bye { reason: "stopped".into() }];
