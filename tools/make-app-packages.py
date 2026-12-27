@@ -84,31 +84,24 @@ EXTRA_PROGRAMS = {
 # and the core's commit it was released beside. Once the core moves on, the
 # entry no longer counts (the app is built from the core's commit again) and
 # can go.
-OWN_COMMITS = {
-    # No lines in a picture it enlarges.
-    "vergence-remote-viewer": (
-        "477fca97b92f39f07c936275b2eb6e4bba8338c3",
-        "1ee81edc73ae62edbddcd2c0f8dcff1bd9b42ab54cb0227253fcc91837bedf5a",
-        "e2543c2348dceb85fe0dc7a5004b16029ac028b1",
-    ),
-}
+OWN_COMMITS = {}
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.7.2pre22: every app built from the core's commit.
-    "vergence-term": 18,
-    "vergence-browser": 18,
-    "vergence-edit": 30,
-    "vergence-calc": 30,
-    "vergence-closeup": 22,
-    "vergence-reader": 20,
-    "vergence-disks": 30,
-    "vergence-hw": 29,
-    "vergence-albumwall": 14,
-    "vergence-remote-viewer": 39,
-    "vergence-player": 30,
-    "vergence-marginal": 14,
-    "vergence-deadwax": 13,
+    # Core 0.7.2pre23: every app built from the core's commit.
+    "vergence-term": 19,
+    "vergence-browser": 19,
+    "vergence-edit": 31,
+    "vergence-calc": 31,
+    "vergence-closeup": 23,
+    "vergence-reader": 21,
+    "vergence-disks": 31,
+    "vergence-hw": 30,
+    "vergence-albumwall": 15,
+    "vergence-remote-viewer": 40,
+    "vergence-player": 31,
+    "vergence-marginal": 15,
+    "vergence-deadwax": 14,
 }
 
 
