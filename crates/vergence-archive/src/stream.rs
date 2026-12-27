@@ -8,6 +8,8 @@
 //!   archive has them; the target empty unless a link).
 //! - `D` a piece of the last entry's contents: a u32 length and the bytes
 //!   (at most [`MAX_CHUNK`]).
+//! - `L` something was left out, or what came of it is not whole (files
+//!   copied from another computer): its name and why, each as a name above.
 //! - `P` the archive needs a password; nothing follows.
 //! - `X` it could not be read: a u32 length and why, in UTF-8; nothing
 //!   follows.
@@ -59,6 +61,7 @@ pub struct Header {
 pub enum Message {
     Entry(Header),
     Data(Vec<u8>),
+    Left { name: Vec<u8>, why: String },
     NeedsPassword,
     Failed(String),
     End,
@@ -87,6 +90,13 @@ pub fn write_data(w: &mut impl Write, data: &[u8]) -> io::Result<()> {
         w.write_all(piece)?;
     }
     Ok(())
+}
+
+pub fn write_left(w: &mut impl Write, name: &[u8], why: &str) -> io::Result<()> {
+    let mut out = vec![b'L'];
+    put_bytes(&mut out, name);
+    put_bytes(&mut out, why.as_bytes());
+    w.write_all(&out)
 }
 
 pub fn write_password(w: &mut impl Write) -> io::Result<()> {
@@ -149,6 +159,10 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Message> {
             Message::Entry(Header { kind, perm, mtime, size: u64::try_from(size).ok(), name, link })
         }
         b'D' => Message::Data(bytes_of(r, MAX_CHUNK)?),
+        b'L' => Message::Left {
+            name: bytes_of(r, MAX_NAME)?,
+            why: String::from_utf8_lossy(&bytes_of(r, MAX_NAME)?).into_owned(),
+        },
         b'P' => Message::NeedsPassword,
         b'X' => Message::Failed(String::from_utf8_lossy(&bytes_of(r, MAX_NAME)?).into_owned()),
         b'Z' => Message::End,

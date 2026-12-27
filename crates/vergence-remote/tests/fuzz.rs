@@ -65,13 +65,18 @@ fn viewer_samples() -> Vec<Vec<u8>> {
 
 fn clip_samples() -> Vec<clip::Msg> {
     vec![
-        clip::Msg::Share { on: true },
-        clip::Msg::Offer { offer: 2, text: true, picture: true, copy: 7, seen: 1 },
+        clip::Msg::Share { on: true, files: false },
+        clip::Msg::Offer { offer: 2, text: true, picture: true, files: clip::Files::None, copy: 7, seen: 1 },
         clip::Msg::Ask { id: 1, offer: 2, what: clip::What::Text },
         clip::Msg::Piece { id: 1, data: b"what was copied".to_vec() },
         clip::Msg::Heard { id: 1 },
         clip::Msg::End { id: 1, why: clip::Why::Done },
         clip::Msg::Stop { id: 1 },
+        clip::Msg::Share { on: true, files: true },
+        clip::Msg::Offer { offer: 3, text: true, picture: false, files: clip::Files::Cut, copy: 8, seen: 1 },
+        clip::Msg::Ask { id: 2, offer: 3, what: clip::What::List },
+        clip::Msg::AskFiles { id: 3, offer: 3, ticket: 9 },
+        clip::Msg::Ready { id: 3 },
     ]
 }
 
@@ -89,6 +94,7 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Locks { caps: true, num: false },
         ToHost::Desktop { width: 1920, height: 1080 },
         ToHost::Listen,
+        ToHost::Files { ticket: 77, gives: true },
     ];
     plain.into_iter().chain(clip_samples().into_iter().map(ToHost::Clip)).map(|m| bytes_of_host(&m)).collect()
 }
@@ -317,4 +323,37 @@ fn damaged_clipboard_messages_fail_cleanly() {
         }
     }
     assert!(said.load(std::sync::atomic::Ordering::Relaxed) < iters(20_000));
+}
+
+#[test]
+fn damaged_file_streams_fail_cleanly() {
+    // A whole stream damaged anywhere: what comes out is no more than went in,
+    // and it always ends.
+    use vergence_remote::files::{self, Msg};
+    let mut sample = Vec::new();
+    for m in [Msg::Piece(vec![7; 300]), Msg::Still, Msg::Piece(vec![8; 40]), Msg::End] {
+        m.write(&mut sample).unwrap();
+    }
+    let opening = [Msg::Open { ticket: 5, gives: false }, Msg::Go, Msg::Heard, Msg::Bye { reason: "stopped".into() }];
+    let mut rng = Rng::new(7);
+    for i in 0..iters(5_000) {
+        let data = mutate(&mut rng, &sample);
+        trying("remote-files", &data);
+        let (out, w) = vergence_protocol::sock::pipe().unwrap();
+        let came = std::sync::atomic::AtomicU64::new(0);
+        let (t, mut said) = (Instant::now(), Vec::new());
+        let r = files::take(w, &mut data.as_slice(), &mut said, &came);
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut std::fs::File::from(out), &mut got).unwrap();
+        assert_eq!(got.len() as u64, came.into_inner());
+        assert!(got.len() <= data.len(), "iteration {i}: {r:?}");
+        let mut one = Vec::new();
+        opening[rng.below(opening.len())].write(&mut one).unwrap();
+        if let Ok(m) = Msg::read(&mut mutate(&mut rng, &one).as_slice()) {
+            let mut again = Vec::new();
+            m.write(&mut again).unwrap();
+            assert!(again.len() <= 5 + files::PIECE);
+        }
+        assert!(t.elapsed() < SLOW, "iteration {i} took {:?}", t.elapsed());
+    }
 }

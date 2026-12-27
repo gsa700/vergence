@@ -224,6 +224,15 @@ pub enum ToHost {
     Listen,
     /// The shared clipboard (clip.rs): only to a host that said it shares it.
     Clip(clip::Msg),
+    /// In place of Hello: the files asked for with this ticket (files.rs);
+    /// `gives`: they come from the viewer. Said by `vergence-remote` for its
+    /// `--files`, never by a viewer. The answer is Welcome, with the pipe to
+    /// the program here beside it (this socket is within one computer), or
+    /// Bye; and Bye again when it is to stop.
+    Files {
+        ticket: u64,
+        gives: bool,
+    },
 }
 
 /// What the host sends.
@@ -408,6 +417,11 @@ impl ToHost {
                 m.put(&mut b);
                 13
             }
+            ToHost::Files { ticket, gives } => {
+                b.extend(ticket.to_be_bytes());
+                b.push(*gives as u8);
+                14
+            }
         };
         frame_out(w, kind, &b)
     }
@@ -451,6 +465,10 @@ impl ToHost {
             }
             12 => ToHost::Listen,
             13 => ToHost::Clip(clip::Msg::get(&mut f)?),
+            14 => {
+                let ticket = (f.u32()? as u64) << 32 | f.u32()? as u64;
+                ToHost::Files { ticket, gives: f.u8()? != 0 }
+            }
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -575,13 +593,33 @@ mod tests {
             ToHost::Locks { caps: true, num: false },
             ToHost::Desktop { width: 1920, height: 1080 },
             ToHost::Listen,
-            ToHost::Clip(clip::Msg::Share { on: true }),
-            ToHost::Clip(clip::Msg::Offer { offer: 3, text: true, picture: false, copy: 1 << 40 | 9, seen: 2 }),
+            ToHost::Clip(clip::Msg::Share { on: true, files: false }),
+            ToHost::Clip(clip::Msg::Offer {
+                offer: 3,
+                text: true,
+                picture: false,
+                files: clip::Files::None,
+                copy: 1 << 40 | 9,
+                seen: 2,
+            }),
             ToHost::Clip(clip::Msg::Ask { id: 1, offer: 3, what: clip::What::Picture }),
             ToHost::Clip(clip::Msg::Piece { id: 1, data: b"some text".to_vec() }),
             ToHost::Clip(clip::Msg::Heard { id: 1 }),
             ToHost::Clip(clip::Msg::End { id: 1, why: clip::Why::TooLarge }),
             ToHost::Clip(clip::Msg::Stop { id: 1 }),
+            ToHost::Clip(clip::Msg::Share { on: true, files: true }),
+            ToHost::Clip(clip::Msg::Offer {
+                offer: 4,
+                text: true,
+                picture: false,
+                files: clip::Files::Cut,
+                copy: 5,
+                seen: 2,
+            }),
+            ToHost::Clip(clip::Msg::Ask { id: 2, offer: 4, what: clip::What::List }),
+            ToHost::Clip(clip::Msg::AskFiles { id: 3, offer: 4, ticket: u64::MAX - 1 }),
+            ToHost::Clip(clip::Msg::Ready { id: 3 }),
+            ToHost::Files { ticket: 1 << 40 | 9, gives: true },
         ];
         let mut b = Vec::new();
         for m in &to_host {
@@ -604,7 +642,14 @@ mod tests {
             ToViewer::Notice { text: "Ended from the desk".into() },
             ToViewer::Bye { reason: "bye".into() },
             ToViewer::Privacy { on: false },
-            ToViewer::Clip(clip::Msg::Offer { offer: 1, text: false, picture: true, copy: u64::MAX, seen: 0 }),
+            ToViewer::Clip(clip::Msg::Offer {
+                offer: 1,
+                text: false,
+                picture: true,
+                files: clip::Files::None,
+                copy: u64::MAX,
+                seen: 0,
+            }),
         ];
         let mut b = Vec::new();
         for m in &to_viewer {

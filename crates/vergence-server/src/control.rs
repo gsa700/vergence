@@ -662,9 +662,9 @@ impl Server {
             "clipboard" => {
                 use smithay::wayland::selection::data_device::current_data_device_selection_userdata;
                 match current_data_device_selection_userdata(&self.seat).as_deref() {
-                    None => "clipboard: a Wayland program's, or nothing".into(),
+                    None => format!("clipboard: a Wayland program's, or nothing, {:?}", self.clipboard_kinds()),
                     Some(crate::native::ClipOwner::X11) => "clipboard: an X11 program's".into(),
-                    Some(crate::native::ClipOwner::Native(c)) => format!("clipboard: native client {c}'s"),
+                    Some(crate::native::ClipOwner::Native(c)) => format!("clipboard: native client {c}'s, {:?}", self.clipboard_kinds()),
                     Some(crate::native::ClipOwner::Server(t)) => format!("clipboard: the server's text, {} bytes", t.len()),
                     Some(crate::native::ClipOwner::Remote(conn)) => format!("clipboard: remote connection {conn}'s, {:?}", self.clipboard_kinds()),
                     Some(crate::native::ClipOwner::Picture(png)) => {

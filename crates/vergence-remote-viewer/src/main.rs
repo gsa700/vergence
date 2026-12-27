@@ -8,8 +8,10 @@
 //!
 //! session.rs is a session's window (the shell for Vergence over the
 //! portable core, vergence-remote's client.rs); sound.rs plays what the other
-//! machine plays; clip.rs shares the clipboard; machines.rs the list.
+//! machine plays; clip.rs shares the clipboard, and copied files with it;
+//! carrying.rs shows those on their way; machines.rs the list.
 
+mod carrying;
 mod clip;
 mod machines;
 mod session;

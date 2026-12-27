@@ -36,6 +36,46 @@ const O_NONBLOCK: i32 = 0o4000;
 const O_NOCTTY: i32 = 0x8000;
 #[cfg(not(target_os = "freebsd"))]
 const O_NOCTTY: i32 = 0o400;
+/// Linux's value differs by processor: x86's, then ARM's (the kernel's
+/// generic one).
+#[cfg(target_os = "freebsd")]
+pub const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(not(target_os = "freebsd"), any(target_arch = "x86", target_arch = "x86_64")))]
+pub const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(not(target_os = "freebsd"), not(any(target_arch = "x86", target_arch = "x86_64"))))]
+pub const O_NOFOLLOW: i32 = 0o100000;
+
+/// Opens the file or folder that `was` is of (its symlink_metadata) for
+/// reading, or nothing: a link put in its place since is not followed, and
+/// another file there now is refused. Does not wait, as [`open_regular`].
+pub fn open_same(path: &Path, was: &std::fs::Metadata) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOCTTY | O_NOFOLLOW).open(path)?;
+    let now = f.metadata()?;
+    if (now.dev(), now.ino()) != (was.dev(), was.ino()) {
+        return Err(std::io::Error::other("it was changed while it was copied"));
+    }
+    Ok((f, now))
+}
+
+/// A character that is invisible, or that breaks or reorders the line it is in.
+fn unplain(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0x00AD | 0x061C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB)
+}
+
+/// Another computer's or program's words, for a line of our own: nothing in
+/// them that breaks or reorders it, and at most `most` characters.
+pub fn plain(words: &str, most: usize) -> String {
+    let mut c = words.chars().filter(|c| !unplain(*c));
+    let mut s: String = c.by_ref().take(most).collect();
+    if c.next().is_some() {
+        s.pop();
+        s.push('…');
+    }
+    s.trim().to_string()
+}
 
 /// Opens `path` for reading only if it is a regular file (links followed).
 /// A named pipe, a device or a socket is refused without waiting: the open

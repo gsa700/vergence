@@ -97,7 +97,7 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// Where `name` goes in `dir`: itself, byte for byte, where that is free (a
 /// name need not be text), else the free name made from it.
-fn free_place(dir: &Path, name: &std::ffi::OsStr, taken: impl Fn(&Path) -> bool) -> PathBuf {
+pub(crate) fn free_place(dir: &Path, name: &std::ffi::OsStr, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let own = dir.join(name);
     if !taken(&own) {
         return own;
@@ -696,7 +696,7 @@ fn ready(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
 }
 
 /// Gives `part`, now whole, its name; removed if it cannot have it.
-fn named(part: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn named(part: &Path, to: &Path) -> io::Result<()> {
     let r = match to.symlink_metadata() {
         Ok(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "something of that name is there")),
         Err(_) => fs::rename(part, to),

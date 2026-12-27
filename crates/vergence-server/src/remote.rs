@@ -55,6 +55,8 @@ pub enum Event {
         writer: mpsc::Sender<Vec<u8>>,
         program: String,
         ssh: Option<String>,
+        /// The connection itself, to hand a pipe over on (remote_files).
+        stream: Option<UnixStream>,
         /// The clipboard's messages handed to `writer` and not written yet.
         clips: Queue,
     },
@@ -112,6 +114,9 @@ pub struct Conn {
     /// It listens to the session's sound, and sees nothing: no viewer, and
     /// gone when the last of those goes.
     listens: bool,
+    /// It carries files for this viewer's connection, and goes with it.
+    pub carries: Option<u32>,
+    stream: Option<UnixStream>,
     /// Its Hello, kept while the person is asked.
     waiting: Option<ToHost>,
     /// The clipboard shared with it (remote_clip.rs).
@@ -356,20 +361,13 @@ fn viewed_from(conns: &[Conn], place: &Option<String>) -> bool {
 /// A viewer's name as the tile shows it: no control or format characters
 /// (bidi overrides, invisible ones), at most 40 characters.
 fn clean_name(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(*c as u32, 0x00AD | 0x061C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB)
-        })
-        .take(40)
-        .collect();
-    let s = s.trim().to_string();
+    let s = vergence_types::plain(name, 40);
     if s.is_empty() { "Remote viewer".into() } else { s }
 }
 
 fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)>, tx: channel::Sender<Event>) {
     let Ok(mut w) = stream.try_clone() else { return };
+    let whole = stream.try_clone().ok();
     let mut r = std::io::BufReader::new(stream);
     if let Err(e) = proto::write_opening(&mut w).map_err(proto::Error::Io).and_then(|_| proto::read_opening(&mut r)) {
         let _ = tx.send(Event::Closed { conn, why: e.to_string() });
@@ -392,7 +390,7 @@ fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)
         }
         let _ = w.shutdown(std::net::Shutdown::Both);
     });
-    if tx.send(Event::Opened { conn, writer: wtx, program, ssh, clips }).is_err() {
+    if tx.send(Event::Opened { conn, writer: wtx, program, ssh, stream: whole, clips }).is_err() {
         return;
     }
     loop {
@@ -437,7 +435,7 @@ fn host_name() -> String {
 impl Server {
     pub fn remote_event(&mut self, e: Event) {
         match e {
-            Event::Opened { conn, writer, program, ssh, clips } => {
+            Event::Opened { conn, writer, program, ssh, stream, clips } => {
                 match &ssh {
                     Some(from) => tracing::info!("remote: connection {conn} ({program}) through SSH from {from}"),
                     None => tracing::info!("remote: connection {conn} ({program}), not through SSH: to be asked"),
@@ -454,6 +452,8 @@ impl Server {
                     ssh,
                     desktop: None,
                     listens: false,
+                    carries: None,
+                    stream,
                     window: ((1280, 720), 1.0),
                     waiting: None,
                     keys_down: Vec::new(),
@@ -478,6 +478,9 @@ impl Server {
         if msg == ToHost::Listen {
             return self.remote_listen(c);
         }
+        if let ToHost::Files { ticket, gives } = msg {
+            return self.remote_files(c, ticket, gives);
+        }
         // Not let in yet: its Hello waits for the person's answer; nothing
         // else counts until then.
         if !self.remote.conns[c].allowed {
@@ -499,7 +502,9 @@ impl Server {
         }
         match msg {
             ToHost::Hello { name, width, height, screen, scale }
-                if self.remote.conns[c].view.is_none() && !self.remote.conns[c].listens =>
+                if self.remote.conns[c].view.is_none()
+                    && !self.remote.conns[c].listens
+                    && self.remote.conns[c].carries.is_none() =>
             {
                 // The tile's name: its own word, cleaned, and where it came from.
                 let name = match &self.remote.conns[c].ssh {
@@ -549,7 +554,7 @@ impl Server {
                     }
                 }
             }
-            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen => {}
+            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen | ToHost::Files { .. } => {}
             ToHost::Resize { width, height } => {
                 self.remote.conns[c].window.0 = (width, height);
                 if let Some(v) = self.remote.conns[c].view {
@@ -614,7 +619,7 @@ impl Server {
     fn remote_listen(&mut self, c: usize) {
         let viewed = viewed_from(&self.remote.conns, &self.remote.conns[c].ssh);
         let c = &mut self.remote.conns[c];
-        if c.view.is_some() || c.listens || c.waiting.is_some() {
+        if c.view.is_some() || c.listens || c.carries.is_some() || c.waiting.is_some() {
             return;
         }
         let (conn, writer) = (c.id, c.writer.clone());
@@ -626,6 +631,53 @@ impl Server {
         let reason = if c.allowed { "nobody there is viewing this session" } else { "not allowed at this computer" };
         send(&writer, &ToViewer::Bye { reason: reason.into() });
         self.remote_close(conn);
+    }
+
+    /// Files that somebody pastes, there or here (`vergence-remote --files`):
+    /// the pipe to the program here handed to whoever brings the ticket given
+    /// for that paste, from the same place as the viewer it was agreed on
+    /// with (remote_clip.rs). The server passes none of it on itself.
+    fn remote_files(&mut self, c: usize, ticket: u64, gives: bool) {
+        let new = &self.remote.conns[c];
+        if new.view.is_some() || new.listens || new.carries.is_some() || new.waiting.is_some() {
+            return;
+        }
+        let (conn, ssh, allowed) = (new.id, new.ssh.clone(), new.allowed);
+        let found = self
+            .remote
+            .conns
+            .iter_mut()
+            .filter(|o| allowed && o.view.is_some() && o.ssh == ssh)
+            .find_map(|o| Some((o.id, o.clip.line(ticket, gives)?)));
+        let new = &mut self.remote.conns[c];
+        if let (Some((viewer, pipe)), Some(stream)) = (found, &new.stream) {
+            use std::os::fd::AsRawFd;
+            let mut b = Vec::new();
+            let welcome = ToViewer::Welcome { host: host_name(), screens: Vec::new() };
+            // Written here, not by the writer's thread, which has had nothing
+            // to write yet on such a connection: a pipe goes beside it.
+            if welcome.write(&mut b).is_ok()
+                && vergence_protocol::sock::send_all(stream, &b, &[pipe.as_raw_fd()]).is_ok()
+            {
+                new.carries = Some(viewer);
+                let way = if gives { "from" } else { "to" };
+                return tracing::info!("remote: connection {conn} carries files {way} connection {viewer}'s viewer");
+            }
+        }
+        send(&new.writer, &ToViewer::Bye { reason: "these files are not to be had any more".into() });
+        self.remote_close(conn);
+    }
+
+    /// The files on their way for connection `viewer` stop where they are.
+    pub fn remote_files_end(&mut self, viewer: u32, why: &str) {
+        self.remote.conns.retain(|l| {
+            let over = l.carries == Some(viewer);
+            if over {
+                send(&l.writer, &ToViewer::Bye { reason: why.into() });
+                tracing::info!("remote: connection {} carries no more files: {why}", l.id);
+            }
+            !over
+        });
     }
 
     /// While the screen a viewer looks at is away, its picture stands still:
@@ -779,6 +831,7 @@ impl Server {
             crate::drm::remote_stop(self, v);
         }
         self.remote_desktop();
+        self.remote_files_end(c.id, "the viewer left");
         // Nobody there looks any more: nobody there listens either.
         if !viewed_from(&self.remote.conns, &c.ssh) {
             self.remote.conns.retain(|l| {
@@ -935,6 +988,8 @@ mod tests {
         Conn {
             desktop: None,
             listens: false,
+            carries: None,
+            stream: None,
             window: ((1280, 720), 1.0),
             id: 1,
             view,
@@ -987,6 +1042,7 @@ mod tests {
             writer: writer.clone(),
             program: String::new(),
             ssh: Some("SSH".into()),
+            stream: None,
             clips: Default::default(),
         };
         assert!(matches!(still_open(opened(), &open), Some(Event::Opened { conn: 1, .. })));

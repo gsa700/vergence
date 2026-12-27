@@ -197,6 +197,8 @@ struct Native<'a> {
     /// offer that is our own copy named once more must not leave its owner
     /// with nothing to send (text copied, a tab torn off, pasted as nothing).
     copied_last: Option<Arc<str>>,
+    /// The other kinds `copied_last` was put there in ([`Window::copy_with`]).
+    copied_more: Option<(Vec<String>, crate::Giver)>,
     /// The same three for the primary selection (bus v61): its kinds, the
     /// text our windows selected, and whether the offer echoing it is due.
     primary_kinds: Vec<String>,
@@ -319,6 +321,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         copied: None,
         own_offer_due: false,
         copied_last: None,
+        copied_more: None,
         primary_kinds: Vec::new(),
         primary: None,
         own_primary_due: false,
@@ -584,21 +587,13 @@ impl<'a> Native<'a> {
                         self.send(WinRequest::Hold { window: id, kind, why })?;
                     }
                 }
-                Command::Copy(text) => {
-                    self.send(WinRequest::Copy {
-                        input_serial: self.input_serial,
-                        kinds: TEXT_KINDS.iter().map(|k| k.to_string()).collect(),
-                    })?;
-                    let text: Arc<str> = text.into();
-                    self.copied_last = Some(text.clone());
-                    self.copied = Some(text);
-                    self.own_offer_due = true;
-                    self.offered = None;
-                }
+                Command::Copy(text) => self.copy(text, None)?,
+                Command::CopyWith(text, kinds, give) => self.copy(text, Some((kinds, give)))?,
                 Command::Offer(kinds) if kinds.is_empty() && self.offered != Some(id) => {}
                 Command::Offer(kinds) => {
                     self.offered = (!kinds.is_empty()).then_some(id);
                     (self.copied, self.copied_last, self.own_offer_due) = (None, None, false);
+                    self.copied_more = None;
                     self.send(WinRequest::Copy { input_serial: self.input_serial, kinds })?;
                 }
                 Command::PasteAs(kind) => {
@@ -646,6 +641,22 @@ impl<'a> Native<'a> {
         let mut win = Win::new(id, Run::Owned(app), size, bar_by_server);
         win.opened_by = opener;
         self.windows.push(win);
+        Ok(())
+    }
+
+    /// Text of ours on the clipboard, and the other kinds it is there in.
+    fn copy(&mut self, text: String, more: Option<(Vec<String>, crate::Giver)>) -> io::Result<()> {
+        let others = more.iter().flat_map(|(kinds, _)| kinds.iter().cloned());
+        self.send(WinRequest::Copy {
+            input_serial: self.input_serial,
+            kinds: TEXT_KINDS.iter().map(|k| k.to_string()).chain(others).collect(),
+        })?;
+        let text: Arc<str> = text.into();
+        self.copied_last = Some(text.clone());
+        self.copied = Some(text);
+        self.copied_more = more;
+        self.own_offer_due = true;
+        self.offered = None;
         Ok(())
     }
 
@@ -1057,6 +1068,9 @@ impl<'a> Native<'a> {
                 if let Some(id) = self.offered {
                     let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
                     self.with_window(id, |app, w| app.clipboard_wanted(&kind, pipe, w))?;
+                } else if let Some((_, give)) = self.copied_more.as_ref().filter(|(k, _)| k.contains(&kind)) {
+                    let give = give.clone();
+                    give(&kind, Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?);
                 } else if let Some(text) = self.copied.as_ref().or(self.copied_last.as_ref())
                     && TEXT_KINDS.contains(&kind.as_str())
                 {

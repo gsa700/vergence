@@ -165,7 +165,7 @@ impl Viewer {
         };
         let mut out = Vec::new();
         match &self.ask {
-            Some(Ask::Clash { names, .. }) => {
+            Some(Ask::Clash { names, .. } | Ask::ClashFar { names, .. }) => {
                 let what = if names.len() == 1 {
                     format!("“{}” is already here.", names[0])
                 } else {
@@ -178,6 +178,19 @@ impl Viewer {
                     b("Keep both", Msg::Answer(Some(ops::Clash::KeepBoth)), false),
                     b("Replace", Msg::Answer(Some(ops::Clash::Replace)), true),
                 ]));
+            }
+            Some(Ask::HiddenFar { list, names, .. }) => {
+                let all = names.len() == list.len();
+                let (question, why) = crate::far::hidden_words(names, all);
+                let mut line = vec![
+                    label(format!("{question} {why}")).size(12.0).weight(600).wrap().width(Length::FILL),
+                    b("Cancel", Msg::Answer(None), all),
+                ];
+                if !all {
+                    line.push(b("Leave out", Msg::Hidden(false), true));
+                }
+                line.push(b("Copy", Msg::Hidden(true), false));
+                out.push(strip(line));
             }
             Some(Ask::Extract { why, .. }) => {
                 out.push(strip(vec![

@@ -222,7 +222,11 @@ fn run(
         match m {
             ToViewer::Welcome { host, screens } => {
                 if let Ok(mut s) = shared.lock() {
-                    s.host = host;
+                    // Said once, and shown beside what goes to it: it is not
+                    // to change its name meanwhile, nor to take up the line.
+                    if s.host.is_empty() {
+                        s.host = vergence_types::plain(&host, 40);
+                    }
                     s.screens = screens;
                     s.state = State::Live;
                 }

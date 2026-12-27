@@ -6,6 +6,8 @@
 #
 # t, i: FOLDER/copy.txt or copy.png is copied; v, p: pasted to
 # FOLDER/pasted.txt or pasted.png. FOLDER/kinds names what is on the clipboard.
+# f: copied files themselves asked for, to FOLDER/pasted.files; o: copy.txt is
+# offered as such files from another computer (neither is a program's to do).
 import array, os, socket, struct, sys, threading
 
 DIR = sys.argv[1]
@@ -154,6 +156,11 @@ while True:
                 copy(serial, [TEXT, "text/plain"], DIR + "/copy.txt")
             elif code == 23:
                 copy(serial, [PNG], DIR + "/copy.png")
+            elif code == 24:
+                own = ["x-vergence-copy/elsewhere", "x-vergence-files/1", "x-vergence-files/list"]
+                copy(serial, [TEXT, "text/plain"] + own, DIR + "/copy.txt")
+            elif code == 33:
+                paste("x-vergence-files/1", DIR + "/pasted.files")
             elif code == 47:
                 paste(TEXT, DIR + "/pasted.txt")
             elif code == 25:

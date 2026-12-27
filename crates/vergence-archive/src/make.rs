@@ -290,20 +290,17 @@ fn place(part: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
-/// O_NOFOLLOW. Linux's value differs by processor: x86's, then ARM's (the
-/// kernel's generic one).
-#[cfg(target_os = "freebsd")]
-const O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(not(target_os = "freebsd"), any(target_arch = "x86", target_arch = "x86_64")))]
-const O_NOFOLLOW: i32 = 0o400000;
-#[cfg(all(not(target_os = "freebsd"), not(any(target_arch = "x86", target_arch = "x86_64"))))]
-const O_NOFOLLOW: i32 = 0o100000;
-
 fn hidden_file(dir: &Path, name: &str) -> io::Result<(PathBuf, fs::File)> {
     use std::os::unix::fs::OpenOptionsExt;
     for n in 0..1000 {
         let p = dir.join(format!(".vergence-compress-{}-{n}-{name}", std::process::id()));
-        match fs::OpenOptions::new().write(true).create_new(true).custom_flags(O_NOFOLLOW).mode(0o666).open(&p) {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(vergence_types::O_NOFOLLOW)
+            .mode(0o666)
+            .open(&p)
+        {
             Ok(f) => return Ok((p, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -379,8 +376,12 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("real"), "x").unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
-        assert!(fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(dir.join("real")).is_ok());
-        assert!(fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(dir.join("link")).is_err());
+        assert!(
+            fs::OpenOptions::new().read(true).custom_flags(vergence_types::O_NOFOLLOW).open(dir.join("real")).is_ok()
+        );
+        assert!(
+            fs::OpenOptions::new().read(true).custom_flags(vergence_types::O_NOFOLLOW).open(dir.join("link")).is_err()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

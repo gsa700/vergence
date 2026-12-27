@@ -8,6 +8,9 @@
 //! time, so that the picture they share the connection with goes on moving.
 //! Contents are never written to a file or a log.
 //!
+//! Copied files are named here too, with the list of them; they themselves go
+//! on a connection of their own (files.rs), which is agreed on here.
+//!
 //! Everything from the other side is untrusted: what is asked for is taken up
 //! to its limit, from an answer to a question of ours, and nothing else.
 
@@ -20,13 +23,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::proto::{Error, Fields};
-use vergence_protocol::window::{COPY_ELSEWHERE, COPY_MARK};
+use vergence_protocol::window::{COPY_ELSEWHERE, COPY_FILES, COPY_FILES_CUT, COPY_FILES_LIST, COPY_MARK};
 
 /// The most of the contents in one message.
 pub const PIECE: usize = 32 << 10;
 /// The most text, as the toolkit's own limit, and the largest picture.
 pub const MAX_TEXT: usize = 16 << 20;
 pub const MAX_PICTURE: usize = 64 << 20;
+/// The longest list of copied files.
+pub const MAX_LIST: usize = 16 << 20;
 /// Pastes under way at a time, each way: past that one gets nothing.
 const AT_ONCE: usize = 4;
 /// The most pieces on their way at a time.
@@ -40,29 +45,44 @@ const UNSENT: Duration = Duration::from_secs(20);
 /// How long a program that pastes may leave what came unread.
 const UNREAD: Duration = Duration::from_secs(30);
 /// How soon a thread that waits for a program sees that it is over.
-const STEP: Duration = Duration::from_millis(100);
+pub(crate) const STEP: Duration = Duration::from_millis(100);
 
-/// What is shared: text, and pictures as PNG. Nothing else is passed on.
+/// What is shared: text, pictures as PNG, and what files were copied. Nothing
+/// else is passed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum What {
     Text = 1,
     Picture = 2,
+    /// The copied files' names and sizes (COPY_FILES_LIST).
+    List = 3,
 }
 
 /// The names programs know text by, best first.
 pub const TEXT_KINDS: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
 pub const PICTURE_KIND: &str = "image/png";
+pub const FILES_KIND: &str = COPY_FILES;
 
 impl What {
     pub fn of(kind: &str) -> Option<What> {
-        if kind == PICTURE_KIND { Some(What::Picture) } else { TEXT_KINDS.contains(&kind).then_some(What::Text) }
+        match kind {
+            PICTURE_KIND => Some(What::Picture),
+            COPY_FILES_LIST => Some(What::List),
+            _ => TEXT_KINDS.contains(&kind).then_some(What::Text),
+        }
     }
 
     pub fn limit(self) -> usize {
         match self {
             What::Text => MAX_TEXT,
             What::Picture => MAX_PICTURE,
+            What::List => MAX_LIST,
         }
+    }
+
+    /// How long a program asked for it may be silent. Large folders are
+    /// measured for a list, which takes as long as it takes.
+    fn silent(self) -> Duration {
+        if self == What::List { COPYING } else { SILENT }
     }
 
     /// The best of `kinds` to ask a program for.
@@ -70,8 +90,29 @@ impl What {
         let known: &'static [&'static str] = match self {
             What::Text => &TEXT_KINDS,
             What::Picture => &[PICTURE_KIND],
+            What::List => &[COPY_FILES_LIST],
         };
         known.iter().find(|k| kinds.iter().any(|have| have == *k)).copied()
+    }
+}
+
+/// Whether files are on a clipboard, to be had themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Files {
+    #[default]
+    None = 0,
+    Copied = 1,
+    Cut = 2,
+}
+
+impl Files {
+    pub fn of(kinds: &[String]) -> Files {
+        let has = |k: &str| kinds.iter().any(|have| have == k);
+        match has(COPY_FILES) && has(COPY_FILES_LIST) {
+            true if has(COPY_FILES_CUT) => Files::Cut,
+            true => Files::Copied,
+            false => Files::None,
+        }
     }
 }
 
@@ -80,19 +121,30 @@ pub fn copy_mark(kinds: &[String]) -> Option<u64> {
     kinds.iter().find_map(|k| u64::from_str_radix(k.strip_prefix(COPY_MARK)?, 16).ok())
 }
 
-/// A mark for a copy that has none yet.
+/// A mark for a copy that has none yet; and a ticket, which nobody may guess
+/// from the marks they were told.
 pub fn new_mark() -> u64 {
     use std::hash::{BuildHasher, Hasher};
+    let mut b = [0u8; 8];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok() {
+        return u64::from_ne_bytes(b);
+    }
     std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
 /// The kinds a clipboard with these on it, on the other computer, offers here:
 /// its mark among them, and that it was copied there ([`COPY_ELSEWHERE`]).
-pub fn kinds_of(text: bool, picture: bool, copy: u64) -> Vec<String> {
+pub fn kinds_of(text: bool, picture: bool, files: Files, copy: u64) -> Vec<String> {
+    let files = match files {
+        Files::None => &[][..],
+        Files::Copied => &[COPY_FILES, COPY_FILES_LIST],
+        Files::Cut => &[COPY_FILES, COPY_FILES_LIST, COPY_FILES_CUT],
+    };
     let text = TEXT_KINDS.iter().filter(|_| text);
     let mark = format!("{COPY_MARK}{copy:x}");
     text.copied()
         .chain(picture.then_some(PICTURE_KIND))
+        .chain(files.iter().copied())
         .map(String::from)
         .chain([mark, COPY_ELSEWHERE.into()])
         .collect()
@@ -112,11 +164,14 @@ pub enum Why {
 pub enum Msg {
     /// From the host, once, after Welcome: it shares its clipboard. From the
     /// viewer: whether it is to be shared, said again when that changes.
-    /// Nothing else is sent before both have said so.
+    /// Nothing else is sent before both have said so. `files`: it knows of
+    /// files, and may be sent what an older one would end the connection at
+    /// (files in an offer, What::List, AskFiles and Ready).
     Share {
         on: bool,
+        files: bool,
     },
-    /// The clipboard changed there: what is on it now (neither: nothing).
+    /// The clipboard changed there: what is on it now (none: nothing).
     /// `copy` is that copy's mark wherever it goes ([`copy_mark`]), by which
     /// a computer knows its own coming back round.
     /// `seen` is the last offer heard from the other side: when both copied at
@@ -126,6 +181,7 @@ pub enum Msg {
         offer: u32,
         text: bool,
         picture: bool,
+        files: Files,
         copy: u64,
         seen: u32,
     },
@@ -152,26 +208,48 @@ pub enum Msg {
     Stop {
         id: u32,
     },
+    /// Someone pastes the files of offer `offer`: they are to go on a
+    /// connection of their own, which the viewer opens with `ticket`
+    /// (files.rs), whoever asked. End if they are not to be had, or it could
+    /// not be opened.
+    AskFiles {
+        id: u32,
+        offer: u32,
+        ticket: u64,
+    },
+    /// The host has what the viewer asked for as `id` ready for it to fetch.
+    Ready {
+        id: u32,
+    },
 }
 
 impl Msg {
     pub(crate) fn put(&self, b: &mut Vec<u8>) {
         let (kind, id) = match self {
-            Msg::Share { on } => return b.extend([1, *on as u8]),
-            Msg::Offer { offer, .. } => (2, offer),
+            // (To one that knows of no files, 2 is as good as 1.)
+            Msg::Share { on, files } => return b.extend([1, if *on { 1 + *files as u8 } else { 0 }]),
+            Msg::Offer { offer, files: Files::None, .. } => (2, offer),
+            Msg::Offer { offer, .. } => (8, offer),
             Msg::Ask { id, .. } => (3, id),
             Msg::Piece { id, .. } => (4, id),
             Msg::Heard { id } => (5, id),
             Msg::End { id, .. } => (6, id),
             Msg::Stop { id } => (7, id),
+            Msg::AskFiles { id, .. } => (9, id),
+            Msg::Ready { id } => (10, id),
         };
         b.push(kind);
         b.extend(id.to_be_bytes());
         match self {
-            Msg::Offer { text, picture, copy, seen, .. } => {
+            Msg::Offer { text, picture, files, copy, seen, .. } => {
                 b.extend([*text as u8, *picture as u8]);
                 b.extend(copy.to_be_bytes());
                 b.extend(seen.to_be_bytes());
+                b.extend((*files != Files::None).then_some(*files as u8));
+            }
+            Msg::AskFiles { offer, ticket, .. } => {
+                b.extend(offer.to_be_bytes());
+                b.extend(ticket.to_be_bytes());
             }
             Msg::Ask { offer, what, .. } => {
                 b.extend(offer.to_be_bytes());
@@ -186,22 +264,33 @@ impl Msg {
     pub(crate) fn get(f: &mut Fields) -> Result<Msg, Error> {
         let kind = f.u8()?;
         if kind == 1 {
-            return Ok(Msg::Share { on: f.u8()? != 0 });
+            let on = f.u8()?;
+            return Ok(Msg::Share { on: on != 0, files: on == 2 });
         }
         let id = f.u32()?;
+        let long = |f: &mut Fields| Ok::<_, Error>((f.u32()? as u64) << 32 | f.u32()? as u64);
         Ok(match kind {
-            2 => Msg::Offer {
+            2 | 8 => Msg::Offer {
                 offer: id,
                 text: f.u8()? != 0,
                 picture: f.u8()? != 0,
-                copy: (f.u32()? as u64) << 32 | f.u32()? as u64,
+                copy: long(f)?,
                 seen: f.u32()?,
+                files: match kind == 8 {
+                    false => Files::None,
+                    true => match f.u8()? {
+                        1 => Files::Copied,
+                        2 => Files::Cut,
+                        _ => return Err(Error::Bad("files copied in no known way")),
+                    },
+                },
             },
             3 => {
                 let offer = f.u32()?;
                 let what = match f.u8()? {
                     1 => What::Text,
                     2 => What::Picture,
+                    3 => What::List,
                     _ => return Err(Error::Bad("something unknown asked of the clipboard")),
                 };
                 Msg::Ask { id, offer, what }
@@ -224,6 +313,8 @@ impl Msg {
                 Msg::End { id, why }
             }
             7 => Msg::Stop { id },
+            9 => Msg::AskFiles { id, offer: f.u32()?, ticket: long(f)? },
+            10 => Msg::Ready { id },
             _ => return Err(Error::Bad("an unknown clipboard message")),
         })
     }
@@ -252,24 +343,25 @@ const PIECES_UNWRITTEN: usize = 2 * MOST_AHEAD;
 const MOST_UNWRITTEN: usize = 1024;
 
 /// How many pieces of one paste are on their way, and may be.
-struct Flow {
-    ahead: VecDeque<Instant>,
-    room: usize,
+pub(crate) struct Flow {
+    pub(crate) ahead: VecDeque<Instant>,
+    pub(crate) room: usize,
+    most: usize,
     quickest: Duration,
     stopped: bool,
 }
 
 impl Flow {
-    fn new() -> Flow {
-        Flow { ahead: VecDeque::new(), room: 2, quickest: Duration::MAX, stopped: false }
+    pub(crate) fn new(most: usize) -> Flow {
+        Flow { ahead: VecDeque::new(), room: 2, most, quickest: Duration::MAX, stopped: false }
     }
 
     /// A piece arrived after `took`: more at a time while that stays near the
     /// quickest seen, fewer once a line forms (which the picture waits in).
-    fn heard(&mut self, took: Duration) {
+    pub(crate) fn heard(&mut self, took: Duration) {
         self.quickest = self.quickest.min(took);
         if took <= self.quickest * 2 + Duration::from_millis(5) {
-            self.room = (self.room + 1).min(MOST_AHEAD);
+            self.room = (self.room + 1).min(self.most);
         } else {
             self.room = (self.room / 2).max(1);
         }
@@ -302,7 +394,12 @@ pub struct Traffic {
     givers: Arc<()>,
     writers: Arc<()>,
     next: u32,
+    listed: Option<Listed>,
 }
+
+/// Told of each list of copied files that passes: whether it was given, and
+/// the list.
+type Listed = Arc<dyn Fn(bool, &[u8]) + Send + Sync>;
 
 impl Traffic {
     /// `send` hands a message to the connection's writer, which says to
@@ -325,12 +422,36 @@ impl Traffic {
             givers: Arc::new(()),
             writers: Arc::new(()),
             next: 0,
+            listed: None,
         }
+    }
+
+    /// `f` is told of each list of files that passes, before whoever asked for
+    /// it has all of it: whether it was given, and the list.
+    pub fn on_list(&mut self, f: impl Fn(bool, &[u8]) + Send + Sync + 'static) {
+        self.listed = Some(Arc::new(f));
     }
 
     /// Whether it was sent: not while too much waits already.
     pub fn say(&self, m: Msg) -> bool {
         (self.send)(m)
+    }
+
+    /// The same from other threads.
+    pub fn speaker(&self) -> impl Fn(Msg) + Send + Sync + 'static {
+        let send = self.send.clone();
+        move |m| {
+            let _ = send(m);
+        }
+    }
+
+    /// The files of the other side's offer `offer` asked for: as what, and
+    /// the ticket for the connection they go on.
+    pub fn ask_files(&mut self, offer: u32) -> (u32, u64) {
+        self.next = self.next.wrapping_add(1);
+        let ticket = new_mark();
+        self.say(Msg::AskFiles { id: self.next, offer, ticket });
+        (self.next, ticket)
     }
 
     /// Whether another paste may be given: asked before a program is.
@@ -348,16 +469,22 @@ impl Traffic {
             self.say(Msg::End { id, why: Why::Gone });
             return;
         }
-        let flow: Giving = Arc::new((Mutex::new(Flow::new()), Condvar::new()));
+        let flow: Giving = Arc::new((Mutex::new(Flow::new(MOST_AHEAD)), Condvar::new()));
         let (send, queue, ours, one) = (self.send.clone(), self.queue.clone(), flow.clone(), self.givers.clone());
+        let listed = self.listed.clone().filter(|_| what == What::List);
         let started = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
             let _one = one;
             let begun = Instant::now();
-            let why = match read_all(from, what.limit(), &ours) {
-                Ok(data) => match send_all(&send, &queue, id, &data, &ours) {
-                    true => Why::Done,
-                    false => return,
-                },
+            let why = match read_all(from, what, &ours) {
+                Ok(data) => {
+                    if let Some(f) = listed {
+                        f(true, &data);
+                    }
+                    match send_all(&send, &queue, id, &data, &ours) {
+                        true => Why::Done,
+                        false => return,
+                    }
+                }
                 // Stopped before the program was done: it counts for as long
                 // as one that never answers would, or asking and stopping
                 // over and over would pile up pipes at a program that hangs.
@@ -392,9 +519,11 @@ impl Traffic {
         let (pieces, come) = mpsc::sync_channel::<Vec<u8>>(MOST_AHEAD + 1);
         let cancel = Arc::new(AtomicBool::new(false));
         let (send, one, off) = (self.send.clone(), self.writers.clone(), cancel.clone());
+        let listed = self.listed.clone().filter(|_| what == What::List);
         let started = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
             let _one = one;
             let mut to = std::fs::File::from(to);
+            let mut list = Vec::new();
             // (The other side first takes all of it from its program.)
             let mut wait = COPYING + UNSENT;
             loop {
@@ -404,8 +533,17 @@ impl Traffic {
                         send(Msg::Stop { id });
                         return;
                     }
+                    Err(RecvTimeoutError::Disconnected) if !off.load(Ordering::Relaxed) => {
+                        if let Some(f) = listed {
+                            f(false, &list);
+                        }
+                        return;
+                    }
                     _ => return,
                 };
+                if listed.is_some() {
+                    list.extend_from_slice(&data);
+                }
                 if write_out(&mut to, &data, &off).is_err() {
                     send(Msg::Stop { id });
                     return;
@@ -453,7 +591,7 @@ impl Traffic {
                 }
                 None
             }
-            Msg::Share { .. } | Msg::Offer { .. } | Msg::Ask { .. } => None,
+            Msg::Share { .. } | Msg::Offer { .. } | Msg::Ask { .. } | Msg::AskFiles { .. } | Msg::Ready { .. } => None,
         }
     }
 
@@ -514,14 +652,14 @@ fn send_all(send: &Send_, queue: &Queue, id: u32, data: &[u8], (flow, more): &(M
     true
 }
 
-/// All a program writes to `from`, up to `most`, until it is stopped.
-fn read_all(from: OwnedFd, most: usize, flow: &(Mutex<Flow>, Condvar)) -> Result<Vec<u8>, Why> {
+/// All a program writes to `from`, up to the most of `what`, until it is stopped.
+fn read_all(from: OwnedFd, what: What, flow: &(Mutex<Flow>, Condvar)) -> Result<Vec<u8>, Why> {
     let mut from = std::fs::File::from(from);
     let (mut data, mut piece) = (Vec::new(), vec![0u8; 64 << 10]);
     let begun = Instant::now();
     let mut last = begun;
     loop {
-        if stopped(flow) || last.elapsed() > SILENT || begun.elapsed() > COPYING {
+        if stopped(flow) || last.elapsed() > what.silent() || begun.elapsed() > COPYING {
             return Err(Why::Gone);
         }
         if !ready(from.as_raw_fd(), POLLIN, STEP) {
@@ -529,7 +667,7 @@ fn read_all(from: OwnedFd, most: usize, flow: &(Mutex<Flow>, Condvar)) -> Result
         }
         match from.read(&mut piece) {
             Ok(0) => return Ok(data),
-            Ok(n) if data.len() + n > most => return Err(Why::TooLarge),
+            Ok(n) if data.len() + n > what.limit() => return Err(Why::TooLarge),
             Ok(n) => data.extend_from_slice(&piece[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return Err(Why::Gone),
@@ -557,7 +695,7 @@ fn write_out(to: &mut std::fs::File, data: &[u8], cancel: &AtomicBool) -> std::i
     Ok(())
 }
 
-const POLLIN: i16 = 1;
+pub(crate) const POLLIN: i16 = 1;
 const POLLOUT: i16 = 4;
 
 #[repr(C)]
@@ -572,7 +710,7 @@ unsafe extern "C" {
 }
 
 /// Whether `fd` can be read or written without waiting, within `most`.
-fn ready(fd: RawFd, events: i16, most: Duration) -> bool {
+pub(crate) fn ready(fd: RawFd, events: i16, most: Duration) -> bool {
     let until = Instant::now() + most;
     loop {
         let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
@@ -740,7 +878,7 @@ mod tests {
         }
         assert!(held <= PIECES_UNWRITTEN + AT_ONCE, "{held} pieces kept");
         for _ in 0..5000 {
-            s.t.say(Msg::Share { on: true });
+            s.t.say(Msg::Share { on: true, files: false });
         }
         assert!(s.said.try_iter().count() <= MOST_UNWRITTEN);
     }
@@ -783,7 +921,7 @@ mod tests {
 
     #[test]
     fn fewer_pieces_at_a_time_once_a_line_forms() {
-        let mut f = Flow::new();
+        let mut f = Flow::new(MOST_AHEAD);
         for _ in 0..100 {
             f.heard(Duration::from_millis(20));
         }

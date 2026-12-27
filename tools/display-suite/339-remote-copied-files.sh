@@ -1,8 +1,9 @@
 # Files copied on one computer and pasted on the other (remote files
-# milestone 1, step 1): what crosses is their paths, and a path there is not
-# the file of the same path here, which was copied, or moved after a cut here,
-# without a word. The two sessions here see the same folder, as two computers
-# with the same names in their home folders seem to. The far session as 338's.
+# milestone 1, steps 1 and 3): the file there crosses itself. A path there is
+# not the file of the same path here, which was once copied in its place, or
+# moved after a cut here, without a word. The two sessions here see the same
+# folder, as two computers with the same names in their home folders seem to.
+# The far session as 338's.
 scenario() {
     base=$HEADLESS/files-test
     mrun=$base/run
@@ -58,6 +59,9 @@ EOF
     until_() { n=$(($1 * 10)); shift; while [ $n -gt 0 ]; do eval "$*" >/dev/null 2>&1 && return 0; sleep 0.1; n=$((n - 1)); done; return 1; }
     src=$base/src dst=$base/dst desk=$HEADLESS_HOME/Desktop
     mkdir -p "$src" "$dst" "$desk"; rm -f "$desk/note.txt"; echo words >"$src/note.txt"
+    # How many connections for files there were.
+    sed -i 's|^exec env|echo "$*" >>"'"$base/ssh.log"'"\n&|' "$base/bin/ssh"
+    fetched() { grep -c -- --files "$base/ssh.log"; }
     key() { near key "$1" >/dev/null; sleep "${2:-0.8}"; }
 
     vctl spawn "$TARGET/vergence-files --desktop" >/dev/null; there near vergence-desktop
@@ -74,8 +78,8 @@ EOF
     vctl spawn "$TARGET/vergence-files $dst" >/dev/null; sleep 1.5
     go vergence-files; key ctrl+v 1.5
     shot MEM-1 window >/dev/null
-    check "$(yes_if "[ -e '$src/note.txt' ] && [ ! -e '$dst/note.txt' ]")" "pasted in FileView here: the file of that name here stays where it is"
-    check "$(yes_if "near tree | grep -q 'on another computer'")" "and a word says why"
+    check "$(yes_if "[ -e '$src/note.txt' ]")" "pasted in FileView here: the file of that name here stays where it is"
+    check "$(yes_if "until_ 10 \"[ -e '$dst/note.txt' ]\" && [ \"\$(fetched)\" = 1 ]")" "and the one there is fetched"
 
     # And on the desktop.
     set -- $(vctl windows | grep '"vergence-desktop"' | head -1 | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width.*/\1 \2/')
@@ -83,8 +87,8 @@ EOF
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.6
     key ctrl+v 1.5
     shot MEM-1 desktop >/dev/null
-    check "$(yes_if "[ ! -e '$desk/note.txt' ] && near tree | grep -q 'on another computer'")" "pasted on the desktop here: not the file of that name here either"
-    key Return 0.4
+    check "$(yes_if "until_ 10 \"[ -e '$desk/note.txt' ]\" && [ \"\$(fetched)\" = 2 ]")" "pasted on the desktop here: the one there is fetched too"
+    rm -f "$dst/note.txt"
 
     # Copied here again, it is this computer's.
     go vergence-files; key ctrl+w 0.8; key ctrl+a 0.4; key ctrl+c

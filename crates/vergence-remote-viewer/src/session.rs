@@ -18,8 +18,11 @@
 //! The picture is kept as tiles: the toolkit sends the server only images
 //! it does not have yet, so a frame that changed a corner costs that corner.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::carrying::{self, Hit};
 use crate::clip::{Act, Clip};
 use vergence_remote::client::{Session, State};
 use vergence_remote::ear::{self, Ear};
@@ -27,6 +30,7 @@ use vergence_remote::proto::ToHost;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
 use vergence_ui::{App, Bar, BarButton, BarRow, Button, Frame, Input, Waker, Window};
+use vergence_widgets::ask::{Ask, Front, Said};
 
 /// A tile's side in pixels.
 const TILE: u32 = 256;
@@ -46,9 +50,26 @@ fn snap(v: f32, scale: f32) -> f32 {
 const GROUND: Color = Color::rgb(14, 14, 16);
 const INK: Color = Color::rgb(226, 230, 235);
 const SOFT: Color = Color::rgb(150, 156, 164);
+const BUTTON: Color = Color::rgb(52, 56, 63);
+const LIT: Color = Color::rgb(74, 80, 90);
+
+/// A mouse button's evdev code.
+fn code_of(b: &Button) -> u32 {
+    match b {
+        Button::Left => 0x110,
+        Button::Right => 0x111,
+        Button::Middle => 0x112,
+        Button::Other(c) => *c,
+    }
+}
 
 /// The timer that takes [`Viewer::word`] away.
 const WORD: u64 = 1;
+/// The timer that looks at the copies of files again ([`Viewer::follow_files`]).
+const FILES: u64 = 2;
+const FILES_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+const APP_ID: &str = "vergence-remote-viewer";
 
 fn clip_act(act: Option<Act>, window: &mut Window) {
     match act {
@@ -102,6 +123,16 @@ pub struct Viewer {
     clip_first: Vec<String>,
     /// A word to the person over the picture, for a few seconds.
     word: Option<String>,
+    /// Where the lines about files on their way are drawn, what the pointer
+    /// is on of them, and the buttons pressed there, which are not sent.
+    lines: carrying::Drawn,
+    over: Option<Hit>,
+    pressed: Vec<u32>,
+    /// The timer that follows those is set.
+    following: bool,
+    /// The question whether to close with files on their way, and its answer.
+    closing: Option<Front>,
+    said: Rc<Cell<Option<Said>>>,
     /// The far computer's sound while it is heard here.
     ear: Option<Ear>,
     /// Whether it is wanted, once that is known: as last chosen for this
@@ -147,6 +178,12 @@ impl Viewer {
             clip: None,
             clip_first: Vec::new(),
             word: None,
+            lines: Default::default(),
+            over: None,
+            pressed: Vec::new(),
+            following: false,
+            closing: None,
+            said: Rc::default(),
             ear: None,
             sound: None,
             inside: false,
@@ -201,6 +238,7 @@ impl Viewer {
         let send = s.sender();
         let mut clip =
             Clip::new(crate::machines::clipboard_of(&self.host), s.clips.clone(), move |m| send(ToHost::Clip(m)));
+        clip.files_through(vergence_remote::files::command_for(&self.command));
         clip.focus(self.focused);
         if !self.clip_first.is_empty() {
             clip.changed(&std::mem::take(&mut self.clip_first));
@@ -211,9 +249,12 @@ impl Viewer {
     /// What the far side said about the clipboard, and whether it is over.
     fn follow_clipboard(&mut self, window: &mut Window) {
         let (Some(s), Some(clip)) = (&self.session, &mut self.clip) else { return };
-        let Ok((said, over)) =
-            s.shared.lock().map(|mut sh| (std::mem::take(&mut sh.clip), matches!(sh.state, State::Ended(_))))
-        else {
+        let Ok((said, over)) = s.shared.lock().map(|mut sh| {
+            // Nothing passes before the far desktop is seen here: until then
+            // nobody knows that the clipboard is shared with anything.
+            let seen = sh.size.0 > 0 && sh.size.1 > 0;
+            (if seen { std::mem::take(&mut sh.clip) } else { Vec::new() }, matches!(sh.state, State::Ended(_)))
+        }) else {
             return;
         };
         for m in said {
@@ -227,6 +268,134 @@ impl Viewer {
             clip_act(clip.let_go(), window);
             self.clip = None;
         }
+        self.follow_files(window);
+    }
+
+    /// The lines about files on their way are drawn again while there are any.
+    fn follow_files(&mut self, window: &mut Window) {
+        let any = self.clip.as_mut().is_some_and(|c| c.carried.follow());
+        if any && !self.following {
+            self.following = true;
+            window.wake_after(FILES, FILES_EVERY);
+        }
+    }
+
+    /// The far computer's name: its own word, or how it was asked for.
+    fn far_name(&self) -> String {
+        let own = self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| sh.host.clone()));
+        own.filter(|h| !h.is_empty()).unwrap_or_else(|| self.host.clone())
+    }
+
+    /// Everything of the connection ended, for the window to close.
+    fn end(&mut self, window: &mut Window) {
+        if let Some(mut c) = self.clip.take() {
+            clip_act(c.let_go(), window);
+        }
+        if let Some(e) = self.ear.take() {
+            e.close();
+        }
+        if let Some(s) = self.session.take() {
+            s.close();
+        }
+    }
+
+    /// The far desktop as it is here, or a word on why there is none.
+    fn picture(&mut self, frame: &Frame, fonts: &mut Fonts) -> Scene {
+        let mut scene = Scene::new(frame.width, frame.height);
+        scene.fill(Rect::new(0.0, 0.0, frame.width, frame.height), GROUND);
+        // The window's own pixels, below the bar: the view the host draws.
+        let px = (
+            (frame.width * frame.scale).round().max(16.0) as u32,
+            ((frame.height - frame.top) * frame.scale).round().max(16.0) as u32,
+        );
+        if self.session.is_none() {
+            self.session = Some(Session::connect(&self.command, &this_host(), px, frame.scale, self.wake()));
+            self.share_clipboard();
+            self.want = px;
+        } else if px != self.want {
+            self.want = px;
+            self.send(ToHost::Resize { width: px.0, height: px.1 });
+        }
+        self.take_frame();
+        self.follow_sound();
+        // Ended by itself: why, once.
+        if let Some(ear::State::Ended(why)) = self.ear.as_ref().map(Ear::state) {
+            eprintln!("vergence-remote-viewer: no more sound from {}: {why}", self.host);
+            self.ear = None;
+        }
+        let state =
+            self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| (sh.state.clone(), sh.notice.clone())));
+        match state {
+            Some((State::Ended(why), notice)) => {
+                if let Some(e) = self.ear.take() {
+                    e.close();
+                }
+                let line = notice.unwrap_or_else(|| "The connection ended".into());
+                self.say(&mut scene, fonts, frame, &line, &why);
+                return scene;
+            }
+            Some((State::Connecting, _)) if self.size.0 == 0 => {
+                self.say(&mut scene, fonts, frame, &format!("Connecting to {}…", self.host), "over SSH");
+                return scene;
+            }
+            _ => {}
+        }
+        if self.size.0 == 0 {
+            return scene;
+        }
+        // The picture fitted into the window below the bar, centered: one
+        // pixel to one when the host drew it at the window's size.
+        let (aw, ah) = (frame.width, frame.height - frame.top);
+        let k = (aw / self.size.0 as f32).min(ah / self.size.1 as f32);
+        // On whole device pixels: a tile at a fraction of a pixel is blended
+        // at its edges, and the seams show as a faint grid.
+        let snap = |v: f32| snap(v, frame.scale);
+        let (ox, oy) =
+            (snap((aw - self.size.0 as f32 * k) / 2.0), snap(frame.top + (ah - self.size.1 as f32 * k) / 2.0));
+        self.at = (ox, oy, k);
+        for (i, t) in self.tiles.iter().enumerate() {
+            let (tx, ty) = (i as u32 % self.cols, i as u32 / self.cols);
+            let id = scene.image(t.clone());
+            // Each tile's image where its pixels belong, at a fraction of a
+            // pixel when enlarged, and cut at the whole device pixels it and
+            // its neighbors meet at.
+            let (((ax, bx), (ix, _)), ((ay, by), (iy, _))) = (span(tx, self.size.0), span(ty, self.size.1));
+            let (left, right) = (snap(ox + ax as f32 * k), snap(ox + bx as f32 * k));
+            let (top, bottom) = (snap(oy + ay as f32 * k), snap(oy + by as f32 * k));
+            let r = Rect::new(ox + ix as f32 * k, oy + iy as f32 * k, t.width as f32 * k, t.height as f32 * k);
+            scene.push_clip(Rect::new(left, top, right - left, bottom - top), 0.0);
+            scene.draw_image(id, r, 1.0);
+            scene.pop_clip();
+        }
+        scene
+    }
+
+    /// The pointer on the lines about files: theirs, not the far computer's,
+    /// but for a drag begun there.
+    fn on_lines(&mut self, input: &Input, window: &mut Window) -> bool {
+        let (x, y) = match input {
+            Input::PointerMoved { x, y } | Input::Button { x, y, .. } => (*x, *y),
+            _ => return false,
+        };
+        let hit = self.lines.hit(x, y).filter(|_| self.buttons.is_empty());
+        if hit != self.over {
+            self.over = hit;
+            window.redraw();
+        }
+        let Input::Button { button, pressed, .. } = input else { return hit.is_some() };
+        let code = code_of(button);
+        if !pressed {
+            let ours = self.pressed.contains(&code);
+            self.pressed.retain(|b| *b != code);
+            return ours;
+        }
+        let Some(hit) = hit else { return false };
+        self.pressed.push(code);
+        if let (Hit::Stop(n), Button::Left, Some(c)) = (hit, button, &mut self.clip) {
+            c.stop_copy(n);
+            window.redraw();
+        }
+        true
     }
 
     fn wake(&self) -> impl Fn() + Send + 'static {
@@ -351,7 +520,7 @@ impl App for Viewer {
     }
 
     fn app_id(&self) -> String {
-        "vergence-remote-viewer".into()
+        APP_ID.into()
     }
 
     /// Each computer's window keeps a size and place of its own, and the list
@@ -383,12 +552,21 @@ impl App for Viewer {
             self.titled = title;
         }
         self.follow_clipboard(window);
+        if self.said.take() == Some(Said::Go) {
+            self.end(window);
+            return window.close();
+        }
         window.redraw();
     }
 
     fn timer(&mut self, id: u64, window: &mut Window) {
         if id == WORD {
             self.word = None;
+            window.redraw();
+        }
+        if id == FILES {
+            self.following = false;
+            self.follow_files(window);
             window.redraw();
         }
     }
@@ -406,83 +584,27 @@ impl App for Viewer {
         }
     }
 
-    fn clipboard_data(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>, _window: &mut Window) {
+    fn clipboard_data(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>, window: &mut Window) {
         let wake = self.wake();
         if let Some(c) = &mut self.clip {
             c.data(kind, pipe, wake);
         }
+        self.follow_files(window);
+        window.redraw();
     }
 
     fn scene(&mut self, frame: &Frame, fonts: &mut Fonts) -> Scene {
-        let mut scene = Scene::new(frame.width, frame.height);
-        scene.fill(Rect::new(0.0, 0.0, frame.width, frame.height), GROUND);
-        // The window's own pixels, below the bar: the view the host draws.
-        let px = (
-            (frame.width * frame.scale).round().max(16.0) as u32,
-            ((frame.height - frame.top) * frame.scale).round().max(16.0) as u32,
-        );
-        if self.session.is_none() {
-            self.session = Some(Session::connect(&self.command, &this_host(), px, frame.scale, self.wake()));
-            self.share_clipboard();
-            self.want = px;
-        } else if px != self.want {
-            self.want = px;
-            self.send(ToHost::Resize { width: px.0, height: px.1 });
-        }
-        self.take_frame();
-        self.follow_sound();
-        // Ended by itself: why, once.
-        if let Some(ear::State::Ended(why)) = self.ear.as_ref().map(Ear::state) {
-            eprintln!("vergence-remote-viewer: no more sound from {}: {why}", self.host);
-            self.ear = None;
-        }
-        let state =
-            self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| (sh.state.clone(), sh.notice.clone())));
-        match state {
-            Some((State::Ended(why), notice)) => {
-                if let Some(e) = self.ear.take() {
-                    e.close();
-                }
-                let line = notice.unwrap_or_else(|| "The connection ended".into());
-                self.say(&mut scene, fonts, frame, &line, &why);
-                return scene;
-            }
-            Some((State::Connecting, _)) if self.size.0 == 0 => {
-                self.say(&mut scene, fonts, frame, &format!("Connecting to {}…", self.host), "over SSH");
-                return scene;
-            }
-            _ => {}
-        }
-        if self.size.0 == 0 {
-            return scene;
-        }
-        // The picture fitted into the window below the bar, centered: one
-        // pixel to one when the host drew it at the window's size.
-        let (aw, ah) = (frame.width, frame.height - frame.top);
-        let k = (aw / self.size.0 as f32).min(ah / self.size.1 as f32);
-        // On whole device pixels: a tile at a fraction of a pixel is blended
-        // at its edges, and the seams show as a faint grid.
-        let snap = |v: f32| snap(v, frame.scale);
-        let (ox, oy) =
-            (snap((aw - self.size.0 as f32 * k) / 2.0), snap(frame.top + (ah - self.size.1 as f32 * k) / 2.0));
-        self.at = (ox, oy, k);
-        for (i, t) in self.tiles.iter().enumerate() {
-            let (tx, ty) = (i as u32 % self.cols, i as u32 / self.cols);
-            let id = scene.image(t.clone());
-            // Each tile's image where its pixels belong, at a fraction of a
-            // pixel when enlarged, and cut at the whole device pixels it and
-            // its neighbors meet at.
-            let (((ax, bx), (ix, _)), ((ay, by), (iy, _))) = (span(tx, self.size.0), span(ty, self.size.1));
-            let (left, right) = (snap(ox + ax as f32 * k), snap(ox + bx as f32 * k));
-            let (top, bottom) = (snap(oy + ay as f32 * k), snap(oy + by as f32 * k));
-            let r = Rect::new(ox + ix as f32 * k, oy + iy as f32 * k, t.width as f32 * k, t.height as f32 * k);
-            scene.push_clip(Rect::new(left, top, right - left, bottom - top), 0.0);
-            scene.draw_image(id, r, 1.0);
-            scene.pop_clip();
-        }
-        if let (Some(word), Some(face)) = (&self.word, fonts.face("sans-serif", 400, false)) {
+        let mut scene = self.picture(frame, fonts);
+        // Over whatever is shown, or nothing yet: files never go unseen.
+        let lines = self.clip.as_ref().map(|c| c.carried.lines(&self.far_name())).unwrap_or_default();
+        let look = carrying::Look { ground: GROUND, ink: INK, button: BUTTON, lit: LIT };
+        let top = snap(frame.top + 20.0, frame.scale);
+        self.lines = carrying::draw(&mut scene, fonts, &lines, (frame.width, top), &look, self.over);
+        if let (Some(word), Some(face)) = (&self.word, fonts.face("sans-serif", 400, false))
+            && self.clip.is_some()
+        {
             let w = vergence_render::text(&mut scene, fonts, face, 13.0, INK, Point::new(-10_000.0, -10_000.0), word);
-            let (x, y) = (snap((frame.width - w) / 2.0), snap(frame.top + 20.0));
+            let (x, y) = (snap((frame.width - w) / 2.0, frame.scale), top + self.lines.height());
             scene.fill_rounded(Rect::new(x - 16.0, y, w + 32.0, 36.0), 18.0, GROUND);
             vergence_render::text(&mut scene, fonts, face, 13.0, INK, Point::new(x, y + 23.0), word);
         }
@@ -523,6 +645,9 @@ impl App for Viewer {
             Input::Button { pressed: true, .. } if !self.captured => window.capture_keys(true),
             _ => {}
         }
+        if self.on_lines(input, window) {
+            return;
+        }
         match input {
             Input::PointerMoved { x, y } => {
                 if let Some((px, py)) = self.to_view(*x, *y) {
@@ -531,12 +656,7 @@ impl App for Viewer {
             }
             Input::Button { button, pressed, x, y, modifiers } => {
                 self.locks_seen = Some((modifiers.caps_lock, modifiers.num_lock));
-                let code = match button {
-                    Button::Left => 0x110,
-                    Button::Right => 0x111,
-                    Button::Middle => 0x112,
-                    Button::Other(c) => *c,
-                };
+                let code = code_of(button);
                 if let Some((px, py)) = self.to_view(*x, *y) {
                     self.send(ToHost::Pointer { x: px, y: py });
                 }
@@ -570,6 +690,7 @@ impl App for Viewer {
                 self.send(ToHost::Key { code: *code, pressed: *pressed });
             }
             Input::Focus(false) => {
+                self.pressed.clear();
                 for code in std::mem::take(&mut self.held) {
                     self.send(ToHost::Key { code, pressed: false });
                 }
@@ -659,16 +780,26 @@ impl App for Viewer {
     }
 
     fn close_asked(&mut self, window: &mut Window) -> bool {
-        if let Some(mut c) = self.clip.take() {
-            clip_act(c.let_go(), window);
+        if self.clip.as_ref().is_none_or(|c| c.carried.going() == 0) {
+            self.end(window);
+            return true;
         }
-        if let Some(e) = self.ear.take() {
-            e.close();
+        if let Some(f) = self.closing.as_ref().filter(|f| f.open()) {
+            f.bring();
+            return false;
         }
-        if let Some(s) = self.session.take() {
-            s.close();
-        }
-        true
+        let detail = format!(
+            "Files are still on their way to or from {}. What has arrived whole stays, and the rest is not copied.",
+            self.far_name()
+        );
+        let question = Ask::new(APP_ID, "Stop and close?", &detail, "Stop and Close", "Keep Going");
+        self.closing = Some(question.front());
+        let (said, wake) = (self.said.clone(), self.wake());
+        window.open_window(vergence_widgets::window(question.answer(move |s| {
+            said.set(Some(s));
+            wake();
+        })));
+        false
     }
 }
 

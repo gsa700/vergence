@@ -322,6 +322,10 @@ impl XwmHandler for Server {
     }
 
     fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
+        // (Not offered to X11, but asked for all the same.)
+        if vergence_protocol::window::own_kind(&mime_type) {
+            return;
+        }
         // A native client's clipboard or primary selection (native.rs), else a Wayland client's.
         let native = match self.selection_owner(selection) {
             Some(crate::native::ClipOwner::Native(c)) => Some(c),
@@ -339,7 +343,8 @@ impl XwmHandler for Server {
         }
     }
 
-    fn new_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+    fn new_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mut mime_types: Vec<String>) {
+        mime_types.retain(|k| !vergence_protocol::window::own_kind(k));
         // Only an X window with the keyboard sets a selection for the rest of
         // the desktop (security pass, Dec 2026, finding 4a: a program in the
         // background must not choose what the next middle click pastes into

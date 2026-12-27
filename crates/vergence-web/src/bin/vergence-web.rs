@@ -2639,7 +2639,7 @@ impl Service {
             // The clipboard: another program copied; another program pastes
             // what a page here copied.
             ServerMsg::Window(WinEvent::ClipboardOffer { mut kinds }) => {
-                kinds.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+                kinds.retain(|k| !vergence_protocol::window::own_kind(k));
                 vergence_web::clipboard::offered(&kinds)
             }
             ServerMsg::Window(WinEvent::ClipboardSend { kind, fd }) => {
@@ -3552,6 +3552,9 @@ impl vergence_web::clipboard::Backend for ServerClipboard {
     /// Asked of the server and waited for (WPE reads at once); what came in
     /// meanwhile is handled from GLib's next turn.
     fn read(&mut self, format: &str) -> Option<Vec<u8>> {
+        if vergence_protocol::window::own_kind(format) {
+            return None;
+        }
         let reply = {
             let mut c = self.server.try_borrow_mut().ok()?;
             c.request(|serial| ClientMsg::Window(WinRequest::Paste { serial, kind: format.into() })).ok()?
@@ -3568,7 +3571,8 @@ impl vergence_web::clipboard::Backend for ServerClipboard {
         read_pipe(fd)
     }
 
-    fn offer(&mut self, formats: Vec<String>) {
+    fn offer(&mut self, mut formats: Vec<String>) {
+        formats.retain(|k| !vergence_protocol::window::own_kind(k));
         if formats.is_empty() {
             return;
         }
