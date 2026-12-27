@@ -502,12 +502,19 @@ fn files_copied_elsewhere_are_listed_asked_about_and_made_here() {
     let mut v = Viewer::new(shared());
     v.open_paths(std::slice::from_ref(&here));
     // An older end offers no files.
+    let offers = |v: &mut Viewer| {
+        use vergence_ui::MenuLine;
+        let paste = |l: &MenuLine| matches!(l, MenuLine::Item { id, .. } if *id == cmd::PASTE);
+        v.ground_menu().iter().any(paste)
+    };
     v.clipboard(&["text/plain".into(), COPY_ELSEWHERE.into()]);
+    assert!(!offers(&mut v));
     v.run(cmd::PASTE, &mut w);
     assert!(v.far.is_none() && v.notice.take().is_some());
     let mut kinds = far::kinds(true);
     kinds.extend(["text/plain".into(), COPY_ELSEWHERE.into()]);
     v.clipboard(&kinds);
+    assert!(offers(&mut v), "the menu has Paste, as the keys do");
     let paste = |v: &mut Viewer, w: &mut Window| {
         v.run(cmd::PASTE, w);
         v.clipboard_comes(COPY_FILES_LIST, far(COPY_FILES_LIST));

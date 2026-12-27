@@ -139,6 +139,10 @@ impl Server {
             if !std::env::args().any(|a| a == "--drm") {
                 self.resume.off = true;
                 self.resume.said = "off: not a session on the real monitors".into();
+                // One with no monitors is a person's all the same: it has a desktop.
+                if crate::monitorless() {
+                    self.desktop_start();
+                }
                 return;
             }
             self.session_begin();
