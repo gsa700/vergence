@@ -85,6 +85,12 @@ EXTRA_PROGRAMS = {
 # entry no longer counts (the app is built from the core's commit again) and
 # can go.
 OWN_COMMITS = {
+    # No lines in a picture it enlarges.
+    "vergence-remote-viewer": (
+        "477fca97b92f39f07c936275b2eb6e4bba8338c3",
+        "1ee81edc73ae62edbddcd2c0f8dcff1bd9b42ab54cb0227253fcc91837bedf5a",
+        "e2543c2348dceb85fe0dc7a5004b16029ac028b1",
+    ),
 }
 
 # An app rebuilt without a new version: its revision here (default 1).
@@ -99,7 +105,7 @@ REVISIONS = {
     "vergence-disks": 30,
     "vergence-hw": 29,
     "vergence-albumwall": 14,
-    "vergence-remote-viewer": 38,
+    "vergence-remote-viewer": 39,
     "vergence-player": 30,
     "vergence-marginal": 14,
     "vergence-deadwax": 13,
