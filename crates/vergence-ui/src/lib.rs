@@ -131,7 +131,8 @@ pub(crate) fn send_selection(text: Arc<str>, pipe: std::os::fd::OwnedFd) {
     }
 }
 
-const TEXT_KINDS: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
+/// The kinds of plain text a clipboard may hold, the best first.
+pub const TEXT_KINDS: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
 
 /// What a frame is being drawn for.
 #[derive(Debug, Clone, Copy, PartialEq)]

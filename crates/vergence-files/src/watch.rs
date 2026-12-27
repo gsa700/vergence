@@ -31,6 +31,13 @@ impl Viewer {
         for t in &mut self.tabs {
             changed |= t.collect() || t.reading().is_some_and(|d| d >= crate::tab::SLOW_NOTE);
         }
+        // A paste's text has come: its files, or a word that they are not it.
+        let waited = self.pasting.is_some();
+        if let Some(((sources, cut), dir)) = self.pasted() {
+            self.put_into(sources, dir, cut);
+            self.ask_in_front(window);
+        }
+        changed |= waited && self.pasting.is_none();
         // The preview's keys (the arrows, Enter) as if pressed here; closed, let go of.
         if let Some(l) = self.peek.clone() {
             let keys = std::mem::take(&mut l.borrow_mut().keys);

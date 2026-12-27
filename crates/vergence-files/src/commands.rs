@@ -230,14 +230,16 @@ impl Viewer {
                 if !paths.is_empty() {
                     window.copy(&clip::text(&paths));
                     clip::set(Some((paths, id == cmd::CUT)));
+                    // (Pasted at once, before the desktop has said so.)
+                    self.clip_kinds = vergence_ui::TEXT_KINDS.map(String::from).to_vec();
                 }
             }
-            cmd::PASTE => self.paste(),
+            cmd::PASTE => self.paste(window),
             cmd::PASTE_INTO => {
                 if let [dir] = self.chosen_paths().as_slice()
                     && dir.is_dir()
                 {
-                    self.paste_into(dir.clone());
+                    self.paste_into(dir.clone(), window);
                 }
             }
             cmd::OPEN_NEW_TAB | cmd::OPEN_IN_WINDOW => {
@@ -357,6 +359,8 @@ impl Viewer {
                 let paths = self.chosen_paths();
                 if !paths.is_empty() {
                     window.copy(&clip::text(&paths));
+                    // The path, and no longer the file by the same text.
+                    clip::set(None);
                 }
             }
             cmd::TERMINAL => {

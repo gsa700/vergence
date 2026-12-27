@@ -5,9 +5,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use vergence_widgets::files;
 use vergence_widgets::{Program, Window};
+
+/// A paste of files after something else was copied.
+const NOT_FILES: &str = "Something else was copied since: there are no files to paste.";
 
 use crate::{Ask, DOUBLE, Job, JobResult, Naming, Viewer, clip, cmd, ops};
 
@@ -75,17 +79,56 @@ impl Viewer {
             .unwrap_or_else(|| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 
-    pub(crate) fn paste(&mut self) {
+    pub(crate) fn paste(&mut self, window: &mut Window) {
         let Some(dir) = self.here() else { return };
-        self.paste_into(dir);
+        self.paste_into(dir, window);
     }
 
     /// What is copied or cut, pasted into `dir` (the folder shown, or one
-    /// chosen in it).
-    pub(crate) fn paste_into(&mut self, dir: PathBuf) {
-        if let Some((sources, cut)) = clip::get() {
-            self.put_into(sources, dir, cut);
+    /// chosen in it), if that is what the clipboard still holds: its text is
+    /// asked for first ([`Viewer::pasted`] has the answer). With nothing on it
+    /// (the window they were copied in is closed) they are the last copied.
+    pub(crate) fn paste_into(&mut self, dir: PathBuf, window: &mut Window) {
+        self.pasting = None;
+        let Some((sources, cut)) = clip::get() else { return };
+        let mark = vergence_protocol::window::COPY_MARK;
+        if self.clip_kinds.iter().all(|k| k.starts_with(mark)) {
+            return self.put_into(sources, dir, cut);
         }
+        match vergence_ui::TEXT_KINDS.iter().find(|k| self.clip_kinds.iter().any(|have| have == *k)) {
+            Some(kind) => {
+                self.pasting = Some(clip::Asked { dir, at: Instant::now(), text: Arc::default() });
+                window.paste_as(kind);
+            }
+            None => self.notice = Some(NOT_FILES.into()),
+        }
+    }
+
+    /// The clipboard's text is on its way for a paste, or is not to be had.
+    pub(crate) fn paste_reads(&mut self, pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        let (Some(asked), Some(pipe)) = (&self.pasting, pipe) else {
+            self.pasting = None;
+            return false;
+        };
+        let waker = self.waker.clone();
+        clip::read(pipe, asked.text.clone(), move || {
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+        false
+    }
+
+    /// The files of a paste whose text has come, and where they go; or a word
+    /// that something else was copied since.
+    pub(crate) fn pasted(&mut self) -> Option<(clip::Clip, PathBuf)> {
+        let text = self.pasting.as_ref()?.text.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let asked = self.pasting.take().filter(|a| a.at.elapsed() < clip::WAIT)?;
+        let found = clip::if_still(&text);
+        if found.is_none() {
+            self.notice = Some(NOT_FILES.into());
+        }
+        found.map(|c| (c, asked.dir))
     }
 
     /// These copied or moved into `dir`, after a question where their names

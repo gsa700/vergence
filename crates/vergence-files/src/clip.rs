@@ -5,8 +5,12 @@
 //! the session's runtime folder.
 
 use std::cell::RefCell;
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The files, and whether they were cut.
 pub(crate) type Clip = (Vec<PathBuf>, bool);
@@ -46,6 +50,35 @@ pub(crate) fn set(clip: Option<Clip>) {
     {
         eprintln!("vergence-files: what was copied could not be kept: {e}");
     }
+}
+
+/// What Cut or Copy took, if the clipboard's text is still theirs: anything
+/// copied since, in any program, is what a paste means now.
+pub(crate) fn if_still(text: &str) -> Option<Clip> {
+    get().filter(|(p, _)| self::text(p).trim_end() == text.trim_end())
+}
+
+/// A paste waiting for the clipboard's text, to see whose it is: the folder
+/// it goes to, when it was asked for, and the text once it is read.
+pub(crate) struct Asked {
+    pub(crate) dir: PathBuf,
+    pub(crate) at: Instant,
+    pub(crate) text: Arc<Mutex<Option<String>>>,
+}
+
+/// A clipboard slower than this is not waited for: files that move long after
+/// the key was pressed would be a surprise.
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
+
+/// The clipboard's text from `pipe`, on a thread (its program may be slow).
+pub(crate) fn read(pipe: OwnedFd, into: Arc<Mutex<Option<String>>>, then: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
+        let mut bytes = Vec::new();
+        if std::fs::File::from(pipe).take(MOST).read_to_end(&mut bytes).is_ok() {
+            *into.lock().unwrap_or_else(|e| e.into_inner()) = Some(String::from_utf8_lossy(&bytes).into_owned());
+            then();
+        }
+    });
 }
 
 /// The files as the clipboard's text: a path a line.

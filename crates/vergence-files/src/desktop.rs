@@ -1451,7 +1451,7 @@ impl Program for Desktop {
             }
             Input::Paste(text) => {
                 let at = self.menu_cell;
-                if let Some((paths, cut)) = clip::get().filter(|(p, _)| clip::text(p) == text.trim_end()) {
+                if let Some((paths, cut)) = clip::if_still(text) {
                     self.put(paths, self.dir.clone(), cut, at);
                 } else {
                     let paths: Vec<PathBuf> = text
@@ -1720,6 +1720,14 @@ impl Program for Desktop {
         waker.wake();
     }
 
+    fn clipboard(&mut self, kinds: &[String]) {
+        self.viewer.clip_kinds = kinds.to_vec();
+    }
+
+    fn clipboard_data(&mut self, _kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        self.viewer.paste_reads(pipe)
+    }
+
     fn woken(&mut self, window: &mut Window) -> bool {
         // A copy going on wakes this several times a second: the desktop, a
         // screen's worth, is drawn again only when something here changed.
@@ -1748,6 +1756,11 @@ impl Program for Desktop {
         let agreed = std::mem::take(&mut *self.agreed.borrow_mut());
         for (what, said) in agreed {
             self.go_ahead(what, said);
+            changed = true;
+        }
+        // A paste into a folder here: its text has come (actions.rs).
+        if let Some(((paths, cut), dir)) = self.viewer.pasted() {
+            self.put(paths, dir, cut, None);
             changed = true;
         }
         let working = self.viewer.job.is_some();
