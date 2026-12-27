@@ -233,6 +233,10 @@ pub enum ToHost {
         ticket: u64,
         gives: bool,
     },
+    /// The session's own Log Out dialog, please: only after
+    /// [`ToViewer::Outdated`] said that it can be had. Answered by
+    /// `vergence-remote`; the session, an older one, would not know it.
+    LogOut,
 }
 
 /// What the host sends.
@@ -259,6 +263,15 @@ pub enum ToViewer {
     /// The shared clipboard (clip.rs): only to a viewer that asked for it
     /// (`vergence-remote --clipboard`).
     Clip(clip::Msg),
+    /// The session is older than the Vergence installed there now (age.rs);
+    /// `log_out`: [`ToHost::LogOut`] opens its Log Out dialog. Said by
+    /// `vergence-remote`, only to a viewer that asked (`--session-age`).
+    Outdated {
+        log_out: bool,
+    },
+    /// The session ended after that dialog was asked for, and is wholly gone:
+    /// the next connection gets a new one.
+    LoggedOut,
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -422,6 +435,7 @@ impl ToHost {
                 b.push(*gives as u8);
                 14
             }
+            ToHost::LogOut => 15,
         };
         frame_out(w, kind, &b)
     }
@@ -469,6 +483,7 @@ impl ToHost {
                 let ticket = (f.u32()? as u64) << 32 | f.u32()? as u64;
                 ToHost::Files { ticket, gives: f.u8()? != 0 }
             }
+            15 => ToHost::LogOut,
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -527,6 +542,11 @@ impl ToViewer {
                 m.put(&mut b);
                 6
             }
+            ToViewer::Outdated { log_out } => {
+                b.push(*log_out as u8);
+                7
+            }
+            ToViewer::LoggedOut => 8,
         };
         frame_out(w, kind, &b)
     }
@@ -567,6 +587,8 @@ impl ToViewer {
             4 => ToViewer::Bye { reason: f.str()? },
             5 => ToViewer::Privacy { on: f.u8()? != 0 },
             6 => ToViewer::Clip(clip::Msg::get(&mut f)?),
+            7 => ToViewer::Outdated { log_out: f.u8()? != 0 },
+            8 => ToViewer::LoggedOut,
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -620,6 +642,7 @@ mod tests {
             ToHost::Clip(clip::Msg::AskFiles { id: 3, offer: 4, ticket: u64::MAX - 1 }),
             ToHost::Clip(clip::Msg::Ready { id: 3 }),
             ToHost::Files { ticket: 1 << 40 | 9, gives: true },
+            ToHost::LogOut,
         ];
         let mut b = Vec::new();
         for m in &to_host {
@@ -650,6 +673,8 @@ mod tests {
                 copy: u64::MAX,
                 seen: 0,
             }),
+            ToViewer::Outdated { log_out: true },
+            ToViewer::LoggedOut,
         ];
         let mut b = Vec::new();
         for m in &to_viewer {

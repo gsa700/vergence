@@ -59,6 +59,7 @@ fields: shorter or longer is an error, as is an unknown type.
 | 11 | Desktop | width u32, height u32: not a viewer's to send; see below |
 | 13 | Clip | the shared clipboard; see below |
 | 14 | Files | ticket u64, gives u8: not a viewer's to send; see Files below |
+| 15 | LogOut | (none): the session's own Log Out dialog, please; only after Outdated said that it can be had |
 
 Widths and heights are 1 to 16,384.
 
@@ -79,6 +80,23 @@ session with Desktop, before Hello, on their own socket.
 | 4 | Bye | reason str |
 | 5 | Privacy | on u8: whether the desk is blanked now (the answer to Privacy; `0` when the curtain went) |
 | 6 | Clip | the shared clipboard; see below. Only to a viewer that runs `vergence-remote --clipboard` |
+| 7 | Outdated | log_out u8: the session is older than the Vergence installed there, and whether LogOut can be asked for. Only to a viewer that runs `vergence-remote --session-age` |
+| 8 | LoggedOut | (none): the session ended after LogOut and is gone; a new connection gets a new one |
+
+## A session older than what is installed
+
+An update does not replace a running session, and one with no monitors goes on
+when its viewer goes. A viewer that runs `vergence-remote --session-age` is
+told so after Welcome with Outdated; an older host passes over the option. It
+is `vergence-remote` that finds this out, since it is always the installed
+version, and it that answers LogOut: it asks the session to show its Log Out
+dialog, in the picture, where the person answers it. The session sees neither
+message, so one from before them is served too. Where the dialog cannot be had,
+Outdated comes again with `log_out` 0. A session on monitors is not logged out
+of from afar: its Outdated says 0 from the start.
+
+Before the stream ends, LoggedOut says that the session was left that way, once
+its server is gone. The viewer may then connect again at once.
 
 ## Frames
 

@@ -119,7 +119,7 @@ pub struct Viewer {
     bar_said: Option<(bool, bool, String, Option<bool>, Option<bool>)>,
     /// The clipboard shared with the far computer, once there is a session.
     clip: Option<Clip>,
-    /// What was on the clipboard before there was.
+    /// What is on the clipboard here, for the next one to begin with.
     clip_first: Vec<String>,
     /// A word to the person over the picture, for a few seconds.
     word: Option<String>,
@@ -130,6 +130,10 @@ pub struct Viewer {
     pressed: Vec<u32>,
     /// The timer that follows those is set.
     following: bool,
+    /// The line about a session older than what is installed there was put away.
+    not_now: bool,
+    /// The connection is made again, after that session was logged out of.
+    again: bool,
     /// The question whether to close with files on their way, and its answer.
     closing: Option<Front>,
     said: Rc<Cell<Option<Said>>>,
@@ -182,6 +186,8 @@ impl Viewer {
             over: None,
             pressed: Vec::new(),
             following: false,
+            not_now: false,
+            again: false,
             closing: None,
             said: Rc::default(),
             ear: None,
@@ -241,7 +247,7 @@ impl Viewer {
         clip.files_through(vergence_remote::files::command_for(&self.command));
         clip.focus(self.focused);
         if !self.clip_first.is_empty() {
-            clip.changed(&std::mem::take(&mut self.clip_first));
+            clip.changed(&self.clip_first);
         }
         self.clip = Some(clip);
     }
@@ -265,7 +271,11 @@ impl Viewer {
             window.wake_after(WORD, std::time::Duration::from_secs(6));
         }
         if over {
-            clip_act(clip.let_go(), window);
+            let theirs = clip.let_go();
+            if theirs.is_some() {
+                self.clip_first.clear();
+            }
+            clip_act(theirs, window);
             self.clip = None;
         }
         self.follow_files(window);
@@ -284,6 +294,39 @@ impl Viewer {
     fn far_name(&self) -> String {
         let own = self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| sh.host.clone()));
         own.filter(|h| !h.is_empty()).unwrap_or_else(|| self.host.clone())
+    }
+
+    /// The line about a session older than the Vergence installed there.
+    fn age_line(&self) -> Option<carrying::Line> {
+        if self.not_now || self.view_only || self.size.0 == 0 {
+            return None;
+        }
+        let log_out = self
+            .session
+            .as_ref()
+            .and_then(|s| s.shared.lock().ok().filter(|sh| sh.state == State::Live).and_then(|sh| sh.outdated))?;
+        let updated = format!("{} was updated after this session started.", self.far_name());
+        Some(if log_out {
+            let buttons = vec![(Hit::LogOut, "Log Out…"), (Hit::NotNow, "Not Now")];
+            (format!("{updated} Log out to use the new version."), buttons)
+        } else {
+            (format!("{updated} The new version is used once you log out there."), vec![(Hit::NotNow, "OK")])
+        })
+    }
+
+    /// Logged out of, as asked: connected again, to a new session.
+    fn connect_again(&mut self, window: &mut Window) {
+        self.end(window);
+        self.size = (0, 0);
+        self.at = (0.0, 0.0, 0.0);
+        self.tiles.clear();
+        self.held.clear();
+        self.buttons.clear();
+        self.locks_told = None;
+        self.sound = None;
+        self.word = None;
+        self.not_now = false;
+        self.again = true;
     }
 
     /// Everything of the connection ended, for the window to close.
@@ -335,7 +378,8 @@ impl Viewer {
                 return scene;
             }
             Some((State::Connecting, _)) if self.size.0 == 0 => {
-                self.say(&mut scene, fonts, frame, &format!("Connecting to {}…", self.host), "over SSH");
+                let line = if self.again { "Starting a new session on" } else { "Connecting to" };
+                self.say(&mut scene, fonts, frame, &format!("{line} {}…", self.host), "over SSH");
                 return scene;
             }
             _ => {}
@@ -370,7 +414,7 @@ impl Viewer {
         scene
     }
 
-    /// The pointer on the lines about files: theirs, not the far computer's,
+    /// The pointer on the lines over the picture: theirs, not the far computer's,
     /// but for a drag begun there.
     fn on_lines(&mut self, input: &Input, window: &mut Window) -> bool {
         let (x, y) = match input {
@@ -391,8 +435,18 @@ impl Viewer {
         }
         let Some(hit) = hit else { return false };
         self.pressed.push(code);
-        if let (Hit::Stop(n), Button::Left, Some(c)) = (hit, button, &mut self.clip) {
-            c.stop_copy(n);
+        if *button == Button::Left {
+            match hit {
+                Hit::Stop(n) => {
+                    if let Some(c) = &mut self.clip {
+                        c.stop_copy(n);
+                    }
+                }
+                // Its own dialog, in the picture: the answer is given there.
+                Hit::LogOut => self.send(ToHost::LogOut),
+                Hit::NotNow => self.not_now = true,
+                Hit::Line => {}
+            }
             window.redraw();
         }
         true
@@ -552,6 +606,10 @@ impl App for Viewer {
             self.titled = title;
         }
         self.follow_clipboard(window);
+        let left = |s: &Session| s.shared.lock().is_ok_and(|sh| sh.logged_out && matches!(sh.state, State::Ended(_)));
+        if self.session.as_ref().is_some_and(left) {
+            self.connect_again(window);
+        }
         if self.said.take() == Some(Said::Go) {
             self.end(window);
             return window.close();
@@ -572,9 +630,9 @@ impl App for Viewer {
     }
 
     fn clipboard(&mut self, kinds: &[String], _window: &mut Window) {
-        match &mut self.clip {
-            Some(c) => c.changed(kinds),
-            None => self.clip_first = kinds.to_vec(),
+        self.clip_first = kinds.to_vec();
+        if let Some(c) = &mut self.clip {
+            c.changed(kinds);
         }
     }
 
@@ -596,7 +654,8 @@ impl App for Viewer {
     fn scene(&mut self, frame: &Frame, fonts: &mut Fonts) -> Scene {
         let mut scene = self.picture(frame, fonts);
         // Over whatever is shown, or nothing yet: files never go unseen.
-        let lines = self.clip.as_ref().map(|c| c.carried.lines(&self.far_name())).unwrap_or_default();
+        let mut lines: Vec<carrying::Line> = self.age_line().into_iter().collect();
+        lines.extend(self.clip.iter().flat_map(|c| c.carried.lines(&self.far_name())));
         let look = carrying::Look { ground: GROUND, ink: INK, button: BUTTON, lit: LIT };
         let top = snap(frame.top + 20.0, frame.scale);
         self.lines = carrying::draw(&mut scene, fonts, &lines, (frame.width, top), &look, self.over);
