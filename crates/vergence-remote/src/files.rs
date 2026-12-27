@@ -240,6 +240,8 @@ pub struct Carry {
 struct Slot {
     child: Option<Child>,
     over: bool,
+    /// All of it arrived.
+    whole: bool,
 }
 
 impl Carry {
@@ -257,6 +259,7 @@ impl Carry {
         let (command, bytes, slot) = (command.to_vec(), c.bytes.clone(), c.child.clone());
         std::thread::spawn(move || {
             let r = carry(&command, ticket, pipe, gives, &bytes, &slot);
+            slot.lock().unwrap_or_else(|e| e.into_inner()).whole = r.is_ok();
             stop(&slot);
             ended(r);
         });
@@ -265,6 +268,11 @@ impl Carry {
 
     pub fn over(&self) -> bool {
         self.child.lock().unwrap_or_else(|e| e.into_inner()).over
+    }
+
+    /// Whether all of it arrived, once it is over.
+    pub fn whole(&self) -> bool {
+        self.child.lock().unwrap_or_else(|e| e.into_inner()).whole
     }
 
     /// Ends it here and now; the program at each end finds it cut short.

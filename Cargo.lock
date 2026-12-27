@@ -2559,6 +2559,7 @@ dependencies = [
 name = "vergence-remote-viewer"
 version = "0.3.1"
 dependencies = [
+ "vergence-archive",
  "vergence-remote",
  "vergence-render",
  "vergence-scene",

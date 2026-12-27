@@ -389,7 +389,12 @@ pub struct Traffic {
     givers: Arc<()>,
     writers: Arc<()>,
     next: u32,
+    listed: Option<Listed>,
 }
+
+/// Told of each list of copied files that passes: whether it was given, and
+/// the list.
+type Listed = Arc<dyn Fn(bool, &[u8]) + Send + Sync>;
 
 impl Traffic {
     /// `send` hands a message to the connection's writer, which says to
@@ -412,7 +417,14 @@ impl Traffic {
             givers: Arc::new(()),
             writers: Arc::new(()),
             next: 0,
+            listed: None,
         }
+    }
+
+    /// `f` is told of each list of files that passes, before whoever asked for
+    /// it has all of it: whether it was given, and the list.
+    pub fn on_list(&mut self, f: impl Fn(bool, &[u8]) + Send + Sync + 'static) {
+        self.listed = Some(Arc::new(f));
     }
 
     /// Whether it was sent: not while too much waits already.
@@ -454,14 +466,20 @@ impl Traffic {
         }
         let flow: Giving = Arc::new((Mutex::new(Flow::new(MOST_AHEAD)), Condvar::new()));
         let (send, queue, ours, one) = (self.send.clone(), self.queue.clone(), flow.clone(), self.givers.clone());
+        let listed = self.listed.clone().filter(|_| what == What::List);
         let started = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
             let _one = one;
             let begun = Instant::now();
             let why = match read_all(from, what, &ours) {
-                Ok(data) => match send_all(&send, &queue, id, &data, &ours) {
-                    true => Why::Done,
-                    false => return,
-                },
+                Ok(data) => {
+                    if let Some(f) = listed {
+                        f(true, &data);
+                    }
+                    match send_all(&send, &queue, id, &data, &ours) {
+                        true => Why::Done,
+                        false => return,
+                    }
+                }
                 // Stopped before the program was done: it counts for as long
                 // as one that never answers would, or asking and stopping
                 // over and over would pile up pipes at a program that hangs.
@@ -496,9 +514,11 @@ impl Traffic {
         let (pieces, come) = mpsc::sync_channel::<Vec<u8>>(MOST_AHEAD + 1);
         let cancel = Arc::new(AtomicBool::new(false));
         let (send, one, off) = (self.send.clone(), self.writers.clone(), cancel.clone());
+        let listed = self.listed.clone().filter(|_| what == What::List);
         let started = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
             let _one = one;
             let mut to = std::fs::File::from(to);
+            let mut list = Vec::new();
             // (The other side first takes all of it from its program.)
             let mut wait = COPYING + UNSENT;
             loop {
@@ -508,8 +528,17 @@ impl Traffic {
                         send(Msg::Stop { id });
                         return;
                     }
+                    Err(RecvTimeoutError::Disconnected) if !off.load(Ordering::Relaxed) => {
+                        if let Some(f) = listed {
+                            f(false, &list);
+                        }
+                        return;
+                    }
                     _ => return,
                 };
+                if listed.is_some() {
+                    list.extend_from_slice(&data);
+                }
                 if write_out(&mut to, &data, &off).is_err() {
                     send(Msg::Stop { id });
                     return;

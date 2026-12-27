@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use vergence_remote::clip::{FILES_KIND, Files, Msg, Queue, Traffic, What, Why, copy_mark, kinds_of, new_mark};
 use vergence_remote::files::Carry;
 
+use crate::carrying::{Carrying, Listed};
+
 /// For the window to do ([`vergence_ui::Window::offer`], `paste_as`).
 #[derive(Debug, PartialEq)]
 pub enum Act {
@@ -64,7 +66,9 @@ pub struct Clip {
     /// ticket, and where they go.
     fetching: Vec<(u32, u64, OwnedFd)>,
     /// The copies under way. They go on when the keyboard is elsewhere.
-    carried: Vec<Carry>,
+    pub carried: Carrying,
+    /// What the last list of files taken said, and the last given.
+    listed: Arc<Mutex<[Option<Listed>; 2]>>,
     /// Something to tell the person.
     word: Arc<Mutex<Option<&'static str>>>,
 }
@@ -74,8 +78,14 @@ const HERE: &str = "What was copied there is too large to paste here";
 
 impl Clip {
     pub fn new(on: bool, queue: Queue, send: impl Fn(Msg) + Send + Sync + 'static) -> Clip {
+        let listed: Arc<Mutex<[Option<Listed>; 2]>> = Arc::default();
+        let last = listed.clone();
+        let mut traffic = Traffic::new(queue, send);
+        traffic.on_list(move |given, list| {
+            last.lock().unwrap_or_else(|e| e.into_inner())[given as usize] = Listed::read(list);
+        });
         Clip {
-            traffic: Traffic::new(queue, send),
+            traffic,
             ready: false,
             on,
             focused: false,
@@ -90,7 +100,8 @@ impl Clip {
             files: false,
             through: None,
             fetching: Vec::new(),
-            carried: Vec::new(),
+            carried: Carrying::default(),
+            listed,
             word: Arc::default(),
         }
     }
@@ -108,25 +119,26 @@ impl Clip {
     /// it. The host is told if they did not all arrive: it may still wait for
     /// a connection that never came.
     fn carry(&mut self, id: u32, ticket: u64, pipe: OwnedFd, gives: bool) {
-        self.carried.retain(|c| !c.over());
         let say = self.traffic.speaker();
         let failed = if gives { Msg::End { id, why: Why::Gone } } else { Msg::Stop { id } };
-        let Some(command) = self.through.as_ref().filter(|_| self.carried.len() < MOST_CARRIED) else {
+        let Some(command) = self.through.as_ref().filter(|_| self.carried.going() < MOST_CARRIED) else {
             return say(failed);
         };
-        self.carried.push(Carry::start(command, ticket, pipe, gives, move |r| {
+        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner())[gives as usize];
+        let carry = Carry::start(command, ticket, pipe, gives, move |r| {
             if let Err(why) = r {
                 eprintln!("vergence-remote-viewer: files not all copied: {why}");
                 say(failed);
             }
-        }));
+        });
+        self.carried.add(carry, listed);
     }
 
     /// What is under way ends, and files with it.
     fn stop(&mut self) {
         self.traffic.stop();
         self.fetching.clear();
-        self.carried.clear();
+        self.carried.stop_all();
     }
 
     /// Whether it is shared now, or None where it cannot be.
@@ -148,6 +160,7 @@ impl Clip {
         if self.live() && self.news {
             self.news = false;
             self.ours = self.ours.wrapping_add(1);
+            self.listed.lock().unwrap_or_else(|e| e.into_inner())[1] = None;
             let has = |w: What| w.best(&self.here).is_some();
             self.traffic.say(Msg::Offer {
                 offer: self.ours,
@@ -202,6 +215,7 @@ impl Clip {
             }
             Msg::Offer { offer, text, picture, files, copy, seen } => {
                 self.seen = offer;
+                self.listed.lock().unwrap_or_else(|e| e.into_inner())[0] = None;
                 // Ours crossed it, and was passed over there: said again if
                 // this one does not take its place.
                 let again = seen != self.ours && !self.here.is_empty() && self.theirs.is_none();
@@ -243,8 +257,7 @@ impl Clip {
             }
             Msg::AskFiles { id, offer, ticket } => {
                 let current = self.live() && self.theirs.is_none() && offer == self.ours && self.files;
-                self.carried.retain(|c| !c.over());
-                let room = self.asked.len() < 4 && self.carried.len() < MOST_CARRIED;
+                let room = self.asked.len() < 4 && self.carried.going() < MOST_CARRIED;
                 if current && room && Files::of(&self.here) != Files::None {
                     self.asked.push((id, Asked::Files(ticket), FILES_KIND.into()));
                     return Some(Act::Paste(FILES_KIND.into()));
@@ -538,7 +551,8 @@ mod tests {
         let (mut r, w) = std::io::pipe().unwrap();
         c.wanted(FILES_KIND, w.into());
         let Ok(Msg::AskFiles { id, offer: 7, .. }) = rx.try_recv() else { panic!("not asked for") };
-        assert!(c.carried.is_empty() && c.hear(Msg::Ready { id: id + 1 }).is_none() && c.carried.is_empty());
+        c.hear(Msg::Ready { id: id + 1 });
+        assert!(!c.carried.follow(), "another's");
         c.hear(Msg::Ready { id });
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut r, &mut out).unwrap();
