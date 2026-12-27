@@ -18,7 +18,7 @@
 
 use std::io::{self, Read, Write};
 
-use crate::lz;
+use crate::{clip, lz};
 
 pub const MAGIC: &[u8; 4] = b"VRMT";
 /// Raised with every change to a message's layout.
@@ -222,6 +222,8 @@ pub enum ToHost {
     /// Said by `vergence-remote` for its `--sound`, never by a viewer.
     /// The answer is Welcome, or Bye; and Bye again when it may no longer.
     Listen,
+    /// The shared clipboard (clip.rs): only to a host that said it shares it.
+    Clip(clip::Msg),
 }
 
 /// What the host sends.
@@ -245,6 +247,9 @@ pub enum ToViewer {
     Privacy {
         on: bool,
     },
+    /// The shared clipboard (clip.rs): only to a viewer that asked for it
+    /// (`vergence-remote --clipboard`).
+    Clip(clip::Msg),
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -254,7 +259,7 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
 }
 
 /// Reads fields from a message's bytes, refusing to run past its end.
-struct Fields<'a>(&'a [u8]);
+pub(crate) struct Fields<'a>(&'a [u8]);
 
 impl Fields<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], Error> {
@@ -265,14 +270,18 @@ impl Fields<'_> {
         self.0 = b;
         Ok(a)
     }
-    fn u8(&mut self) -> Result<u8, Error> {
+    /// Everything left.
+    pub(crate) fn rest(&mut self) -> &[u8] {
+        std::mem::take(&mut self.0)
+    }
+    pub(crate) fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.take(1)?[0])
     }
     fn u16(&mut self) -> Result<u16, Error> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub(crate) fn u32(&mut self) -> Result<u32, Error> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
@@ -395,6 +404,10 @@ impl ToHost {
                 11
             }
             ToHost::Listen => 12,
+            ToHost::Clip(m) => {
+                m.put(&mut b);
+                13
+            }
         };
         frame_out(w, kind, &b)
     }
@@ -437,6 +450,7 @@ impl ToHost {
                 ToHost::Desktop { width, height }
             }
             12 => ToHost::Listen,
+            13 => ToHost::Clip(clip::Msg::get(&mut f)?),
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -445,6 +459,11 @@ impl ToHost {
 }
 
 impl ToViewer {
+    /// Whether `bytes`, one message as written, is the clipboard's.
+    pub fn is_clip(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&6)
+    }
+
     pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
         let mut b = Vec::new();
         let kind = match self {
@@ -486,6 +505,10 @@ impl ToViewer {
                 b.push(*on as u8);
                 5
             }
+            ToViewer::Clip(m) => {
+                m.put(&mut b);
+                6
+            }
         };
         frame_out(w, kind, &b)
     }
@@ -525,6 +548,7 @@ impl ToViewer {
             3 => ToViewer::Notice { text: f.str()? },
             4 => ToViewer::Bye { reason: f.str()? },
             5 => ToViewer::Privacy { on: f.u8()? != 0 },
+            6 => ToViewer::Clip(clip::Msg::get(&mut f)?),
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -551,6 +575,13 @@ mod tests {
             ToHost::Locks { caps: true, num: false },
             ToHost::Desktop { width: 1920, height: 1080 },
             ToHost::Listen,
+            ToHost::Clip(clip::Msg::Share { on: true }),
+            ToHost::Clip(clip::Msg::Offer { offer: 3, text: true, picture: false, copy: 1 << 40 | 9, seen: 2 }),
+            ToHost::Clip(clip::Msg::Ask { id: 1, offer: 3, what: clip::What::Picture }),
+            ToHost::Clip(clip::Msg::Piece { id: 1, data: b"some text".to_vec() }),
+            ToHost::Clip(clip::Msg::Heard { id: 1 }),
+            ToHost::Clip(clip::Msg::End { id: 1, why: clip::Why::TooLarge }),
+            ToHost::Clip(clip::Msg::Stop { id: 1 }),
         ];
         let mut b = Vec::new();
         for m in &to_host {
@@ -573,6 +604,7 @@ mod tests {
             ToViewer::Notice { text: "Ended from the desk".into() },
             ToViewer::Bye { reason: "bye".into() },
             ToViewer::Privacy { on: false },
+            ToViewer::Clip(clip::Msg::Offer { offer: 1, text: false, picture: true, copy: u64::MAX, seen: 0 }),
         ];
         let mut b = Vec::new();
         for m in &to_viewer {

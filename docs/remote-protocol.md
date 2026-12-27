@@ -57,6 +57,7 @@ fields: shorter or longer is an error, as is an unknown type.
 | 9 | Privacy | on u8: blank the host's desk (its monitors locked behind a curtain while this viewer goes on), or lift it |
 | 10 | Locks | caps u8, num u8: the viewer's Caps Lock and Num Lock; the host sets its own to match |
 | 11 | Desktop | width u32, height u32: not a viewer's to send; see below |
+| 13 | Clip | the shared clipboard; see below |
 
 Widths and heights are 1 to 16,384.
 
@@ -76,6 +77,7 @@ session with Desktop, before Hello, on their own socket.
 | 3 | Notice | text str (to show the person: "Ended from the desk") |
 | 4 | Bye | reason str |
 | 5 | Privacy | on u8: whether the desk is blanked now (the answer to Privacy; `0` when the curtain went) |
+| 6 | Clip | the shared clipboard; see below. Only to a viewer that runs `vergence-remote --clipboard` |
 
 ## Frames
 
@@ -109,6 +111,49 @@ bytes follow, each added, a byte under 255 ending them), the literals, a
 two-byte little-endian offset (1 to 65,535 back), and the match's extra
 length bytes. The last sequence is literals only. A decoder must check
 every length and offset and must produce exactly `w * h * 4` bytes.
+
+## The clipboard
+
+What is copied on one computer can be pasted on the other: text, and pictures
+as PNG. A copy sends only the news of itself; the contents cross when a
+program pastes. The messages are the same both ways, a Clip whose body starts
+with its own kind:
+
+| Kind | Message | Fields |
+|---|---|---|
+| 1 | Share | on u8 |
+| 2 | Offer | offer u32, text u8, picture u8, copy u64, seen u32: the clipboard there changed, and what is on it now (neither: nothing); the copy's mark; the last offer heard from the other side |
+| 3 | Ask | id u32, offer u32, what u8 (1 text, 2 picture): the contents of that offer, as `id` |
+| 4 | Piece | id u32, then the next 1 to 32,768 bytes, to the message's end |
+| 5 | Heard | id u32: one more Piece was passed on |
+| 6 | End | id u32, why u8: 0 all of it came, 1 too large, 2 no longer there, or not to be had now |
+| 7 | Stop | id u32: whoever asked no longer wants it |
+
+A viewer runs `vergence-remote --clipboard`; an older host passes over the
+option. A host that shares its clipboard says Share after Welcome, and until
+it has, the viewer sends no Clip. The viewer answers with Share when the
+person wants the clipboard shared, and says it again when that changes.
+
+A copy keeps its mark, a random number, on every computer it is shared with:
+one that is on the clipboard already has come back round (two computers that
+view each other, or one that views itself) and is passed over. When both
+copied at once the host's copy stands: it passes over an Offer whose `seen` is
+not its own last one.
+
+Text is UTF-8, at most 16 MiB, and a picture at most 64 MiB. What is larger is
+answered with End alone, never cut short. A side takes pieces only for an Ask
+of its own, up to that limit. The giver starts with 2 pieces on their way
+unheard and has 32 at the most: more while they are heard about as soon as the
+quickest was, fewer once they are not, so that the picture on the same
+connection does not wait behind a long line. At most 4 are under way each way.
+Whoever asked says Stop when no Piece came for 20 seconds. What either side
+has not read of the other's Clips is not kept for it without end: no more
+Pieces are sent past 64 waiting, and nothing past 1,024.
+
+A viewer reads and sets its own computer's clipboard only while its window has
+the keyboard. The host gives nothing while its session is locked (but behind
+Privacy's curtain it does), and what is on its way then stops. What either had from the other goes when sharing
+is turned off or the connection ends.
 
 ## Sound
 

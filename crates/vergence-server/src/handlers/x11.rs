@@ -329,6 +329,7 @@ impl XwmHandler for Server {
             Some(crate::native::ClipOwner::Picture(png)) => {
                 return crate::native::write_clip_picture(png, &mime_type, fd);
             }
+            Some(crate::native::ClipOwner::Remote(conn)) => return self.remote_clip_paste(conn, &mime_type, fd),
             _ => None,
         };
         if let Some(c) = native {

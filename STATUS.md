@@ -15,8 +15,8 @@ is not tested now (its code paths remain; a port is welcome).
 ## In progress
 
 - **Vergence Remote** (remote milestone 1, for a later release): steps 1
-  to 4 and the first part of step 6 built, and the far computer's sound; next in the order of work (below).
-  Left: clipboard and files (step 5), the desk login taking the monitorless
+  to 4 and the first part of step 6 built, the far computer's sound and the shared clipboard; next in the order of
+  work (below). Left: files (the rest of step 5), the desk login taking the monitorless
   session onto the monitors, and full screen for every app (proposed).
 
 ## History

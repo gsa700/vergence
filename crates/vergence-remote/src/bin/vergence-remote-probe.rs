@@ -238,6 +238,7 @@ fn main() -> ExitCode {
                     }
                 }
                 ToViewer::Notice { text } => println!("notice: {text}"),
+                ToViewer::Clip(_) => {}
                 ToViewer::Privacy { on } => println!("privacy: {}", if on { "on" } else { "off" }),
                 ToViewer::Bye { reason } => return Err(format!("bye: {reason}")),
             }

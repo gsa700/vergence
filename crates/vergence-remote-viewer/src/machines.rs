@@ -67,21 +67,47 @@ pub fn desktop_of(host: &str) -> Option<(u32, u32)> {
     desktops().into_iter().find(|(h, _)| h == host).map(|(_, size)| size)
 }
 
-/// Whether `host`'s sound is to be heard here, as last chosen in its window
-/// (`remote-sound`, "HOST on" or "HOST off" a line).
+/// Whether `host`'s sound is to be heard here, as last chosen in its window.
 pub fn sound_of(host: &str) -> Option<bool> {
-    sounds().into_iter().find(|(h, _)| h == host).map(|(_, on)| on)
+    chosen(SOUND, host)
 }
 
 pub fn keep_sound(host: &str, on: bool) {
-    let mut all = sounds();
-    all.retain(|(h, _)| h != host);
-    all.push((host.to_string(), on));
-    write_sounds(&all);
+    keep_choice(SOUND, host, on);
 }
 
-fn sounds() -> Vec<(String, bool)> {
-    let text = config_file("remote-sound").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+/// Whether the clipboard is shared with `host`: as last chosen in its window,
+/// else with a computer on the list, and with no other (the person may be at
+/// someone else's computer, where nothing is to be left behind).
+pub fn clipboard_of(host: &str) -> bool {
+    chosen(CLIPBOARD, host).unwrap_or_else(|| list().iter().any(|h| h == host))
+}
+
+/// Kept for a computer on the list only.
+pub fn keep_clipboard(host: &str, on: bool) {
+    if list().iter().any(|h| h == host) {
+        keep_choice(CLIPBOARD, host, on);
+    }
+}
+
+/// What was chosen in the computers' windows, a file for each switch:
+/// "HOST on" or "HOST off" a line.
+const SOUND: &str = "remote-sound";
+const CLIPBOARD: &str = "remote-clipboard";
+
+fn chosen(file: &str, host: &str) -> Option<bool> {
+    choices(file).into_iter().find(|(h, _)| h == host).map(|(_, on)| on)
+}
+
+fn keep_choice(file: &str, host: &str, on: bool) {
+    let mut all = choices(file);
+    all.retain(|(h, _)| h != host);
+    all.push((host.to_string(), on));
+    write_choices(file, &all);
+}
+
+fn choices(file: &str) -> Vec<(String, bool)> {
+    let text = config_file(file).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let line = |l: &str| {
         let (host, on) = l.trim().split_once(' ')?;
         let on = match on {
@@ -94,12 +120,20 @@ fn sounds() -> Vec<(String, bool)> {
     text.lines().filter_map(line).collect()
 }
 
-fn write_sounds(all: &[(String, bool)]) {
-    let Some(p) = config_file("remote-sound") else { return };
+fn write_choices(file: &str, all: &[(String, bool)]) {
+    let Some(p) = config_file(file) else { return };
     let text: String = all.iter().map(|(h, on)| format!("{h} {}\n", if *on { "on" } else { "off" })).collect();
     if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
         eprintln!("vergence-remote-viewer: {}: {e}", p.display());
     }
+}
+
+/// The computers on the list.
+fn list() -> Vec<String> {
+    list_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.lines().map(str::trim).filter(|l| sane(l)).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 fn config_file(name: &str) -> Option<PathBuf> {
@@ -137,11 +171,8 @@ fn sane(host: &str) -> bool {
 
 impl Machines {
     pub fn new() -> Machines {
-        let list: Vec<String> = list_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|t| t.lines().map(str::trim).filter(|l| sane(l)).map(str::to_string).collect())
-            .unwrap_or_default();
-        let mut m = Machines { list, desktops: desktops(), typed: String::new(), offered: Vec::new(), notice: None };
+        let mut m =
+            Machines { list: list(), desktops: desktops(), typed: String::new(), offered: Vec::new(), notice: None };
         m.offer();
         m
     }
@@ -319,10 +350,12 @@ impl Program for Machines {
                     self.desktops.retain(|(h, _)| *h != host);
                     self.save_desktops();
                 }
-                let mut kept = sounds();
-                if kept.iter().any(|(h, _)| *h == host) {
-                    kept.retain(|(h, _)| *h != host);
-                    write_sounds(&kept);
+                for file in [SOUND, CLIPBOARD] {
+                    let mut kept = choices(file);
+                    if kept.iter().any(|(h, _)| *h == host) {
+                        kept.retain(|(h, _)| *h != host);
+                        write_choices(file, &kept);
+                    }
                 }
                 self.offer();
             }

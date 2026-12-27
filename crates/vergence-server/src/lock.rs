@@ -690,6 +690,7 @@ impl Server {
         // keys reach it (the seat sends the desk's to the lock).
         self.lock.before = self.keyboard_window();
         if !keep_keyboard {
+            self.remote_clip_lock();
             if let Some(k) = self.seat.get_keyboard() {
                 k.set_focus(self, None, SERIAL_COUNTER.next_serial());
             }

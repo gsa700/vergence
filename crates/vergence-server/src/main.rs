@@ -97,6 +97,7 @@ mod pointer;
 mod portal;
 mod recording;
 mod remote;
+mod remote_clip;
 mod remote_flow;
 mod scene_worker;
 mod scenes;

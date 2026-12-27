@@ -21,6 +21,10 @@
 //! is never drawn larger (the viewer enlarges it): less for a small graphics
 //! chip to draw and for the network to carry. A session on monitors is as it is.
 //!
+//! `--clipboard`: the viewer shares its clipboard (clip.rs), so what the session
+//! says about its own is passed on. A viewer that does not ask, an older one,
+//! would end the connection at it.
+//!
 //! `--sound`: the session's sound in place of its picture, on a connection of
 //! its own beside the picture's (sound.rs), only while a viewer is looking.
 
@@ -243,6 +247,7 @@ fn main() -> ExitCode {
         return sound();
     }
     let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
+    let clipboard = std::env::args().skip(1).any(|a| a == "--clipboard");
     // The viewer first: its Hello says the size and scale a session started
     // for it should have.
     let mut viewer_r = BufReader::new(std::io::stdin());
@@ -312,6 +317,7 @@ fn main() -> ExitCode {
             Err(_) => break ExitCode::SUCCESS,
         };
         let m = match m {
+            ToViewer::Clip(_) if !clipboard => continue,
             ToViewer::Frame(mut f) => {
                 f.rects = f.rects.into_iter().map(|r| Rect::new(r.x, r.y, r.w, r.h, &r.data)).collect();
                 ToViewer::Frame(f)

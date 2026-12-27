@@ -43,7 +43,13 @@ pub struct Shared {
     pub notice: Option<String>,
     /// The host's desk is blanked (version 2).
     pub privacy: bool,
+    /// What the host said about the clipboard, for the shell to take (clip.rs).
+    pub clip: Vec<crate::clip::Msg>,
 }
+
+/// The most of those held for a shell that does not take them. (A host that
+/// keeps to the protocol has a few pieces to a paste on their way.)
+const MOST_CLIPS: usize = 1024;
 
 impl Shared {
     /// The session has no monitors (its screens are in memory: MEM-1).
@@ -55,6 +61,8 @@ impl Shared {
 pub struct Session {
     pub shared: Arc<Mutex<Shared>>,
     tx: mpsc::Sender<ToHost>,
+    /// The clipboard's messages among those, not written yet.
+    pub clips: crate::clip::Queue,
     child: Arc<Mutex<Option<Child>>>,
 }
 
@@ -81,6 +89,7 @@ impl Session {
             frames: 0,
             notice: None,
             privacy: false,
+            clip: Vec::new(),
         }));
         let (tx, rx) = mpsc::channel::<ToHost>();
         let child: Arc<Mutex<Option<Child>>> = Arc::default();
@@ -88,8 +97,10 @@ impl Session {
         // The reader's Acks go in with the shell's messages: one channel the
         // writer can wait on, rather than two it would have to poll.
         let acks = tx.clone();
+        let clips = crate::clip::Queue::default();
+        let written = clips.clone();
         std::thread::spawn(move || {
-            let why = run(&command, &name, size, scale, &s, &c, rx, acks, &wake);
+            let why = run(&command, &name, size, scale, &s, &c, rx, acks, written, &wake);
             if let Ok(mut sh) = s.lock()
                 && !matches!(sh.state, State::Ended(_))
             {
@@ -97,12 +108,18 @@ impl Session {
             }
             wake();
         });
-        Session { shared, tx, child }
+        Session { shared, tx, clips, child }
     }
 
     /// Input, a resize or Bye to the host (dropped once the session ended).
     pub fn send(&self, m: ToHost) {
         let _ = self.tx.send(m);
+    }
+
+    /// The same from other threads (a paste's: clip.rs).
+    pub fn sender(&self) -> impl Fn(ToHost) + Send + Sync + 'static {
+        let tx = self.tx.clone();
+        move |m| drop(tx.send(m))
     }
 
     /// Ends the session: Bye, then the command is stopped.
@@ -135,6 +152,7 @@ fn run(
     child_slot: &Arc<Mutex<Option<Child>>>,
     rx: mpsc::Receiver<ToHost>,
     ack_tx: mpsc::Sender<ToHost>,
+    clips: crate::clip::Queue,
     wake: &impl Fn(),
 ) -> String {
     let Some((prog, args)) = command.split_first() else { return "no command".into() };
@@ -191,6 +209,9 @@ fn run(
             if m.write(&mut w).and_then(|_| w.flush()).is_err() || bye {
                 break;
             }
+            if matches!(m, ToHost::Clip(_)) {
+                clips.written();
+            }
         }
     });
     loop {
@@ -245,6 +266,15 @@ fn run(
                 }
                 wake();
             }
+            ToViewer::Clip(m) => {
+                if let Ok(mut s) = shared.lock() {
+                    if s.clip.len() >= MOST_CLIPS {
+                        return proto::Error::Bad("too much for the clipboard at once").to_string();
+                    }
+                    s.clip.push(m);
+                }
+                wake();
+            }
             ToViewer::Bye { reason } => return reason,
         }
     }
@@ -254,7 +284,8 @@ fn run(
 /// questions it could not answer here (a password prompt has no terminal),
 /// or this machine's own `vergence-remote` for "localhost". `desktop`: the
 /// size of the desktop in a session with no monitors there, if it is not to
-/// follow the window (a host too old to know the option passes over it).
+/// follow the window. The clipboard is asked for too; whether it is shared is
+/// said once connected. (A host too old to know an option passes over it.)
 pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
     let size = desktop.map(|(w, h)| format!("--desktop={w}x{h}"));
     if host == "localhost" || host.is_empty() {
@@ -269,6 +300,7 @@ pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
         "--".into(),
         host.into(),
         "vergence-remote".into(),
+        "--clipboard".into(),
     ];
     command.extend(size);
     command
@@ -291,6 +323,7 @@ mod tests {
             frames: 0,
             notice: None,
             privacy: false,
+            clip: Vec::new(),
         };
         assert!(shared(&["MEM-1"]).no_monitors());
         assert!(!shared(&["DP-1"]).no_monitors());

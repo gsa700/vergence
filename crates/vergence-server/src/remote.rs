@@ -40,6 +40,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use smithay::reexports::calloop::channel;
+use vergence_remote::clip::Queue;
 use vergence_remote::proto::{self, Encoding, Frame, Rect, ToHost, ToViewer};
 use vergence_sysinfo::procs::Identity;
 
@@ -54,6 +55,8 @@ pub enum Event {
         writer: mpsc::Sender<Vec<u8>>,
         program: String,
         ssh: Option<String>,
+        /// The clipboard's messages handed to `writer` and not written yet.
+        clips: Queue,
     },
     Message {
         conn: u32,
@@ -67,7 +70,7 @@ pub enum Event {
 
 #[derive(Default)]
 pub struct Remotes {
-    conns: Vec<Conn>,
+    pub conns: Vec<Conn>,
     pub path: Option<PathBuf>,
     /// The accepting thread's go-on flag, while the socket is open.
     open: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -82,12 +85,15 @@ pub struct Remotes {
     screen_want: Option<((u32, u32), std::time::Instant)>,
     /// That screen has a size its viewer chose, not its window's.
     chosen: bool,
+    /// The clipboard is being set to what this connection's viewer has copied:
+    /// not said back to it.
+    pub clip_from: Option<u32>,
 }
 
-struct Conn {
-    id: u32,
+pub struct Conn {
+    pub id: u32,
     /// Its remote view (drm.rs), once it said Hello.
-    view: Option<u32>,
+    pub view: Option<u32>,
     writer: mpsc::Sender<Vec<u8>>,
     /// The frames on their way to it, and whether there is room for another.
     flow: crate::remote_flow::Flow,
@@ -108,6 +114,8 @@ struct Conn {
     listens: bool,
     /// Its Hello, kept while the person is asked.
     waiting: Option<ToHost>,
+    /// The clipboard shared with it (remote_clip.rs).
+    pub clip: crate::remote_clip::Clip,
     /// Keys and mouse buttons this viewer holds down here: let go when it
     /// goes, so no key stays down on this machine (a Ctrl held across a
     /// disconnect turned Shift+F into Find).
@@ -371,15 +379,20 @@ fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)
     // connecting, several times, and vdm need not be asked about those.
     let ssh = peer.and_then(through_ssh);
     let (wtx, wrx) = mpsc::channel::<Vec<u8>>();
+    let clips = Queue::default();
+    let written = clips.clone();
     std::thread::spawn(move || {
         for bytes in wrx {
             if w.write_all(&bytes).and_then(|_| w.flush()).is_err() {
                 break;
             }
+            if ToViewer::is_clip(&bytes) {
+                written.written();
+            }
         }
         let _ = w.shutdown(std::net::Shutdown::Both);
     });
-    if tx.send(Event::Opened { conn, writer: wtx, program, ssh }).is_err() {
+    if tx.send(Event::Opened { conn, writer: wtx, program, ssh, clips }).is_err() {
         return;
     }
     loop {
@@ -424,7 +437,7 @@ fn host_name() -> String {
 impl Server {
     pub fn remote_event(&mut self, e: Event) {
         match e {
-            Event::Opened { conn, writer, program, ssh } => {
+            Event::Opened { conn, writer, program, ssh, clips } => {
                 match &ssh {
                     Some(from) => tracing::info!("remote: connection {conn} ({program}) through SSH from {from}"),
                     None => tracing::info!("remote: connection {conn} ({program}), not through SSH: to be asked"),
@@ -432,6 +445,7 @@ impl Server {
                 self.remote.conns.push(Conn {
                     id: conn,
                     view: None,
+                    clip: crate::remote_clip::Clip::new(writer.clone(), clips),
                     writer,
                     flow: Default::default(),
                     seq: 0,
@@ -524,6 +538,9 @@ impl Server {
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
+                        if let Some(c) = self.remote.conns.iter().find(|c| c.id == conn) {
+                            c.clip.greet();
+                        }
                         self.remote_desktop();
                     }
                     Err(e) => {
@@ -584,6 +601,7 @@ impl Server {
                 }
                 send(&writer, &ToViewer::Privacy { on: self.lock.on && self.lock.curtain });
             }
+            ToHost::Clip(m) => self.remote_clip(c, m),
             ToHost::Bye => self.remote_close(conn),
         }
     }
@@ -740,6 +758,7 @@ impl Server {
     /// What every end of a connection needs, whoever ended it (`c` is out of
     /// the list already).
     fn remote_left(&mut self, c: Conn) {
+        self.remote_clip_let_go(c.id);
         // Every key and button it left down, let go (before its view goes:
         // the release is still a remote viewer's, passing the curtain).
         if let Some(v) = c.view {
@@ -919,6 +938,7 @@ mod tests {
             window: ((1280, 720), 1.0),
             id: 1,
             view,
+            clip: crate::remote_clip::Clip::new(mpsc::channel().0, Default::default()),
             writer: mpsc::channel().0,
             flow: Default::default(),
             seq: 0,
@@ -962,8 +982,13 @@ mod tests {
     fn a_viewer_that_waited_past_turning_off_is_not_let_in() {
         let open = std::sync::atomic::AtomicBool::new(true);
         let (writer, sent) = mpsc::channel();
-        let opened =
-            || Event::Opened { conn: 1, writer: writer.clone(), program: String::new(), ssh: Some("SSH".into()) };
+        let opened = || Event::Opened {
+            conn: 1,
+            writer: writer.clone(),
+            program: String::new(),
+            ssh: Some("SSH".into()),
+            clips: Default::default(),
+        };
         assert!(matches!(still_open(opened(), &open), Some(Event::Opened { conn: 1, .. })));
         assert!(sent.try_recv().is_err());
         open.store(false, std::sync::atomic::Ordering::Relaxed);

@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use crate::clip::{Act, Clip};
 use vergence_remote::client::{Session, State};
 use vergence_remote::ear::{self, Ear};
 use vergence_remote::proto::ToHost;
@@ -45,6 +46,17 @@ fn snap(v: f32, scale: f32) -> f32 {
 const GROUND: Color = Color::rgb(14, 14, 16);
 const INK: Color = Color::rgb(226, 230, 235);
 const SOFT: Color = Color::rgb(150, 156, 164);
+
+/// The timer that takes [`Viewer::word`] away.
+const WORD: u64 = 1;
+
+fn clip_act(act: Option<Act>, window: &mut Window) {
+    match act {
+        Some(Act::Offer(kinds)) => window.offer(kinds),
+        Some(Act::Paste(kind)) => window.paste_as(&kind),
+        None => {}
+    }
+}
 
 pub struct Viewer {
     host: String,
@@ -75,7 +87,13 @@ pub struct Viewer {
     view_only: bool,
     /// The bar's privacy button as last described (the host's answer, and
     /// whether the session is live): asked again only when it changed.
-    bar_said: Option<(bool, bool, String, Option<bool>)>,
+    bar_said: Option<(bool, bool, String, Option<bool>, Option<bool>)>,
+    /// The clipboard shared with the far computer, once there is a session.
+    clip: Option<Clip>,
+    /// What was on the clipboard before there was.
+    clip_first: Vec<String>,
+    /// A word to the person over the picture, for a few seconds.
+    word: Option<&'static str>,
     /// The far computer's sound while it is heard here.
     ear: Option<Ear>,
     /// Whether it is wanted, once that is known: as last chosen for this
@@ -118,6 +136,9 @@ impl Viewer {
             command,
             view_only,
             bar_said: None,
+            clip: None,
+            clip_first: Vec::new(),
+            word: None,
             ear: None,
             sound: None,
             inside: false,
@@ -162,13 +183,51 @@ impl Viewer {
 
     fn hear(&mut self) {
         let Some(command) = vergence_remote::ear::command_for(&self.command) else { return };
+        self.ear = Some(crate::sound::listen(&command, self.wake()));
+    }
+
+    /// The clipboard's part of the session just begun. A view of this very
+    /// session has none: there is one clipboard, not two.
+    fn share_clipboard(&mut self) {
+        let Some(s) = self.session.as_ref().filter(|_| !self.view_only) else { return };
+        let send = s.sender();
+        let mut clip =
+            Clip::new(crate::machines::clipboard_of(&self.host), s.clips.clone(), move |m| send(ToHost::Clip(m)));
+        clip.focus(self.focused);
+        if !self.clip_first.is_empty() {
+            clip.changed(&std::mem::take(&mut self.clip_first));
+        }
+        self.clip = Some(clip);
+    }
+
+    /// What the far side said about the clipboard, and whether it is over.
+    fn follow_clipboard(&mut self, window: &mut Window) {
+        let (Some(s), Some(clip)) = (&self.session, &mut self.clip) else { return };
+        let Ok((said, over)) =
+            s.shared.lock().map(|mut sh| (std::mem::take(&mut sh.clip), matches!(sh.state, State::Ended(_))))
+        else {
+            return;
+        };
+        for m in said {
+            clip_act(clip.hear(m), window);
+        }
+        if let Some(word) = clip.word() {
+            self.word = Some(word);
+            window.wake_after(WORD, std::time::Duration::from_secs(6));
+        }
+        if over {
+            clip_act(clip.let_go(), window);
+            self.clip = None;
+        }
+    }
+
+    fn wake(&self) -> impl Fn() + Send + 'static {
         let waker = self.waker.clone();
-        let wake = move || {
+        move || {
             if let Some(w) = &waker {
                 w.wake();
             }
-        };
-        self.ear = Some(crate::sound::listen(&command, wake));
+        }
     }
 
     /// Whether the sound is heard here now (or about to be).
@@ -315,7 +374,35 @@ impl App for Viewer {
             window.set_title(&title);
             self.titled = title;
         }
+        self.follow_clipboard(window);
         window.redraw();
+    }
+
+    fn timer(&mut self, id: u64, window: &mut Window) {
+        if id == WORD {
+            self.word = None;
+            window.redraw();
+        }
+    }
+
+    fn clipboard(&mut self, kinds: &[String], _window: &mut Window) {
+        match &mut self.clip {
+            Some(c) => c.changed(kinds),
+            None => self.clip_first = kinds.to_vec(),
+        }
+    }
+
+    fn clipboard_wanted(&mut self, kind: &str, pipe: std::os::fd::OwnedFd, _window: &mut Window) {
+        if let Some(c) = &mut self.clip {
+            c.wanted(kind, pipe);
+        }
+    }
+
+    fn clipboard_data(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>, _window: &mut Window) {
+        let wake = self.wake();
+        if let Some(c) = &mut self.clip {
+            c.data(kind, pipe, wake);
+        }
     }
 
     fn scene(&mut self, frame: &Frame, fonts: &mut Fonts) -> Scene {
@@ -327,13 +414,8 @@ impl App for Viewer {
             ((frame.height - frame.top) * frame.scale).round().max(16.0) as u32,
         );
         if self.session.is_none() {
-            let waker = self.waker.clone();
-            let wake = move || {
-                if let Some(w) = &waker {
-                    w.wake();
-                }
-            };
-            self.session = Some(Session::connect(&self.command, &this_host(), px, frame.scale, wake));
+            self.session = Some(Session::connect(&self.command, &this_host(), px, frame.scale, self.wake()));
+            self.share_clipboard();
             self.want = px;
         } else if px != self.want {
             self.want = px;
@@ -390,6 +472,12 @@ impl App for Viewer {
             scene.draw_image(id, r, 1.0);
             scene.pop_clip();
         }
+        if let (Some(word), Some(face)) = (self.word, fonts.face("sans-serif", 400, false)) {
+            let w = vergence_render::text(&mut scene, fonts, face, 13.0, INK, Point::new(-10_000.0, -10_000.0), word);
+            let (x, y) = (snap((frame.width - w) / 2.0), snap(frame.top + 20.0));
+            scene.fill_rounded(Rect::new(x - 16.0, y, w + 32.0, 36.0), 18.0, GROUND);
+            vergence_render::text(&mut scene, fonts, face, 13.0, INK, Point::new(x, y + 23.0), word);
+        }
         scene
     }
 
@@ -405,6 +493,9 @@ impl App for Viewer {
             _ if self.view_only => {}
             Input::Focus(on) => {
                 self.focused = *on;
+                if let Some(c) = &mut self.clip {
+                    c.focus(*on);
+                }
                 if *on && self.inside {
                     window.capture_keys(true);
                 }
@@ -488,7 +579,8 @@ impl App for Viewer {
         true
     }
 
-    /// The bar's own buttons: the far computer's sound heard here, or not; and
+    /// The bar's own buttons: the far computer's sound heard here, or not; the
+    /// clipboard shared with it, or not; and
     /// the host's desk blanked (its monitors locked behind a curtain while
     /// this window goes on using it), or shown.
     fn bar(&mut self) -> Option<Bar> {
@@ -501,7 +593,8 @@ impl App for Viewer {
         // remote): "Lock HOST's Screen" says what happens there.
         let host = if host.is_empty() { self.host.clone() } else { host };
         let sound = (live && !self.view_only && self.sound.is_some()).then(|| self.hearing());
-        let now = (live && !self.view_only, privacy, host, sound);
+        let shared = self.clip.as_ref().filter(|_| live).and_then(Clip::shared);
+        let now = (live && !self.view_only, privacy, host, sound, shared);
         if self.bar_said.as_ref() == Some(&now) {
             return None;
         }
@@ -509,12 +602,26 @@ impl App for Viewer {
         let enabled = now.0;
         let sound = if now.3 == Some(true) { "Mute" } else { "Play Sound" };
         let sound = BarButton { enabled: now.3.is_some(), ..BarRow::label(2, sound) };
+        let clip = if now.4 == Some(true) { "Unshare Clipboard" } else { "Share Clipboard" };
+        let clip = BarButton { enabled: now.4.is_some(), ..BarRow::label(3, clip) };
         self.bar_said = Some(now);
-        Some(BarRow::title().trail(sound).trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar())
+        Some(
+            BarRow::title().trail(sound).trail(clip).trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar(),
+        )
     }
 
-    fn bar_button(&mut self, id: u32, _window: &mut Window) {
+    fn bar_button(&mut self, id: u32, window: &mut Window) {
         if self.view_only {
+            return;
+        }
+        if id == 3 {
+            if let Some(c) = &mut self.clip
+                && let Some(on) = c.shared()
+            {
+                clip_act(c.share(!on), window);
+                crate::machines::keep_clipboard(&self.host, !on);
+                window.redraw();
+            }
             return;
         }
         if id == 2 {
@@ -536,7 +643,10 @@ impl App for Viewer {
         self.send(ToHost::Privacy { on: !privacy });
     }
 
-    fn close_asked(&mut self, _window: &mut Window) -> bool {
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        if let Some(mut c) = self.clip.take() {
+            clip_act(c.let_go(), window);
+        }
         if let Some(e) = self.ear.take() {
             e.close();
         }

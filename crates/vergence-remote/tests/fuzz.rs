@@ -11,8 +11,8 @@
 use std::time::{Duration, Instant};
 
 use vergence_fuzz::{Rng, iters, mutate, trying};
-use vergence_remote::lz;
 use vergence_remote::proto::{self, Encoding, Frame, MAX_RECTS, MAX_SIDE, Rect, ToHost, ToViewer};
+use vergence_remote::{clip, lz};
 
 /// The longest one damaged message may take to read and apply. Generous for
 /// a loaded machine; a loop or a bomb takes far longer.
@@ -51,6 +51,7 @@ fn viewer_samples() -> Vec<Vec<u8>> {
         bytes_of_viewer(&ToViewer::Bye { reason: "bye".into() }),
         bytes_of_viewer(&ToViewer::Privacy { on: true }),
     ];
+    out.extend(clip_samples().into_iter().map(|m| bytes_of_viewer(&ToViewer::Clip(m))));
     for (w, h) in [(16u32, 8u32), (64, 32), (33, 17)] {
         let mut rects = Vec::new();
         let (rw, rh) = (w / 2, h / 2);
@@ -62,8 +63,20 @@ fn viewer_samples() -> Vec<Vec<u8>> {
     out
 }
 
+fn clip_samples() -> Vec<clip::Msg> {
+    vec![
+        clip::Msg::Share { on: true },
+        clip::Msg::Offer { offer: 2, text: true, picture: true, copy: 7, seen: 1 },
+        clip::Msg::Ask { id: 1, offer: 2, what: clip::What::Text },
+        clip::Msg::Piece { id: 1, data: b"what was copied".to_vec() },
+        clip::Msg::Heard { id: 1 },
+        clip::Msg::End { id: 1, why: clip::Why::Done },
+        clip::Msg::Stop { id: 1 },
+    ]
+}
+
 fn host_samples() -> Vec<Vec<u8>> {
-    [
+    let plain = [
         ToHost::Hello { name: "Control".into(), width: 2880, height: 1800, screen: "eDP-1".into(), scale: 2.0 },
         ToHost::Resize { width: 1280, height: 720 },
         ToHost::Ack { seq: 7 },
@@ -76,10 +89,8 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Locks { caps: true, num: false },
         ToHost::Desktop { width: 1920, height: 1080 },
         ToHost::Listen,
-    ]
-    .iter()
-    .map(bytes_of_host)
-    .collect()
+    ];
+    plain.into_iter().chain(clip_samples().into_iter().map(ToHost::Clip)).map(|m| bytes_of_host(&m)).collect()
 }
 
 /// A frame applied to a picture: on an error nothing changed; on success the
@@ -273,4 +284,37 @@ fn damaged_sound_fails_cleanly() {
         }
         assert!(held.frames() < 48_000, "never more than a second held");
     }
+}
+
+#[test]
+fn damaged_clipboard_messages_fail_cleanly() {
+    // Heard by a side with pastes of its own under way: never more held than
+    // may be on its way, and nothing answered that was not asked.
+    let samples = clip_samples();
+    let said = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = said.clone();
+    let queue = clip::Queue::default();
+    let written = queue.clone();
+    let mut t = clip::Traffic::new(queue, move |_| {
+        written.written();
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let mut rng = Rng::new(6);
+    for i in 0..iters(20_000) {
+        if i % 500 == 0 {
+            let (r, w) = vergence_protocol::sock::pipe().unwrap();
+            t.take(1, clip::What::Text, w);
+            drop(r);
+        }
+        let k = rng.below(samples.len());
+        let data = mutate(&mut rng, &bytes_of_viewer(&ToViewer::Clip(samples[k].clone())));
+        trying("remote-clipboard", &data);
+        if let Ok(ToViewer::Clip(m)) = ToViewer::read(&mut data.as_slice()) {
+            if let clip::Msg::Piece { data, .. } = &m {
+                assert!((1..=clip::PIECE).contains(&data.len()));
+            }
+            t.hear(m);
+        }
+    }
+    assert!(said.load(std::sync::atomic::Ordering::Relaxed) < iters(20_000));
 }

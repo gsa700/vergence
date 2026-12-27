@@ -76,6 +76,8 @@ use vergence_protocol::{
     window::{Buffer, Damage, SHM_ARGB8888, SHM_XRGB8888, WinEvent, WinRequest},
 };
 
+use smithay::wayland::selection::SelectionTarget;
+
 use crate::wake::InsertMarked;
 use crate::{
     Server,
@@ -421,6 +423,9 @@ pub enum ClipOwner {
     /// A picture the server put there (a screenshot with Ctrl),
     /// as PNG: written to whoever pastes it as image/png.
     Picture(Arc<Vec<u8>>),
+    /// Copied at the other end of this remote connection: asked for there
+    /// when someone pastes (remote_clip.rs).
+    Remote(u32),
 }
 
 /// The server's own picture (PNG) to a paste's pipe, on a thread of its
@@ -925,7 +930,7 @@ impl Server {
                 self.native_send_configure(&n);
                 // What is on the clipboard now, for a client that came after it was put there.
                 if let Some(kinds) = self.native_input.clip_kinds.clone() {
-                    self.bus_send(client, ServerMsg::Window(WinEvent::ClipboardOffer { kinds }));
+                    self.native_clipboard_tell(client, kinds);
                 }
                 if let Some(kinds) = self.native_input.primary_kinds.clone() {
                     self.bus_send(client, ServerMsg::Window(WinEvent::PrimaryOffer { kinds }));
@@ -2694,16 +2699,41 @@ impl Server {
     /// a client whose window has the keyboard may (§7.3: no clipboard writes
     /// from the background).
     fn native_copy(&mut self, client: u32, kinds: Vec<String>) {
-        use smithay::wayland::selection::{SelectionTarget, data_device::set_data_device_selection};
-        if !self.native_has_keyboard(client) {
+        // Nothing any more, of its own (Vergence Remote's viewer, its
+        // connection over): it may let go wherever the keyboard is.
+        if kinds.is_empty() {
+            if self.selection_owner(SelectionTarget::Clipboard) == Some(ClipOwner::Native(client)) {
+                self.server_lets_go();
+            }
+            return;
+        }
+        if !self.native_has_keyboard(client) || self.session_locked() {
             return tracing::debug!("native: client {client} copied without the keyboard; ignored");
         }
         tracing::info!("native: client {client} copied {kinds:?}");
-        set_data_device_selection(&self.display_handle, &self.seat, kinds.clone(), ClipOwner::Native(client));
+        self.server_holds(kinds, ClipOwner::Native(client));
+    }
+
+    /// The clipboard becomes one the server holds for `owner`, for every kind
+    /// of client.
+    pub fn server_holds(&mut self, kinds: Vec<String>, owner: ClipOwner) {
+        // (The mark is between the server and native clients: no kind to paste.)
+        let mut plain = kinds.clone();
+        plain.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+        self.selection_set(SelectionTarget::Clipboard, plain.clone(), owner);
         if let Some(xwm) = self.xwm.as_mut() {
-            let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(kinds.clone()));
+            let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(plain));
         }
         self.native_clipboard_offer(kinds);
+    }
+
+    /// What the server held on the clipboard is there no more.
+    pub fn server_lets_go(&mut self) {
+        self.selection_clear(SelectionTarget::Clipboard);
+        if let Some(xwm) = self.xwm.as_mut() {
+            let _ = xwm.new_selection(SelectionTarget::Clipboard, None);
+        }
+        self.native_clipboard_offer(Vec::new());
     }
 
     /// A native client's user selected text (bus v61): it becomes the primary
@@ -2825,25 +2855,14 @@ impl Server {
     /// The server puts text on the clipboard itself (Copy or Cut in the app
     /// menu's search field), for every kind of client.
     pub fn server_copy(&mut self, text: String) {
-        use smithay::wayland::selection::{SelectionTarget, data_device::set_data_device_selection};
         let kinds: Vec<String> = TEXT_KINDS.iter().map(|k| k.to_string()).collect();
-        set_data_device_selection(&self.display_handle, &self.seat, kinds.clone(), ClipOwner::Server(Arc::new(text)));
-        if let Some(xwm) = self.xwm.as_mut() {
-            let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(kinds.clone()));
-        }
-        self.native_clipboard_offer(kinds);
+        self.server_holds(kinds, ClipOwner::Server(Arc::new(text)));
     }
 
     /// The server puts a picture (PNG bytes) on the clipboard itself (a
     /// screenshot with Ctrl), for every kind of client.
     pub fn server_copy_picture(&mut self, png: Vec<u8>) {
-        use smithay::wayland::selection::{SelectionTarget, data_device::set_data_device_selection};
-        let kinds = vec!["image/png".to_string()];
-        set_data_device_selection(&self.display_handle, &self.seat, kinds.clone(), ClipOwner::Picture(Arc::new(png)));
-        if let Some(xwm) = self.xwm.as_mut() {
-            let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(kinds.clone()));
-        }
-        self.native_clipboard_offer(kinds);
+        self.server_holds(vec!["image/png".to_string()], ClipOwner::Picture(Arc::new(png)));
     }
 
     /// The clipboard's text for the server itself (Paste in the app menu's
@@ -2878,6 +2897,10 @@ impl Server {
             },
             Some(ClipOwner::Server(_)) => Ok(()),
             Some(ClipOwner::Picture(_)) => Err("a picture, not text".into()),
+            Some(ClipOwner::Remote(conn)) => {
+                self.remote_clip_paste(conn, &kind, write);
+                Ok(())
+            }
             None => request_data_device_client_selection(&self.seat, kind, write).map_err(|e| format!("{e:?}")),
         };
         if let Err(e) = sent {
@@ -2909,7 +2932,7 @@ impl Server {
         kind: String,
         target: smithay::wayland::selection::SelectionTarget,
     ) {
-        if !self.native_has_keyboard(client) {
+        if !self.native_has_keyboard(client) || self.session_locked() {
             tracing::debug!("native: client {client} pasted without the keyboard; refused");
             return self.native_refuse(
                 client,
@@ -2922,28 +2945,7 @@ impl Server {
             Ok(p) => p,
             Err(e) => return self.native_refuse(client, serial, ErrorCode::BadMessage, format!("no pipe: {e}")),
         };
-        let owner = self.selection_owner(target);
-        let sent = match owner {
-            Some(ClipOwner::Native(from)) => {
-                self.native_selection_send(target, from, kind.clone(), write);
-                Ok(())
-            }
-            Some(ClipOwner::Server(text)) => {
-                write_clip_text(text, write);
-                Ok(())
-            }
-            Some(ClipOwner::Picture(png)) => {
-                write_clip_picture(png, &kind, write);
-                Ok(())
-            }
-            Some(ClipOwner::X11) => match self.xwm.as_mut() {
-                Some(xwm) => xwm.send_selection(target, kind.clone(), write).map_err(|e| format!("{e:?}")),
-                None => Err("X11 is gone".into()),
-            },
-            // A Wayland client's selection, or none.
-            None => self.selection_from_wayland(target, kind.clone(), write),
-        };
-        match sent {
+        match self.selection_into(target, kind.clone(), write) {
             Ok(()) => self.bus_send(
                 client,
                 ServerMsg::Window(WinEvent::ClipboardData {
@@ -2955,6 +2957,28 @@ impl Server {
                 self.native_refuse(client, serial, ErrorCode::BadMessage, format!("nothing to paste as {kind}: {e}"))
             }
         }
+    }
+
+    /// Whoever holds a selection writes it to `fd` as `kind`.
+    pub fn selection_into(
+        &mut self,
+        target: SelectionTarget,
+        kind: String,
+        fd: std::os::fd::OwnedFd,
+    ) -> Result<(), String> {
+        match self.selection_owner(target) {
+            Some(ClipOwner::Native(from)) => self.native_selection_send(target, from, kind, fd),
+            Some(ClipOwner::Server(text)) => write_clip_text(text, fd),
+            Some(ClipOwner::Picture(png)) => write_clip_picture(png, &kind, fd),
+            Some(ClipOwner::Remote(conn)) => self.remote_clip_paste(conn, &kind, fd),
+            Some(ClipOwner::X11) => match self.xwm.as_mut() {
+                Some(xwm) => return xwm.send_selection(target, kind, fd).map_err(|e| format!("{e:?}")),
+                None => return Err("X11 is gone".into()),
+            },
+            // A Wayland client's selection, or none.
+            None => return self.selection_from_wayland(target, kind, fd),
+        }
+        Ok(())
     }
 
     /// Ask native client `client` to write its clipboard as `kind` into `fd`.
@@ -3002,16 +3026,39 @@ impl Server {
     }
 
     /// The clipboard changed: every native client hears what kinds it holds
-    /// (empty: nothing).
+    /// (empty: nothing), and the copy's mark (COPY_MARK): the one it came
+    /// with, or a new one.
     pub fn native_clipboard_offer(&mut self, kinds: Vec<String>) {
-        let kinds = offerable(kinds);
+        use vergence_protocol::window::{COPY_MARK, MAX_KINDS};
+        let mark = vergence_remote::clip::copy_mark(&kinds).unwrap_or_else(vergence_remote::clip::new_mark);
+        let mut kinds = offerable(kinds);
+        kinds.retain(|k| !k.starts_with(COPY_MARK));
+        if !kinds.is_empty() {
+            kinds.truncate(MAX_KINDS - 1);
+            kinds.push(format!("{COPY_MARK}{mark:x}"));
+        }
         self.native_input.clip_kinds = (!kinds.is_empty()).then(|| kinds.clone());
         let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();
         clients.sort_unstable();
         clients.dedup();
         for c in clients {
-            self.bus_send(c, ServerMsg::Window(WinEvent::ClipboardOffer { kinds: kinds.clone() }));
+            self.native_clipboard_tell(c, kinds.clone());
         }
+        self.remote_clip_changed();
+    }
+
+    /// One client told what is on the clipboard; the copy's mark is for those
+    /// that know of marks (bus v73).
+    fn native_clipboard_tell(&mut self, client: u32, mut kinds: Vec<String>) {
+        if !self.client_speaks(client, 73) {
+            kinds.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+        }
+        self.bus_send(client, ServerMsg::Window(WinEvent::ClipboardOffer { kinds }));
+    }
+
+    /// The kinds of data on the clipboard now.
+    pub fn clipboard_kinds(&self) -> &[String] {
+        self.native_input.clip_kinds.as_deref().unwrap_or_default()
     }
 
     /// The key repeat changed (settings.rs): every client with native windows hears it.
