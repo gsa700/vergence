@@ -187,6 +187,57 @@ impl Node {
         }
     }
 
+    /// The tree as words, for the state file: "." is a terminal; "side" or
+    /// "stack", the first part's share, then the two parts. The terminals are
+    /// told apart by their order alone.
+    pub fn words(&self) -> String {
+        match self {
+            Node::Leaf(_) => ".".into(),
+            Node::Split { axis, share, first, second } => {
+                let axis = if *axis == Axis::Side { "side" } else { "stack" };
+                format!("{axis} {share} {} {}", first.words(), second.words())
+            }
+        }
+    }
+
+    /// The tree those words say, its terminals numbered from 0 in reading
+    /// order; None unless they are one whole tree of at most `most`.
+    pub fn from_words(text: &str, most: usize) -> Option<Node> {
+        fn next<'a>(words: &mut impl Iterator<Item = &'a str>, count: &mut u64, most: u64, deep: u64) -> Option<Node> {
+            let axis = match words.next()? {
+                "." => {
+                    *count += 1;
+                    return (*count <= most).then_some(Node::Leaf(*count - 1));
+                }
+                "side" => Axis::Side,
+                "stack" => Axis::Stack,
+                _ => return None,
+            };
+            // (Each split has a terminal of its own beside the rest.)
+            if deep >= most {
+                return None;
+            }
+            let share = words.next()?.parse::<f32>().ok().filter(|s| s.is_finite())?.clamp(LEAST, 1.0 - LEAST);
+            let first = Box::new(next(words, count, most, deep + 1)?);
+            let second = Box::new(next(words, count, most, deep + 1)?);
+            Some(Node::Split { axis, share, first, second })
+        }
+        let mut words = text.split_ascii_whitespace();
+        let tree = next(&mut words, &mut 0, most as u64, 0)?;
+        words.next().is_none().then_some(tree)
+    }
+
+    /// Each terminal's number changed to what `to` makes of it.
+    pub fn renumber(&mut self, to: &impl Fn(u64) -> u64) {
+        match self {
+            Node::Leaf(id) => *id = to(*id),
+            Node::Split { first, second, .. } => {
+                first.renumber(to);
+                second.renumber(to);
+            }
+        }
+    }
+
     /// Sets the share of the split reached by `path` (a divider's).
     pub fn set_share(&mut self, path: &[bool], to: f32) {
         if let Node::Split { share, first, second, .. } = self {

@@ -16,25 +16,40 @@ use crate::{NEXT_PANE, NEXT_TAB, Terminal, program};
 
 impl Terminal {
     /// Tell the program what this window keeps (its token, its tabs' working
-    /// directories, the keeper's shell for each), for the state file
-    /// (program.rs). A tab of split panes keeps its active pane's.
+    /// directories, the keeper's shell for each, how split ones are divided),
+    /// for the state file (program.rs).
     pub(crate) fn keep(&mut self) {
         if self.kept_for_session {
             return;
         }
-        let (mut tabs, mut keeps, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
-        for s in self.tabs.iter().filter_map(|t| t.session(t.active)) {
-            let Some(dir) = program::cwd_of(s.pty.pid()) else { continue };
-            if let Some(id) = s.pty.kept_id() {
-                keeps.push((tabs.len(), id));
-                let screen = lock(&s.screen);
-                sizes.push((tabs.len(), (screen.grid.cols as u16, screen.grid.rows as u16)));
+        let (mut tabs, mut keeps, mut sizes, mut splits) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for t in &self.tabs {
+            let (first, mut tree, mut panes) = (tabs.len(), t.tree.clone(), Vec::new());
+            for pane in t.tree.leaves() {
+                // One whose program has ended does not come back: its room
+                // goes to its neighbor's, as when it is closed.
+                let Some((s, dir)) = t.session(pane).and_then(|s| Some((s, program::cwd_of(s.pty.pid())?))) else {
+                    tree.remove(pane);
+                    continue;
+                };
+                if let Some(id) = s.pty.kept_id() {
+                    keeps.push((tabs.len(), id));
+                    let screen = lock(&s.screen);
+                    sizes.push((tabs.len(), (screen.grid.cols as u16, screen.grid.rows as u16)));
+                }
+                // (A name the file's lines cannot hold: the shell all the same.)
+                tabs.push(if dir.contains('\n') { String::new() } else { dir });
+                panes.push(pane);
             }
-            tabs.push(dir);
+            if panes.len() > 1 {
+                let place = |id: u64| panes.iter().position(|p| *p == id).unwrap_or(0);
+                tree.renumber(&|id| place(id) as u64);
+                splits.push(program::Split { first, active: place(t.active), tree });
+            }
         }
         self.program
             .borrow_mut()
-            .update(self.key, program::WindowState { token: self.token.clone(), tabs, keeps, sizes });
+            .update(self.key, program::WindowState { token: self.token.clone(), tabs, keeps, sizes, splits });
     }
 
     /// Another window of this process: sharing its program, opened for a
@@ -77,6 +92,7 @@ impl Terminal {
             let mut t = self.window_for(w.token, w.tabs, None, None);
             t.start_keeps = keeps;
             t.start_sizes = sizes;
+            t.start_splits = w.splits;
             window.open_window(Box::new(t));
         }
     }
@@ -130,6 +146,7 @@ impl Terminal {
         let at = leaves.iter().position(|l| *l == id).unwrap_or(0);
         tab.active = leaves[if at > 0 { at - 1 } else { 1 }];
         self.held = None;
+        self.keep();
         window.redraw();
         Some(Tab {
             id: NEXT_TAB.fetch_add(1, Ordering::SeqCst),
@@ -245,6 +262,31 @@ impl Terminal {
         }
     }
 
+    /// The terminals started as this window opens, as its tabs: those that
+    /// shared one do so again.
+    pub(crate) fn tabs_of(opened: Vec<(u64, Session)>, splits: Vec<program::Split>) -> Vec<Tab> {
+        let (mut tabs, mut splits) = (Vec::new(), splits.into_iter().peekable());
+        let (mut opened, mut at) = (opened.into_iter(), 0);
+        while let Some(first) = opened.next() {
+            let mut panes = vec![first];
+            let split = splits.next_if(|s| s.first == at);
+            if let Some(s) = &split {
+                panes.extend(opened.by_ref().take(s.tree.leaves().len() - 1));
+            }
+            at += panes.len();
+            let ids: Vec<u64> = panes.iter().map(|(id, _)| *id).collect();
+            let (tree, active) = match split {
+                Some(mut s) if s.tree.leaves().len() == ids.len() => {
+                    s.tree.renumber(&|n| ids[n as usize]);
+                    (s.tree, ids[s.active])
+                }
+                _ => (Node::Leaf(ids[0]), ids[0]),
+            };
+            tabs.push(Tab { id: NEXT_TAB.fetch_add(1, Ordering::SeqCst), tree, panes, active, bell: false });
+        }
+        tabs
+    }
+
     /// A new window of this terminal, with a shell of its own.
     pub(crate) fn new_window(&mut self, window: &mut Window) {
         window.open_window(Box::new(self.window_for(String::new(), Vec::new(), None, None)));
@@ -290,6 +332,7 @@ impl Terminal {
     pub(crate) fn split(&mut self, axis: Axis, window: &mut Window) {
         self.split_active(axis);
         self.retitle(window);
+        self.keep();
         window.redraw();
     }
 
@@ -357,6 +400,7 @@ impl Terminal {
         }
         self.held = None;
         self.retitle(window);
+        self.keep();
         window.redraw();
     }
 

@@ -312,6 +312,7 @@ impl Terminal {
         {
             tab.active = id;
             self.retitle(window);
+            self.keep();
             window.redraw();
         }
         // The scrollbar: a press takes hold of the thumb (which comes to the
