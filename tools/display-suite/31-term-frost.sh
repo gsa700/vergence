@@ -14,6 +14,10 @@ scenario() {
     look() {
         headless "1920x1080 531x299@60" || return 1
         kept=$(cat "$cfg")
+        # The dark style, whatever an earlier scenario left: the scheme below
+        # has a light side, and on it the ground is brighter than the pattern.
+        printf '%s\n' "$kept" | awk '/^\[/ { skip = ($0 == "[appearance]" || $0 == "[terminal]") } !skip' > "$cfg"
+        printf '\n[appearance]\ncolor-scheme = "dark"\n' >> "$cfg"
         # Catppuccin's near-black ground: the check below measures how much
         # more of the ground covers the pattern behind; Tango's lighter grey
         # (the default since 0.5.1pre13) is too near the pattern's average
