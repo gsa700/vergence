@@ -20,6 +20,8 @@
 mod ffi;
 pub mod helper;
 pub mod make;
+pub mod receive;
+pub mod send;
 pub mod stream;
 pub mod unpack;
 

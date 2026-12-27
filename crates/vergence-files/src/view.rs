@@ -165,7 +165,7 @@ impl Viewer {
         };
         let mut out = Vec::new();
         match &self.ask {
-            Some(Ask::Clash { names, .. }) => {
+            Some(Ask::Clash { names, .. } | Ask::ClashFar { names, .. }) => {
                 let what = if names.len() == 1 {
                     format!("“{}” is already here.", names[0])
                 } else {

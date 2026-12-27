@@ -38,6 +38,7 @@ impl Viewer {
             self.ask_in_front(window);
         }
         changed |= waited && self.pasting.is_none();
+        changed |= self.far_goes_on(window);
         // The preview's keys (the arrows, Enter) as if pressed here; closed, let go of.
         if let Some(l) = self.peek.clone() {
             let keys = std::mem::take(&mut l.borrow_mut().keys);

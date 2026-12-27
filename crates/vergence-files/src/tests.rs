@@ -474,3 +474,64 @@ fn a_paste_is_of_the_files_only_while_the_clipboard_is_still_theirs() {
     clip::set(None);
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn files_copied_elsewhere_are_listed_asked_about_and_made_here() {
+    use crate::ops::tests::tmp;
+    use vergence_protocol::window::{COPY_ELSEWHERE, COPY_FILES, COPY_FILES_LIST};
+    let d = tmp("far");
+    let (there, here) = (d.join("there"), d.join("here"));
+    std::fs::create_dir_all(there.join("tree/in")).unwrap();
+    std::fs::create_dir(&here).unwrap();
+    std::fs::write(there.join("tree/in/a"), vec![7; 3 << 20]).unwrap();
+    std::fs::write(there.join("one"), "new").unwrap();
+    std::fs::write(here.join("one"), "old").unwrap();
+    let items = [there.join("tree"), there.join("one")];
+    // (clip::get's is this thread's own in a test: written here as give does.)
+    let far = |kind: &str| {
+        let (read, write) = vergence_protocol::sock::pipe().unwrap();
+        let (items, list) = (items.clone(), kind == COPY_FILES_LIST);
+        std::thread::spawn(move || {
+            let mut w = std::fs::File::from(write);
+            let never = std::sync::atomic::AtomicBool::new(false);
+            if list { far::write_list(&items, &mut w) } else { vergence_archive::send::send(&items, &mut w, &never) }
+        });
+        Some(read)
+    };
+    let mut w = Window::default();
+    let mut v = Viewer::new(shared());
+    v.open_paths(std::slice::from_ref(&here));
+    // An older end offers no files.
+    v.clipboard(&["text/plain".into(), COPY_ELSEWHERE.into()]);
+    v.run(cmd::PASTE, &mut w);
+    assert!(v.far.is_none() && v.notice.take().is_some());
+    let mut kinds = far::kinds(true);
+    kinds.extend(["text/plain".into(), COPY_ELSEWHERE.into()]);
+    v.clipboard(&kinds);
+    let paste = |v: &mut Viewer, w: &mut Window| {
+        v.run(cmd::PASTE, w);
+        v.clipboard_comes(COPY_FILES_LIST, far(COPY_FILES_LIST));
+        for _ in 0..500 {
+            if v.far_goes_on(w) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no list came");
+    };
+    paste(&mut v, &mut w);
+    assert!(matches!(&v.ask, Some(Ask::ClashFar { names, .. }) if names == &["one"]), "asked before anything comes");
+    v.update(Msg::Answer(Some(ops::Clash::KeepBoth)), &mut w);
+    assert!(v.clipboard_comes(COPY_FILES, far(COPY_FILES)));
+    job_done(&mut v);
+    assert_eq!(std::fs::read(here.join("tree/in/a")).unwrap().len(), 3 << 20);
+    assert_eq!(std::fs::read_to_string(here.join("one 2")).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(here.join("one")).unwrap(), "old");
+    assert!(v.notice.take().is_some_and(|n| n.contains("originals")), "a cut says that it was a copy");
+    assert_eq!(std::fs::read_dir(&here).unwrap().count(), 3, "nothing hidden stays");
+    // Not to be had any more, or an end that only closes: a word, and no more.
+    v.run(cmd::PASTE, &mut w);
+    v.clipboard_comes(COPY_FILES_LIST, None);
+    assert!(v.far.is_none() && v.notice.take().is_some());
+    std::fs::remove_dir_all(&d).unwrap();
+}

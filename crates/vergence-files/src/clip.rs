@@ -65,7 +65,7 @@ pub(crate) fn elsewhere(kinds: &[String]) -> bool {
 }
 
 /// What is said then.
-pub(crate) const ELSEWHERE: &str = "This was copied on another computer. Files cannot be pasted from there yet.";
+pub(crate) const ELSEWHERE: &str = "This was copied on another computer whose Vergence is too old to send files.";
 
 /// A paste waiting for the clipboard's text, to see whose it is: the folder
 /// it goes to, when it was asked for, and the text once it is read.

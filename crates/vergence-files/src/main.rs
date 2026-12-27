@@ -45,6 +45,7 @@ mod commands;
 mod desktop;
 mod dnd;
 mod drives;
+mod far;
 mod going;
 mod hand;
 mod keep;
@@ -101,6 +102,12 @@ enum Ask {
         sources: Vec<PathBuf>,
         dir: PathBuf,
         cut: bool,
+        names: Vec<String>,
+    },
+    /// The same, of files copied on another computer (far.rs).
+    ClashFar {
+        list: far::List,
+        dir: PathBuf,
         names: Vec<String>,
     },
     /// Delete these for good.
@@ -293,6 +300,8 @@ struct Viewer {
     /// The kinds on the clipboard, and a paste that waits for its text.
     clip_kinds: Vec<String>,
     pasting: Option<clip::Asked>,
+    /// A paste from another computer under way.
+    far: Option<far::Far>,
     /// The desktop's (desktop.rs): its commands and its work, no window.
     on_desktop: bool,
     /// Extract To…'s answer from the file dialog: the archives and the folder.
@@ -533,6 +542,7 @@ impl Viewer {
             landing: Vec::new(),
             clip_kinds: Vec::new(),
             pasting: None,
+            far: None,
             on_desktop: false,
             extract_to: Arc::default(),
             job: None,
@@ -967,11 +977,14 @@ impl Program for Viewer {
                 }
             }
             Msg::DragRow(k) => self.drag_row(k, window),
-            Msg::Answer(a) => {
-                if let (Some(Ask::Clash { sources, dir, cut, .. }), Some(clash)) = (self.ask.take(), a) {
-                    self.start_paste(sources, dir, cut, clash);
+            Msg::Answer(a) => match (self.ask.take(), a) {
+                (Some(Ask::Clash { sources, dir, cut, .. }), Some(clash)) => self.start_paste(sources, dir, cut, clash),
+                (Some(Ask::ClashFar { list, dir, .. }), Some(clash)) => {
+                    self.far_agreed(dir, list, clash);
+                    self.far_goes_on(window);
                 }
-            }
+                _ => {}
+            },
             Msg::Confirm(yes) => match self.ask.take() {
                 Some(Ask::Extract { archives, into, seen, .. }) if yes => {
                     self.start_extract(archives, into, Some(seen))
@@ -1138,8 +1151,8 @@ impl Program for Viewer {
         self.clip_kinds = kinds.to_vec();
     }
 
-    fn clipboard_data(&mut self, _kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
-        self.paste_reads(pipe)
+    fn clipboard_data(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        self.clipboard_comes(kind, pipe)
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {

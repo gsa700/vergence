@@ -44,8 +44,8 @@ pub const RATIO_FROM: u64 = 1 << 30;
 /// what it said; a little room for rounding is all).
 const SLACK: u64 = 1 << 20;
 /// The longest name part, and the deepest path, made.
-const MAX_PART: usize = 255;
-const MAX_DEPTH: usize = 128;
+pub(crate) const MAX_PART: usize = 255;
+pub(crate) const MAX_DEPTH: usize = 128;
 
 #[derive(Debug)]
 pub enum Error {
@@ -247,6 +247,8 @@ pub fn list_with(helper: &Path, archive: &Path, stop: &Arc<AtomicBool>) -> Resul
                 }
             }
             Message::Data(_) => {}
+            // Only a copy from another computer has these; the helper never says it.
+            Message::Left { .. } => return Err(Error::Unreadable("an answer that is not an archive's".into())),
             Message::NeedsPassword => return Err(Error::NeedsPassword),
             Message::Failed(why) => return Err(Error::Unreadable(why)),
             Message::End => return Ok(l),
@@ -274,7 +276,7 @@ pub fn clean(name: &[u8]) -> Option<Parts> {
     Some(parts)
 }
 
-fn path_of(root: &Path, parts: &[Vec<u8>]) -> PathBuf {
+pub(crate) fn path_of(root: &Path, parts: &[Vec<u8>]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     parts.iter().fold(root.to_path_buf(), |a, p| a.join(std::ffi::OsStr::from_bytes(p)))
 }
@@ -409,7 +411,7 @@ pub fn extract_with(
 }
 
 /// A new hidden folder in `into`, made here (not one already there).
-fn hidden_folder(into: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn hidden_folder(into: &Path) -> Result<PathBuf, Error> {
     for n in 0..1000 {
         let p = into.join(format!(".vergence-unpack-{}-{n}", std::process::id()));
         match fs::create_dir(&p) {
@@ -457,7 +459,7 @@ fn place(hidden: &Path, into: &Path, archive: &Path, top: Option<&[u8]>) -> Resu
 /// normalizes names, `A/UP` is the link `a/up`, which a byte-for-byte check
 /// misses), whether the target
 /// exists or not. How many were removed.
-fn recheck_links(made: &Path, links: &[Parts]) -> u64 {
+pub(crate) fn recheck_links(made: &Path, links: &[Parts]) -> u64 {
     let mut removed = 0;
     for parts in links {
         let p = path_of(made, parts);
@@ -508,18 +510,202 @@ fn walk_inside(root: &Path, parts: &[Vec<u8>], target: &Path) -> bool {
     true
 }
 
-/// What [`write_all`] made: how many were skipped, the one folder at the
+/// What a [`Maker`] made: how many were skipped, the one folder at the
 /// top (what will be placed, if that is how it is made), and the symbolic
 /// links made (their parts from what is placed).
-struct Written {
-    skipped: u64,
-    top: Option<Vec<u8>>,
-    links: Vec<Parts>,
+pub(crate) struct Written {
+    pub(crate) skipped: u64,
+    pub(crate) top: Option<Vec<u8>>,
+    pub(crate) links: Vec<Parts>,
 }
 
-/// The helper's entries made in `root`. How many were skipped, the one
-/// folder at the top (if that is how it is made: it is what will be
-/// placed), and the symbolic links made (their parts from what is placed).
+/// Makes entries in `root` by the rules above, whoever sends them: an
+/// archive's helper, or another computer (receive.rs).
+pub(crate) struct Maker {
+    root: PathBuf,
+    /// The archive's mark of where it came from, for every file out of it.
+    mark: Option<vergence_types::origin::Mark>,
+    skipped: u64,
+    files: HashSet<Parts>,
+    links: Vec<(Parts, Header)>,
+    /// The file being written, if the last entry is one being made.
+    open: Option<(fs::File, PathBuf, Header)>,
+}
+
+impl Maker {
+    pub(crate) fn new(root: &Path, mark: Option<vergence_types::origin::Mark>) -> Maker {
+        Maker { root: root.to_path_buf(), mark, skipped: 0, files: HashSet::new(), links: Vec::new(), open: None }
+    }
+
+    /// The file being written is whole: its time and its mode.
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        if let Some((f, path, h)) = self.open.take() {
+            // A time the file system refuses is no reason to fail the extract.
+            let _ = f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(h.mtime.max(0) as u64));
+            drop(f);
+            use std::os::unix::fs::PermissionsExt;
+            // Never writable by others: 0o755 at most, the owner's read and write always.
+            // A launcher never comes out trusted: the desktop runs a .desktop
+            // file whose execute bit is set without asking.
+            let perm = if is_launcher(&path) { h.perm & 0o644 } else { h.perm & 0o755 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(perm | 0o600))?;
+            if let Some(m) = &self.mark {
+                let _ = vergence_types::origin::write(&path, m);
+            }
+        }
+        Ok(())
+    }
+
+    /// More of the last entry's contents. Whether they are of a file made here.
+    pub(crate) fn data(&mut self, d: &[u8]) -> io::Result<bool> {
+        let Some((f, _, _)) = &mut self.open else { return Ok(false) };
+        f.write_all(d)?;
+        Ok(true)
+    }
+
+    /// The next entry, its name's parts cleaned.
+    pub(crate) fn entry(&mut self, parts: Parts, h: Header) -> io::Result<()> {
+        self.finish()?;
+        match h.kind {
+            Kind::Dir => {
+                let mut inside = parts.clone();
+                inside.push(Vec::new());
+                if !real_parents(&self.root, &inside) {
+                    self.skipped += 1;
+                }
+            }
+            // A hard link carrying contents (cpio's newc puts them with
+            // the last link): written into the file it links to, if made
+            // here, and linked after (the review's second pass).
+            Kind::File if !h.link.is_empty() => match clean(&h.link).filter(|t| self.files.contains(t)) {
+                Some(t) => {
+                    let target = path_of(&self.root, &t);
+                    match fs::OpenOptions::new().write(true).truncate(true).open(&target) {
+                        Ok(f) => {
+                            let mut link = h.clone();
+                            link.kind = Kind::Hardlink;
+                            self.links.push((parts, link));
+                            self.open = Some((f, target, h));
+                        }
+                        Err(_) => self.skipped += 1,
+                    }
+                }
+                None => self.skipped += 1,
+            },
+            Kind::File => {
+                if !real_parents(&self.root, &parts) {
+                    self.skipped += 1;
+                    return Ok(());
+                }
+                let path = path_of(&self.root, &parts);
+                // The same name again (a tar may hold a file twice):
+                // the later one wins, if the first was a file made here.
+                if self.files.contains(&parts) {
+                    fs::remove_file(&path)?;
+                }
+                match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(f) => {
+                        self.files.insert(parts);
+                        self.open = Some((f, path, h));
+                    }
+                    Err(_) => self.skipped += 1,
+                }
+            }
+            Kind::Symlink | Kind::Hardlink => self.links.push((parts, h)),
+            Kind::Other => self.skipped += 1,
+        }
+        Ok(())
+    }
+
+    /// The file being written will not be whole: taken away again.
+    pub(crate) fn drop_open(&mut self) {
+        if let Some((_, path, _)) = self.open.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// Every entry is in: the links are made, last.
+    pub(crate) fn done(mut self) -> io::Result<Written> {
+        self.finish()?;
+        let Maker { root, mut skipped, files, mut links, .. } = self;
+        let root = root.as_path();
+        // What will be placed, decided before any link is made: one folder at
+        // the top (everything made, links included, under one name that is a
+        // real folder), or the whole hidden folder.
+        let mut tops: HashSet<Vec<u8>> = links.iter().map(|(parts, _)| parts[0].clone()).collect();
+        use std::os::unix::ffi::OsStrExt;
+        for e in fs::read_dir(root)?.filter_map(Result::ok) {
+            tops.insert(e.file_name().as_bytes().to_vec());
+        }
+        let top = match tops.into_iter().collect::<Vec<_>>().as_slice() {
+            [one] if path_of(root, std::slice::from_ref(one)).symlink_metadata().is_ok_and(|m| m.is_dir()) => {
+                Some(one.clone())
+            }
+            _ => None,
+        };
+        let base = usize::from(top.is_some());
+        let symlinks: HashSet<Parts> =
+            links.iter().filter(|(_, h)| h.kind == Kind::Symlink).map(|(parts, _)| parts[base..].to_vec()).collect();
+        // Hard links first (to files made here), then symbolic links: nothing
+        // is written after a link is made.
+        links.sort_by_key(|(_, h)| h.kind != Kind::Hardlink);
+        let mut made = Vec::new();
+        for (parts, h) in links {
+            let path = path_of(root, &parts);
+            let ok = match h.kind {
+                // The desktop runs a .desktop file that can be run without asking,
+                // and through a link that is the mode of the file it leads to,
+                // which a program in the archive keeps and a launcher does not.
+                Kind::Hardlink => clean(&h.link).filter(|t| files.contains(t)).is_some_and(|t| {
+                    (!is_launcher(&path) || is_launcher(&path_of(root, &t)))
+                        && real_parents(root, &parts)
+                        && real_parents(root, &t)
+                        && fs::hard_link(path_of(root, &t), &path).is_ok()
+                }),
+                _ => {
+                    let from_top = &parts[base..];
+                    !from_top.is_empty()
+                        && link_inside(from_top, &h.link, &symlinks).is_some_and(|t| {
+                            real_parents(root, &parts)
+                                && std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&t), &path).is_ok()
+                        })
+                        && {
+                            made.push(from_top.to_vec());
+                            true
+                        }
+                }
+            };
+            if !ok {
+                skipped += 1;
+            }
+        }
+        // A symbolic link named as a launcher, asked of the files themselves now
+        // that every link is made: it may lead through others, and a name the
+        // archive holds twice is whichever was made. Its mode is asked too: where
+        // the kernel folds case, a program is reached by a launcher's name that is
+        // not its own.
+        let placed = top.as_ref().map_or(root.to_path_buf(), |t| path_of(root, std::slice::from_ref(t)));
+        let made: Vec<Parts> = made
+            .into_iter()
+            .filter(|parts| {
+                let path = path_of(&placed, parts);
+                let harmless = |p: &Path| {
+                    use std::os::unix::fs::PermissionsExt;
+                    is_launcher(p) && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
+                };
+                let kept = !is_launcher(&path) || fs::canonicalize(&path).is_ok_and(|p| harmless(&p));
+                if !kept {
+                    skipped += 1;
+                    let _ = fs::remove_file(&path);
+                }
+                kept
+            })
+            .collect();
+        Ok(Written { skipped, top, links: made })
+    }
+}
+
+/// The helper's entries made in `root`.
 fn write_all(
     helper: &Path,
     archive: &Path,
@@ -532,30 +718,9 @@ fn write_all(
     let args = vec![format!("--max-bytes={most}"), format!("--max-entries={most_entries}")];
     // An archive from the web: every file taken out of it is marked as from
     // there too (vergence_types::origin), so a launcher inside is asked about.
-    let mark = vergence_types::origin::read(archive);
+    let mut make = Maker::new(root, vergence_types::origin::read(archive));
     let mut run = Running::start(helper, archive, &args, p.stop.clone())?;
-    let (mut skipped, mut written, mut seen) = (0u64, 0u64, 0u64);
-    let mut files: HashSet<Parts> = HashSet::new();
-    let mut links: Vec<(Parts, Header)> = Vec::new();
-    // The file being written, if the last entry is one being made.
-    let mut open: Option<(fs::File, PathBuf, Header)> = None;
-    let finish = |open: &mut Option<(fs::File, PathBuf, Header)>| -> io::Result<()> {
-        if let Some((f, path, h)) = open.take() {
-            // A time the file system refuses is no reason to fail the extract.
-            let _ = f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(h.mtime.max(0) as u64));
-            drop(f);
-            use std::os::unix::fs::PermissionsExt;
-            // Never writable by others: 0o755 at most, the owner's read and write always.
-            // A launcher never comes out trusted: the desktop runs a .desktop
-            // file whose execute bit is set without asking.
-            let perm = if is_launcher(&path) { h.perm & 0o644 } else { h.perm & 0o755 };
-            fs::set_permissions(&path, fs::Permissions::from_mode(perm | 0o600))?;
-            if let Some(m) = &mark {
-                let _ = vergence_types::origin::write(&path, m);
-            }
-        }
-        Ok(())
-    };
+    let (mut written, mut seen) = (0u64, 0u64);
     loop {
         let m = run.next();
         if p.stop.load(Ordering::Relaxed) {
@@ -569,149 +734,31 @@ fn write_all(
                 if written > most {
                     return Err(Error::Unreadable("larger than it says".into()));
                 }
-                if let Some((f, _, _)) = &mut open {
-                    f.write_all(&d)?;
+                if make.data(&d)? {
                     p.done.fetch_add(d.len() as u64, Ordering::Relaxed);
                 }
             }
             Message::Entry(h) => {
-                finish(&mut open)?;
                 seen += 1;
                 if seen > most_entries {
                     return Err(Error::Unreadable("more entries than it says".into()));
                 }
-                let Some(parts) = clean(&h.name) else {
-                    skipped += 1;
-                    continue;
-                };
-                match h.kind {
-                    Kind::Dir => {
-                        let mut inside = parts.clone();
-                        inside.push(Vec::new());
-                        if !real_parents(root, &inside) {
-                            skipped += 1;
-                        }
+                match clean(&h.name) {
+                    Some(parts) => make.entry(parts, h)?,
+                    None => {
+                        make.finish()?;
+                        make.skipped += 1;
                     }
-                    // A hard link carrying contents (cpio's newc puts them with
-                    // the last link): written into the file it links to, if made
-                    // here, and linked after (the review's second pass).
-                    Kind::File if !h.link.is_empty() => match clean(&h.link).filter(|t| files.contains(t)) {
-                        Some(t) => {
-                            let target = path_of(root, &t);
-                            match fs::OpenOptions::new().write(true).truncate(true).open(&target) {
-                                Ok(f) => {
-                                    let mut link = h.clone();
-                                    link.kind = Kind::Hardlink;
-                                    links.push((parts, link));
-                                    open = Some((f, target, h));
-                                }
-                                Err(_) => skipped += 1,
-                            }
-                        }
-                        None => skipped += 1,
-                    },
-                    Kind::File => {
-                        if !real_parents(root, &parts) {
-                            skipped += 1;
-                            continue;
-                        }
-                        let path = path_of(root, &parts);
-                        // The same name again (a tar may hold a file twice):
-                        // the later one wins, if the first was a file made here.
-                        if files.contains(&parts) {
-                            fs::remove_file(&path)?;
-                        }
-                        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                            Ok(f) => {
-                                files.insert(parts);
-                                open = Some((f, path, h));
-                            }
-                            Err(_) => skipped += 1,
-                        }
-                    }
-                    Kind::Symlink | Kind::Hardlink => links.push((parts, h)),
-                    Kind::Other => skipped += 1,
                 }
             }
+            // Only a copy from another computer has these; the helper never says it.
+            Message::Left { .. } => return Err(Error::Unreadable("an answer that is not an archive's".into())),
             Message::NeedsPassword => return Err(Error::NeedsPassword),
             Message::Failed(why) => return Err(Error::Unreadable(why)),
             Message::End => break,
         }
     }
-    finish(&mut open)?;
-    // What will be placed, decided before any link is made: one folder at
-    // the top (everything made, links included, under one name that is a
-    // real folder), or the whole hidden folder.
-    let mut tops: HashSet<Vec<u8>> = links.iter().map(|(parts, _)| parts[0].clone()).collect();
-    use std::os::unix::ffi::OsStrExt;
-    for e in fs::read_dir(root)?.filter_map(Result::ok) {
-        tops.insert(e.file_name().as_bytes().to_vec());
-    }
-    let top = match tops.into_iter().collect::<Vec<_>>().as_slice() {
-        [one] if path_of(root, std::slice::from_ref(one)).symlink_metadata().is_ok_and(|m| m.is_dir()) => {
-            Some(one.clone())
-        }
-        _ => None,
-    };
-    let base = usize::from(top.is_some());
-    let symlinks: HashSet<Parts> =
-        links.iter().filter(|(_, h)| h.kind == Kind::Symlink).map(|(parts, _)| parts[base..].to_vec()).collect();
-    // Hard links first (to files made here), then symbolic links: nothing
-    // is written after a link is made.
-    links.sort_by_key(|(_, h)| h.kind != Kind::Hardlink);
-    let mut made = Vec::new();
-    for (parts, h) in links {
-        let path = path_of(root, &parts);
-        let ok = match h.kind {
-            // The desktop runs a .desktop file that can be run without asking,
-            // and through a link that is the mode of the file it leads to,
-            // which a program in the archive keeps and a launcher does not.
-            Kind::Hardlink => clean(&h.link).filter(|t| files.contains(t)).is_some_and(|t| {
-                (!is_launcher(&path) || is_launcher(&path_of(root, &t)))
-                    && real_parents(root, &parts)
-                    && real_parents(root, &t)
-                    && fs::hard_link(path_of(root, &t), &path).is_ok()
-            }),
-            _ => {
-                let from_top = &parts[base..];
-                !from_top.is_empty()
-                    && link_inside(from_top, &h.link, &symlinks).is_some_and(|t| {
-                        real_parents(root, &parts)
-                            && std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&t), &path).is_ok()
-                    })
-                    && {
-                        made.push(from_top.to_vec());
-                        true
-                    }
-            }
-        };
-        if !ok {
-            skipped += 1;
-        }
-    }
-    // A symbolic link named as a launcher, asked of the files themselves now
-    // that every link is made: it may lead through others, and a name the
-    // archive holds twice is whichever was made. Its mode is asked too: where
-    // the kernel folds case, a program is reached by a launcher's name that is
-    // not its own.
-    let placed = top.as_ref().map_or(root.to_path_buf(), |t| path_of(root, std::slice::from_ref(t)));
-    let made: Vec<Parts> = made
-        .into_iter()
-        .filter(|parts| {
-            let path = path_of(&placed, parts);
-            let harmless = |p: &Path| {
-                use std::os::unix::fs::PermissionsExt;
-                is_launcher(p) && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
-            };
-            let kept = !is_launcher(&path) || fs::canonicalize(&path).is_ok_and(|p| harmless(&p));
-            if !kept {
-                skipped += 1;
-                let _ = fs::remove_file(&path);
-            }
-            kept
-        })
-        .collect();
-    Ok(Written { skipped, top, links: made })
+    Ok(make.done()?)
 }
 
 /// The helper's own check that it is confined: 4 is confined.

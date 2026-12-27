@@ -228,7 +228,8 @@ impl Viewer {
             cmd::CUT | cmd::COPY => {
                 let paths = self.chosen_paths();
                 if !paths.is_empty() {
-                    window.copy(&clip::text(&paths));
+                    let kinds = crate::far::kinds(id == cmd::CUT);
+                    window.copy_with(&clip::text(&paths), kinds, std::sync::Arc::new(crate::far::give));
                     clip::set(Some((paths, id == cmd::CUT)));
                     // (Pasted at once, before the desktop has said so.)
                     self.clip_kinds = vergence_ui::TEXT_KINDS.map(String::from).to_vec();

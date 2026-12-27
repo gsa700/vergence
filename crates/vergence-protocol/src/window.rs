@@ -85,6 +85,13 @@ pub const COPY_MARK: &str = "x-vergence-copy/";
 /// Beside the mark of a copy made on another computer (Vergence Remote). A path
 /// in it is a file there: one of the same path here is not what was copied.
 pub const COPY_ELSEWHERE: &str = "x-vergence-copy/elsewhere";
+/// Copied files themselves, for a paste on another computer, as the stream of
+/// entries vergence-archive's stream.rs describes; and first the items alone,
+/// each with the size of all in it, for the questions before they are taken.
+pub const COPY_FILES: &str = "x-vergence-files/1";
+pub const COPY_FILES_LIST: &str = "x-vergence-files/list";
+/// Beside them: they were cut, not copied. Not a kind to paste.
+pub const COPY_FILES_CUT: &str = "x-vergence-files/cut";
 pub const MAX_NODES: usize = 4096;
 pub const MAX_STATES: usize = 16;
 /// The most items a node lists (a choice's), and the most room they take

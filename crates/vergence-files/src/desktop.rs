@@ -1073,7 +1073,7 @@ impl Desktop {
                 let name = paths.first().map(|p| self.viewer.shown_name(p)).unwrap_or_default();
                 crate::asking::forever(APP_ID, &name, paths.len())
             }
-            Ask::Work(crate::Ask::Clash { names, dir, .. }) => {
+            Ask::Work(crate::Ask::Clash { names, dir, .. } | crate::Ask::ClashFar { names, dir, .. }) => {
                 let place = if *dir == self.dir {
                     "on the desktop".to_string()
                 } else {
@@ -1145,6 +1145,12 @@ impl Desktop {
                         let answers = [ops::Clash::Skip, ops::Clash::KeepBoth, ops::Clash::Replace];
                         if let Some(clash) = answers.get(i) {
                             self.viewer.start_paste(sources, dir, cut, *clash);
+                        }
+                    }
+                    (crate::Ask::ClashFar { list, dir, .. }, Said::Other(i)) => {
+                        let answers = [ops::Clash::Skip, ops::Clash::KeepBoth, ops::Clash::Replace];
+                        if let Some(clash) = answers.get(i) {
+                            self.viewer.far_agreed(dir, list, *clash);
                         }
                     }
                     (crate::Ask::Extract { archives, into, seen, .. }, Said::Go) => {
@@ -1456,7 +1462,9 @@ impl Program for Desktop {
                     if !text.lines().any(|l| path(l.trim())) {
                         return false;
                     }
-                    self.notice = Some(clip::ELSEWHERE.into());
+                    self.land_at = at;
+                    self.viewer.far_paste(self.dir.clone(), window);
+                    self.notice = self.viewer.notice.take();
                 } else if let Some((paths, cut)) = clip::if_still(text) {
                     self.put(paths, self.dir.clone(), cut, at);
                 } else {
@@ -1730,8 +1738,15 @@ impl Program for Desktop {
         self.viewer.clip_kinds = kinds.to_vec();
     }
 
-    fn clipboard_data(&mut self, _kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
-        self.viewer.paste_reads(pipe)
+    fn clipboard_data(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        let changed = self.viewer.clipboard_comes(kind, pipe);
+        // Said in a window, which is opened when woken.
+        if self.viewer.notice.is_some()
+            && let Some(w) = &self.waker
+        {
+            w.wake();
+        }
+        changed
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
@@ -1769,6 +1784,7 @@ impl Program for Desktop {
             self.put(paths, dir, cut, None);
             changed = true;
         }
+        changed |= self.viewer.far_goes_on(window);
         let working = self.viewer.job.is_some();
         // What is chosen by now, which may not be what was when it began.
         let before = if working { self.lend() } else { self.viewer.chosen_paths() };

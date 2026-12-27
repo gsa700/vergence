@@ -35,7 +35,7 @@ fn said(archive: &Path, e: &unpack::Error) -> String {
 
 /// The job's two progresses kept as one while `running`: the archive's
 /// bytes shown in the strip, the strip's Stop passed to the archive.
-fn mirror(strip: Arc<ops::Progress>, work: Arc<unpack::Progress>, running: Arc<AtomicBool>) {
+pub(crate) fn mirror(strip: Arc<ops::Progress>, work: Arc<unpack::Progress>, running: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         while running.load(Ordering::Relaxed) {
             strip.done.store(work.done.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -48,7 +48,7 @@ fn mirror(strip: Arc<ops::Progress>, work: Arc<unpack::Progress>, running: Arc<A
 }
 
 /// Sets its flag false when dropped: the mirror stops however the work ends.
-struct Ends(Arc<AtomicBool>);
+pub(crate) struct Ends(pub(crate) Arc<AtomicBool>);
 
 impl Drop for Ends {
     fn drop(&mut self) {

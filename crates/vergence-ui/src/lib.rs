@@ -542,6 +542,7 @@ enum Command {
     Maximize(bool),
     Minimize,
     Copy(String),
+    CopyWith(String, Vec<String>, Giver),
     Paste,
     Offer(Vec<String>),
     PasteAs(String),
@@ -572,6 +573,10 @@ enum Command {
     /// Keep the screens on or the machine awake (bus v71).
     Hold(Hold, String),
 }
+
+/// Writes a copy as the kind asked for to the pipe ([`Window::copy_with`]):
+/// on a thread, as the reader may be slow.
+pub type Giver = Arc<dyn Fn(&str, std::os::fd::OwnedFd) + Send + Sync>;
 
 /// What a window keeps from going idle while it plays ([`Window::hold`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -753,6 +758,12 @@ impl Window {
     /// Puts text on the clipboard, in answer to the key or button just pressed.
     pub fn copy(&mut self, text: &str) {
         self.commands.push(Command::Copy(text.to_string()));
+    }
+
+    /// [`Window::copy`], and the same thing in other kinds, which `give` writes
+    /// when one is asked for. They outlive the window, as the text does.
+    pub fn copy_with(&mut self, text: &str, kinds: Vec<String>, give: Giver) {
+        self.commands.push(Command::CopyWith(text.to_string(), kinds, give));
     }
 
     /// Asks for the clipboard's text; it arrives as [`Input::Paste`], if

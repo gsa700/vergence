@@ -90,9 +90,9 @@ impl Viewer {
     /// (the window they were copied in is closed) they are the last copied.
     pub(crate) fn paste_into(&mut self, dir: PathBuf, window: &mut Window) {
         self.pasting = None;
+        self.far = None;
         if clip::elsewhere(&self.clip_kinds) {
-            self.notice = Some(clip::ELSEWHERE.into());
-            return;
+            return self.far_paste(dir, window);
         }
         let Some((sources, cut)) = clip::get() else { return };
         let mark = vergence_protocol::window::COPY_MARK;
@@ -106,6 +106,17 @@ impl Viewer {
             }
             None => self.notice = Some(NOT_FILES.into()),
         }
+    }
+
+    /// What was asked of the clipboard comes, or is not to be had. True if
+    /// there is something new to show.
+    pub(crate) fn clipboard_comes(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        use vergence_protocol::window::{COPY_FILES, COPY_FILES_LIST};
+        if [COPY_FILES, COPY_FILES_LIST].contains(&kind) {
+            self.far_comes(kind, pipe);
+            return true;
+        }
+        self.paste_reads(pipe)
     }
 
     /// The clipboard's text is on its way for a paste, or is not to be had.
