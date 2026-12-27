@@ -43,7 +43,13 @@ pub struct Shared {
     pub notice: Option<String>,
     /// The host's desk is blanked (version 2).
     pub privacy: bool,
+    /// What the host said about the clipboard, for the shell to take (clip.rs).
+    pub clip: Vec<crate::clip::Msg>,
 }
+
+/// The most of those held for a shell that does not take them. (A host that
+/// keeps to the protocol has a few pieces to a paste on their way.)
+const MOST_CLIPS: usize = 1024;
 
 impl Shared {
     /// The session has no monitors (its screens are in memory: MEM-1).
@@ -81,6 +87,7 @@ impl Session {
             frames: 0,
             notice: None,
             privacy: false,
+            clip: Vec::new(),
         }));
         let (tx, rx) = mpsc::channel::<ToHost>();
         let child: Arc<Mutex<Option<Child>>> = Arc::default();
@@ -103,6 +110,12 @@ impl Session {
     /// Input, a resize or Bye to the host (dropped once the session ended).
     pub fn send(&self, m: ToHost) {
         let _ = self.tx.send(m);
+    }
+
+    /// The same from other threads (a paste's: clip.rs).
+    pub fn sender(&self) -> impl Fn(ToHost) + Send + Sync + 'static {
+        let tx = self.tx.clone();
+        move |m| drop(tx.send(m))
     }
 
     /// Ends the session: Bye, then the command is stopped.
@@ -245,6 +258,15 @@ fn run(
                 }
                 wake();
             }
+            ToViewer::Clip(m) => {
+                if let Ok(mut s) = shared.lock() {
+                    if s.clip.len() >= MOST_CLIPS {
+                        return proto::Error::Bad("too much for the clipboard at once").to_string();
+                    }
+                    s.clip.push(m);
+                }
+                wake();
+            }
             ToViewer::Bye { reason } => return reason,
         }
     }
@@ -254,7 +276,8 @@ fn run(
 /// questions it could not answer here (a password prompt has no terminal),
 /// or this machine's own `vergence-remote` for "localhost". `desktop`: the
 /// size of the desktop in a session with no monitors there, if it is not to
-/// follow the window (a host too old to know the option passes over it).
+/// follow the window. The clipboard is asked for too; whether it is shared is
+/// said once connected. (A host too old to know an option passes over it.)
 pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
     let size = desktop.map(|(w, h)| format!("--desktop={w}x{h}"));
     if host == "localhost" || host.is_empty() {
@@ -269,6 +292,7 @@ pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
         "--".into(),
         host.into(),
         "vergence-remote".into(),
+        "--clipboard".into(),
     ];
     command.extend(size);
     command
@@ -291,6 +315,7 @@ mod tests {
             frames: 0,
             notice: None,
             privacy: false,
+            clip: Vec::new(),
         };
         assert!(shared(&["MEM-1"]).no_monitors());
         assert!(!shared(&["DP-1"]).no_monitors());

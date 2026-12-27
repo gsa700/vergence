@@ -67,7 +67,7 @@ pub enum Event {
 
 #[derive(Default)]
 pub struct Remotes {
-    conns: Vec<Conn>,
+    pub conns: Vec<Conn>,
     pub path: Option<PathBuf>,
     /// The accepting thread's go-on flag, while the socket is open.
     open: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -82,12 +82,15 @@ pub struct Remotes {
     screen_want: Option<((u32, u32), std::time::Instant)>,
     /// That screen has a size its viewer chose, not its window's.
     chosen: bool,
+    /// The clipboard is being set to what this connection's viewer has copied:
+    /// not said back to it.
+    pub clip_from: Option<u32>,
 }
 
-struct Conn {
-    id: u32,
+pub struct Conn {
+    pub id: u32,
     /// Its remote view (drm.rs), once it said Hello.
-    view: Option<u32>,
+    pub view: Option<u32>,
     writer: mpsc::Sender<Vec<u8>>,
     /// The frames on their way to it, and whether there is room for another.
     flow: crate::remote_flow::Flow,
@@ -108,6 +111,8 @@ struct Conn {
     listens: bool,
     /// Its Hello, kept while the person is asked.
     waiting: Option<ToHost>,
+    /// The clipboard shared with it (remote_clip.rs).
+    pub clip: crate::remote_clip::Clip,
     /// Keys and mouse buttons this viewer holds down here: let go when it
     /// goes, so no key stays down on this machine (a Ctrl held across a
     /// disconnect turned Shift+F into Find).
@@ -432,6 +437,7 @@ impl Server {
                 self.remote.conns.push(Conn {
                     id: conn,
                     view: None,
+                    clip: crate::remote_clip::Clip::new(writer.clone()),
                     writer,
                     flow: Default::default(),
                     seq: 0,
@@ -524,6 +530,7 @@ impl Server {
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
+                        send(&writer, &ToViewer::Clip(vergence_remote::clip::Msg::Share { on: true }));
                         self.remote_desktop();
                     }
                     Err(e) => {
@@ -584,6 +591,7 @@ impl Server {
                 }
                 send(&writer, &ToViewer::Privacy { on: self.lock.on && self.lock.curtain });
             }
+            ToHost::Clip(m) => self.remote_clip(c, m),
             ToHost::Bye => self.remote_close(conn),
         }
     }
@@ -740,6 +748,7 @@ impl Server {
     /// What every end of a connection needs, whoever ended it (`c` is out of
     /// the list already).
     fn remote_left(&mut self, c: Conn) {
+        self.remote_clip_let_go(c.id);
         // Every key and button it left down, let go (before its view goes:
         // the release is still a remote viewer's, passing the curtain).
         if let Some(v) = c.view {

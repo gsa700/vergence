@@ -204,6 +204,14 @@ struct Native<'a> {
     own_primary_due: bool,
     /// As `copied_last`, for the primary selection.
     primary_last: Option<Arc<str>>,
+    /// The window whose offer of its own ([`Window::offer`]) was the last
+    /// thing we put on the clipboard, in place of text.
+    offered: Option<u32>,
+    /// Data asked for with [`Window::paste_as`]: serial, window, kind.
+    asked: Vec<(u32, u32, String)>,
+    /// A window just opened: the server names what is on the clipboard once
+    /// more for it, which is no news to the others.
+    clip_again: Option<u32>,
     /// The paste asked for (its serial and the window that asked), and the text on its way in.
     paste_serial: Option<u32>,
     paste_window: u32,
@@ -318,6 +326,9 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         primary: None,
         own_primary_due: false,
         primary_last: None,
+        offered: None,
+        asked: Vec::new(),
+        clip_again: Some(1),
         paste_serial: None,
         paste_window: 0,
         paste: None,
@@ -448,7 +459,7 @@ impl<'a> Native<'a> {
             // paste's limit or the next timer.
             let now = Instant::now();
             let repeat = self.repeat.as_ref().map(|r| r.next.saturating_duration_since(now));
-            let paste = self.paste.as_ref().map(|p| (p.started + PASTE_TIMEOUT).saturating_duration_since(now));
+            let paste = self.paste.as_ref().map(|p| (p.heard + PASTE_TIMEOUT).saturating_duration_since(now));
             let timer = self
                 .windows
                 .iter()
@@ -586,6 +597,18 @@ impl<'a> Native<'a> {
                     self.copied_last = Some(text.clone());
                     self.copied = Some(text);
                     self.own_offer_due = true;
+                    self.offered = None;
+                }
+                Command::Offer(kinds) if kinds.is_empty() && self.offered != Some(id) => {}
+                Command::Offer(kinds) => {
+                    self.offered = (!kinds.is_empty()).then_some(id);
+                    (self.copied, self.copied_last, self.own_offer_due) = (None, None, false);
+                    self.send(WinRequest::Copy { input_serial: self.input_serial, kinds })?;
+                }
+                Command::PasteAs(kind) => {
+                    let serial = self.client.next_serial();
+                    self.asked.push((serial, id, kind.clone()));
+                    self.send(WinRequest::Paste { serial, kind })?;
                 }
                 Command::Paste => self.start_paste(id)?,
                 Command::Select(text) => self.select(text)?,
@@ -694,13 +717,14 @@ impl<'a> Native<'a> {
     /// late) goes to the window that asked.
     fn read_paste(&mut self, ready: bool) {
         let Some(paste) = &mut self.paste else { return };
-        let mut done = paste.started.elapsed() >= PASTE_TIMEOUT;
+        let mut done = paste.heard.elapsed() >= PASTE_TIMEOUT;
         if ready {
             let mut chunk = [0u8; 64 * 1024];
             match paste.pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => done = true,
                 Ok(n) => {
                     paste.data.extend_from_slice(&chunk[..n]);
+                    (paste.heard, done) = (Instant::now(), false);
                     done |= paste.data.len() >= MAX_PASTE;
                 }
             }
@@ -744,6 +768,11 @@ impl<'a> Native<'a> {
                 self.paste_serial = None;
                 return Ok(());
             }
+            ServerMsg::Error { serial, .. } if self.asked.iter().any(|a| a.0 == serial) => {
+                let i = self.asked.iter().position(|a| a.0 == serial).unwrap();
+                let (_, window, kind) = self.asked.remove(i);
+                return self.with_window(window, |app, w| app.clipboard_data(&kind, None, w));
+            }
             // A window the server would not open: it goes, unseen.
             ServerMsg::Error { serial, .. } if self.creating.iter().any(|c| c.0 == serial) => {
                 let pos = self.creating.iter().position(|c| c.0 == serial).unwrap();
@@ -767,6 +796,12 @@ impl<'a> Native<'a> {
             if w.owed.is_none() {
                 (w.owed, w.tentative) = (Some(w.inputs), true);
             }
+        }
+        // (The offer made again for a new window comes right behind these.)
+        match &ev {
+            WinEvent::Created { window, .. } => self.clip_again = Some(*window),
+            WinEvent::Configure { .. } | WinEvent::ClipboardOffer { .. } => {}
+            _ => self.clip_again = None,
         }
         let done = self.window_event(ev);
         if let Some(i) = counted.and_then(|id| self.index(id)) {
@@ -1023,9 +1058,19 @@ impl<'a> Native<'a> {
                 }
                 self.clip_kinds =
                     kinds.into_iter().take(crate::MAX_KINDS).filter(|k| k.len() <= crate::MAX_KIND_NAME).collect();
+                let kinds = self.clip_kinds.clone();
+                let again = self.clip_again.take();
+                for id in self.windows.iter().map(|w| w.id).collect::<Vec<_>>() {
+                    if again.is_none_or(|new| new == id) {
+                        self.with_window(id, |app, w| app.clipboard(&kinds, w))?;
+                    }
+                }
             }
             WinEvent::ClipboardSend { kind, fd } => {
-                if let Some(text) = self.copied.as_ref().or(self.copied_last.as_ref())
+                if let Some(id) = self.offered {
+                    let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
+                    self.with_window(id, |app, w| app.clipboard_wanted(&kind, pipe, w))?;
+                } else if let Some(text) = self.copied.as_ref().or(self.copied_last.as_ref())
                     && TEXT_KINDS.contains(&kind.as_str())
                 {
                     let text = text.clone();
@@ -1054,7 +1099,11 @@ impl<'a> Native<'a> {
                 if self.paste_serial == Some(serial) {
                     self.paste_serial = None;
                     let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
-                    self.paste = Some(Paste { pipe: pipe.into(), data: Vec::new(), started: Instant::now() });
+                    self.paste = Some(Paste { pipe: pipe.into(), data: Vec::new(), heard: Instant::now() });
+                } else if let Some(i) = self.asked.iter().position(|a| a.0 == serial) {
+                    let (_, window, kind) = self.asked.remove(i);
+                    let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
+                    self.with_window(window, |app, w| app.clipboard_data(&kind, Some(pipe), w))?;
                 }
             }
             // The bar's events (bar milestone 1): what was done with the tabs the server drew.

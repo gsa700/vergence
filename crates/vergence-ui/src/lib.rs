@@ -99,7 +99,8 @@ pub struct MeaningTree {
 
 /// The largest keymap accepted from the server.
 const MAX_KEYMAP: usize = 4 << 20;
-/// The most text taken from the clipboard, and how long a paste may take.
+/// The most text taken from the clipboard, and how long a paste may take to
+/// begin, or to go on once it has.
 const MAX_PASTE: usize = 16 << 20;
 const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most kinds of data remembered for one offer, and the longest name of one.
@@ -541,6 +542,8 @@ enum Command {
     Minimize,
     Copy(String),
     Paste,
+    Offer(Vec<String>),
+    PasteAs(String),
     Select(String),
     PastePrimary,
     Timer(u64, Option<Instant>),
@@ -757,6 +760,20 @@ impl Window {
         self.commands.push(Command::Paste);
     }
 
+    /// Puts data of these kinds on the clipboard, for a program with more than
+    /// text to share: [`App::clipboard_wanted`] is called when someone pastes
+    /// it. Only while the window has the keyboard. No kinds: what was offered
+    /// so is there no more.
+    pub fn offer(&mut self, kinds: Vec<String>) {
+        self.commands.push(Command::Offer(kinds));
+    }
+
+    /// Asks for the clipboard's data in one of the kinds on it
+    /// ([`App::clipboard`]); it comes to [`App::clipboard_data`].
+    pub fn paste_as(&mut self, kind: &str) {
+        self.commands.push(Command::PasteAs(kind.to_string()));
+    }
+
     /// The text the user just selected (with the mouse, or Shift and the
     /// arrows) becomes the primary selection, which a middle click pastes
     /// anywhere: in a Vergence session across every program (bus v61),
@@ -915,6 +932,19 @@ pub trait App {
 
     /// Something the user did.
     fn input(&mut self, _input: &Input, _window: &mut Window) {}
+
+    /// What is on the clipboard changed: the kinds of data on it now (this
+    /// window's own [`Window::offer`] too). Told once when the window opens,
+    /// if there is anything.
+    fn clipboard(&mut self, _kinds: &[String], _window: &mut Window) {}
+
+    /// Someone pastes what this window offered ([`Window::offer`]): to be
+    /// written to `pipe` as `kind`, on a thread, as the reader may be slow.
+    fn clipboard_wanted(&mut self, _kind: &str, _pipe: std::os::fd::OwnedFd, _window: &mut Window) {}
+
+    /// What [`Window::paste_as`] asked for: a pipe to read it from, on a
+    /// thread, as the writer may be slow; None if it is not to be had.
+    fn clipboard_data(&mut self, _kind: &str, _pipe: Option<std::os::fd::OwnedFd>, _window: &mut Window) {}
 
     /// Called once, before the window opens, with the means for other
     /// threads to wake it.
@@ -1159,7 +1189,8 @@ const GPU_BUFFERS: usize = 3;
 struct Paste {
     pipe: std::fs::File,
     data: Vec<u8>,
-    started: Instant,
+    /// When something last came of it.
+    heard: Instant,
 }
 
 /// A held key that repeats, and when it does next.

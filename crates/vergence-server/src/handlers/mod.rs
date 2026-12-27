@@ -103,6 +103,7 @@ impl SelectionHandler for Server {
             crate::native::ClipOwner::Native(client) => self.native_selection_send(ty, *client, mime_type, fd),
             crate::native::ClipOwner::Server(text) => crate::native::write_clip_text(text.clone(), fd),
             crate::native::ClipOwner::Picture(png) => crate::native::write_clip_picture(png.clone(), &mime_type, fd),
+            crate::native::ClipOwner::Remote(conn) => self.remote_clip_paste(*conn, &mime_type, fd),
             crate::native::ClipOwner::X11 => {
                 if let Some(xwm) = self.xwm.as_mut()
                     && let Err(e) = xwm.send_selection(ty, mime_type, fd)
