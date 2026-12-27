@@ -2552,6 +2552,7 @@ dependencies = [
  "vergence-config",
  "vergence-fuzz",
  "vergence-protocol",
+ "vergence-sound",
 ]
 
 [[package]]
@@ -2561,6 +2562,7 @@ dependencies = [
  "vergence-remote",
  "vergence-render",
  "vergence-scene",
+ "vergence-sound",
  "vergence-text",
  "vergence-ui",
  "vergence-widgets",

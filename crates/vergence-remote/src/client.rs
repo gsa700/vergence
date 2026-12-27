@@ -45,6 +45,13 @@ pub struct Shared {
     pub privacy: bool,
 }
 
+impl Shared {
+    /// The session has no monitors (its screens are in memory: MEM-1).
+    pub fn no_monitors(&self) -> bool {
+        !self.screens.is_empty() && self.screens.iter().all(|(name, ..)| name.starts_with("MEM-"))
+    }
+}
+
 pub struct Session {
     pub shared: Arc<Mutex<Shared>>,
     tx: mpsc::Sender<ToHost>,
@@ -265,4 +272,29 @@ pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
     ];
     command.extend(size);
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_with_no_monitors_is_told_from_a_desk() {
+        let shared = |names: &[&str]| Shared {
+            state: State::Live,
+            host: String::new(),
+            screens: names.iter().map(|n| (n.to_string(), 1920, 1080)).collect(),
+            picture: Vec::new(),
+            size: (0, 0),
+            scale: 1.0,
+            dirty: Vec::new(),
+            frames: 0,
+            notice: None,
+            privacy: false,
+        };
+        assert!(shared(&["MEM-1"]).no_monitors());
+        assert!(!shared(&["DP-1"]).no_monitors());
+        assert!(!shared(&["DP-1", "MEM-1"]).no_monitors(), "a desk with a screen in memory beside its own");
+        assert!(!shared(&[]).no_monitors(), "not known yet");
+    }
 }

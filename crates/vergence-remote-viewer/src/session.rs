@@ -12,12 +12,16 @@
 //! pixels, so the picture is sharp, one pixel to one; at most at the size
 //! chosen for the desktop in the list, if one is, and enlarged here).
 //!
+//! Its sound comes beside the picture, on a connection of its own (sound.rs),
+//! and the bar's button mutes it.
+//!
 //! The picture is kept as tiles: the toolkit sends the server only images
 //! it does not have yet, so a frame that changed a corner costs that corner.
 
 use std::sync::Arc;
 
 use vergence_remote::client::{Session, State};
+use vergence_remote::ear::{self, Ear};
 use vergence_remote::proto::ToHost;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
@@ -71,7 +75,13 @@ pub struct Viewer {
     view_only: bool,
     /// The bar's privacy button as last described (the host's answer, and
     /// whether the session is live): asked again only when it changed.
-    bar_said: Option<(bool, bool, String)>,
+    bar_said: Option<(bool, bool, String, Option<bool>)>,
+    /// The far computer's sound while it is heard here.
+    ear: Option<Ear>,
+    /// Whether it is wanted, once that is known: as last chosen for this
+    /// computer, else heard from a session with no monitors (it is heard
+    /// nowhere else) and left at a desk until asked for.
+    sound: Option<bool>,
     /// The pointer is over the window, and the window has the keyboard: the
     /// keyboard is taken whole only while both hold.
     inside: bool,
@@ -108,6 +118,8 @@ impl Viewer {
             command,
             view_only,
             bar_said: None,
+            ear: None,
+            sound: None,
             inside: false,
             focused: false,
             locks_seen: None,
@@ -126,6 +138,42 @@ impl Viewer {
             titled: String::new(),
             captured: false,
         }
+    }
+
+    /// The far computer's sound begun once its picture is there, if wanted.
+    /// Never this very session's: it would hear itself.
+    fn follow_sound(&mut self) {
+        if self.view_only || self.sound.is_some() {
+            return;
+        }
+        let Some(alone) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.shared.lock().ok().filter(|sh| sh.state == State::Live).map(|sh| sh.no_monitors()))
+        else {
+            return;
+        };
+        let on = crate::machines::sound_of(&self.host).unwrap_or(alone);
+        self.sound = Some(on);
+        if on {
+            self.hear();
+        }
+    }
+
+    fn hear(&mut self) {
+        let Some(command) = vergence_remote::ear::command_for(&self.command) else { return };
+        let waker = self.waker.clone();
+        let wake = move || {
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        };
+        self.ear = Some(crate::sound::listen(&command, wake));
+    }
+
+    /// Whether the sound is heard here now (or about to be).
+    fn hearing(&self) -> bool {
+        self.ear.as_ref().is_some_and(|e| !matches!(e.state(), ear::State::Ended(_)))
     }
 
     /// The tiles a frame touched, made again from the picture.
@@ -292,10 +340,19 @@ impl App for Viewer {
             self.send(ToHost::Resize { width: px.0, height: px.1 });
         }
         self.take_frame();
+        self.follow_sound();
+        // Ended by itself: why, once.
+        if let Some(ear::State::Ended(why)) = self.ear.as_ref().map(Ear::state) {
+            eprintln!("vergence-remote-viewer: no more sound from {}: {why}", self.host);
+            self.ear = None;
+        }
         let state =
             self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| (sh.state.clone(), sh.notice.clone())));
         match state {
             Some((State::Ended(why), notice)) => {
+                if let Some(e) = self.ear.take() {
+                    e.close();
+                }
                 let line = notice.unwrap_or_else(|| "The connection ended".into());
                 self.say(&mut scene, fonts, frame, &line, &why);
                 return scene;
@@ -431,8 +488,9 @@ impl App for Viewer {
         true
     }
 
-    /// The bar's own button: blank the host's desk (its monitors locked
-    /// behind a curtain while this window goes on using it), or show it.
+    /// The bar's own buttons: the far computer's sound heard here, or not; and
+    /// the host's desk blanked (its monitors locked behind a curtain while
+    /// this window goes on using it), or shown.
     fn bar(&mut self) -> Option<Bar> {
         let (live, privacy, host) = self
             .session
@@ -442,18 +500,36 @@ impl App for Viewer {
         // The machine named, not "remote" (from the far side, this one is the
         // remote): "Lock HOST's Screen" says what happens there.
         let host = if host.is_empty() { self.host.clone() } else { host };
-        let now = (live && !self.view_only, privacy, host);
+        let sound = (live && !self.view_only && self.sound.is_some()).then(|| self.hearing());
+        let now = (live && !self.view_only, privacy, host, sound);
         if self.bar_said.as_ref() == Some(&now) {
             return None;
         }
         let name = if now.1 { format!("Unlock {}'s Screen", now.2) } else { format!("Lock {}'s Screen", now.2) };
         let enabled = now.0;
+        let sound = if now.3 == Some(true) { "Mute" } else { "Play Sound" };
+        let sound = BarButton { enabled: now.3.is_some(), ..BarRow::label(2, sound) };
         self.bar_said = Some(now);
-        Some(BarRow::title().trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar())
+        Some(BarRow::title().trail(sound).trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar())
     }
 
     fn bar_button(&mut self, id: u32, _window: &mut Window) {
-        if id != 1 || self.view_only {
+        if self.view_only {
+            return;
+        }
+        if id == 2 {
+            let on = !self.hearing();
+            if let Some(e) = self.ear.take() {
+                e.close();
+            }
+            self.sound = Some(on);
+            crate::machines::keep_sound(&self.host, on);
+            if on {
+                self.hear();
+            }
+            return;
+        }
+        if id != 1 {
             return;
         }
         let privacy = self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| sh.privacy)).unwrap_or(false);
@@ -461,6 +537,9 @@ impl App for Viewer {
     }
 
     fn close_asked(&mut self, _window: &mut Window) -> bool {
+        if let Some(e) = self.ear.take() {
+            e.close();
+        }
         if let Some(s) = self.session.take() {
             s.close();
         }

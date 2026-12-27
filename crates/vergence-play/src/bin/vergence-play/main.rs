@@ -10,7 +10,7 @@
 //! scaled by GStreamer to the region's pixels and set in black where the
 //! shapes differ. Sound goes to the system's output, as GStreamer finds it;
 //! with `VERGENCE_SOUND_OFF` set it goes nowhere, at the real rate (test
-//! sessions make no sound). Subtitles are drawn into the pictures by
+//! sessions make no sound), or with `card` to the session's sound server. Subtitles are drawn into the pictures by
 //! GStreamer: the file's own, or a subtitle file the program found beside
 //! it and handed over as descriptor 4 (`--subtitles`).
 //!
@@ -226,11 +226,17 @@ impl Player {
             if subtitles {
                 (core.g_object_set)(playbin, c("suburi").as_ptr(), c("fd://4").as_ptr(), end);
             }
-            if std::env::var_os("VERGENCE_SOUND_OFF").is_some() {
-                let quiet = (core.gst_element_factory_make)(c("fakesink").as_ptr(), c("quiet").as_ptr());
-                if !quiet.is_null() {
-                    (core.g_object_set)(quiet, c("sync").as_ptr(), 1 as c_int, end);
-                    (core.g_object_set)(playbin, c("audio-sink").as_ptr(), quiet, end);
+            if let Some(server) = vergence_sound::only_through_server() {
+                let make = |kind: &str| (core.gst_element_factory_make)(c(kind).as_ptr(), c("sound").as_ptr());
+                let mut out = if server { make("pulsesink") } else { std::ptr::null_mut() };
+                if out.is_null() {
+                    out = make("fakesink");
+                    if !out.is_null() {
+                        (core.g_object_set)(out, c("sync").as_ptr(), 1 as c_int, end);
+                    }
+                }
+                if !out.is_null() {
+                    (core.g_object_set)(playbin, c("audio-sink").as_ptr(), out, end);
                 }
             }
             let bus = (core.gst_element_get_bus)(playbin);

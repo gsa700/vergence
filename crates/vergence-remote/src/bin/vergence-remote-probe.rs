@@ -8,6 +8,9 @@
 //! vergence-remote-probe [--size WxH] [--frames N] [--seconds S] [--name N]
 //!     [--screen NAME] [--scale S] [--out FILE] [--script "CMD; CMD; ..."] -- COMMAND [ARGS...]
 //!
+//! `--sound`: COMMAND is a `vergence-remote --sound`; what it sends in
+//! `--seconds` is summed up in a line (`--out`: the samples, raw).
+//!
 //! The script runs after the first frame, as a viewer's input: `pointer X Y`
 //! (the view's pixels), `press|release left|right|middle`, `key CODE` (an evdev
 //! code, down and up), `type TEXT` (small letters, digits and spaces), `scroll
@@ -92,6 +95,69 @@ fn script_step(cmd: &str) -> Result<(Vec<ToHost>, u64), String> {
     })
 }
 
+/// `--sound`: what `cmd` (a `vergence-remote --sound`) sends in `seconds`,
+/// said in a line: blocks, each side's loudest sample, and the left side's
+/// waves a second. With `out`, the samples too, as they are.
+fn listen(cmd: &[String], seconds: u64, out: Option<String>) -> Result<String, String> {
+    use vergence_remote::sound::{self, FromHost, FromViewer};
+    let (prog, rest) = cmd.split_first().ok_or("no command")?;
+    let mut child = Command::new(prog)
+        .args(rest)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{prog}: {e}"))?;
+    let (mut r, mut w) = (child.stdout.take().expect("piped"), child.stdin.take().expect("piped"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let opened = sound::write_opening(&mut w).map_err(sound::Error::Io).and_then(|_| sound::read_opening(&mut r));
+        if let Err(e) = opened {
+            let _ = tx.send(Err(e.to_string()));
+            return;
+        }
+        loop {
+            let m = FromHost::read(&mut r).map_err(|e| e.to_string());
+            if let Ok(FromHost::Block { seq, .. }) = &m {
+                let _ = FromViewer::Heard { seq: *seq }.write(&mut w);
+            }
+            let end = m.is_err();
+            if tx.send(m).is_err() || end {
+                return;
+            }
+        }
+    });
+    let until = Instant::now() + Duration::from_secs(seconds);
+    let (mut blocks, mut quiet, mut all, mut end) = (0u32, 0u32, Vec::<i16>::new(), String::new());
+    while let Ok(m) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        match m {
+            Ok(FromHost::Block { samples, .. }) => {
+                blocks += 1;
+                all.extend(samples);
+            }
+            Ok(FromHost::Quiet) => quiet += 1,
+            Ok(FromHost::Bye { reason }) => {
+                end = format!(", bye: {reason}");
+                break;
+            }
+            Err(e) => {
+                end = format!(", {e}");
+                break;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let side = |c: usize| all.iter().skip(c).step_by(2).copied();
+    let peak = |c: usize| side(c).map(|v| v.unsigned_abs()).max().unwrap_or(0);
+    let waves = side(0).zip(side(0).skip(1)).filter(|(a, b)| *a < 0 && *b >= 0).count();
+    let hz = waves * sound::RATE as usize / (all.len() / 2).max(1);
+    if let Some(out) = out {
+        let bytes: Vec<u8> = all.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(&out, bytes).map_err(|e| format!("{out}: {e}"))?;
+    }
+    Ok(format!("sound: {blocks} block(s), {quiet} quiet, left {} right {}, {hz} Hz{end}", peak(0), peak(1)))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
@@ -109,6 +175,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let cmd = &args[cmd_at + 1..];
+    if args[..cmd_at].iter().any(|a| a == "--sound") {
+        match listen(cmd, seconds, flag("--out")) {
+            Ok(said) => println!("probe: {said}"),
+            Err(e) => println!("probe: {e}"),
+        }
+        return ExitCode::SUCCESS;
+    }
     let Some((prog, rest)) = cmd.split_first() else { return ExitCode::from(2) };
     let mut child = match Command::new(prog).args(rest).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
         Ok(c) => c,

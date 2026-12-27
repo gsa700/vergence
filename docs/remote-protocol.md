@@ -110,6 +110,30 @@ two-byte little-endian offset (1 to 65,535 back), and the match's extra
 length bytes. The last sequence is literals only. A decoder must check
 every length and offset and must produce exactly `w * h * 4` bytes.
 
+## Sound
+
+The far computer's sound is a stream of its own, on an SSH connection of its
+own: `ssh <host> vergence-remote --sound`, run once the picture's Welcome has
+come. (On the picture's connection it would wait behind every large frame.)
+The host sends it only while a viewer from the same address has the session's
+picture, and says Bye when that one goes or is ended from the desk.
+
+Each side sends the 4 bytes `VRMS` and the sound's version, u32, now 1. A host
+from before there was sound passes over the option and answers with `VRMT`:
+there is no sound to be had from it. Then messages as above, at most 65,536
+bytes long.
+
+| From | Type | Message | Fields |
+|---|---|---|---|
+| host | 1 | Block | seq u32, then samples: 48 kHz, two channels interleaved, 16-bit little-endian, 10 ms to a block |
+| host | 2 | Quiet | none: silence until the next Block |
+| host | 3 | Bye | the reason, UTF-8 to the message's end |
+| viewer | 1 | Heard | seq u32: every Block up to it has come |
+
+Nothing is sent while the computer is silent. The host leaves sound out while
+50 blocks (half a second) are on their way unheard, so a slow link gives gaps,
+not sound that is ever later.
+
 ## Changes
 
 Version 1 (2026-11-23): the first.

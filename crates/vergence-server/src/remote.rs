@@ -103,6 +103,9 @@ struct Conn {
     desktop: Option<(u32, u32)>,
     /// Its window's pixels and scale, as last said.
     window: ((u32, u32), f32),
+    /// It listens to the session's sound, and sees nothing: no viewer, and
+    /// gone when the last of those goes.
+    listens: bool,
     /// Its Hello, kept while the person is asked.
     waiting: Option<ToHost>,
     /// Keys and mouse buttons this viewer holds down here: let go when it
@@ -337,6 +340,11 @@ fn local_allowed() -> bool {
     *ALLOWED.get_or_init(|| crate::headless() && std::env::var("VERGENCE_REMOTE_LOCAL").as_deref() == Ok("allow"))
 }
 
+/// Whether a viewer that came from `place` (its SSH address) is looking.
+fn viewed_from(conns: &[Conn], place: &Option<String>) -> bool {
+    conns.iter().any(|c| c.view.is_some() && c.ssh == *place)
+}
+
 /// A viewer's name as the tile shows it: no control or format characters
 /// (bidi overrides, invisible ones), at most 40 characters.
 fn clean_name(name: &str) -> String {
@@ -431,6 +439,7 @@ impl Server {
                     allowed: ssh.is_some() || local_allowed(),
                     ssh,
                     desktop: None,
+                    listens: false,
                     window: ((1280, 720), 1.0),
                     waiting: None,
                     keys_down: Vec::new(),
@@ -452,6 +461,9 @@ impl Server {
             self.remote.conns[c].desktop = Some((width.clamp(640, 8192), height.clamp(400, 8192)));
             return;
         }
+        if msg == ToHost::Listen {
+            return self.remote_listen(c);
+        }
         // Not let in yet: its Hello waits for the person's answer; nothing
         // else counts until then.
         if !self.remote.conns[c].allowed {
@@ -472,7 +484,9 @@ impl Server {
             return;
         }
         match msg {
-            ToHost::Hello { name, width, height, screen, scale } if self.remote.conns[c].view.is_none() => {
+            ToHost::Hello { name, width, height, screen, scale }
+                if self.remote.conns[c].view.is_none() && !self.remote.conns[c].listens =>
+            {
                 // The tile's name: its own word, cleaned, and where it came from.
                 let name = match &self.remote.conns[c].ssh {
                     Some(from) => format!("{} ({from})", clean_name(&name)),
@@ -518,7 +532,7 @@ impl Server {
                     }
                 }
             }
-            ToHost::Hello { .. } | ToHost::Desktop { .. } => {}
+            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen => {}
             ToHost::Resize { width, height } => {
                 self.remote.conns[c].window.0 = (width, height);
                 if let Some(v) = self.remote.conns[c].view {
@@ -572,6 +586,28 @@ impl Server {
             }
             ToHost::Bye => self.remote_close(conn),
         }
+    }
+
+    /// The session's sound asked for (`vergence-remote --sound`): let in as a
+    /// viewer is, and only while one from the same place looks: the desk's tile
+    /// then says who is there whenever its sound is heard elsewhere, and
+    /// ending that viewer ends its sound. A program here is not asked
+    /// about: it needs no leave of ours to hear what the computer plays.
+    fn remote_listen(&mut self, c: usize) {
+        let viewed = viewed_from(&self.remote.conns, &self.remote.conns[c].ssh);
+        let c = &mut self.remote.conns[c];
+        if c.view.is_some() || c.listens || c.waiting.is_some() {
+            return;
+        }
+        let (conn, writer) = (c.id, c.writer.clone());
+        c.listens = c.allowed && viewed;
+        if c.listens {
+            tracing::info!("remote: connection {conn} listens to the sound");
+            return send(&writer, &ToViewer::Welcome { host: host_name(), screens: Vec::new() });
+        }
+        let reason = if c.allowed { "nobody there is viewing this session" } else { "not allowed at this computer" };
+        send(&writer, &ToViewer::Bye { reason: reason.into() });
+        self.remote_close(conn);
     }
 
     /// While the screen a viewer looks at is away, its picture stands still:
@@ -724,6 +760,17 @@ impl Server {
             crate::drm::remote_stop(self, v);
         }
         self.remote_desktop();
+        // Nobody there looks any more: nobody there listens either.
+        if !viewed_from(&self.remote.conns, &c.ssh) {
+            self.remote.conns.retain(|l| {
+                let over = l.listens && l.ssh == c.ssh;
+                if over {
+                    send(&l.writer, &ToViewer::Bye { reason: "the viewer left".into() });
+                    tracing::info!("remote: connection {} no longer listens", l.id);
+                }
+                !over
+            });
+        }
         // The last viewer gone behind the curtain: the desk stays locked, as
         // any lock (whoever comes back needs the password; no later viewer
         // passes it).
@@ -865,23 +912,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn what_was_held_is_let_go_during_the_elevation_prompt() {
-        let mut c = Conn {
+    fn conn(view: Option<u32>, ssh: Option<&str>) -> Conn {
+        Conn {
             desktop: None,
+            listens: false,
             window: ((1280, 720), 1.0),
             id: 1,
-            view: None,
+            view,
             writer: mpsc::channel().0,
             flow: Default::default(),
             seq: 0,
             program: String::new(),
-            ssh: None,
+            ssh: ssh.map(str::to_string),
             allowed: true,
             waiting: None,
             keys_down: Vec::new(),
             buttons_down: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn sound_goes_only_where_a_viewer_is() {
+        let conns = [conn(Some(1), Some("192.0.2.1")), conn(None, Some("192.0.2.2"))];
+        assert!(viewed_from(&conns, &Some("192.0.2.1".into())));
+        assert!(!viewed_from(&conns, &Some("192.0.2.2".into())), "let in, but looking at nothing");
+        assert!(!viewed_from(&conns, &None));
+    }
+
+    #[test]
+    fn what_was_held_is_let_go_during_the_elevation_prompt() {
+        let mut c = conn(None, None);
         let key = |code, pressed| ToHost::Key { code, pressed };
         let button = |code, pressed| ToHost::Button { code, pressed };
         assert!(

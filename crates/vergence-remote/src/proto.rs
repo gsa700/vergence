@@ -218,6 +218,10 @@ pub enum ToHost {
         width: u32,
         height: u32,
     },
+    /// In place of Hello: may the session's sound be listened to (sound.rs)?
+    /// Said by `vergence-remote` for its `--sound`, never by a viewer.
+    /// The answer is Welcome, or Bye; and Bye again when it may no longer.
+    Listen,
 }
 
 /// What the host sends.
@@ -390,6 +394,7 @@ impl ToHost {
                 b.extend(height.to_be_bytes());
                 11
             }
+            ToHost::Listen => 12,
         };
         frame_out(w, kind, &b)
     }
@@ -431,6 +436,7 @@ impl ToHost {
                 let (width, height) = size(&mut f)?;
                 ToHost::Desktop { width, height }
             }
+            12 => ToHost::Listen,
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -544,6 +550,7 @@ mod tests {
             ToHost::Privacy { on: true },
             ToHost::Locks { caps: true, num: false },
             ToHost::Desktop { width: 1920, height: 1080 },
+            ToHost::Listen,
         ];
         let mut b = Vec::new();
         for m in &to_host {

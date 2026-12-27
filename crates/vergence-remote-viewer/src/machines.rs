@@ -67,6 +67,41 @@ pub fn desktop_of(host: &str) -> Option<(u32, u32)> {
     desktops().into_iter().find(|(h, _)| h == host).map(|(_, size)| size)
 }
 
+/// Whether `host`'s sound is to be heard here, as last chosen in its window
+/// (`remote-sound`, "HOST on" or "HOST off" a line).
+pub fn sound_of(host: &str) -> Option<bool> {
+    sounds().into_iter().find(|(h, _)| h == host).map(|(_, on)| on)
+}
+
+pub fn keep_sound(host: &str, on: bool) {
+    let mut all = sounds();
+    all.retain(|(h, _)| h != host);
+    all.push((host.to_string(), on));
+    write_sounds(&all);
+}
+
+fn sounds() -> Vec<(String, bool)> {
+    let text = config_file("remote-sound").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let line = |l: &str| {
+        let (host, on) = l.trim().split_once(' ')?;
+        let on = match on {
+            "on" => true,
+            "off" => false,
+            _ => return None,
+        };
+        sane(host).then(|| (host.to_string(), on))
+    };
+    text.lines().filter_map(line).collect()
+}
+
+fn write_sounds(all: &[(String, bool)]) {
+    let Some(p) = config_file("remote-sound") else { return };
+    let text: String = all.iter().map(|(h, on)| format!("{h} {}\n", if *on { "on" } else { "off" })).collect();
+    if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
+        eprintln!("vergence-remote-viewer: {}: {e}", p.display());
+    }
+}
+
 fn config_file(name: &str) -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -283,6 +318,11 @@ impl Program for Machines {
                 if self.desktops.iter().any(|(h, _)| *h == host) {
                     self.desktops.retain(|(h, _)| *h != host);
                     self.save_desktops();
+                }
+                let mut kept = sounds();
+                if kept.iter().any(|(h, _)| *h == host) {
+                    kept.retain(|(h, _)| *h != host);
+                    write_sounds(&kept);
                 }
                 self.offer();
             }

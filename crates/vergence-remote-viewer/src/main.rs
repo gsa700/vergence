@@ -7,10 +7,12 @@
 //!     vergence-remote-viewer localhost  this machine's own session
 //!
 //! session.rs is a session's window (the shell for Vergence over the
-//! portable core, vergence-remote's client.rs); machines.rs the list.
+//! portable core, vergence-remote's client.rs); sound.rs plays what the other
+//! machine plays; machines.rs the list.
 
 mod machines;
 mod session;
+mod sound;
 
 fn main() -> std::process::ExitCode {
     let arg = std::env::args().nth(1);
