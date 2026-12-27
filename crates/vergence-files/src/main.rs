@@ -290,6 +290,9 @@ struct Viewer {
     /// Where the paste last started puts each item, for the desktop, which
     /// gives each a cell.
     landing: Vec<PathBuf>,
+    /// The kinds on the clipboard, and a paste that waits for its text.
+    clip_kinds: Vec<String>,
+    pasting: Option<clip::Asked>,
     /// The desktop's (desktop.rs): its commands and its work, no window.
     on_desktop: bool,
     /// Extract To…'s answer from the file dialog: the archives and the folder.
@@ -528,6 +531,8 @@ impl Viewer {
             box_from: None,
             mounting: None,
             landing: Vec::new(),
+            clip_kinds: Vec::new(),
+            pasting: None,
             on_desktop: false,
             extract_to: Arc::default(),
             job: None,
@@ -1127,6 +1132,14 @@ impl Program for Viewer {
         if self.shared.borrow().last_used.is_none() {
             self.shared.borrow_mut().last_used = Some(id);
         }
+    }
+
+    fn clipboard(&mut self, kinds: &[String]) {
+        self.clip_kinds = kinds.to_vec();
+    }
+
+    fn clipboard_data(&mut self, _kind: &str, pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        self.paste_reads(pipe)
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {

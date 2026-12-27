@@ -348,6 +348,15 @@ pub trait Program {
         None
     }
 
+    /// What is on the clipboard changed ([`vergence_ui::App::clipboard`]).
+    fn clipboard(&mut self, _kinds: &[String]) {}
+
+    /// What the program asked for with [`Window::paste_as`]
+    /// ([`vergence_ui::App::clipboard_data`]). True if the state changed.
+    fn clipboard_data(&mut self, _kind: &str, _pipe: Option<std::os::fd::OwnedFd>) -> bool {
+        false
+    }
+
     /// Another thread used the [`Waker`]. True if the state changed.
     fn woken(&mut self, _window: &mut Window) -> bool {
         false
@@ -968,6 +977,16 @@ impl<P: Program> vergence_ui::App for Host<P> {
 
     fn embed_state(&mut self, region: u32, joined: bool, window: &mut Window) {
         if self.ui.embed_state(region, joined) && self.program.woken(window) {
+            self.changed(window);
+        }
+    }
+
+    fn clipboard(&mut self, kinds: &[String], _window: &mut Window) {
+        self.program.clipboard(kinds);
+    }
+
+    fn clipboard_data(&mut self, kind: &str, pipe: Option<std::os::fd::OwnedFd>, window: &mut Window) {
+        if self.program.clipboard_data(kind, pipe) {
             self.changed(window);
         }
     }

@@ -429,3 +429,48 @@ fn the_progress_window_asks_before_it_closes() {
     going::tell(&g.shown(), true);
     assert!(g.close_asked(&mut w), "over, it closes");
 }
+
+#[test]
+fn a_paste_is_of_the_files_only_while_the_clipboard_is_still_theirs() {
+    use crate::ops::tests::tmp;
+    let d = tmp("paste-since");
+    let to = d.join("to");
+    std::fs::create_dir(&to).unwrap();
+    let file = d.join("one");
+    std::fs::write(&file, "one").unwrap();
+    let mut v = Viewer::new(shared());
+    v.open_paths(std::slice::from_ref(&to));
+    let mut w = Window::default();
+    let kinds = |k: &[&str]| k.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+    // The paste asked for, and `text` the answer.
+    let answer = |v: &mut Viewer, text: &str| {
+        *v.pasting.as_ref().expect("the text is asked for").text.lock().unwrap() = Some(text.into());
+        let found = v.pasted();
+        assert!(v.pasting.is_none());
+        found
+    };
+    clip::set(Some((vec![file.clone()], true)));
+    v.clipboard(&kinds(&["text/plain", "x-vergence-copy/1"]));
+    v.run(cmd::PASTE, &mut w);
+    assert!(v.job.is_none(), "not before the text is seen");
+    assert_eq!(
+        answer(&mut v, &clip::text(std::slice::from_ref(&file))),
+        Some(((vec![file.clone()], true), to.clone()))
+    );
+    // Something else was copied since: a word, and the files stay.
+    v.run(cmd::PASTE, &mut w);
+    assert_eq!(answer(&mut v, "a line of a letter"), None);
+    assert!(v.notice.take().is_some() && file.exists());
+    // A picture: there is no text to ask for.
+    v.clipboard(&kinds(&["image/png", "x-vergence-copy/2"]));
+    v.run(cmd::PASTE, &mut w);
+    assert!(v.pasting.is_none() && v.job.is_none() && v.notice.take().is_some());
+    // Nothing on it: they are the last copied.
+    v.clipboard(&[]);
+    v.run(cmd::PASTE, &mut w);
+    assert!(v.job.is_some());
+    job_done(&mut v);
+    assert!(to.join("one").exists() && !file.exists(), "moved");
+    clip::set(None);
+    std::fs::remove_dir_all(&d).unwrap();
+}

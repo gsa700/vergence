@@ -102,7 +102,19 @@ scenario() {
     check "$(yes_if "[ \"\$(cat '$desk/alpha.txt')\" = older ] && [ \"\$(cat '$desk/alpha 2.txt')\" = alpha ]")" "Keep both keeps both ($(list))"
     to 0; click; key ctrl+v 1.2; press_button "Replace"; sleep 1.2
     check "$(yes_if "[ \"\$(cat '$desk/alpha.txt')\" = alpha ]")" "Replace replaces"
-    vctl close "$(app_index vergence-files)" >/dev/null 2>&1; sleep 0.5
+
+    # Something else copied since (in Edit): that is what a paste means now.
+    mkdir -p "$HEADLESS_HOME/other"; echo words >"$HEADLESS_HOME/other/note.txt"
+    vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4
+    key ctrl+a 0.4; key ctrl+x
+    vctl spawn "$TARGET/vergence-edit $HEADLESS_HOME/other/note.txt" >/dev/null
+    wait_for 10 win_up vergence-edit; sleep 1; vctl focus "$(app_index vergence-edit)" >/dev/null; sleep 0.4
+    key ctrl+a 0.4; key ctrl+c
+    vctl spawn "$TARGET/vergence-files $HEADLESS_HOME/other" >/dev/null; sleep 2
+    vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4
+    key ctrl+v 1.2
+    shot MEM-1 copied-since >/dev/null
+    check "$(yes_if "[ -e '$src/alpha.txt' ] && [ ! -e '$HEADLESS_HOME/other/alpha.txt' ] && asked 'there are no files to paste'")" "text copied since the cut: the file stays, and a word says why"
 
     # Long work: a window with Stop, the desktop answering meanwhile.
     rm -f "$desk"/*.txt; head -c 800000000 /dev/urandom > "$desk/big.bin"; sleep 1.5
@@ -114,5 +126,5 @@ scenario() {
     press_button Stop; sleep 2
     check "$(yes_if "[ $(dialogs) = 0 ] && ! has big.bin.zip && has big.bin")" "Stop ends it, nothing left behind ($(dialogs) windows; $(list))"
     printf '%s\n' "$kept" > "$cfg"
-    rm -rf "$desk" "$trash" "$src"
+    rm -rf "$desk" "$trash" "$src" "$HEADLESS_HOME/other"
 }
