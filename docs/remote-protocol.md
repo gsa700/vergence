@@ -56,8 +56,16 @@ fields: shorter or longer is an error, as is an unknown type.
 | 8 | Bye | (none) |
 | 9 | Privacy | on u8: blank the host's desk (its monitors locked behind a curtain while this viewer goes on), or lift it |
 | 10 | Locks | caps u8, num u8: the viewer's Caps Lock and Num Lock; the host sets its own to match |
+| 11 | Desktop | width u32, height u32: not a viewer's to send; see below |
 
 Widths and heights are 1 to 16,384.
+
+A viewer that wants the desktop of a session with no monitors at a size of
+its own choosing, not its window's, runs `vergence-remote --desktop=1920x1080`
+(640x400 to 8192x8192). The desktop is then that size at scale 1, Resize does
+not change it, and the view is never drawn larger than it: the viewer enlarges
+the picture. An older host passes over the option. `vergence-remote` tells the
+session with Desktop, before Hello, on their own socket.
 
 ## Host to viewer
 

@@ -3,12 +3,18 @@
 //! `~/.config/vergence/remote-machines`, one SSH destination a line (as
 //! `ssh` takes it: a name from the ssh config, `user@host`, an address).
 //! Choosing one opens its window; each machine is a window of its own.
+//!
+//! Beside each, the size of the desktop there when that computer has no
+//! monitor in use: the window's, or a fixed one, which is less work for a
+//! small computer and for a slow connection. In a file of its own,
+//! `remote-desktops` ("HOST 1920x1080" a line), which older versions of this
+//! program do not read and so do not lose.
 
 use std::path::PathBuf;
 
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, column, field, label, panel, row,
-    rule, scroll, space,
+    Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, choice, column, field, label, panel,
+    row, rule, scroll, space,
 };
 
 const APP_ID: &str = "vergence-remote-viewer";
@@ -20,10 +26,17 @@ pub enum Msg {
     Typed(String),
     Add,
     Offer(String),
+    /// A computer's desktop size: its place in [`SIZES`], after "the window's".
+    Desktop(String, usize),
 }
+
+/// The fixed desktop sizes offered.
+const SIZES: &[(u32, u32)] = &[(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)];
 
 pub struct Machines {
     list: Vec<String>,
+    /// The desktop sizes chosen, by computer.
+    desktops: Vec<(String, (u32, u32))>,
     typed: String,
     /// Hosts from ~/.ssh/config not on the list yet.
     offered: Vec<String>,
@@ -31,10 +44,34 @@ pub struct Machines {
 }
 
 fn list_path() -> Option<PathBuf> {
+    config_file("remote-machines")
+}
+
+/// The desktop sizes chosen (`remote-desktops`), by computer.
+fn desktops() -> Vec<(String, (u32, u32))> {
+    config_file("remote-desktops")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| {
+            t.lines()
+                .filter_map(|l| {
+                    let (host, size) = l.trim().split_once(' ')?;
+                    Some((host.to_string(), vergence_remote::desktop_size(size)?)).filter(|(h, _)| sane(h))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The desktop size chosen for `host`, if it is not to follow the window.
+pub fn desktop_of(host: &str) -> Option<(u32, u32)> {
+    desktops().into_iter().find(|(h, _)| h == host).map(|(_, size)| size)
+}
+
+fn config_file(name: &str) -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("vergence").join("remote-machines"))
+    Some(config.join("vergence").join(name))
 }
 
 /// The hosts named in ~/.ssh/config (`Host` lines), patterns left out.
@@ -69,7 +106,7 @@ impl Machines {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|t| t.lines().map(str::trim).filter(|l| sane(l)).map(str::to_string).collect())
             .unwrap_or_default();
-        let mut m = Machines { list, typed: String::new(), offered: Vec::new(), notice: None };
+        let mut m = Machines { list, desktops: desktops(), typed: String::new(), offered: Vec::new(), notice: None };
         m.offer();
         m
     }
@@ -84,6 +121,28 @@ impl Machines {
         if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
             self.notice = Some(format!("The list could not be saved: {e}"));
         }
+    }
+
+    fn save_desktops(&mut self) {
+        let Some(p) = config_file("remote-desktops") else { return };
+        let text: String = self.desktops.iter().map(|(h, (w, t))| format!("{h} {w}x{t}\n")).collect();
+        if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
+            self.notice = Some(format!("The desktop size could not be saved: {e}"));
+        }
+    }
+
+    /// The desktop sizes to choose from for `host`, and which is chosen: one
+    /// written into the file by hand is on its list too.
+    fn sizes(&self, host: &str) -> (Vec<(u32, u32)>, usize) {
+        let mut sizes = SIZES.to_vec();
+        let chosen = self.desktops.iter().find(|(h, _)| h == host).map(|(_, s)| *s);
+        let at = chosen.map_or(0, |c| {
+            sizes.iter().position(|s| *s == c).unwrap_or_else(|| {
+                sizes.push(c);
+                sizes.len() - 1
+            }) + 1
+        });
+        (sizes, at)
     }
 
     fn add(&mut self, host: &str) {
@@ -126,6 +185,11 @@ impl Program for Machines {
             // The computers in one card, as the other tools' lists are.
             let mut rows: Vec<Element<Msg>> = Vec::new();
             for (i, h) in self.list.iter().enumerate() {
+                let (sizes, at) = self.sizes(h);
+                let names = std::iter::once("Fit the window".to_string())
+                    .chain(sizes.iter().map(|(w, t)| format!("{w} × {t}")))
+                    .collect();
+                let host = h.clone();
                 if i > 0 {
                     rows.push(rule());
                 }
@@ -137,6 +201,9 @@ impl Program for Machines {
                             .on_press(Msg::Open(h.clone()))
                             .width(Length::FILL)
                             .name(format!("Open {h}")),
+                        choice(names, Some(at), move |i| Msg::Desktop(host.clone(), i))
+                            .width(Length::Fixed(150.0))
+                            .name(format!("Desktop size on {h}")),
                         button(label("Remove").size(12.0))
                             .padding(Padding::hv(3.0, 10.0))
                             .on_press(Msg::Remove(h.clone()))
@@ -149,6 +216,18 @@ impl Program for Machines {
             }
             items.push(
                 panel(column(rows).width(Length::FILL)).color(t.card).radius(8.0).padding(4.0).width(Length::FILL),
+            );
+        }
+        if !self.list.is_empty() {
+            items.push(
+                label(
+                    "The size is for a computer with no monitor in use. A fixed size is easier on a small computer or \
+                     a slow connection, and a larger window enlarges it.",
+                )
+                .size(11.0)
+                .dim()
+                .wrap()
+                .width(Length::FILL),
             );
         }
         items.push(space().height(Length::Fixed(6.0)));
@@ -200,6 +279,11 @@ impl Program for Machines {
             Msg::Remove(host) => {
                 self.list.retain(|h| *h != host);
                 self.save();
+                self.desktops = desktops();
+                if self.desktops.iter().any(|(h, _)| *h == host) {
+                    self.desktops.retain(|(h, _)| *h != host);
+                    self.save_desktops();
+                }
                 self.offer();
             }
             Msg::Typed(s) => self.typed = s,
@@ -208,6 +292,15 @@ impl Program for Machines {
                 self.add(&t);
             }
             Msg::Offer(h) => self.add(&h),
+            Msg::Desktop(host, i) => {
+                let size = i.checked_sub(1).and_then(|i| self.sizes(&host).0.get(i).copied());
+                // From the file: another list's window may have changed it.
+                self.desktops = desktops();
+                self.desktops.retain(|(h, _)| *h != host);
+                self.desktops.extend(size.map(|s| (host.clone(), s)));
+                self.notice = Some(format!("The size applies the next time you open {host}."));
+                self.save_desktops();
+            }
         }
     }
 }

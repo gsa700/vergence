@@ -873,7 +873,7 @@ impl Server {
                 match args.first().copied() {
                     None | Some("list") => crate::drm::remote_list(self).join("\n"),
                     Some("start") => match (args.get(1), args.get(2).and_then(|v| pair(v))) {
-                        (Some(screen), Some(want)) => match crate::drm::remote_start(self, screen, want, args.get(3).copied().unwrap_or("vctl")) {
+                        (Some(screen), Some(want)) => match crate::drm::remote_start(self, screen, want, args.get(3).copied().unwrap_or("vctl"), false) {
                             Ok(id) => format!("remote view {id}"),
                             Err(e) => format!("remote: {e}"),
                         },

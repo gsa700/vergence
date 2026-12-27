@@ -9,7 +9,8 @@
 //! this is the shell for Vergence: the picture drawn in the window, the
 //! window's pointer, buttons, keys and scrolling sent as the host's own, and
 //! the view resized with the window (the host draws at exactly the window's
-//! pixels, so the picture is sharp, one pixel to one).
+//! pixels, so the picture is sharp, one pixel to one; at most at the size
+//! chosen for the desktop in the list, if one is, and enlarged here).
 //!
 //! The picture is kept as tiles: the toolkit sends the server only images
 //! it does not have yet, so a frame that changed a corner costs that corner.
@@ -84,7 +85,7 @@ fn this_host() -> String {
 impl Viewer {
     /// A window for a session with `host` (an SSH destination, or "localhost").
     pub fn new(host: &str) -> Viewer {
-        Viewer::with_command(host, vergence_remote::client::command_for(host))
+        Viewer::with_command(host, vergence_remote::client::command_for(host, crate::machines::desktop_of(host)))
     }
 
     /// A window for a session through `command` (tests: a stand-in host).

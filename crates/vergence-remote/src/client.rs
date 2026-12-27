@@ -245,12 +245,15 @@ fn run(
 
 /// The command that reaches `host`'s Vergence Remote: `ssh` with no
 /// questions it could not answer here (a password prompt has no terminal),
-/// or this machine's own `vergence-remote` for "localhost".
-pub fn command_for(host: &str) -> Vec<String> {
+/// or this machine's own `vergence-remote` for "localhost". `desktop`: the
+/// size of the desktop in a session with no monitors there, if it is not to
+/// follow the window (a host too old to know the option passes over it).
+pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
+    let size = desktop.map(|(w, h)| format!("--desktop={w}x{h}"));
     if host == "localhost" || host.is_empty() {
-        return vec!["vergence-remote".into()];
+        return std::iter::once("vergence-remote".into()).chain(size).collect();
     }
-    vec![
+    let mut command: Vec<String> = vec![
         "ssh".into(),
         "-o".into(),
         "BatchMode=yes".into(),
@@ -259,5 +262,7 @@ pub fn command_for(host: &str) -> Vec<String> {
         "--".into(),
         host.into(),
         "vergence-remote".into(),
-    ]
+    ];
+    command.extend(size);
+    command
 }

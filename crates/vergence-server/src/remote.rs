@@ -80,6 +80,8 @@ pub struct Remotes {
     /// A session with no monitors: the size its viewer's window asked for
     /// and when, to give the screen once it has held for a moment.
     screen_want: Option<((u32, u32), std::time::Instant)>,
+    /// That screen has a size its viewer chose, not its window's.
+    chosen: bool,
 }
 
 struct Conn {
@@ -96,6 +98,11 @@ struct Conn {
     ssh: Option<String>,
     /// Let in: through SSH, or the person said yes.
     allowed: bool,
+    /// The size it wants for the desktop of a session with no monitors, if
+    /// not its window's.
+    desktop: Option<(u32, u32)>,
+    /// Its window's pixels and scale, as last said.
+    window: ((u32, u32), f32),
     /// Its Hello, kept while the person is asked.
     waiting: Option<ToHost>,
     /// Keys and mouse buttons this viewer holds down here: let go when it
@@ -256,6 +263,9 @@ pub fn listen(state: &mut Server) {
     });
     tracing::info!("remote {}", path.display());
     state.remote.path = Some(path);
+    // Started at a size its viewer chose (vergence-remote), and again so at
+    // each restart of the server within the session.
+    state.remote.chosen = crate::monitorless() && std::env::var_os("VERGENCE_DESKTOP_CHOSEN").is_some();
 }
 
 /// One connection's reading side (and its writer thread).
@@ -420,6 +430,8 @@ impl Server {
                     program,
                     allowed: ssh.is_some() || local_allowed(),
                     ssh,
+                    desktop: None,
+                    window: ((1280, 720), 1.0),
                     waiting: None,
                     keys_down: Vec::new(),
                     buttons_down: Vec::new(),
@@ -435,6 +447,11 @@ impl Server {
 
     fn remote_message(&mut self, conn: u32, msg: ToHost) {
         let Some(c) = self.remote.conns.iter().position(|c| c.id == conn) else { return };
+        // Said before Hello, and only kept here: nothing comes of it until then.
+        if let ToHost::Desktop { width, height } = msg {
+            self.remote.conns[c].desktop = Some((width.clamp(640, 8192), height.clamp(400, 8192)));
+            return;
+        }
         // Not let in yet: its Hello waits for the person's answer; nothing
         // else counts until then.
         if !self.remote.conns[c].allowed {
@@ -455,7 +472,7 @@ impl Server {
             return;
         }
         match msg {
-            ToHost::Hello { name, width, height, screen, .. } if self.remote.conns[c].view.is_none() => {
+            ToHost::Hello { name, width, height, screen, scale } if self.remote.conns[c].view.is_none() => {
                 // The tile's name: its own word, cleaned, and where it came from.
                 let name = match &self.remote.conns[c].ssh {
                     Some(from) => format!("{} ({from})", clean_name(&name)),
@@ -484,13 +501,16 @@ impl Server {
                     .unwrap_or_default();
                 let source = if screen.is_empty() { main } else { screen };
                 let writer = self.remote.conns[c].writer.clone();
-                match crate::drm::remote_start(self, &source, (width, height), &name) {
+                self.remote.conns[c].window = ((width, height), scale);
+                let sized = crate::monitorless() && self.remote.conns[c].desktop.is_some();
+                match crate::drm::remote_start(self, &source, (width, height), &name, sized) {
                     Ok(id) => {
                         if let Some(c) = self.remote.conns.iter_mut().find(|c| c.id == conn) {
                             c.view = Some(id);
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
+                        self.remote_desktop();
                     }
                     Err(e) => {
                         send(&writer, &ToViewer::Bye { reason: e });
@@ -498,11 +518,12 @@ impl Server {
                     }
                 }
             }
-            ToHost::Hello { .. } => {}
+            ToHost::Hello { .. } | ToHost::Desktop { .. } => {}
             ToHost::Resize { width, height } => {
+                self.remote.conns[c].window.0 = (width, height);
                 if let Some(v) = self.remote.conns[c].view {
                     crate::drm::remote_resize(self, v, (width, height));
-                    if crate::monitorless() {
+                    if crate::monitorless() && self.remote.conns[c].desktop.is_none() {
                         self.remote.screen_want = Some(((width, height), std::time::Instant::now()));
                     }
                 }
@@ -702,12 +723,40 @@ impl Server {
             }
             crate::drm::remote_stop(self, v);
         }
+        self.remote_desktop();
         // The last viewer gone behind the curtain: the desk stays locked, as
         // any lock (whoever comes back needs the password; no later viewer
         // passes it).
         if self.remote.conns.is_empty() && self.lock.curtain {
             self.curtain_to_lock();
             tracing::info!("remote: the curtain stays as a lock (its viewer left)");
+        }
+    }
+
+    /// The desktop of a session with no monitors as its one viewer wants it: a
+    /// size it chose, at scale 1; or its window's again, if the size there now
+    /// was another's choice. A window's size already stays as it is until the
+    /// window is resized. Decided when a viewer comes and when one goes; with
+    /// two looking, neither changes it under the other.
+    fn remote_desktop(&mut self) {
+        if !crate::monitorless() || crate::drm::remote_count(self) != 1 {
+            return;
+        }
+        let live = crate::drm::remote_ids(self);
+        let Some(c) = self.remote.conns.iter().find(|c| c.view.is_some_and(|v| live.contains(&v))) else { return };
+        let (px, scale) = match c.desktop {
+            Some(px) => (px, 1.0),
+            None if self.remote.chosen => {
+                let ((w, h), scale) = c.window;
+                ((w.clamp(640, 8192), h.clamp(400, 8192)), scale as f64)
+            }
+            None => return,
+        };
+        self.remote.chosen = c.desktop.is_some();
+        self.remote.screen_want = None;
+        let Some(screen) = crate::drm::memory_screens(self).into_iter().next() else { return };
+        if let Err(e) = crate::drm::memory_screen_as(self, &screen, px, scale) {
+            tracing::warn!("remote: the desktop could not take its size: {e}");
         }
     }
 
@@ -819,6 +868,8 @@ mod tests {
     #[test]
     fn what_was_held_is_let_go_during_the_elevation_prompt() {
         let mut c = Conn {
+            desktop: None,
+            window: ((1280, 720), 1.0),
             id: 1,
             view: None,
             writer: mpsc::channel().0,

@@ -15,8 +15,14 @@
 //! but with the desktop): `vergence-session --monitorless`, at the viewer's
 //! size and scale, in a session of its own so it stays when the viewer goes
 //! (a remote station's apps need to stay running). SSH has already said who the person is.
+//!
+//! `--desktop=1920x1080`: the desktop of a session with no monitors is that
+//! size, at scale 1, instead of following the viewer's window, and its picture
+//! is never drawn larger (the viewer enlarges it): less for a small graphics
+//! chip to draw and for the network to carry. A session on monitors is as it is.
 
 use std::io::{BufReader, BufWriter, Write};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -43,7 +49,7 @@ fn enabled() -> bool {
 
 /// A session with no monitors started for this viewer, `px` pixels at
 /// `scale`, then its remote socket once it answers.
-fn start_session(px: (u32, u32), scale: f32) -> Result<std::path::PathBuf, String> {
+fn start_session(px: (u32, u32), scale: f32, chosen: bool) -> Result<std::path::PathBuf, String> {
     // vergence-session beside this program (installed together), never one
     // found elsewhere, and only one that knows --monitorless: an older one
     // ignores the option and starts on the real monitors (beside a running
@@ -79,6 +85,10 @@ fn start_session(px: (u32, u32), scale: f32) -> Result<std::path::PathBuf, Strin
             return Err(format!("{} is not this account's own folder", run.display()));
         }
     }
+    if chosen {
+        // For each start of its server: the size is not a window's (remote.rs).
+        cmd.env("VERGENCE_DESKTOP_CHOSEN", "1");
+    }
     cmd.env("XDG_RUNTIME_DIR", &run).env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY");
     // Its own session (no controlling terminal, out of SSH's process group),
     // so the SSH connection ending does not end it.
@@ -103,11 +113,31 @@ fn start_session(px: (u32, u32), scale: f32) -> Result<std::path::PathBuf, Strin
     Err("the session started here did not answer within 30 seconds".into())
 }
 
+/// The session's side: what it says, and where to write to it.
+type Local = (BufReader<UnixStream>, BufWriter<UnixStream>);
+
+/// The session's socket at `path`, greeted with the viewer's Hello, the
+/// desktop's size said before it if there is one.
+fn greet(path: &std::path::Path, hello: &ToHost, desktop: Option<(u32, u32)>) -> Result<Local, String> {
+    let r = vergence_remote::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let w = r.try_clone().map_err(|e| format!("no second handle on the socket: {e}"))?;
+    let (mut r, mut w) = (BufReader::with_capacity(1 << 20, r), BufWriter::new(w));
+    let said = |e: proto::Error| format!("the session: {e}");
+    proto::write_opening(&mut w).map_err(|e| said(e.into()))?;
+    proto::read_opening(&mut r).map_err(said)?;
+    if let Some((width, height)) = desktop {
+        ToHost::Desktop { width, height }.write(&mut w).map_err(|e| said(e.into()))?;
+    }
+    hello.write(&mut w).and_then(|_| w.flush()).map_err(|e| said(e.into()))?;
+    Ok((r, w))
+}
+
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("vergence-remote, protocol version {}", proto::VERSION);
         return ExitCode::SUCCESS;
     }
+    let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     // The viewer first: its Hello says the size and scale a session started
     // for it should have.
     let mut viewer_r = BufReader::new(std::io::stdin());
@@ -129,7 +159,10 @@ fn main() -> ExitCode {
         0 if !enabled() => Err("Vergence Remote is off on this computer (Settings, Privacy, Remote)".into()),
         0 => {
             let ToHost::Hello { width, height, scale, .. } = hello else { unreachable!() };
-            start_session((width, height), scale)
+            match desktop {
+                Some(px) => start_session(px, 1.0, true),
+                None => start_session((width, height), scale, false),
+            }
         }
         _ => vergence_remote::find_socket(),
     };
@@ -137,20 +170,23 @@ fn main() -> ExitCode {
         Ok(p) => p,
         Err(e) => return bye(&mut viewer_w, &e),
     };
-    let local = match vergence_remote::connect(&path) {
-        Ok(s) => s,
-        Err(e) => return bye(&mut viewer_w, &format!("{}: {e}", path.display())),
+    // Only a session with no monitors has a desktop to size. One started before
+    // the option was known hangs up at it: greeted again without. (Its first
+    // word is waited for here: such a session asks nobody, so it comes at once.)
+    let desktop = desktop.filter(|_| path.starts_with(vergence_remote::monitorless_dir()));
+    let sized = desktop.and_then(|d| {
+        let (mut r, w) = greet(&path, &hello, Some(d)).ok()?;
+        let first = ToViewer::read(&mut r).ok()?;
+        Some((r, w, Some(first)))
+    });
+    let greeted = match sized {
+        Some(s) => Ok(s),
+        None => greet(&path, &hello, None).map(|(r, w)| (r, w, None)),
     };
-    let Ok(local_w) = local.try_clone() else { return bye(&mut viewer_w, "no second handle on the socket") };
-    let mut local_r = BufReader::with_capacity(1 << 20, local);
-    let mut local_w = BufWriter::new(local_w);
-    if let Err(e) = proto::write_opening(&mut local_w)
-        .map_err(proto::Error::Io)
-        .and_then(|_| proto::read_opening(&mut local_r))
-        .and_then(|_| hello.write(&mut local_w).and_then(|_| local_w.flush()).map_err(proto::Error::Io))
-    {
-        return bye(&mut viewer_w, &format!("the session: {e}"));
-    }
+    let (mut local_r, mut local_w, mut first) = match greeted {
+        Ok(g) => g,
+        Err(e) => return bye(&mut viewer_w, &e),
+    };
     // Viewer to session, on a thread of its own.
     let up = std::thread::spawn(move || {
         while let Ok(m) = ToHost::read(&mut viewer_r) {
@@ -166,7 +202,7 @@ fn main() -> ExitCode {
     });
     // Session to viewer: frames compressed on the way.
     let code = loop {
-        let m = match ToViewer::read(&mut local_r) {
+        let m = match first.take().map_or_else(|| ToViewer::read(&mut local_r), Ok) {
             Ok(m) => m,
             Err(_) => break ExitCode::SUCCESS,
         };

@@ -35,6 +35,14 @@ pub fn find_socket() -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// A desktop's size as a person chooses it and `--desktop` carries it,
+/// "1920x1080"; None for anything else, or a size no session is made at.
+pub fn desktop_size(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.trim().split_once('x')?;
+    let px = (w.parse().ok()?, h.parse().ok()?);
+    ((640..=8192).contains(&px.0) && (400..=8192).contains(&px.1)).then_some(px)
+}
+
 /// This account's user id.
 pub fn uid() -> u32 {
     unsafe extern "C" {
