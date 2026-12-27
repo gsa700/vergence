@@ -58,6 +58,14 @@ fn clip_act(act: Option<Act>, window: &mut Window) {
     }
 }
 
+/// Why the clipboard is not shared: the far session never said that it does.
+/// An update there does not reach a session that is running.
+fn older(host: &str) -> String {
+    format!(
+        "The session on {host} is too old to share the clipboard. Check that {host} is updated, log out there and connect again."
+    )
+}
+
 pub struct Viewer {
     host: String,
     session: Option<Session>,
@@ -93,7 +101,7 @@ pub struct Viewer {
     /// What was on the clipboard before there was.
     clip_first: Vec<String>,
     /// A word to the person over the picture, for a few seconds.
-    word: Option<&'static str>,
+    word: Option<String>,
     /// The far computer's sound while it is heard here.
     ear: Option<Ear>,
     /// Whether it is wanted, once that is known: as last chosen for this
@@ -212,7 +220,7 @@ impl Viewer {
             clip_act(clip.hear(m), window);
         }
         if let Some(word) = clip.word() {
-            self.word = Some(word);
+            self.word = Some(word.into());
             window.wake_after(WORD, std::time::Duration::from_secs(6));
         }
         if over {
@@ -472,7 +480,7 @@ impl App for Viewer {
             scene.draw_image(id, r, 1.0);
             scene.pop_clip();
         }
-        if let (Some(word), Some(face)) = (self.word, fonts.face("sans-serif", 400, false)) {
+        if let (Some(word), Some(face)) = (&self.word, fonts.face("sans-serif", 400, false)) {
             let w = vergence_render::text(&mut scene, fonts, face, 13.0, INK, Point::new(-10_000.0, -10_000.0), word);
             let (x, y) = (snap((frame.width - w) / 2.0), snap(frame.top + 20.0));
             scene.fill_rounded(Rect::new(x - 16.0, y, w + 32.0, 36.0), 18.0, GROUND);
@@ -603,7 +611,9 @@ impl App for Viewer {
         let sound = if now.3 == Some(true) { "Mute" } else { "Play Sound" };
         let sound = BarButton { enabled: now.3.is_some(), ..BarRow::label(2, sound) };
         let clip = if now.4 == Some(true) { "Unshare Clipboard" } else { "Share Clipboard" };
-        let clip = BarButton { enabled: now.4.is_some(), ..BarRow::label(3, clip) };
+        // (Where it cannot be shared it is not grayed out, with no reason to be
+        // seen: a press says why.)
+        let clip = BarButton { enabled, ..BarRow::label(3, clip) };
         self.bar_said = Some(now);
         Some(
             BarRow::title().trail(sound).trail(clip).trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar(),
@@ -620,6 +630,11 @@ impl App for Viewer {
             {
                 clip_act(c.share(!on), window);
                 crate::machines::keep_clipboard(&self.host, !on);
+                window.redraw();
+            } else if self.clip.is_some() {
+                let host = self.bar_said.as_ref().map_or(&self.host, |b| &b.2);
+                self.word = Some(older(host));
+                window.wake_after(WORD, std::time::Duration::from_secs(12));
                 window.redraw();
             }
             return;

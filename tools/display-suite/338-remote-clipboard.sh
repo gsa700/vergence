@@ -181,7 +181,9 @@ E
     sed -i 's/^shift 3$/shift 3; [ "$1" != --clipboard ] || shift/' "$base/bin/ssh"
     viewer; sleep 3; go vergence-remote-viewer; sleep 1
     check "$(yes_if "far remote list | grep -q . && ! has '$b' text/plain")" "an older host: connected, and nothing shared"
+    press_share
     shot MEM-1 older >/dev/null
+    check "$(yes_if "[ ! -s '$kept/remote-clipboard' ]")" "Share Clipboard there says why it cannot be, and keeps nothing (older.png)"
     end viewer
     rm -f "$kept/remote-machines" "$kept/remote-clipboard"
     stop_it
