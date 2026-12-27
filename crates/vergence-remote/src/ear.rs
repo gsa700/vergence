@@ -109,7 +109,7 @@ impl Ear {
     }
 }
 
-fn end(child: Option<Child>) {
+pub(crate) fn end(child: Option<Child>) {
     if let Some(mut c) = child {
         let _ = c.kill();
         // Waited for apart: this may be the shell's own thread.
@@ -169,6 +169,12 @@ fn run(command: &[String], shared: &Shared, wake: &impl Fn()) -> String {
 /// The command for the sound of the host that `command` reaches for its
 /// picture; None if it is not a `vergence-remote`'s.
 pub fn command_for(command: &[String]) -> Option<Vec<String>> {
+    beside(command, "--sound")
+}
+
+/// `vergence-remote` with `option` in place of its others, on the host that
+/// `command` reaches.
+pub(crate) fn beside(command: &[String], option: &str) -> Option<Vec<String>> {
     let at = command.iter().position(|a| a.rsplit('/').next() == Some("vergence-remote"))?;
     let mut c = command[..=at].to_vec();
     if at > 0 && c[0] == "ssh" {
@@ -176,7 +182,7 @@ pub fn command_for(command: &[String]) -> Option<Vec<String>> {
         // shares one: on a shared one it would wait behind the picture.
         c.splice(1..1, ["-o", "ControlMaster=no", "-o", "ControlPath=none"].map(String::from));
     }
-    c.push("--sound".into());
+    c.push(option.into());
     Some(c)
 }
 

@@ -201,6 +201,7 @@ impl Viewer {
         let send = s.sender();
         let mut clip =
             Clip::new(crate::machines::clipboard_of(&self.host), s.clips.clone(), move |m| send(ToHost::Clip(m)));
+        clip.files_through(vergence_remote::files::command_for(&self.command));
         clip.focus(self.focused);
         if !self.clip_first.is_empty() {
             clip.changed(&std::mem::take(&mut self.clip_first));

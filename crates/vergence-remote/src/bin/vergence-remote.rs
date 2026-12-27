@@ -27,6 +27,10 @@
 //!
 //! `--sound`: the session's sound in place of its picture, on a connection of
 //! its own beside the picture's (sound.rs), only while a viewer is looking.
+//!
+//! `--files`: copied files one way or the other, for a paste asked for on the
+//! picture's connection (files.rs). The session hands over the pipe to the
+//! program here, so that what goes through it never passes through the server.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
@@ -238,6 +242,87 @@ fn sound() -> ExitCode {
     }
 }
 
+/// `--files`: what a viewer or somebody here pastes, carried between the
+/// viewer and the program here that the session names, until it is whole or
+/// the session says that it is to stop.
+fn files() -> ExitCode {
+    use std::os::fd::AsFd;
+    use vergence_remote::files::{self, Msg};
+    // (Not standard output's own buffer, which looks for lines in it.)
+    let ours = |fd: std::os::fd::BorrowedFd| fd.try_clone_to_owned().map(std::fs::File::from);
+    let (Ok(r), Ok(mut w)) = (ours(std::io::stdin().as_fd()), ours(std::io::stdout().as_fd())) else {
+        return ExitCode::from(1);
+    };
+    let mut r = BufReader::with_capacity(4 * files::PIECE, r);
+    let asked = files::write_opening(&mut w)
+        .map_err(proto::Error::Io)
+        .and_then(|()| files::read_opening(&mut r))
+        .and_then(|()| Msg::read(&mut r));
+    let (ticket, gives) = match asked {
+        Ok(Msg::Open { ticket, gives }) => (ticket, gives),
+        Ok(_) => return ExitCode::from(1),
+        Err(e) => {
+            eprintln!("vergence-remote: the viewer: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let (session, pipe) = match fetch(ticket, gives) {
+        Ok(got) => got,
+        Err(why) => {
+            eprintln!("vergence-remote: {why}");
+            let _ = Msg::Bye { reason: why }.write(&mut w);
+            return ExitCode::from(1);
+        }
+    };
+    // It says no more than that it is over; the copy is then cut short at
+    // both ends, as by a lost connection.
+    std::thread::spawn(move || {
+        while let Ok(m) = ToViewer::read(&mut &session) {
+            if matches!(m, ToViewer::Bye { .. }) {
+                break;
+            }
+        }
+        std::process::exit(1);
+    });
+    if Msg::Go.write(&mut w).is_err() {
+        return ExitCode::from(1);
+    }
+    let count = std::sync::atomic::AtomicU64::new(0);
+    let went = if gives { files::take(pipe, &mut r, &mut w, &count) } else { files::give(pipe, r, &mut w, &count) };
+    match went {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("vergence-remote: the files: {why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The pipe to the program here for `ticket`, from the session, and the
+/// connection to that, open for as long as the copy goes on.
+fn fetch(ticket: u64, gives: bool) -> Result<(UnixStream, std::os::fd::OwnedFd), String> {
+    let path = vergence_remote::find_socket()?;
+    let s = vergence_remote::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let said = |e: proto::Error| format!("the session: {e}");
+    proto::write_opening(&mut &s).map_err(|e| said(e.into()))?;
+    proto::read_opening(&mut &s).map_err(said)?;
+    ToHost::Files { ticket, gives }.write(&mut &s).map_err(|e| said(e.into()))?;
+    // Not read as other messages are: a plain read would lose the pipe.
+    let (mut came, mut fds) = (Vec::new(), std::collections::VecDeque::new());
+    loop {
+        let mut b = [0u8; 4096];
+        let n = vergence_protocol::sock::recv_with_fds(&s, &mut b, &mut fds, 1).map_err(|e| said(e.into()))?;
+        came.extend_from_slice(&b[..n]);
+        match ToViewer::read(&mut came.as_slice()) {
+            Ok(ToViewer::Welcome { .. }) => break,
+            Ok(ToViewer::Bye { reason }) => return Err(reason),
+            Err(proto::Error::Io(_)) if n > 0 && came.len() < 1 << 16 => {}
+            _ => return Err("the session does not answer about files".into()),
+        }
+    }
+    Ok((s, fds.pop_front().ok_or("the session handed over no files")?))
+}
+
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("vergence-remote, protocol version {}", proto::VERSION);
@@ -245,6 +330,9 @@ fn main() -> ExitCode {
     }
     if std::env::args().skip(1).any(|a| a == "--sound") {
         return sound();
+    }
+    if std::env::args().skip(1).any(|a| a == "--files") {
+        return files();
     }
     let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     let clipboard = std::env::args().skip(1).any(|a| a == "--clipboard");

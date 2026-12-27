@@ -14,6 +14,7 @@
 pub mod client;
 pub mod clip;
 pub mod ear;
+pub mod files;
 pub mod lz;
 pub mod proto;
 pub mod sound;
