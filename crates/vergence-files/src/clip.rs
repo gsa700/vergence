@@ -58,6 +58,15 @@ pub(crate) fn if_still(text: &str) -> Option<Clip> {
     get().filter(|(p, _)| self::text(p).trim_end() == text.trim_end())
 }
 
+/// Whether what is on the clipboard was copied on another computer (Vergence
+/// Remote): the paths in it are not files here, whatever has their names.
+pub(crate) fn elsewhere(kinds: &[String]) -> bool {
+    kinds.iter().any(|k| k == vergence_protocol::window::COPY_ELSEWHERE)
+}
+
+/// What is said then.
+pub(crate) const ELSEWHERE: &str = "This was copied on another computer. Files cannot be pasted from there yet.";
+
 /// A paste waiting for the clipboard's text, to see whose it is: the folder
 /// it goes to, when it was asked for, and the text once it is read.
 pub(crate) struct Asked {

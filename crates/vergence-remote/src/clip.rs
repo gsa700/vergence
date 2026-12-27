@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::proto::{Error, Fields};
-use vergence_protocol::window::COPY_MARK;
+use vergence_protocol::window::{COPY_ELSEWHERE, COPY_MARK};
 
 /// The most of the contents in one message.
 pub const PIECE: usize = 32 << 10;
@@ -86,11 +86,16 @@ pub fn new_mark() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
-/// The kinds a clipboard with these on it offers here, its mark among them.
+/// The kinds a clipboard with these on it, on the other computer, offers here:
+/// its mark among them, and that it was copied there ([`COPY_ELSEWHERE`]).
 pub fn kinds_of(text: bool, picture: bool, copy: u64) -> Vec<String> {
     let text = TEXT_KINDS.iter().filter(|_| text);
     let mark = format!("{COPY_MARK}{copy:x}");
-    text.copied().chain(picture.then_some(PICTURE_KIND)).map(String::from).chain([mark]).collect()
+    text.copied()
+        .chain(picture.then_some(PICTURE_KIND))
+        .map(String::from)
+        .chain([mark, COPY_ELSEWHERE.into()])
+        .collect()
 }
 
 /// How a paste ended.

@@ -90,6 +90,10 @@ impl Viewer {
     /// (the window they were copied in is closed) they are the last copied.
     pub(crate) fn paste_into(&mut self, dir: PathBuf, window: &mut Window) {
         self.pasting = None;
+        if clip::elsewhere(&self.clip_kinds) {
+            self.notice = Some(clip::ELSEWHERE.into());
+            return;
+        }
         let Some((sources, cut)) = clip::get() else { return };
         let mark = vergence_protocol::window::COPY_MARK;
         if self.clip_kinds.iter().all(|k| k.starts_with(mark)) {
@@ -124,6 +128,11 @@ impl Viewer {
     pub(crate) fn pasted(&mut self) -> Option<(clip::Clip, PathBuf)> {
         let text = self.pasting.as_ref()?.text.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         let asked = self.pasting.take().filter(|a| a.at.elapsed() < clip::WAIT)?;
+        // (Copied there since it was asked for: the text may be that one's.)
+        if clip::elsewhere(&self.clip_kinds) {
+            self.notice = Some(clip::ELSEWHERE.into());
+            return None;
+        }
         let found = clip::if_still(&text);
         if found.is_none() {
             self.notice = Some(NOT_FILES.into());

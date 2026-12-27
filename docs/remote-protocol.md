@@ -134,6 +134,8 @@ option. A host that shares its clipboard says Share after Welcome, and until
 it has, the viewer sends no Clip. The viewer answers with Share when the
 person wants the clipboard shared, and says it again when that changes.
 
+The clipboard says of a copy from the other computer that it is from there
+(`x-vergence-copy/elsewhere`), so that nobody takes a path in it for a file here.
 A copy keeps its mark, a random number, on every computer it is shared with:
 one that is on the clipboard already has come back round (two computers that
 view each other, or one that views itself) and is passed over. When both

@@ -3029,13 +3029,15 @@ impl Server {
     /// (empty: nothing), and the copy's mark (COPY_MARK): the one it came
     /// with, or a new one.
     pub fn native_clipboard_offer(&mut self, kinds: Vec<String>) {
-        use vergence_protocol::window::{COPY_MARK, MAX_KINDS};
+        use vergence_protocol::window::{COPY_ELSEWHERE, COPY_MARK, MAX_KINDS};
+        let elsewhere = kinds.iter().any(|k| k == COPY_ELSEWHERE);
         let mark = vergence_remote::clip::copy_mark(&kinds).unwrap_or_else(vergence_remote::clip::new_mark);
         let mut kinds = offerable(kinds);
         kinds.retain(|k| !k.starts_with(COPY_MARK));
         if !kinds.is_empty() {
-            kinds.truncate(MAX_KINDS - 1);
+            kinds.truncate(MAX_KINDS - 2);
             kinds.push(format!("{COPY_MARK}{mark:x}"));
+            kinds.extend(elsewhere.then(|| COPY_ELSEWHERE.into()));
         }
         self.native_input.clip_kinds = (!kinds.is_empty()).then(|| kinds.clone());
         let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();
