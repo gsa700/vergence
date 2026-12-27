@@ -554,7 +554,7 @@ impl Server {
                     }
                 }
             }
-            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen | ToHost::Files { .. } => {}
+            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen | ToHost::Files { .. } | ToHost::LogOut => {}
             ToHost::Resize { width, height } => {
                 self.remote.conns[c].window.0 = (width, height);
                 if let Some(v) = self.remote.conns[c].view {

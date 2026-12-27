@@ -549,7 +549,7 @@ impl Viewer {
             // Sound and video: after what the media player plays, not in its place.
             media: !trash && self.chosen_media(),
             archives: self.chosen_archives().len(),
-            clip: clip::get().is_some(),
+            clip: self.can_paste(),
             in_sidebar: first.is_some_and(|p| sidebar::favorites(&self.side_setup()).contains(p)),
         };
         crate::menu::item_lines(&c)
@@ -565,7 +565,7 @@ impl Viewer {
             MenuLine::item(cmd::NEW_FILE, "New File", "").enabled(here && !trash),
         ];
         // Only when there is something to paste, and somewhere for it.
-        if here && !trash && clip::get().is_some() {
+        if here && !trash && self.can_paste() {
             lines.push(MenuLine::item(cmd::PASTE, "Paste", "Ctrl+V"));
         }
         lines.extend([

@@ -45,6 +45,11 @@ pub struct Shared {
     pub privacy: bool,
     /// What the host said about the clipboard, for the shell to take (clip.rs).
     pub clip: Vec<crate::clip::Msg>,
+    /// The session is older than the Vergence installed there: whether its
+    /// Log Out dialog can be asked for ([`ToHost::LogOut`]).
+    pub outdated: Option<bool>,
+    /// It ended after that, and a new connection gets a new session.
+    pub logged_out: bool,
 }
 
 /// The most of those held for a shell that does not take them. (A host that
@@ -90,6 +95,8 @@ impl Session {
             notice: None,
             privacy: false,
             clip: Vec::new(),
+            outdated: None,
+            logged_out: false,
         }));
         let (tx, rx) = mpsc::channel::<ToHost>();
         let child: Arc<Mutex<Option<Child>>> = Arc::default();
@@ -279,6 +286,17 @@ fn run(
                 }
                 wake();
             }
+            ToViewer::Outdated { log_out } => {
+                if let Ok(mut s) = shared.lock() {
+                    s.outdated = Some(log_out);
+                }
+                wake();
+            }
+            ToViewer::LoggedOut => {
+                if let Ok(mut s) = shared.lock() {
+                    s.logged_out = true;
+                }
+            }
             ToViewer::Bye { reason } => return reason,
         }
     }
@@ -288,8 +306,9 @@ fn run(
 /// questions it could not answer here (a password prompt has no terminal),
 /// or this machine's own `vergence-remote` for "localhost". `desktop`: the
 /// size of the desktop in a session with no monitors there, if it is not to
-/// follow the window. The clipboard is asked for too; whether it is shared is
-/// said once connected. (A host too old to know an option passes over it.)
+/// follow the window. The clipboard is asked for too (whether it is shared is
+/// said once connected), and word of a session older than what is installed
+/// there. (A host too old to know an option passes over it.)
 pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
     let size = desktop.map(|(w, h)| format!("--desktop={w}x{h}"));
     if host == "localhost" || host.is_empty() {
@@ -305,6 +324,7 @@ pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
         host.into(),
         "vergence-remote".into(),
         "--clipboard".into(),
+        "--session-age".into(),
     ];
     command.extend(size);
     command
@@ -328,6 +348,8 @@ mod tests {
             notice: None,
             privacy: false,
             clip: Vec::new(),
+            outdated: None,
+            logged_out: false,
         };
         assert!(shared(&["MEM-1"]).no_monitors());
         assert!(!shared(&["DP-1"]).no_monitors());

@@ -50,6 +50,8 @@ fn viewer_samples() -> Vec<Vec<u8>> {
         bytes_of_viewer(&ToViewer::Notice { text: "Ended from the desk".into() }),
         bytes_of_viewer(&ToViewer::Bye { reason: "bye".into() }),
         bytes_of_viewer(&ToViewer::Privacy { on: true }),
+        bytes_of_viewer(&ToViewer::Outdated { log_out: true }),
+        bytes_of_viewer(&ToViewer::LoggedOut),
     ];
     out.extend(clip_samples().into_iter().map(|m| bytes_of_viewer(&ToViewer::Clip(m))));
     for (w, h) in [(16u32, 8u32), (64, 32), (33, 17)] {
@@ -95,6 +97,7 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Desktop { width: 1920, height: 1080 },
         ToHost::Listen,
         ToHost::Files { ticket: 77, gives: true },
+        ToHost::LogOut,
     ];
     plain.into_iter().chain(clip_samples().into_iter().map(ToHost::Clip)).map(|m| bytes_of_host(&m)).collect()
 }

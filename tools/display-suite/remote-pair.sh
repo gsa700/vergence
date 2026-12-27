@@ -12,6 +12,7 @@
 #   VIEWER_BIN=dir the Remote window's program from there: likewise.
 #   FAR_DESK=1     it is one with a desk, which can be locked (here in memory).
 #   FILES_LINK="MBIT MS"   the files' connections as over such a link.
+#   FAR_ICONS=1    its desktop has icons (a window of FileView's more there).
 
 # What arrives is never writable by others: nor is what a test compares it with.
 umask 022
@@ -48,6 +49,7 @@ ours && kill -9 -- "-\$g" 2>/dev/null
 rm -f "$base/session.pid"
 EOF
     printf '[remote]\nenabled = true\n\n[x11]\nenabled = false\n' >"$base/home/.config/vergence/desktop.toml"
+    [ -n "${FAR_ICONS:-}" ] || printf '\n[desktop]\nicons = false\n' >>"$base/home/.config/vergence/desktop.toml"
     bin=${FAR_BIN:-$TARGET} login=$base/sshrun
     if [ -n "${FAR_DESK:-}" ]; then
         login=$mrun

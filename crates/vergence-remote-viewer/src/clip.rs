@@ -566,7 +566,7 @@ mod tests {
         let (r, _w) = std::io::pipe().unwrap();
         c.data(FILES_KIND, Some(r.into()), || {});
         assert_eq!(c.carried.going(), 1);
-        let id = c.carried.lines("desk")[0].1.unwrap();
+        let crate::carrying::Hit::Stop(id) = c.carried.lines("desk")[0].1[0].0 else { panic!("no Stop") };
         c.stop_copy(id);
         let (r, _w2) = std::io::pipe().unwrap();
         c.data(FILES_KIND, Some(r.into()), || {});

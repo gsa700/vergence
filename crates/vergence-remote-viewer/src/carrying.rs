@@ -89,8 +89,8 @@ struct One {
 #[derive(Default)]
 pub struct Carrying(Vec<One>, u64);
 
-/// A line to draw: its words, and the copy that Stop ends, if it can be.
-pub type Line = (String, Option<u64>);
+/// A line to draw: its words, and its buttons, by what they do and say.
+pub type Line = (String, Vec<(Hit, &'static str)>);
 
 impl Carrying {
     pub fn add(&mut self, carry: Carry, listed: Option<Listed>) {
@@ -143,11 +143,11 @@ impl Carrying {
             };
             (
                 words(o.carry.gives, how, o.listed, o.carry.bytes.load(Ordering::Relaxed), host),
-                (how == How::Going).then_some(o.id),
+                (how == How::Going).then_some((Hit::Stop(o.id), "Stop")).into_iter().collect(),
             )
         };
         let mut all: Vec<Line> = self.0.iter().map(line).collect();
-        all.sort_by_key(|l| l.1.is_none());
+        all.sort_by_key(|l| l.1.is_empty());
         all
     }
 }
@@ -155,7 +155,7 @@ impl Carrying {
 /// Where the lines were drawn, for the pointer.
 #[derive(Default)]
 pub struct Drawn {
-    lines: Vec<(Rect, Option<(u64, Rect)>)>,
+    lines: Vec<(Rect, Vec<(Hit, Rect)>)>,
 }
 
 /// What is under the pointer.
@@ -163,6 +163,9 @@ pub struct Drawn {
 pub enum Hit {
     Line,
     Stop(u64),
+    /// Of the line about a session that is older than what is installed there.
+    LogOut,
+    NotNow,
 }
 
 const HIGH: f32 = 36.0;
@@ -171,8 +174,8 @@ const STEP: f32 = HIGH + 6.0;
 impl Drawn {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let within = |r: &Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-        let (_, stop) = self.lines.iter().find(|(r, _)| within(r))?;
-        Some(stop.as_ref().filter(|(_, r)| within(r)).map_or(Hit::Line, |(id, _)| Hit::Stop(*id)))
+        let (_, buttons) = self.lines.iter().find(|(r, _)| within(r))?;
+        Some(buttons.iter().find(|(_, r)| within(r)).map_or(Hit::Line, |(hit, _)| *hit))
     }
 
     /// How far down the lines reach.
@@ -219,10 +222,10 @@ pub fn draw(
     let measure = |scene: &mut Scene, fonts: &mut Fonts, s: &str| {
         text(scene, fonts, face, 13.0, look.ink, Point::new(-10_000.0, -10_000.0), s)
     };
-    let stop_w = measure(scene, fonts, "Stop") + 24.0;
-    for (n, (words, going)) in lines.iter().enumerate() {
-        // Stop is always in the window, whatever becomes of the words.
-        let rest = 16.0 + if going.is_some() { 12.0 + stop_w + 6.0 } else { 16.0 };
+    for (n, (words, buttons)) in lines.iter().enumerate() {
+        let wide: Vec<f32> = buttons.iter().map(|(_, says)| measure(scene, fonts, says) + 24.0).collect();
+        // The buttons are always in the window, whatever becomes of the words.
+        let rest = 16.0 + if wide.is_empty() { 16.0 } else { 12.0 + wide.iter().map(|w| w + 6.0).sum::<f32>() };
         let room = (width - 8.0 - rest).max(0.0);
         let words = fitted(words, room, |s| measure(scene, fonts, s));
         // In steps, so that it does not shake as the numbers change.
@@ -231,13 +234,16 @@ pub fn draw(
         let r = Rect::new(((width - all) / 2.0).round().max(4.0), top + n as f32 * STEP, all, HIGH);
         scene.fill_rounded(r, HIGH / 2.0, look.ground);
         text(scene, fonts, face, 13.0, look.ink, Point::new(r.x + 16.0, r.y + 23.0), &words);
-        let stop = going.map(|id| (id, Rect::new(r.x + r.w - 6.0 - stop_w, r.y + 6.0, stop_w, HIGH - 12.0)));
-        if let Some((id, b)) = stop {
-            let fill = if over == Some(Hit::Stop(id)) { look.lit } else { look.button };
-            scene.fill_rounded(b, b.h / 2.0, fill);
-            text(scene, fonts, face, 13.0, look.ink, Point::new(b.x + 12.0, r.y + 23.0), "Stop");
+        let mut at = r.x + r.w - (rest - 28.0);
+        let mut places = Vec::new();
+        for ((hit, says), w) in buttons.iter().zip(wide) {
+            let b = Rect::new(at, r.y + 6.0, w, HIGH - 12.0);
+            scene.fill_rounded(b, b.h / 2.0, if over == Some(*hit) { look.lit } else { look.button });
+            text(scene, fonts, face, 13.0, look.ink, Point::new(b.x + 12.0, r.y + 23.0), says);
+            places.push((*hit, b));
+            at += w + 6.0;
         }
-        drawn.lines.push((r, stop));
+        drawn.lines.push((r, places));
     }
     drawn
 }
@@ -284,7 +290,7 @@ mod tests {
         }
         assert_eq!(c.going(), 0);
         assert!(c.follow());
-        assert_eq!(c.lines("desk"), [("Not all of the files came from desk".to_string(), None)]);
+        assert_eq!(c.lines("desk"), [("Not all of the files came from desk".to_string(), vec![])]);
         c.0[0].over = Instant::now().checked_sub(AFTER);
         assert!(!c.follow());
     }
@@ -298,12 +304,26 @@ mod tests {
             return;
         }
         let long = format!("Sending 3 items to {}", "W".repeat(4000));
-        for (width, words) in [(1200.0, long.as_str()), (200.0, long.as_str()), (96.0, "Sending"), (900.0, "Sending")] {
-            let d =
-                draw(&mut Scene::new(width, 200.0), &mut fonts, &[(words.into(), Some(3))], (width, 20.0), &look, None);
-            let (line, Some((3, stop))) = &d.lines[0] else { panic!("no Stop") };
+        let stop = vec![(Hit::Stop(3), "Stop")];
+        let two = vec![(Hit::LogOut, "Log Out…"), (Hit::NotNow, "Not Now")];
+        for (width, words, buttons) in [
+            (1200.0, long.as_str(), &stop),
+            (200.0, long.as_str(), &stop),
+            (96.0, "Sending", &stop),
+            (900.0, "Sending", &stop),
+            (1200.0, long.as_str(), &two),
+            (240.0, long.as_str(), &two),
+        ] {
+            let lines = [(words.to_string(), buttons.clone())];
+            let d = draw(&mut Scene::new(width, 200.0), &mut fonts, &lines, (width, 20.0), &look, None);
+            let (line, places) = &d.lines[0];
             assert!(line.x >= 0.0 && line.x + line.w <= width, "{width}: {line:?}");
-            assert!(stop.x >= line.x && stop.x + stop.w <= line.x + line.w, "{width}: {stop:?}");
+            assert_eq!(places.iter().map(|p| p.0).collect::<Vec<_>>(), buttons.iter().map(|b| b.0).collect::<Vec<_>>());
+            let mut from = line.x;
+            for (_, b) in places {
+                assert!(b.x >= from && b.x + b.w <= line.x + line.w, "{width}: {b:?}");
+                from = b.x + b.w;
+            }
         }
     }
 
@@ -323,12 +343,12 @@ mod tests {
         c.0.remove(0);
         assert!(c.stop(2), "the lines moved, the copy is the same");
         assert_eq!(c.going(), 1);
-        assert_eq!(c.lines("desk")[0].1, Some(4), "what can be stopped is first");
+        assert_eq!(c.lines("desk")[0].1, [(Hit::Stop(4), "Stop")], "what can be stopped is first");
     }
 
     #[test]
     fn the_pointer_finds_stop_and_the_line_around_it() {
-        let line = (Rect::new(100.0, 20.0, 200.0, 36.0), Some((7, Rect::new(240.0, 26.0, 54.0, 24.0))));
+        let line = (Rect::new(100.0, 20.0, 200.0, 36.0), vec![(Hit::Stop(7), Rect::new(240.0, 26.0, 54.0, 24.0))]);
         let d = Drawn { lines: vec![line] };
         assert_eq!(d.hit(250.0, 30.0), Some(Hit::Stop(7)));
         assert_eq!(d.hit(120.0, 30.0), Some(Hit::Line));

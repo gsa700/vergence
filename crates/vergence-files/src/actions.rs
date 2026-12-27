@@ -79,6 +79,15 @@ impl Viewer {
             .unwrap_or_else(|| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 
+    /// Whether there are files to paste: those copied on another computer, if
+    /// the clipboard is from there, else what was copied here.
+    pub(crate) fn can_paste(&self) -> bool {
+        if clip::elsewhere(&self.clip_kinds) {
+            return self.clip_kinds.iter().any(|k| k == vergence_protocol::window::COPY_FILES_LIST);
+        }
+        clip::get().is_some()
+    }
+
     pub(crate) fn paste(&mut self, window: &mut Window) {
         let Some(dir) = self.here() else { return };
         self.paste_into(dir, window);

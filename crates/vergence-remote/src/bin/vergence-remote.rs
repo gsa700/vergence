@@ -31,15 +31,19 @@
 //! `--files`: copied files one way or the other, for a paste asked for on the
 //! picture's connection (files.rs). The session hands over the pipe to the
 //! program here, so that what goes through it never passes through the server.
+//!
+//! `--session-age`: the viewer is told when the session is older than the
+//! Vergence installed here now (age.rs), and may ask for its Log Out dialog.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use vergence_remote::age;
 use vergence_remote::proto::{self, Rect, ToHost, ToViewer};
 use vergence_remote::sound::{self, FromHost, FromViewer};
 
@@ -352,6 +356,7 @@ fn main() -> ExitCode {
     }
     let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     let clipboard = std::env::args().skip(1).any(|a| a == "--clipboard");
+    let ages = std::env::args().skip(1).any(|a| a == "--session-age");
     // The viewer first: its Hello says the size and scale a session started
     // for it should have.
     let mut viewer_r = BufReader::new(std::io::stdin());
@@ -401,9 +406,38 @@ fn main() -> ExitCode {
         Ok(g) => g,
         Err(e) => return bye(&mut viewer_w, &e),
     };
+    let server = vergence_protocol::sock::peer_pid(local_r.get_ref());
+    let bus = age::bus_of(&path);
+    // A session on the monitors is logged out of at them: from here its desk
+    // would be left at the login screen, and no viewer could come back to it.
+    let can_log_out = path.starts_with(vergence_remote::monitorless_dir());
+    let out = Arc::new(Mutex::new(viewer_w));
+    let say = |out: &Mutex<BufWriter<std::io::Stdout>>, m: &ToViewer| {
+        let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
+        m.write(&mut *w).and_then(|_| w.flush())
+    };
+    // The dialog may be asked for (the viewer was told so), and was.
+    let (may_ask, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     // Viewer to session, on a thread of its own.
+    let (up_bus, up_out, up_may, up_asked) = (bus.clone(), out.clone(), may_ask.clone(), asked.clone());
     let up = std::thread::spawn(move || {
         while let Ok(m) = ToHost::read(&mut viewer_r) {
+            if m == ToHost::LogOut {
+                if up_may.load(Ordering::Relaxed)
+                    && let Some(bus) = up_bus.clone()
+                {
+                    let (out, asked) = (up_out.clone(), up_asked.clone());
+                    // Beside the input, which goes on whatever the session does.
+                    std::thread::spawn(move || match age::ask_log_out(&bus) {
+                        Ok(()) => asked.store(true, Ordering::Relaxed),
+                        Err(e) => {
+                            eprintln!("vergence-remote: the Log Out dialog: {e}");
+                            let _ = say(&out, &ToViewer::Outdated { log_out: false });
+                        }
+                    });
+                }
+                continue;
+            }
             let bye = m == ToHost::Bye;
             if m.write(&mut local_w).and_then(|_| local_w.flush()).is_err() || bye {
                 break;
@@ -414,12 +448,23 @@ fn main() -> ExitCode {
             let _ = s.shutdown(std::net::Shutdown::Write);
         }
     });
+    // Whether the session was logged out of as the viewer asked. The viewer
+    // connects again at once, so not before the old one is out of the way.
+    let logged_out = || {
+        if asked.load(Ordering::Relaxed) && age::gone(server, &path) {
+            let _ = say(&out, &ToViewer::LoggedOut);
+        }
+    };
     // Session to viewer: frames compressed on the way.
     let code = loop {
         let m = match first.take().map_or_else(|| ToViewer::read(&mut local_r), Ok) {
             Ok(m) => m,
-            Err(_) => break ExitCode::SUCCESS,
+            Err(_) => {
+                logged_out();
+                break ExitCode::SUCCESS;
+            }
         };
+        let welcome = matches!(m, ToViewer::Welcome { .. });
         let m = match m {
             ToViewer::Clip(_) if !clipboard => continue,
             ToViewer::Frame(mut f) => {
@@ -429,8 +474,21 @@ fn main() -> ExitCode {
             other => other,
         };
         let bye = matches!(m, ToViewer::Bye { .. });
-        if m.write(&mut viewer_w).and_then(|_| viewer_w.flush()).is_err() {
+        if bye {
+            logged_out();
+        }
+        if say(&out, &m).is_err() {
             break ExitCode::from(1);
+        }
+        if welcome
+            && ages
+            && let (Some(bus), Some(installed)) = (&bus, age::installed_server())
+            && age::outdated(server, bus, &installed)
+        {
+            may_ask.store(can_log_out, Ordering::Relaxed);
+            if say(&out, &ToViewer::Outdated { log_out: can_log_out }).is_err() {
+                break ExitCode::from(1);
+            }
         }
         if bye {
             break ExitCode::SUCCESS;
