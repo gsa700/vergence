@@ -316,7 +316,15 @@ pub(crate) fn run_rip(
     let Some(offset) = album.offset else {
         return run::execute(&album, choices, &mut Idle, handle, keep_as_own, None, Some(waker));
     };
-    let search = search_for.and_then(|(artist, title)| fetch_search(artist, title));
+    let band = run::album_artist_id(&album.release);
+    let ask = || search_for.and_then(|(artist, title)| fetch_search(artist, band.as_deref(), title));
+    let search = ask();
+    let again = || {
+        search_for?;
+        handle.say("MusicBrainz did not answer before the rip. Asking it again.");
+        waker.wake();
+        ask()
+    };
     let drive = match Drive::open(device) {
         Ok(drive) => drive,
         Err(err) => return fail(handle, waker, &err.to_string()),
@@ -359,7 +367,7 @@ pub(crate) fn run_rip(
         let image = decode_cover(&jpeg);
         Some(Arc::new(run::SavedCover { jpeg, image }))
     };
-    let original = run::Original { search: search.as_ref(), front: &group_front };
+    let original = run::Original { search: search.as_ref(), again: &again, front: &group_front };
     let outcome = run::file_album(&album, choices, &mut source, handle, keep_as_own, &original, Some(waker));
     if let Outcome::Filed { directory, all_ok: true, .. } = &outcome
         && choices.wants_back()
@@ -564,10 +572,10 @@ pub(crate) fn linked_release(id: &str, toc: &Toc) -> Result<OptionDisc, String> 
     Ok(OptionDisc { candidate, release, medium })
 }
 
-fn fetch_search(artist: &str, title: &str) -> Option<Json> {
+fn fetch_search(artist: &str, artist_id: Option<&str>, title: &str) -> Option<Json> {
     let tls = vergence_tls::Tls::system()?;
     let mut mb = Mb { tls: Arc::new(tls), last: None };
-    let (status, body) = mb.get(&run::search_url(artist, title)).ok()?;
+    let (status, body) = mb.get(&run::search_url(artist, artist_id, title)).ok()?;
     if !(200..300).contains(&status) {
         return None;
     }

@@ -66,12 +66,18 @@ pub(crate) fn release_url(id: &str) -> String {
     format!("https://musicbrainz.org/ws/2/release/{id}?inc={RELEASE_INCLUDES}&fmt=json")
 }
 
-pub(crate) fn search_url(artist: &str, title: &str) -> String {
-    format!(
-        "https://musicbrainz.org/ws/2/release-group/?query=artist:{}%20AND%20release:{}&fmt=json",
-        form_escape(artist),
-        form_escape(title)
-    )
+/// The search for the album a set's disc was. By the band's own id when the
+/// release has it: by name alone, another band of the same name with an album
+/// of the same title is as good a match, and the earlier one wins. The query is
+/// escaped whole, its quotes too; a name's own quotes are left out of it.
+pub(crate) fn search_url(artist: &str, artist_id: Option<&str>, title: &str) -> String {
+    let who = match artist_id.filter(|id| disc_id::is_mbid(id)) {
+        Some(id) => format!("arid:{id}"),
+        None => format!("artist:\"{}\"", artist.replace('"', "")),
+    };
+    let query =
+        format!("{who} AND releasegroup:\"{}\" AND (primarytype:Album OR primarytype:EP)", title.replace('"', ""));
+    format!("https://musicbrainz.org/ws/2/release-group/?query={}&limit=25&fmt=json", form_escape(&query))
 }
 
 /// Choices read from the desktop text when a rip starts.
@@ -594,8 +600,15 @@ pub(crate) fn execute(
     search: Option<&Json>,
     waker: Option<&Waker>,
 ) -> Outcome {
-    let outcome =
-        file_album(album, choices, source, handle, keep_as_own, &Original { search, front: &|_| None }, waker);
+    let outcome = file_album(
+        album,
+        choices,
+        source,
+        handle,
+        keep_as_own,
+        &Original { search, again: &|| None, front: &|_| None },
+        waker,
+    );
     handle.set_outcome(outcome.clone());
     if let Some(waker) = waker {
         waker.wake();
@@ -610,6 +623,8 @@ pub(crate) type GroupFront<'a> = dyn Fn(&str) -> Option<Arc<SavedCover>> + 'a;
 pub(crate) struct Original<'a> {
     /// A release-group search for the disc's own title, made before the rip.
     pub search: Option<&'a Json>,
+    /// The same search asked again after the rip, when there was no answer then.
+    pub again: &'a dyn Fn() -> Option<Json>,
     pub front: &'a GroupFront<'a>,
 }
 
@@ -714,7 +729,13 @@ pub(crate) fn file_album(
             let all_ok = result.all_ok();
             let mut directory = result.album_directory;
             if choices.post_rip && all_ok && keep_as_own && unbox::is_set_disc(&directory.to_string_lossy()) {
-                match original.search {
+                let late = if original.search.is_none() { (original.again)() } else { None };
+                // Why a disc stayed with its set is kept past the window's own log.
+                let left = |line: &str| {
+                    handle.push(line);
+                    eprintln!("vergence-deadwax: {}: {line}", directory.display());
+                };
+                match original.search.or(late.as_ref()) {
                     Some(search) => match finish_album(&directory, &choices.filing, search) {
                         Ok((renamed, group)) => {
                             handle.push(&format!("Finish the new album: {}", renamed.display()));
@@ -729,10 +750,11 @@ pub(crate) fn file_album(
                             };
                             handle.push(&line);
                         }
-                        Err(message) => handle.push(&format!("Finish the new album: {message}")),
+                        Err(message) => left(&format!("Finish the new album: {message}")),
                     },
-                    None => handle.push(
-                        "Finish the new album needs the original album's listing. The rip stays as it was filed.",
+                    None => left(
+                        "Finish the new album: MusicBrainz did not answer, before the rip or after it. The disc stays \
+                         filed with its set.",
                     ),
                 }
             }
@@ -1241,8 +1263,13 @@ mod tests {
         assert!(release.contains("/release/abc?"));
         assert!(release.contains("recording-level-rels+work-rels+work-level-rels+artist-rels"));
         assert!(release.contains("isrcs"));
-        assert!(search_url("Harbor", "North Wind").contains("artist:Harbor"));
-        assert!(search_url("A B", "C/D").contains("artist:A%20B"));
+        assert!(
+            search_url("A B", None, "C/D").contains("query=artist%3A%22A%20B%22%20AND%20releasegroup%3A%22C%2FD%22")
+        );
+        let band = "11111111-2222-4333-8444-555555555555";
+        let by_id = search_url("Harbor", Some(band), "North \"Wind\"");
+        assert!(by_id.contains(&format!("query=arid%3A{band}%20AND%20releasegroup%3A%22North%20Wind%22")), "{by_id}");
+        assert!(search_url("Harbor", Some("x OR y"), "North Wind").contains("query=artist%3A%22Harbor%22"));
         assert!(!drive_allowed(true, "/home/someone"));
         assert!(!drive_allowed(false, "/tmp/vergence-headless/home"));
         assert!(drive_allowed(false, "/home/someone"));
@@ -1657,6 +1684,7 @@ mod tests {
             true,
             &Original {
                 search: Some(&search),
+                again: &|| panic!("asked again with an answer in hand"),
                 front: &|group| {
                     assert_eq!(group, "dddddddd-dddd-4ddd-8ddd-dddddddddddd");
                     Some(Arc::new(SavedCover { jpeg: b"\xFF\xD8\xFFown".to_vec(), image: None }))
@@ -1671,6 +1699,20 @@ mod tests {
             let holds = |image: &[u8]| bytes.windows(image.len()).any(|part| part == image);
             assert!(holds(b"\xFF\xD8\xFFown") && !holds(b"\xFF\xD8\xFFbox"));
         }
+
+        // No answer before the rip: asked again after it, and filed all the same.
+        let scratch_late = Scratch::new("late");
+        let outcome = file_album(
+            &album,
+            &choices_from(&text(&scratch_late.0, "")),
+            &mut Script { audio: tone(1), reads: HashMap::new() },
+            &Handle::new(),
+            true,
+            &Original { search: None, again: &|| Some(search.clone()), front: &|_| None },
+            None,
+        );
+        let Outcome::Filed { directory, .. } = outcome else { panic!("late") };
+        assert!(directory.ends_with("1976 - North Wind"), "{}", directory.display());
 
         let scratch_left = Scratch::new("left");
         let left = choices_from(&text(&scratch_left.0, "post-rip = false\n"));
