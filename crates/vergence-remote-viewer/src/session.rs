@@ -191,7 +191,8 @@ impl Viewer {
     fn share_clipboard(&mut self) {
         let Some(s) = self.session.as_ref().filter(|_| !self.view_only) else { return };
         let send = s.sender();
-        let mut clip = Clip::new(crate::machines::clipboard_of(&self.host), move |m| send(ToHost::Clip(m)));
+        let mut clip =
+            Clip::new(crate::machines::clipboard_of(&self.host), s.clips.clone(), move |m| send(ToHost::Clip(m)));
         clip.focus(self.focused);
         if !self.clip_first.is_empty() {
             clip.changed(&std::mem::take(&mut self.clip_first));

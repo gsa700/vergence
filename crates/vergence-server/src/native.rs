@@ -930,7 +930,7 @@ impl Server {
                 self.native_send_configure(&n);
                 // What is on the clipboard now, for a client that came after it was put there.
                 if let Some(kinds) = self.native_input.clip_kinds.clone() {
-                    self.bus_send(client, ServerMsg::Window(WinEvent::ClipboardOffer { kinds }));
+                    self.native_clipboard_tell(client, kinds);
                 }
                 if let Some(kinds) = self.native_input.primary_kinds.clone() {
                     self.bus_send(client, ServerMsg::Window(WinEvent::PrimaryOffer { kinds }));
@@ -2707,7 +2707,7 @@ impl Server {
             }
             return;
         }
-        if !self.native_has_keyboard(client) {
+        if !self.native_has_keyboard(client) || self.session_locked() {
             return tracing::debug!("native: client {client} copied without the keyboard; ignored");
         }
         tracing::info!("native: client {client} copied {kinds:?}");
@@ -2717,9 +2717,12 @@ impl Server {
     /// The clipboard becomes one the server holds for `owner`, for every kind
     /// of client.
     pub fn server_holds(&mut self, kinds: Vec<String>, owner: ClipOwner) {
-        self.selection_set(SelectionTarget::Clipboard, kinds.clone(), owner);
+        // (The mark is between the server and native clients: no kind to paste.)
+        let mut plain = kinds.clone();
+        plain.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+        self.selection_set(SelectionTarget::Clipboard, plain.clone(), owner);
         if let Some(xwm) = self.xwm.as_mut() {
-            let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(kinds.clone()));
+            let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(plain));
         }
         self.native_clipboard_offer(kinds);
     }
@@ -2929,7 +2932,7 @@ impl Server {
         kind: String,
         target: smithay::wayland::selection::SelectionTarget,
     ) {
-        if !self.native_has_keyboard(client) {
+        if !self.native_has_keyboard(client) || self.session_locked() {
             tracing::debug!("native: client {client} pasted without the keyboard; refused");
             return self.native_refuse(
                 client,
@@ -3023,17 +3026,34 @@ impl Server {
     }
 
     /// The clipboard changed: every native client hears what kinds it holds
-    /// (empty: nothing).
+    /// (empty: nothing), and the copy's mark (COPY_MARK): the one it came
+    /// with, or a new one.
     pub fn native_clipboard_offer(&mut self, kinds: Vec<String>) {
-        let kinds = offerable(kinds);
+        use vergence_protocol::window::{COPY_MARK, MAX_KINDS};
+        let mark = vergence_remote::clip::copy_mark(&kinds).unwrap_or_else(vergence_remote::clip::new_mark);
+        let mut kinds = offerable(kinds);
+        kinds.retain(|k| !k.starts_with(COPY_MARK));
+        if !kinds.is_empty() {
+            kinds.truncate(MAX_KINDS - 1);
+            kinds.push(format!("{COPY_MARK}{mark:x}"));
+        }
         self.native_input.clip_kinds = (!kinds.is_empty()).then(|| kinds.clone());
         let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();
         clients.sort_unstable();
         clients.dedup();
         for c in clients {
-            self.bus_send(c, ServerMsg::Window(WinEvent::ClipboardOffer { kinds: kinds.clone() }));
+            self.native_clipboard_tell(c, kinds.clone());
         }
         self.remote_clip_changed();
+    }
+
+    /// One client told what is on the clipboard; the copy's mark is for those
+    /// that know of marks (bus v73).
+    fn native_clipboard_tell(&mut self, client: u32, mut kinds: Vec<String>) {
+        if !self.client_speaks(client, 73) {
+            kinds.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+        }
+        self.bus_send(client, ServerMsg::Window(WinEvent::ClipboardOffer { kinds }));
     }
 
     /// The kinds of data on the clipboard now.

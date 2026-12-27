@@ -122,7 +122,7 @@ with its own kind:
 | Kind | Message | Fields |
 |---|---|---|
 | 1 | Share | on u8 |
-| 2 | Offer | offer u32, text u8, picture u8: the clipboard there changed, and what is on it now (neither: nothing) |
+| 2 | Offer | offer u32, text u8, picture u8, copy u64, seen u32: the clipboard there changed, and what is on it now (neither: nothing); the copy's mark; the last offer heard from the other side |
 | 3 | Ask | id u32, offer u32, what u8 (1 text, 2 picture): the contents of that offer, as `id` |
 | 4 | Piece | id u32, then the next 1 to 32,768 bytes, to the message's end |
 | 5 | Heard | id u32: one more Piece was passed on |
@@ -134,16 +134,25 @@ option. A host that shares its clipboard says Share after Welcome, and until
 it has, the viewer sends no Clip. The viewer answers with Share when the
 person wants the clipboard shared, and says it again when that changes.
 
+A copy keeps its mark, a random number, on every computer it is shared with:
+one that is on the clipboard already has come back round (two computers that
+view each other, or one that views itself) and is passed over. When both
+copied at once the host's copy stands: it passes over an Offer whose `seen` is
+not its own last one.
+
 Text is UTF-8, at most 16 MiB, and a picture at most 64 MiB. What is larger is
 answered with End alone, never cut short. A side takes pieces only for an Ask
 of its own, up to that limit. The giver starts with 2 pieces on their way
 unheard and has 32 at the most: more while they are heard about as soon as the
 quickest was, fewer once they are not, so that the picture on the same
 connection does not wait behind a long line. At most 4 are under way each way.
+Whoever asked says Stop when no Piece came for 20 seconds. What either side
+has not read of the other's Clips is not kept for it without end: no more
+Pieces are sent past 64 waiting, and nothing past 1,024.
 
 A viewer reads and sets its own computer's clipboard only while its window has
 the keyboard. The host gives nothing while its session is locked (but behind
-Privacy's curtain it does). What either had from the other goes when sharing
+Privacy's curtain it does), and what is on its way then stops. What either had from the other goes when sharing
 is turned off or the connection ends.
 
 ## Sound

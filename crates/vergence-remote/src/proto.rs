@@ -459,6 +459,11 @@ impl ToHost {
 }
 
 impl ToViewer {
+    /// Whether `bytes`, one message as written, is the clipboard's.
+    pub fn is_clip(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&6)
+    }
+
     pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
         let mut b = Vec::new();
         let kind = match self {
@@ -571,7 +576,7 @@ mod tests {
             ToHost::Desktop { width: 1920, height: 1080 },
             ToHost::Listen,
             ToHost::Clip(clip::Msg::Share { on: true }),
-            ToHost::Clip(clip::Msg::Offer { offer: 3, text: true, picture: false }),
+            ToHost::Clip(clip::Msg::Offer { offer: 3, text: true, picture: false, copy: 1 << 40 | 9, seen: 2 }),
             ToHost::Clip(clip::Msg::Ask { id: 1, offer: 3, what: clip::What::Picture }),
             ToHost::Clip(clip::Msg::Piece { id: 1, data: b"some text".to_vec() }),
             ToHost::Clip(clip::Msg::Heard { id: 1 }),
@@ -599,7 +604,7 @@ mod tests {
             ToViewer::Notice { text: "Ended from the desk".into() },
             ToViewer::Bye { reason: "bye".into() },
             ToViewer::Privacy { on: false },
-            ToViewer::Clip(clip::Msg::Offer { offer: 1, text: false, picture: true }),
+            ToViewer::Clip(clip::Msg::Offer { offer: 1, text: false, picture: true, copy: u64::MAX, seen: 0 }),
         ];
         let mut b = Vec::new();
         for m in &to_viewer {

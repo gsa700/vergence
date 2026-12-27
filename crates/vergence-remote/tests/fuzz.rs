@@ -66,7 +66,7 @@ fn viewer_samples() -> Vec<Vec<u8>> {
 fn clip_samples() -> Vec<clip::Msg> {
     vec![
         clip::Msg::Share { on: true },
-        clip::Msg::Offer { offer: 2, text: true, picture: true },
+        clip::Msg::Offer { offer: 2, text: true, picture: true, copy: 7, seen: 1 },
         clip::Msg::Ask { id: 1, offer: 2, what: clip::What::Text },
         clip::Msg::Piece { id: 1, data: b"what was copied".to_vec() },
         clip::Msg::Heard { id: 1 },
@@ -293,7 +293,10 @@ fn damaged_clipboard_messages_fail_cleanly() {
     let samples = clip_samples();
     let said = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = said.clone();
-    let mut t = clip::Traffic::new(move |_| {
+    let queue = clip::Queue::default();
+    let written = queue.clone();
+    let mut t = clip::Traffic::new(queue, move |_| {
+        written.written();
         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     });
     let mut rng = Rng::new(6);

@@ -40,6 +40,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use smithay::reexports::calloop::channel;
+use vergence_remote::clip::Queue;
 use vergence_remote::proto::{self, Encoding, Frame, Rect, ToHost, ToViewer};
 use vergence_sysinfo::procs::Identity;
 
@@ -54,6 +55,8 @@ pub enum Event {
         writer: mpsc::Sender<Vec<u8>>,
         program: String,
         ssh: Option<String>,
+        /// The clipboard's messages handed to `writer` and not written yet.
+        clips: Queue,
     },
     Message {
         conn: u32,
@@ -376,15 +379,20 @@ fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)
     // connecting, several times, and vdm need not be asked about those.
     let ssh = peer.and_then(through_ssh);
     let (wtx, wrx) = mpsc::channel::<Vec<u8>>();
+    let clips = Queue::default();
+    let written = clips.clone();
     std::thread::spawn(move || {
         for bytes in wrx {
             if w.write_all(&bytes).and_then(|_| w.flush()).is_err() {
                 break;
             }
+            if ToViewer::is_clip(&bytes) {
+                written.written();
+            }
         }
         let _ = w.shutdown(std::net::Shutdown::Both);
     });
-    if tx.send(Event::Opened { conn, writer: wtx, program, ssh }).is_err() {
+    if tx.send(Event::Opened { conn, writer: wtx, program, ssh, clips }).is_err() {
         return;
     }
     loop {
@@ -429,7 +437,7 @@ fn host_name() -> String {
 impl Server {
     pub fn remote_event(&mut self, e: Event) {
         match e {
-            Event::Opened { conn, writer, program, ssh } => {
+            Event::Opened { conn, writer, program, ssh, clips } => {
                 match &ssh {
                     Some(from) => tracing::info!("remote: connection {conn} ({program}) through SSH from {from}"),
                     None => tracing::info!("remote: connection {conn} ({program}), not through SSH: to be asked"),
@@ -437,7 +445,7 @@ impl Server {
                 self.remote.conns.push(Conn {
                     id: conn,
                     view: None,
-                    clip: crate::remote_clip::Clip::new(writer.clone()),
+                    clip: crate::remote_clip::Clip::new(writer.clone(), clips),
                     writer,
                     flow: Default::default(),
                     seq: 0,
@@ -530,7 +538,9 @@ impl Server {
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
-                        send(&writer, &ToViewer::Clip(vergence_remote::clip::Msg::Share { on: true }));
+                        if let Some(c) = self.remote.conns.iter().find(|c| c.id == conn) {
+                            c.clip.greet();
+                        }
                         self.remote_desktop();
                     }
                     Err(e) => {
@@ -928,6 +938,7 @@ mod tests {
             window: ((1280, 720), 1.0),
             id: 1,
             view,
+            clip: crate::remote_clip::Clip::new(mpsc::channel().0, Default::default()),
             writer: mpsc::channel().0,
             flow: Default::default(),
             seq: 0,
@@ -971,8 +982,13 @@ mod tests {
     fn a_viewer_that_waited_past_turning_off_is_not_let_in() {
         let open = std::sync::atomic::AtomicBool::new(true);
         let (writer, sent) = mpsc::channel();
-        let opened =
-            || Event::Opened { conn: 1, writer: writer.clone(), program: String::new(), ssh: Some("SSH".into()) };
+        let opened = || Event::Opened {
+            conn: 1,
+            writer: writer.clone(),
+            program: String::new(),
+            ssh: Some("SSH".into()),
+            clips: Default::default(),
+        };
         assert!(matches!(still_open(opened(), &open), Some(Event::Opened { conn: 1, .. })));
         assert!(sent.try_recv().is_err());
         open.store(false, std::sync::atomic::Ordering::Relaxed);

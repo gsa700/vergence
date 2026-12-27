@@ -209,9 +209,6 @@ struct Native<'a> {
     offered: Option<u32>,
     /// Data asked for with [`Window::paste_as`]: serial, window, kind.
     asked: Vec<(u32, u32, String)>,
-    /// A window just opened: the server names what is on the clipboard once
-    /// more for it, which is no news to the others.
-    clip_again: Option<u32>,
     /// The paste asked for (its serial and the window that asked), and the text on its way in.
     paste_serial: Option<u32>,
     paste_window: u32,
@@ -328,7 +325,6 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         primary_last: None,
         offered: None,
         asked: Vec::new(),
-        clip_again: Some(1),
         paste_serial: None,
         paste_window: 0,
         paste: None,
@@ -797,12 +793,6 @@ impl<'a> Native<'a> {
                 (w.owed, w.tentative) = (Some(w.inputs), true);
             }
         }
-        // (The offer made again for a new window comes right behind these.)
-        match &ev {
-            WinEvent::Created { window, .. } => self.clip_again = Some(*window),
-            WinEvent::Configure { .. } | WinEvent::ClipboardOffer { .. } => {}
-            _ => self.clip_again = None,
-        }
         let done = self.window_event(ev);
         if let Some(i) = counted.and_then(|id| self.index(id)) {
             let w = &mut self.windows[i];
@@ -1059,11 +1049,8 @@ impl<'a> Native<'a> {
                 self.clip_kinds =
                     kinds.into_iter().take(crate::MAX_KINDS).filter(|k| k.len() <= crate::MAX_KIND_NAME).collect();
                 let kinds = self.clip_kinds.clone();
-                let again = self.clip_again.take();
                 for id in self.windows.iter().map(|w| w.id).collect::<Vec<_>>() {
-                    if again.is_none_or(|new| new == id) {
-                        self.with_window(id, |app, w| app.clipboard(&kinds, w))?;
-                    }
+                    self.with_window(id, |app, w| app.clipboard(&kinds, w))?;
                 }
             }
             WinEvent::ClipboardSend { kind, fd } => {

@@ -2638,7 +2638,10 @@ impl Service {
             }
             // The clipboard: another program copied; another program pastes
             // what a page here copied.
-            ServerMsg::Window(WinEvent::ClipboardOffer { kinds }) => vergence_web::clipboard::offered(&kinds),
+            ServerMsg::Window(WinEvent::ClipboardOffer { mut kinds }) => {
+                kinds.retain(|k| !k.starts_with(vergence_protocol::window::COPY_MARK));
+                vergence_web::clipboard::offered(&kinds)
+            }
             ServerMsg::Window(WinEvent::ClipboardSend { kind, fd }) => {
                 use std::io::Write;
                 if let Some(bytes) = vergence_web::clipboard::local_bytes(&kind)

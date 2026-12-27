@@ -76,6 +76,12 @@ pub const MAX_PLANES: usize = 4;
 pub const MAX_SCENE_BYTES: u32 = 300 << 20;
 pub const MAX_FORGET: usize = 4096;
 pub const MAX_KINDS: usize = 32;
+/// Among the kinds on the clipboard that the server names, this and a number
+/// in hex: that copy's mark, the same for as long as it is there and on every
+/// computer it is shared with (Vergence Remote), so that one coming back round
+/// is known. Not a kind to paste. A program that hands a copy on offers its
+/// mark with it; the server marks any other (bus v73).
+pub const COPY_MARK: &str = "x-vergence-copy/";
 pub const MAX_NODES: usize = 4096;
 pub const MAX_STATES: usize = 16;
 /// The most items a node lists (a choice's), and the most room they take

@@ -61,6 +61,8 @@ impl Shared {
 pub struct Session {
     pub shared: Arc<Mutex<Shared>>,
     tx: mpsc::Sender<ToHost>,
+    /// The clipboard's messages among those, not written yet.
+    pub clips: crate::clip::Queue,
     child: Arc<Mutex<Option<Child>>>,
 }
 
@@ -95,8 +97,10 @@ impl Session {
         // The reader's Acks go in with the shell's messages: one channel the
         // writer can wait on, rather than two it would have to poll.
         let acks = tx.clone();
+        let clips = crate::clip::Queue::default();
+        let written = clips.clone();
         std::thread::spawn(move || {
-            let why = run(&command, &name, size, scale, &s, &c, rx, acks, &wake);
+            let why = run(&command, &name, size, scale, &s, &c, rx, acks, written, &wake);
             if let Ok(mut sh) = s.lock()
                 && !matches!(sh.state, State::Ended(_))
             {
@@ -104,7 +108,7 @@ impl Session {
             }
             wake();
         });
-        Session { shared, tx, child }
+        Session { shared, tx, clips, child }
     }
 
     /// Input, a resize or Bye to the host (dropped once the session ended).
@@ -148,6 +152,7 @@ fn run(
     child_slot: &Arc<Mutex<Option<Child>>>,
     rx: mpsc::Receiver<ToHost>,
     ack_tx: mpsc::Sender<ToHost>,
+    clips: crate::clip::Queue,
     wake: &impl Fn(),
 ) -> String {
     let Some((prog, args)) = command.split_first() else { return "no command".into() };
@@ -203,6 +208,9 @@ fn run(
             let bye = m == ToHost::Bye;
             if m.write(&mut w).and_then(|_| w.flush()).is_err() || bye {
                 break;
+            }
+            if matches!(m, ToHost::Clip(_)) {
+                clips.written();
             }
         }
     });

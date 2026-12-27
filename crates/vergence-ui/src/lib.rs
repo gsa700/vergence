@@ -934,8 +934,9 @@ pub trait App {
     fn input(&mut self, _input: &Input, _window: &mut Window) {}
 
     /// What is on the clipboard changed: the kinds of data on it now (this
-    /// window's own [`Window::offer`] too). Told once when the window opens,
-    /// if there is anything.
+    /// window's own [`Window::offer`] too), with the copy's mark among them
+    /// ([`vergence_protocol::window::COPY_MARK`]). Told again, unchanged, when
+    /// a window of the program opens.
     fn clipboard(&mut self, _kinds: &[String], _window: &mut Window) {}
 
     /// Someone pastes what this window offered ([`Window::offer`]): to be

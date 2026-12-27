@@ -28,6 +28,8 @@ scenario() {
     cat > "$base/bin/ssh" <<EOF
 #!/bin/sh
 while [ "\$1" != -- ]; do shift; done
+# ("again": the session the viewer is in, by another name.)
+if [ "\$2" = again ]; then shift 3; exec "$TARGET/vergence-remote" "\$@"; fi
 shift 3
 exec env -u WAYLAND_DISPLAY -u VERGENCE_BUS -u VCTL_SOCKET XDG_RUNTIME_DIR="$base/sshrun" HOME="$mhome" \\
     VERGENCE_MONITORLESS_DIR="$mrun" VERGENCE_REMOTE_LOCAL=allow \\
@@ -61,7 +63,7 @@ E
     index() { "$1" windows | grep "\"$2\"" | head -1 | cut -d' ' -f1; }
     there() { i=0; while ! [ -n "$(index "$1" "$2")" ] && [ $i -lt 80 ]; do sleep 0.25; i=$((i + 1)); done; }
     viewer() {
-        vctl spawn "env PATH=$base/bin:$PATH $base/as.sh $base/viewer.pid $TARGET/vergence-remote-viewer far" >/dev/null
+        vctl spawn "env PATH=$base/bin:$PATH $base/as.sh $base/viewer.pid $TARGET/vergence-remote-viewer ${1:-far}" >/dev/null
         there near vergence-remote-viewer
     }
     wayland() { "$1" spawn "$base/as.sh $base/wayland.pid python3 $ROOT/tools/display-suite/wayland-clip.py $w" >/dev/null; there "$1" wayland-clip; }
@@ -95,7 +97,7 @@ E
     near key i >/dev/null; sleep 0.3
     go vergence-remote-viewer; until_ 5 "far clipboard | grep -q remote"
     check "$(paste p png "$a" "$b")" "a picture from here there"
-    near key t >/dev/null; until_ 5 has "$a" x-vergence-remote; sleep 0.3
+    near key t >/dev/null; until_ 5 "! has '$a' image/png"; sleep 0.5
     go clip
     check "$(paste v txt "$b" "$a")" "text from there here"
 
@@ -157,6 +159,17 @@ E
     viewer; go vergence-remote-viewer; until_ 8 has "$b" text/plain; was=$?
     end viewer
     check "$(yes_if "[ $was = 0 ] && until_ 6 '! has \"$b\" text/plain'")" "and what was copied here is gone from there"
+
+    # A view of this very session under another name: its one clipboard stays
+    # as it is, not handed round and round.
+    echo again >"$kept/remote-machines"
+    go clip; near key t >/dev/null; sleep 0.3
+    viewer again; sleep 3; go vergence-remote-viewer; sleep 1
+    cp "$a/kinds" "$OUT/kinds-1"; sleep 1; cp "$a/kinds" "$OUT/kinds-2"
+    check "$(yes_if "near remote list | grep -q . && grep -q '^x-vergence-copy/' '$OUT/kinds-1' && cmp -s '$OUT/kinds-1' '$OUT/kinds-2' && near clipboard | grep -q 'native client'")" "a view of this same session leaves its clipboard alone"
+    go clip
+    check "$(paste v txt "$a" "$a")" "and it is pasted as ever"
+    end viewer
 
     # A computer that is not on the list: not shared until asked.
     : >"$kept/remote-machines"; rm -f "$kept/remote-clipboard"

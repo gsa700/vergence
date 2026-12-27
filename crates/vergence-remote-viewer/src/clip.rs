@@ -11,7 +11,7 @@
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
-use vergence_remote::clip::{Msg, Traffic, What, Why, kinds_of};
+use vergence_remote::clip::{Msg, Queue, Traffic, What, Why, copy_mark, kinds_of, new_mark};
 
 /// For the window to do ([`vergence_ui::Window::offer`], `paste_as`).
 #[derive(Debug, PartialEq)]
@@ -28,16 +28,21 @@ pub struct Clip {
     on: bool,
     /// The window has the keyboard.
     focused: bool,
-    /// A kind of this window's own among those it offers, to know them by.
-    mark: String,
+    /// The mark of the copy on the clipboard here.
+    mark: Option<u64>,
     /// The kinds on the clipboard here, if copied here.
     here: Vec<String>,
     /// That is newer than what the far side was told.
     news: bool,
     /// Our last offer to it.
     ours: u32,
+    /// The last offer heard from it.
+    seen: u32,
     /// Its offer that is on the clipboard here.
     theirs: Option<u32>,
+    /// Those put there and not heard of from this desktop yet (which refuses
+    /// one if the keyboard went elsewhere meanwhile), and their marks.
+    putting: Vec<(u32, u64)>,
     /// Pastes there waiting for this desktop to hand over what was copied.
     asked: Vec<(u32, What, String)>,
     /// Something to tell the person.
@@ -48,19 +53,19 @@ const THERE: &str = "What was copied here is too large to paste there";
 const HERE: &str = "What was copied there is too large to paste here";
 
 impl Clip {
-    pub fn new(on: bool, send: impl Fn(Msg) + Send + Sync + 'static) -> Clip {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pub fn new(on: bool, queue: Queue, send: impl Fn(Msg) + Send + Sync + 'static) -> Clip {
         Clip {
-            traffic: Traffic::new(send),
+            traffic: Traffic::new(queue, send),
             ready: false,
             on,
             focused: false,
-            mark: format!("x-vergence-remote/{}-{n}", std::process::id()),
+            mark: None,
             here: Vec::new(),
             news: false,
             ours: 0,
+            seen: 0,
             theirs: None,
+            putting: Vec::new(),
             asked: Vec::new(),
             word: Arc::default(),
         }
@@ -75,13 +80,25 @@ impl Clip {
         self.word.lock().ok()?.take()
     }
 
+    /// Whether anything of either clipboard may pass now.
+    fn live(&self) -> bool {
+        self.ready && self.on && self.focused
+    }
+
     /// What was copied here named to the far side, if that is news to it.
     fn tell(&mut self) {
-        if self.ready && self.on && self.focused && self.news {
+        if self.live() && self.news {
             self.news = false;
             self.ours = self.ours.wrapping_add(1);
             let has = |w: What| w.best(&self.here).is_some();
-            self.traffic.say(Msg::Offer { offer: self.ours, text: has(What::Text), picture: has(What::Picture) });
+            self.traffic.say(Msg::Offer {
+                offer: self.ours,
+                text: has(What::Text),
+                picture: has(What::Picture),
+                // (A desktop from before the marks names none.)
+                copy: self.mark.unwrap_or_else(new_mark),
+                seen: self.seen,
+            });
         }
     }
 
@@ -92,12 +109,20 @@ impl Clip {
 
     /// The clipboard here changed.
     pub fn changed(&mut self, kinds: &[String]) {
-        if kinds.contains(&self.mark) {
+        let mark = copy_mark(kinds);
+        if mark.is_some() && mark == self.mark {
+            return;
+        }
+        self.mark = mark;
+        if let Some(i) = self.putting.iter().position(|p| Some(p.1) == mark) {
+            self.theirs = self.putting.drain(..=i).next_back().map(|p| p.0);
+            self.here.clear();
+            self.news = false;
             return;
         }
         self.theirs = None;
+        self.news = !kinds.is_empty() || !self.here.is_empty();
         self.here = kinds.to_vec();
-        self.news = true;
         self.tell();
     }
 
@@ -106,29 +131,54 @@ impl Clip {
         match m {
             Msg::Share { on } => {
                 self.ready = on;
-                if on && self.on {
+                if !on {
+                    self.traffic.stop();
+                    return self.let_go();
+                }
+                if self.on {
                     self.traffic.say(Msg::Share { on: true });
                     self.tell();
                 }
             }
-            Msg::Offer { offer, text, picture } if self.on && self.focused => {
+            Msg::Offer { offer, text, picture, copy, seen } => {
+                self.seen = offer;
+                // Ours crossed it, and was passed over there: said again if
+                // this one does not take its place.
+                let again = seen != self.ours && !self.here.is_empty() && self.theirs.is_none();
+                if !self.live() {
+                    self.news |= again;
+                    return None;
+                }
                 if !text && !picture {
+                    self.news |= again;
+                    self.tell();
                     return self.let_go();
                 }
-                self.theirs = Some(offer);
-                self.here.clear();
-                self.news = false;
-                return Some(Act::Offer(kinds_of(text, picture).into_iter().chain([self.mark.clone()]).collect()));
+                // What is here already, come back round.
+                if self.mark == Some(copy) && self.theirs.is_none() {
+                    return None;
+                }
+                if self.mark == Some(copy) {
+                    self.theirs = Some(offer);
+                    return None;
+                }
+                if self.putting.len() == 32 {
+                    self.putting.remove(0);
+                }
+                self.putting.push((offer, copy));
+                return Some(Act::Offer(kinds_of(text, picture, copy)));
             }
-            Msg::Offer { .. } => {}
             Msg::Ask { id, offer, what } => {
-                let current = self.on && self.focused && self.theirs.is_none() && offer == self.ours;
-                match what.best(&self.here).filter(|_| current && self.asked.len() < 8) {
+                let current = self.live() && self.theirs.is_none() && offer == self.ours;
+                let room = self.asked.len() < 4 && self.traffic.may_give();
+                match what.best(&self.here).filter(|_| current && room) {
                     Some(kind) => {
                         self.asked.push((id, what, kind.to_string()));
                         return Some(Act::Paste(kind.to_string()));
                     }
-                    None => self.traffic.say(Msg::End { id, why: Why::Gone }),
+                    None => {
+                        self.traffic.say(Msg::End { id, why: Why::Gone });
+                    }
                 }
             }
             m => {
@@ -147,8 +197,9 @@ impl Clip {
     pub fn data(&mut self, kind: &str, pipe: Option<OwnedFd>, wake: impl FnOnce() + Send + 'static) {
         let Some(i) = self.asked.iter().position(|a| a.2 == kind) else { return };
         let (id, what, _) = self.asked.remove(i);
-        let Some(pipe) = pipe.filter(|_| self.on) else {
-            return self.traffic.say(Msg::End { id, why: Why::Gone });
+        let Some(pipe) = pipe.filter(|_| self.ready && self.on) else {
+            self.traffic.say(Msg::End { id, why: Why::Gone });
+            return;
         };
         let word = self.word.clone();
         self.traffic.give(id, what, pipe, move |why| {
@@ -171,7 +222,8 @@ impl Clip {
     /// What was copied there is on the clipboard here no more: it is not
     /// there now, sharing was turned off, or the connection is over.
     pub fn let_go(&mut self) -> Option<Act> {
-        self.theirs.take().map(|_| Act::Offer(Vec::new()))
+        let (had, putting) = (self.theirs.take().is_some(), !std::mem::take(&mut self.putting).is_empty());
+        (had || putting).then(|| Act::Offer(Vec::new()))
     }
 
     pub fn share(&mut self, on: bool) -> Option<Act> {
@@ -192,11 +244,11 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
-    const TEXT: Msg = Msg::Offer { offer: 7, text: true, picture: false };
+    const TEXT: Msg = Msg::Offer { offer: 7, text: true, picture: false, copy: 70, seen: 0 };
 
     fn clip(on: bool) -> (Clip, Receiver<Msg>) {
         let (tx, rx) = channel();
-        (Clip::new(on, move |m| drop(tx.send(m))), rx)
+        (Clip::new(on, Queue::default(), move |m| drop(tx.send(m))), rx)
     }
 
     fn kinds(k: &[&str]) -> Vec<String> {
@@ -216,15 +268,16 @@ mod tests {
     fn a_copy_here_is_told_once_and_only_from_the_window() {
         let (mut c, rx) = live();
         c.focus(false);
-        c.changed(&kinds(&["text/plain", "text/html"]));
+        c.changed(&kinds(&["text/plain", "text/html", "x-vergence-copy/a"]));
         assert!(rx.try_recv().is_err(), "the person is elsewhere");
         c.focus(true);
-        assert_eq!(rx.try_recv(), Ok(Msg::Offer { offer: 1, text: true, picture: false }));
+        assert_eq!(rx.try_recv(), Ok(Msg::Offer { offer: 1, text: true, picture: false, copy: 10, seen: 0 }));
         c.focus(false);
         c.focus(true);
+        c.changed(&kinds(&["text/plain", "text/html", "x-vergence-copy/a"]));
         assert!(rx.try_recv().is_err(), "no news");
-        c.changed(&kinds(&["image/png"]));
-        assert_eq!(rx.try_recv(), Ok(Msg::Offer { offer: 2, text: false, picture: true }));
+        c.changed(&kinds(&["image/png", "x-vergence-copy/b"]));
+        assert_eq!(rx.try_recv(), Ok(Msg::Offer { offer: 2, text: false, picture: true, copy: 11, seen: 0 }));
     }
 
     #[test]
@@ -237,9 +290,74 @@ mod tests {
         c.focus(true);
         assert!(rx.try_recv().is_err(), "an echo");
         // Another window's offer is not ours, though marked as one of these.
-        c.changed(&kinds(&["text/plain", "x-vergence-remote/1-9"]));
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/99"]));
         assert!(matches!(rx.try_recv(), Ok(Msg::Offer { text: true, .. })));
         assert_eq!(c.let_go(), None, "and is not ours to take away");
+    }
+
+    #[test]
+    fn a_copy_that_comes_back_round_is_not_taken() {
+        let (mut c, rx) = live();
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/46"]));
+        rx.try_recv().unwrap();
+        assert_eq!(c.hear(TEXT), None, "the same copy (70 is 0x46)");
+        assert_eq!(c.hear(Msg::Ask { id: 1, offer: 1, what: What::Text }), Some(Act::Paste("text/plain".into())));
+    }
+
+    #[test]
+    fn an_offer_this_desktop_refused_is_not_pasted_from() {
+        let (mut c, rx) = live();
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/1"]));
+        assert!(c.hear(TEXT).is_some());
+        // Another program's copy came first; ours may still be taken.
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/2"]));
+        rx.try_iter().count();
+        let (r, w) = std::io::pipe().unwrap();
+        c.wanted("text/plain", w.into());
+        assert!(rx.try_recv().is_err(), "nothing of theirs is here");
+        drop(r);
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/46"]));
+        assert!(rx.try_recv().is_err(), "taken after all, and no news to them");
+        assert_eq!(c.let_go(), Some(Act::Offer(Vec::new())));
+    }
+
+    #[test]
+    fn two_copies_there_at_once_are_both_theirs() {
+        let (mut c, rx) = live();
+        assert!(c.hear(TEXT).is_some());
+        assert!(c.hear(Msg::Offer { offer: 8, text: true, picture: false, copy: 0x80, seen: 0 }).is_some());
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/46"]));
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/80"]));
+        assert!(rx.try_recv().is_err(), "neither is said back");
+        c.wanted("text/plain", std::io::pipe().unwrap().1.into());
+        assert!(matches!(rx.try_recv(), Ok(Msg::Ask { offer: 8, .. })), "the last is pasted");
+    }
+
+    #[test]
+    fn a_copy_that_crossed_an_empty_one_is_said_again() {
+        let (mut c, rx) = live();
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/1"]));
+        rx.try_recv().unwrap();
+        let empty = |seen| Msg::Offer { offer: 4, text: false, picture: false, copy: 0, seen };
+        assert_eq!(c.hear(empty(1)), None);
+        assert!(rx.try_recv().is_err(), "ours was heard before that");
+        assert_eq!(c.hear(empty(0)), None);
+        assert_eq!(rx.try_recv(), Ok(Msg::Offer { offer: 2, text: true, picture: false, copy: 1, seen: 4 }));
+    }
+
+    #[test]
+    fn a_host_that_does_not_share_gets_nothing() {
+        let (mut c, rx) = clip(true);
+        c.focus(true);
+        c.changed(&kinds(&["text/plain"]));
+        let ask = |id| Msg::Ask { id, offer: 0, what: What::Text };
+        assert_eq!((c.hear(ask(1)), c.hear(TEXT)), (None, None), "it never said so");
+        c.hear(Msg::Share { on: true });
+        assert!(c.hear(TEXT).is_some());
+        assert_eq!(c.hear(Msg::Share { on: false }), Some(Act::Offer(Vec::new())), "what was theirs goes");
+        rx.try_iter().count();
+        assert_eq!((c.hear(Msg::Ask { id: 2, offer: 1, what: What::Text }), c.hear(TEXT)), (None, None));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Msg::End { id: 2, why: Why::Gone }]);
     }
 
     #[test]
