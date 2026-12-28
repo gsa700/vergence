@@ -81,6 +81,7 @@ mod launcher;
 mod lock;
 mod low_battery;
 mod meaning;
+mod measure;
 mod memory;
 mod menu;
 mod monitors;

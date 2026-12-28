@@ -455,6 +455,8 @@ impl Server {
                     ServerMsg::Error { serial, code: vergence_protocol::bus::ErrorCode::Denied, message },
                 ),
             },
+            // A screen filled for a meter to read (measure.rs; bus v75).
+            ClientMsg::Measure { serial, screen, color } => self.measure_asked(id, serial, screen, color),
             // An app opens the Log Out dialog (session_dialog.rs; bus v60):
             // Settings after a login shell change. The person answers it.
             ClientMsg::LogOutDialog { serial } => {
@@ -859,6 +861,7 @@ impl Server {
         }
         // Its native windows go with it (native.rs), and its tiles (tiles.rs).
         self.native_forget(id);
+        self.measure_forget(id);
         self.holds_changed();
         self.latency.client_gone(id);
         self.tiles_forget(id);

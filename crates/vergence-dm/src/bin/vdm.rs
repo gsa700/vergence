@@ -2542,11 +2542,12 @@ fn main() {
                         VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     });
                 }
-            } else if line.trim().starts_with("brightness") {
+            } else if line.trim().starts_with("brightness") || vergence_dm::monitor::is_ours(&line) {
                 let parts: Vec<String> = line.split_whitespace().map(str::to_string).collect();
                 let allowed = uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u)));
                 let known = (parts.len() == 1 && parts[0] == "brightness-list")
-                    || (parts.len() == 3 && parts[0] == "brightness");
+                    || (parts.len() == 3 && parts[0] == "brightness")
+                    || vergence_dm::monitor::is_ours(&line);
                 if !known {
                     let _ = s.write_all(b"no: not understood\n");
                 } else if !allowed {
@@ -2560,6 +2561,14 @@ fn main() {
                     std::thread::spawn(move || {
                         let answer = if parts[0] == "brightness-list" {
                             format!("ok {}", vergence_dm::brightness::list_externals())
+                        } else if vergence_dm::monitor::is_ours(&parts[0]) {
+                            // A monitor's color controls (monitor.rs).
+                            let asked = parts.join(" ");
+                            let answer = vergence_dm::monitor::answer(&asked);
+                            if parts[0] == "monitor-set" {
+                                log(&format!("{asked} for {who}: {answer}"));
+                            }
+                            answer
                         } else {
                             match vergence_dm::brightness::set_named(&parts[1], &parts[2]) {
                                 Ok(()) => "ok".to_string(),

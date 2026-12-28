@@ -462,6 +462,11 @@ impl Server {
     /// A button pressed or released. The mouse, a pointing finger and `vctl
     /// press`/`release` come here.
     pub fn handle_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        let pressed = state == ButtonState::Pressed;
+        let hidden = pressed && !self.session_locked() && self.measure_at(self.pointer_location());
+        if self.measure_eats(button, pressed, hidden) {
+            return;
+        }
         self.dispatch_sync();
         self.tab_hold_check();
         let pos = self.pointer_location();
@@ -495,6 +500,9 @@ impl Server {
     ) {
         self.dispatch_sync();
         let pos = self.pointer_location();
+        if self.measure_at(pos) {
+            return;
+        }
         let under = self.target_at(pos);
         let out = self.input.seat.axis(under);
         self.apply(out, pos, time, &Came::Axis { frame, source, dx, dy, v120x, v120y });

@@ -141,7 +141,7 @@ pub fn externals_in(root: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// One line to vdm on its power socket, one line back.
-fn ask_vdm(line: &str, wait: Duration) -> Result<String, String> {
+pub(crate) fn ask_vdm(line: &str, wait: Duration) -> Result<String, String> {
     let mut s = UnixStream::connect(crate::paths::POWER_SOCKET).map_err(|e| format!("vdm is not running ({e})"))?;
     let _ = s.set_read_timeout(Some(wait));
     s.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?;

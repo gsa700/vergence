@@ -2235,6 +2235,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-calibrate"
+version = "0.7.1"
+dependencies = [
+ "vergence-dm",
+ "vergence-meter",
+ "vergence-protocol",
+]
+
+[[package]]
 name = "vergence-closeup"
 version = "0.7.6"
 dependencies = [
