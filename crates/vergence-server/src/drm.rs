@@ -1228,8 +1228,9 @@ fn setup_changed(
     let edids: Vec<Vec<u8>> =
         state.backend.as_ref().map(|b| b.surfaces.values().map(|s| s.edid.clone()).collect()).unwrap_or_default();
     state.set_setup(&edids);
-    // A setup with a screen in memory is a test's: never saved (memory.rs).
-    if state.backend.as_ref().is_some_and(|b| b.surfaces.keys().any(|k| k.0 == MEMORY)) {
+    // A setup with a screen in memory is a test's, never saved (memory.rs),
+    // unless it is Remote's desktop, a person's.
+    if !crate::monitorless() && state.backend.as_ref().is_some_and(|b| b.surfaces.keys().any(|k| k.0 == MEMORY)) {
         state.memory.mark_test_setup();
     }
     lay_out(state);
@@ -2266,6 +2267,12 @@ pub fn run_headless(
     Ok(())
 }
 
+/// Who the screen of a session with no monitors is, whatever size it starts
+/// at: were it a new one for each size, windows would have no places at the
+/// next login from a viewer whose window differs by a pixel. Kept as it is:
+/// places are remembered under it.
+const REMOTE_SCREEN: ((u32, u32), (u32, u32), &str) = ((1920, 1080), (531, 299), "REMOTE");
+
 /// A screen in memory: its mode in pixels, its size in mm, its rate in mHz.
 pub type ScreenSpec = ((u32, u32), (u32, u32), u32);
 
@@ -2770,7 +2777,12 @@ pub fn add_memory_screen(
     let dh = state.display_handle.clone();
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
     let others: Vec<Vec<u8>> = b.surfaces.values().map(|s| s.edid.clone()).collect();
-    let identity = crate::monitors::identity(&edid, &others);
+    let identity = if crate::monitorless() {
+        let (px, mm, name) = REMOTE_SCREEN;
+        crate::monitors::identity(&fake_screen_edid(px, mm, name), &others)
+    } else {
+        crate::monitors::identity(&edid, &others)
+    };
     let id = vergence_profile::monitor_id(&identity);
     let parsed = vergence_edid::Edid::parse(&edid).ok();
     let mm = parsed.as_ref().and_then(|e| e.physical_size_mm()).map(|(a, c)| (a as u32, c as u32));

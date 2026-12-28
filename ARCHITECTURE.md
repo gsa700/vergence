@@ -408,11 +408,13 @@ All of it is the user's alone: the server makes these folders 0700 at start.
 - `~/.config/vergence/settings.toml`: theme, icons, cursor and fonts, also
   served to X11 apps as XSETTINGS.
 - `~/.config/vergence/server-windows.toml`: window memory (Contract 2), per
-  monitor setup and per resolution and scale of it.
+  monitor setup and per resolution and scale of it. Vergence Remote's desktop
+  (a session with no monitors) keeps its own, `server-windows-remote.toml`.
 - `~/.config/vergence/control-socket`: if this file exists, an installed
   session turns on the control socket.
 - `~/.local/state/vergence/`: the server's log (`server.log`), the running
-  apps for session restore (`session.toml`), monitors and input devices seen,
+  apps for session restore (`session.toml`; `session-remote.toml` for
+  Remote's desktop), monitors and input devices seen,
   agent grants and their log (`agents.tsv`, `agents.log`), dock and app-menu
   state, and each app's own state (the editor's unsaved work, the file
   dialog's recent places, Reader's places, and so on).

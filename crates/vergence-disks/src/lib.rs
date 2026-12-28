@@ -9,13 +9,17 @@
 //! table and file systems are parsed by the kernel and udev (or GEOM), never by us. Everything
 //! here is text the system already wrote.
 //!
-//! Start reading: [`disks`] and [`pools`]; the pure parsers below them are what the tests check.
+//! Start reading: [`disks`], [`pools`] and [`btrfs_volumes`]; the pure parsers
+//! below them are what the tests check.
 
 use std::collections::HashMap;
 
+mod btrfs;
 mod geom;
 #[cfg(target_os = "linux")]
 mod linux;
+
+pub use btrfs::{BtrfsFs, volume_for};
 
 /// Where a disk lives, for the sidebar's groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,16 +115,34 @@ pub struct Pool {
     pub free: u64,
     /// "ONLINE", "DEGRADED", "FAULTED"...
     pub health: String,
-    /// (device as zpool names it, its state).
+    /// (device as zpool names it, its state). Leaf disks only, for matching a partition to its pool.
     pub members: Vec<(String, String)>,
+    /// The pool's vdev tree: mirrors, RAID-Z, spares, logs and cache, with each disk under them.
+    pub tree: Vec<Vdev>,
     /// zpool's scan line: "scrub repaired 0B in 00:01:02 with 0 errors on Sun Nov 22 ...".
     pub scan: String,
     /// zpool's errors line: "No known data errors".
     pub errors: String,
 }
 
+/// One line of a pool's vdev tree.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Vdev {
+    pub name: String,
+    /// "disk", "mirror", "raidz", "spare", "log", "cache", "special", "dedup".
+    pub kind: String,
+    pub state: String,
+    pub read_errors: u64,
+    pub write_errors: u64,
+    pub cksum_errors: u64,
+    pub children: Vec<Vdev>,
+}
+
 /// Every disk the system knows, internal first, by name.
 pub fn disks() -> Vec<Disk> {
+    if let Some(dir) = fixture_dir() {
+        return disks_from_fixture(&dir);
+    }
     // A mount not answering: the disks without how full each is, this time.
     let fs = vergence_sysinfo::file_systems().unwrap_or_default();
     let pools = pools();
@@ -214,8 +236,11 @@ fn attach_mount(p: &mut Part, mounts: &[(String, String, String)], fs: &[vergenc
 }
 
 /// Every ZFS pool, with `zpool` run as the person (read-only; any user may). None when ZFS is
-/// not there.
+/// not there. A fixture folder, when `VERGENCE_DISKS_FIXTURE` is set, stands in for the tool.
 pub fn pools() -> Vec<Pool> {
+    if let Some(dir) = fixture_dir() {
+        return pools_from_fixture(&dir);
+    }
     let run = |args: &[&str]| {
         std::process::Command::new(system_tool("zpool"))
             .args(args)
@@ -229,6 +254,95 @@ pub fn pools() -> Vec<Pool> {
     let mut pools = parse_zpool_list(&list);
     for p in &mut pools {
         if let Some(status) = run(&["status", "-p", &p.name]) {
+            parse_zpool_status(&status, p);
+        }
+    }
+    pools
+}
+
+/// Every Btrfs volume any user may read from sysfs.
+pub fn btrfs_volumes() -> Vec<BtrfsFs> {
+    btrfs::volumes()
+}
+
+fn fixture_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("VERGENCE_DISKS_FIXTURE").map(std::path::PathBuf::from)
+}
+
+/// A fixture disk list: one `disk` line, then its `part` lines. Made-up names only.
+fn disks_from_fixture(dir: &std::path::Path) -> Vec<Disk> {
+    let text = std::fs::read_to_string(dir.join("disks.txt")).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut cur: Option<Disk> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k {
+            "disk" => {
+                if let Some(d) = cur.take() {
+                    out.push(d);
+                }
+                cur = Some(Disk { name: v.to_string(), ..Default::default() });
+            }
+            "kind" => {
+                if let Some(d) = cur.as_mut() {
+                    d.kind = match v {
+                        "External" => Some(Kind::External),
+                        "Image" => Some(Kind::Image),
+                        _ => Some(Kind::Internal),
+                    };
+                }
+            }
+            "bus" => set_disk(&mut cur, |d| d.bus = v.to_string()),
+            "model" => set_disk(&mut cur, |d| d.model = v.to_string()),
+            "serial" => set_disk(&mut cur, |d| d.serial = v.to_string()),
+            "firmware" => set_disk(&mut cur, |d| d.firmware = v.to_string()),
+            "size" => set_disk(&mut cur, |d| d.size = v.parse().unwrap_or(0)),
+            "scheme" => set_disk(&mut cur, |d| d.scheme = v.to_string()),
+            "part" => {
+                if let Some(d) = cur.as_mut() {
+                    d.parts.push(Part { name: v.to_string(), ..Default::default() });
+                }
+            }
+            "index" | "start" | "part-size" | "fs" | "uuid" | "label" | "ptype" | "mount" => {
+                if let Some(p) = cur.as_mut().and_then(|d| d.parts.last_mut()) {
+                    match k {
+                        "index" => p.index = v.parse().unwrap_or(0),
+                        "start" => p.start = v.parse().unwrap_or(0),
+                        "part-size" => p.size = v.parse().unwrap_or(0),
+                        "fs" => p.fs = v.to_string(),
+                        "uuid" => p.uuid = v.to_string(),
+                        "label" => p.label = v.to_string(),
+                        "ptype" => p.ptype = v.to_string(),
+                        "mount" => p.mount = Some(v.to_string()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(d) = cur {
+        out.push(d);
+    }
+    out
+}
+
+fn set_disk(cur: &mut Option<Disk>, f: impl FnOnce(&mut Disk)) {
+    if let Some(d) = cur.as_mut() {
+        f(d);
+    }
+}
+
+fn pools_from_fixture(dir: &std::path::Path) -> Vec<Pool> {
+    let list = std::fs::read_to_string(dir.join("zpool-list.txt")).unwrap_or_default();
+    let mut pools = parse_zpool_list(&list);
+    for p in &mut pools {
+        let status = std::fs::read_to_string(dir.join(format!("zpool-status-{}.txt", p.name))).unwrap_or_default();
+        if !status.is_empty() {
             parse_zpool_status(&status, p);
         }
     }
@@ -252,12 +366,16 @@ pub fn parse_zpool_list(text: &str) -> Vec<Pool> {
         .collect()
 }
 
-/// `zpool status -p <pool>`: the scan and errors lines, and the members under the pool's own
-/// line in its config table (vdev groups such as "mirror-0" are not members; their disks are).
+/// `zpool status -p <pool>`: the scan and errors lines, and the vdev tree under the pool's
+/// own line. Leaf disks are also kept in `members`, for matching a partition to its pool.
 pub fn parse_zpool_status(text: &str, pool: &mut Pool) {
+    pool.members.clear();
+    pool.tree.clear();
     let mut in_config = false;
     let mut pool_indent = None;
     let mut last_key = "";
+    // Open groups, deepest last: (indent, index path into pool.tree).
+    let mut stack: Vec<(usize, Vec<usize>)> = Vec::new();
     for line in text.lines() {
         let t = line.trim();
         if let Some((k, v)) = t.split_once(':')
@@ -279,19 +397,44 @@ pub fn parse_zpool_status(text: &str, pool: &mut Pool) {
                 in_config = false;
                 continue;
             }
-            let indent = line.len() - line.trim_start().len();
+            let indent = indent_of(line);
             let mut w = t.split_whitespace();
             let (Some(name), state) = (w.next(), w.next()) else { continue };
             if name == "NAME" {
                 continue;
             }
+            let read_errors = w.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let write_errors = w.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let cksum_errors = w.next().and_then(|n| n.parse().ok()).unwrap_or(0);
             match pool_indent {
                 None if name == pool.name => pool_indent = Some(indent),
                 Some(pi) if indent > pi => {
-                    let group = ["mirror", "raidz", "draid", "spare", "log", "cache", "special", "dedup", "logs"]
-                        .iter()
-                        .any(|g| name.starts_with(g));
-                    if !group {
+                    while stack.last().is_some_and(|(i, _)| *i >= indent) {
+                        stack.pop();
+                    }
+                    let vdev = Vdev {
+                        name: name.to_string(),
+                        kind: vdev_kind(name),
+                        state: state.unwrap_or("").to_string(),
+                        read_errors,
+                        write_errors,
+                        cksum_errors,
+                        children: Vec::new(),
+                    };
+                    let path = if let Some((_, parent)) = stack.last() {
+                        let mut path = parent.clone();
+                        let kids = vdev_children_mut(&mut pool.tree, parent);
+                        path.push(kids.len());
+                        kids.push(vdev);
+                        path
+                    } else {
+                        let path = vec![pool.tree.len()];
+                        pool.tree.push(vdev);
+                        path
+                    };
+                    if vdev_kind(name) != "disk" {
+                        stack.push((indent, path));
+                    } else {
                         pool.members.push((name.to_string(), state.unwrap_or("").to_string()));
                     }
                 }
@@ -304,6 +447,94 @@ pub fn parse_zpool_status(text: &str, pool: &mut Pool) {
             pool.scan.push_str(t);
         }
     }
+}
+
+/// Leading whitespace, with a tab taken as eight columns, as `zpool status` prints.
+fn indent_of(line: &str) -> usize {
+    let mut n = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => n += 1,
+            '\t' => n += 8 - (n % 8),
+            _ => break,
+        }
+    }
+    n
+}
+
+fn vdev_children_mut<'a>(tree: &'a mut [Vdev], path: &[usize]) -> &'a mut Vec<Vdev> {
+    let mut kids = tree;
+    for (n, &i) in path.iter().enumerate() {
+        if n + 1 == path.len() {
+            return &mut kids[i].children;
+        }
+        kids = &mut kids[i].children;
+    }
+    unreachable!("a vdev path is never empty")
+}
+
+/// What a config name is: a group, or a disk.
+pub fn vdev_kind(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    // ZFS names a group raidz2-0, draid2:4d:8c:1s-0, replacing-0: the kind is
+    // the start of the name, then a digit, a hyphen or a colon.
+    for (prefix, kind) in [
+        ("mirror", "mirror"),
+        ("raidz", "raidz"),
+        ("draid", "draid"),
+        ("replacing", "replacing"),
+        ("spares", "spare"),
+        ("spare", "spare"),
+        ("logs", "log"),
+        ("log", "log"),
+        ("cache", "cache"),
+        ("special", "special"),
+        ("dedup", "dedup"),
+    ] {
+        if group_named(&n, prefix) {
+            return kind.into();
+        }
+    }
+    "disk".into()
+}
+
+fn group_named(n: &str, prefix: &str) -> bool {
+    if n == prefix {
+        return true;
+    }
+    let Some(rest) = n.strip_prefix(prefix) else { return false };
+    rest.starts_with('-') || rest.starts_with(':') || rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+/// How far a scrub or resilver has got. OpenZFS prints "35% done" or "25.86% done".
+pub fn scan_percent(scan: &str) -> Option<f32> {
+    let at = scan.find("% done")?;
+    let head = &scan[..at];
+    let start = head
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_ascii_digit() || *c == '.'))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let n: f32 = head[start..].parse().ok()?;
+    (0.0..=100.0).contains(&n).then_some(n)
+}
+
+/// The percent as the page shows it: 25% or 25.9%.
+pub fn scan_percent_words(scan: &str) -> Option<String> {
+    let n = scan_percent(scan)?;
+    if (n - n.round()).abs() < 0.05 { Some(format!("{}%", n.round() as u8)) } else { Some(format!("{n:.1}%")) }
+}
+
+/// Whether a scan is under way. A paused scrub still prints "% done".
+pub fn scan_running(scan: &str) -> bool {
+    let s = scan.to_ascii_lowercase();
+    !s.contains("paused") && (s.contains("in progress") || s.contains("% done"))
+}
+
+/// Whether a scrub or resilver is paused.
+pub fn scan_paused(scan: &str) -> bool {
+    scan.to_ascii_lowercase().contains("paused")
 }
 
 /// A file system's name as the system spells it, in words.

@@ -156,6 +156,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GREETER.store(true, std::sync::atomic::Ordering::Relaxed);
         tracing::info!("greeter: the login screen; no program is started, no session bus, no X11");
     }
+    // Before the server reads what it remembers: Remote's desktop has a memory of its own.
+    let has = |flag: &str| std::env::args().any(|a| a == flag);
+    if has("--headless") && has("--monitorless") && !has("--drm") {
+        MONITORLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let mut state = Server::new(&mut event_loop, display);
     state.start_wallpaper();
     if !greeter() {
@@ -180,9 +185,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         crate::drm::run(&mut event_loop, &mut state)?;
     } else if args.iter().any(|a| a == "--headless") {
         HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        if args.iter().any(|a| a == "--monitorless") {
-            MONITORLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
         let screens: Vec<String> = args.windows(2).filter(|w| w[0] == "--screen").map(|w| w[1].clone()).collect();
         crate::drm::run_headless(&mut event_loop, &mut state, &screens)?;
     } else {
