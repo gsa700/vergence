@@ -85,7 +85,8 @@ E
     viewer
     i=0; while ! far windows >/dev/null 2>&1 && [ $i -lt 100 ]; do sleep 0.25; i=$((i + 1)); done
     far spawn "$TARGET/examples/clip $b" >/dev/null
-    there far clip
+    # Nobody there asked for it, so the desktop keeps the keyboard.
+    there far clip; far focus "$(index far clip)" >/dev/null
     go vergence-remote-viewer
     check "$(yes_if "until_ 5 has '$b' text/plain")" "text copied here before connecting is on the clipboard there"
     check "$(paste v txt "$a" "$b")" "and is pasted there, byte for byte"
