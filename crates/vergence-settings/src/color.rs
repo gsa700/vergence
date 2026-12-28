@@ -72,7 +72,13 @@ enum Step {
     Starting,
     Finding,
     Setting,
-    Colors { done: u32, of: u32, checking: bool },
+    /// Stopped: the monitor put back.
+    Restoring,
+    Colors {
+        done: u32,
+        of: u32,
+        checking: bool,
+    },
 }
 
 /// What is being done, to one screen at a time.
@@ -147,6 +153,7 @@ impl Job {
         let step = match (words.next(), words.next(), words.next()) {
             (Some("@finding"), ..) => Step::Finding,
             (Some("@setting"), ..) => Step::Setting,
+            (Some("@restoring"), ..) => Step::Restoring,
             (Some(what @ ("@measuring" | "@checking")), Some(done), Some(of)) => {
                 let (Ok(done), Ok(of)) = (done.parse(), of.parse()) else { return };
                 if done == 0 {
@@ -159,12 +166,18 @@ impl Job {
         self.step = step;
     }
 
+    /// By its button here, or by Escape on the screen being measured.
+    fn stopping(&self) -> bool {
+        self.input.is_none() || self.step == Step::Restoring
+    }
+
     fn words(&self) -> String {
-        if self.input.is_none() && self.work != Work::Remove {
-            return "Stopping, and putting the monitor back as it was.".into();
+        if self.stopping() && self.work != Work::Remove {
+            return "Stopping, and putting the monitor back as it was. This takes some seconds.".into();
         }
         let what = match self.step {
             _ if self.work == Work::Remove => return "Putting the monitor back as it was before.".into(),
+            Step::Restoring => return String::new(),
             Step::Starting => "Starting the colorimeter.".to_string(),
             Step::Finding => "Looking for the colorimeter on this screen.".into(),
             Step::Setting => "Setting the monitor's own brightness and white.".into(),
@@ -300,7 +313,14 @@ impl App {
                 }
             }
             ColorMsg::Told(line) => {
-                if let Some(j) = &mut self.color.job {
+                if let Some(level) = line.strip_prefix("@brightness ").and_then(|b| b.parse::<u32>().ok()) {
+                    let id = self.color.job.as_ref().map(|j| j.id.as_str());
+                    let screen = self.outputs.iter().find(|o| Some(o.id.as_str()) == id).map(|o| o.name.clone());
+                    if let Some(screen) = screen.filter(|_| level <= 100) {
+                        self.brightness.retain(|(c, _)| *c != screen);
+                        self.brightness.push((screen, level));
+                    }
+                } else if let Some(j) = &mut self.color.job {
                     j.told(&line);
                 }
             }
@@ -365,6 +385,11 @@ impl App {
         window.open_window(vergence_widgets::window(ask));
     }
 
+    /// The brightness this screen was calibrated at, if it was.
+    pub(crate) fn calibrated_brightness(&self, o: &OutputInfo) -> Option<u32> {
+        self.color.kept.as_ref().filter(|(id, _)| *id == o.id)?.1.as_ref()?.brightness
+    }
+
     /// The group, and its report where the screen has been calibrated.
     pub(crate) fn color_group(&self, o: &OutputInfo) -> Vec<Element<Message>> {
         let small = |t: &str, m: ColorMsg| {
@@ -389,7 +414,7 @@ impl App {
                 let neutral = if f.apart.is_some_and(|a| a < 0.005) { ", neutral" } else { "" };
                 about = format!("White {:.0} nits{neutral}. ", f.white);
             }
-            about += "Changing the monitor's own brightness or colors makes this untrue.";
+            about += "Changing the monitor's own color settings makes this untrue. Its brightness may be changed: that is mostly how bright white is.";
             if !self.color.meter {
                 about += " Plug in the colorimeter to check it or calibrate again.";
             }
@@ -406,7 +431,7 @@ impl App {
                 Work::Check => "Checking",
                 Work::Remove => "Removing",
             };
-            let stop = if j.input.is_some() && j.work != Work::Remove {
+            let stop = if !j.stopping() && j.work != Work::Remove {
                 button(label("Stop").size(12.0))
                     .padding(Padding::hv(4.0, 12.0))
                     .on_press(Message::Color(ColorMsg::Stop))
@@ -498,6 +523,8 @@ mod tests {
         j.told("@checking 0 42");
         assert_eq!(j.step, Step::Colors { done: 0, of: 42, checking: true });
         assert!(j.words().starts_with("Stopping"), "its input is closed");
+        j.told("@restoring");
+        assert!(j.stopping() && j.words().starts_with("Stopping"));
     }
 
     #[test]

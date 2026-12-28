@@ -282,11 +282,25 @@ impl App {
             });
             if let Some(level) = level {
                 let connector = o.name.clone();
-                rows.push(setting(
-                    "Brightness",
-                    &format!("{level}%"),
+                let calibrated = self.calibrated_brightness(o);
+                let detail = match calibrated {
+                    Some(c) if c == level => format!("{level}%, as calibrated"),
+                    Some(c) => format!("{level}%, calibrated at {c}%"),
+                    None => format!("{level}%"),
+                };
+                let mut controls = Vec::new();
+                if let Some(c) = calibrated.filter(|c| *c != level) {
+                    controls.push(
+                        button(label("Calibrated").size(12.0))
+                            .padding(Padding::hv(3.0, 10.0))
+                            .on_press(Message::Brightness(connector.clone(), c as f32))
+                            .name("Brightness as calibrated"),
+                    );
+                }
+                controls.push(
                     slider(0.0, 100.0, level as f32, move |v| Message::Brightness(connector.clone(), v))
                         .step(1.0)
+                        .marks(calibrated.map(|c| c as f32).into_iter().collect())
                         .width(Length::Fixed(220.0))
                         // A laptop's panel by what it is, as the Display tile says.
                         .name(format!(
@@ -297,7 +311,8 @@ impl App {
                                 screen_label(o)
                             }
                         )),
-                ));
+                );
+                rows.push(setting("Brightness", &detail, row(controls).spacing(10.0).align(Align::Center)));
             }
             rows.extend([
                 setting(

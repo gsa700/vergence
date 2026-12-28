@@ -23,7 +23,8 @@ if [ ! -e "$OUT/finish" ]; then
 fi
 mkdir -p "$color"
 echo profile >"$color/\$(cat "$OUT/id").icc"
-printf 'when 1798000000\nlight white LED\nwhite 119.3\nblack 0.11\napart 0.0003\nbefore 1.19 2.92\nafter 0.27 1.31\n' >"$color/\$(cat "$OUT/id").facts"
+printf 'when 1798000000\nlight white LED\nwhite 119.3\nblack 0.11\napart 0.0003\nbefore 1.19 2.92\nbrightness 35\nafter 0.27 1.31\n' >"$color/\$(cat "$OUT/id").facts"
+echo "@brightness 45"
 echo "@done"
 EOF
     chmod +x "$OUT/bin/vergence-calibrate"
@@ -69,6 +70,13 @@ EOF
     wait_for 5 says vergence-settings 'Contrast'
     check "$(yes_if "says vergence-settings '1085 to 1'")" "the report"
     shot MEM-1 calibrated >/dev/null
+
+    # The level it was calibrated at, and back to it (there is no monitor here
+    # to turn: the page shows what was asked).
+    check "$(yes_if "says vergence-settings '45%, calibrated at 35%'")" "off the brightness it was calibrated at, both are said"
+    press "button:Brightness as calibrated"
+    wait_for 5 says vergence-settings '35%, as calibrated'
+    check "$(yes_if "says vergence-settings '35%, as calibrated'")" "one press goes back to it"
 
     n=$(vctl find "* > choice:Kind of light" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
     vctl act "$(app_index vergence-settings)" "$n" choose "Quantum dots" >/dev/null

@@ -26,6 +26,8 @@ pub struct Facts {
     pub before: Option<Off>,
     /// With its colors corrected.
     pub after: Option<Off>,
+    /// The monitor's own brightness it was measured at, in percent.
+    pub brightness: Option<u32>,
 }
 
 impl Facts {
@@ -33,6 +35,9 @@ impl Facts {
         let mut s = format!("when {}\nlight {}\nwhite {}\nblack {}\n", self.when, self.light, self.white, self.black);
         if let Some(a) = self.apart {
             s += &format!("apart {a}\n");
+        }
+        if let Some(b) = self.brightness {
+            s += &format!("brightness {b}\n");
         }
         for (name, off) in [("before", self.before), ("after", self.after)] {
             if let Some(o) = off {
@@ -56,6 +61,7 @@ impl Facts {
                 "white" => f.white = number(v).unwrap_or(0.0),
                 "black" => f.black = number(v).unwrap_or(0.0),
                 "apart" => f.apart = number(v),
+                "brightness" => f.brightness = v.trim().parse().ok().filter(|b| *b <= 100),
                 "before" => f.before = off(v),
                 "after" => f.after = off(v),
                 _ => {}
@@ -79,9 +85,13 @@ mod tests {
             apart: Some(0.0003),
             before: Some(Off { mean: 1.19, worst: 2.92 }),
             after: Some(Off { mean: 0.27, worst: 1.31 }),
+            brightness: Some(35),
         };
         assert_eq!(Facts::read(&f.words()), f);
         assert_eq!(Facts::read(&Facts::default().words()), Facts::default());
-        assert_eq!(Facts::read("white NaN\nblack -1\nbefore 1\nafter inf 2\nwhen x\n\u{0}\nelse 1"), Facts::default());
+        assert_eq!(
+            Facts::read("white NaN\nblack -1\nbefore 1\nafter inf 2\nwhen x\nbrightness 101\n\u{0}\nelse 1"),
+            Facts::default()
+        );
     }
 }

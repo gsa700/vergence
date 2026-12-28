@@ -125,20 +125,26 @@ impl Screens {
             if let Some(m) = self.bus.try_event().map_err(|e| e.to_string())? {
                 return Ok(Some(m));
             }
-            if until.is_some_and(|t| Instant::now() >= t) {
-                return Ok(None);
-            }
+            // Time up: what has come already is still read, but not waited for.
+            let over = until.is_some_and(|t| Instant::now() >= t);
             const POLLIN: c_short = 1;
             let mut p = PollFd { fd: self.bus.raw_fd(), events: POLLIN, revents: 0 };
             // SAFETY: one valid pollfd, for the length of the call.
-            if unsafe { poll(&mut p, 1, 100) } > 0 && !self.bus.read_ready().map_err(|e| e.to_string())? {
-                return Err("the session ended".into());
+            if unsafe { poll(&mut p, 1, if over { 0 } else { 100 }) } > 0 {
+                if !self.bus.read_ready().map_err(|e| e.to_string())? {
+                    return Err("the session ended".into());
+                }
+            } else if over {
+                return Ok(None);
             }
         }
     }
 
     /// Fills a screen, and returns once it shows.
     fn fill(&mut self, screen: &str, color: Rgb) -> Result<(), Stop> {
+        // Escape since the last color, while the monitor was being set: asking
+        // for another would fill the screen again, and Escape be needed twice.
+        self.still_ours()?;
         let serial = self.bus.next_serial();
         let ask = ClientMsg::Measure { serial, screen: screen.into(), color: Some(color) };
         self.bus.send(&ask).map_err(|e| e.to_string())?;
@@ -151,6 +157,14 @@ impl Screens {
                 Some(_) => {}
                 None => return Err(format!("{screen} did not show the color")),
             }
+        }
+    }
+
+    /// Every screen shows the desktop again, whatever filled it. One that
+    /// cannot be given back now is when this program ends.
+    fn give_back(&mut self) {
+        for (screen, ..) in self.all().unwrap_or_default() {
+            let _ = self.bus.request(|serial| ClientMsg::Measure { serial, screen, color: None });
         }
     }
 
@@ -298,6 +312,19 @@ fn knobs(screen: &str) -> Vec<At> {
     })
 }
 
+/// The screen's own brightness in percent, as everything else counts it.
+fn brightness_now(screen: &str) -> Option<u32> {
+    let at = knobs(screen).into_iter().find(|a| a.knob == Knob::Brightness && a.max > 0)?;
+    Some((u32::from(at.now) * 100 + u32::from(at.max) / 2) / u32::from(at.max))
+}
+
+/// Settings shows a brightness of its own, and would show the old one.
+fn tell_brightness(percent: Option<u32>) {
+    if let Some(b) = percent {
+        tell(format_args!("brightness {b}"));
+    }
+}
+
 fn turn(screen: &str, knob: Knob, value: u16) -> Result<(), Stop> {
     if brightness::is_internal(screen) {
         brightness::ask(screen, value.into())?;
@@ -361,6 +388,16 @@ fn found(screens: &mut Screens, eye: &mut Eye, wanted: Option<&str>) -> Result<S
     let name =
         all.into_iter().find(|(n, ..)| *n == screen).map(|(n, _, model)| if model.is_empty() { n } else { model });
     Err(format!("the meter is on another screen ({}): hang it on this one", name.unwrap_or(screen)))
+}
+
+/// Stopped halfway: the desktop first, for whoever pressed Escape waits for
+/// it, then the monitor, which takes some seconds.
+fn undo(screens: &mut Screens, screen: &str, was: &[At]) {
+    say!("Putting the monitor back as it was.");
+    tell(format_args!("restoring"));
+    screens.give_back();
+    put_back(screen, was);
+    tell_brightness(brightness_now(screen));
 }
 
 fn found_any(screens: &mut Screens, eye: &mut Eye) -> Result<String, Stop> {
@@ -427,8 +464,7 @@ fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<Vec<At>, St
     let o = match done {
         Ok(o) => o,
         Err(why) => {
-            say!("Putting the monitor back as it was.");
-            put_back(screen, &was);
+            undo(screens, screen, &was);
             return Err(why);
         }
     };
@@ -518,8 +554,10 @@ fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Sto
         apart: Some(report.white_apart),
         before: Some(Off { mean: report.now.mean, worst: report.now.worst }),
         after: None,
+        brightness: brightness_now(screen),
     };
     keep(&file.with_extension("facts"), facts.words().as_bytes())?;
+    tell_brightness(facts.brightness);
     let told = format!("{model}\nIts light: {}\n\n{words}\n{}", eye.light, report::readings(&seen));
     keep(&file.with_extension("txt"), told.as_bytes())?;
     say!("Kept in {}, with a report beside it.", file.display());
@@ -565,7 +603,10 @@ fn remove(screens: &mut Screens, screen: &str) -> Result<(), Stop> {
     }
     let first = file.with_extension("first");
     match std::fs::read_to_string(&first) {
-        Ok(kept) if put_back(screen, &first::read(&kept)) => gone(&first),
+        Ok(kept) if put_back(screen, &first::read(&kept)) => {
+            tell_brightness(brightness_now(screen));
+            gone(&first)
+        }
         // Kept, so that it can be tried again.
         Ok(_) => Err("the calibration is removed, but the monitor could not be put back as it was: is it on?".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -618,8 +659,7 @@ fn run() -> Result<(), Stop> {
             if let Err(why) = measure(&mut screens, &mut eye, &screen) {
                 // The profile there is, if any, is of the monitor as it was.
                 if !was.is_empty() {
-                    say!("Putting the monitor back as it was.");
-                    put_back(&screen, &was);
+                    undo(&mut screens, &screen, &was);
                 }
                 return Err(why);
             }
