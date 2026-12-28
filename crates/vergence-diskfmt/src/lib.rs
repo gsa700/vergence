@@ -1,4 +1,5 @@
-//! Writers for a GPT disk and for FAT32 and exFAT volumes.
+//! Writers for a partition table (GPT, or an MBR for older devices) and for
+//! FAT32 and exFAT volumes.
 //!
 //! Each writer is given something that can write and seek, the size of that
 //! medium in bytes, and the sector size (512 or 4096). It never opens a
@@ -13,10 +14,14 @@ mod crc32;
 mod exfat;
 mod fat32;
 mod gpt;
+mod mbr;
+mod within;
 
 pub use exfat::write_exfat;
 pub use fat32::write_fat32;
 pub use gpt::{Partition, write_gpt};
+pub use mbr::{MBR_EXFAT, MBR_FAT32, write_mbr};
+pub use within::Within;
 
 /// Why a write did not happen, or could not finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +38,8 @@ pub enum Error {
     BadPartition,
     /// A GUID is missing or not of the form 8-4-4-4-12 hex.
     BadGuid,
-    /// The underlying writer failed.
-    Io,
+    /// The underlying writer failed: the kind of failure, and the system's number for it.
+    Io(std::io::ErrorKind, Option<i32>),
 }
 
 impl std::fmt::Display for Error {
@@ -46,7 +51,7 @@ impl std::fmt::Display for Error {
             Error::BadLabel => "the label is not allowed",
             Error::BadPartition => "a partition is not allowed",
             Error::BadGuid => "a GUID is not allowed",
-            Error::Io => "the write failed",
+            Error::Io(..) => "the write failed",
         })
     }
 }
@@ -54,8 +59,8 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<std::io::Error> for Error {
-    fn from(_: std::io::Error) -> Self {
-        Error::Io
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e.kind(), e.raw_os_error())
     }
 }
 
