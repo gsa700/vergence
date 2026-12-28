@@ -1,0 +1,9 @@
+[package]
+name = "vergence-meter"
+description = "The i1Display Pro family of colorimeters (Calibrite Display Pro HL among them): found, asked, and read"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

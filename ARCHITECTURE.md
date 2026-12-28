@@ -433,6 +433,7 @@ of its entry file saying what it is for and where to start.
 | vergence-shell | The shell's logic with no drawing: dock geometry, applications from desktop entries, icons, snapping, named actions, the app menu's lines (`appmenu.rs`, opened by the server's `appmenu.rs`); `vergence-open` | `src/lib.rs` |
 | vergence-dbus | Our own D-Bus wire protocol, for the session bus's edge and a small system-bus client | `src/lib.rs` |
 | vergence-edid | EDID parser: identity, physical size, native mode | `src/lib.rs` |
+| vergence-meter | The colorimeter for calibrating screens (i1Display Pro family): found, asked, its raw readings | `src/lib.rs` |
 | vergence-profile | Monitor-setup keys and scales calculated from EDIDs | `src/lib.rs` |
 | vergence-xsettings | The XSETTINGS wire format, for X11 apps | `src/lib.rs` |
 

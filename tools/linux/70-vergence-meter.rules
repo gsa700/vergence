@@ -1,0 +1,6 @@
+# Vergence: a colorimeter of the i1Display Pro family, for calibrating the
+# screens. Whoever is at the machine may use it: logind's uaccess where there
+# is one, else the group that has the seat (seatd's, as on Void). The second
+# line is the same meter as Argyll reaches it, whose spotread unlocks it.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0765", ATTRS{idProduct}=="5020", GROUP="_seatd", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0765", ATTR{idProduct}=="5020", GROUP="_seatd", MODE="0660", TAG+="uaccess"

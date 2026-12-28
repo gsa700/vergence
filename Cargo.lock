@@ -2447,6 +2447,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-meter"
+version = "0.7.1"
+
+[[package]]
 name = "vergence-net"
 version = "0.7.1"
 
