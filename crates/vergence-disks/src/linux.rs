@@ -91,6 +91,10 @@ pub fn disks(fs: &[vergence_sysinfo::FileSystem]) -> Vec<Disk> {
                 None => String::new(),
             },
             temp: temperature(&dev),
+            // As vdm sees them: "MMC" is flash soldered into the computer.
+            seq: (bus == "USB" || bus == "Memory card" && read(dev.join("type")).trim() == "SD")
+                .then(|| read(sys.join("diskseq")).trim().parse().ok())
+                .flatten(),
             name: name.clone(),
             ..Default::default()
         };

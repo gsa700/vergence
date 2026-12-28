@@ -3009,7 +3009,7 @@ fn main() {
                         log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
                         let n = declined.get(&uid).map_or(0, |d| d.1);
                         declined.insert(uid, (std::time::Instant::now(), n + 1));
-                        finish(e.program, Err("declined at the prompt".into()));
+                        finish(e.program, Err(vergence_dm::elevate::DECLINED.into()));
                     }
                 }
                 // The server asks whether a Vergence Remote connection came

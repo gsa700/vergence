@@ -1,0 +1,154 @@
+//! Erasing a removable drive: what is asked of vdm, and what comes before and after. vdm does it,
+//! after its own checks and the person's password (vergence-dm's `disks`); no disk is opened here.
+
+pub use vergence_dm::disks::{Erase, Format};
+
+use crate::{Disk, Part, fixture_dir, size_text};
+
+/// How an erase went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Done, in vdm's words.
+    Done(String),
+    /// The person said no at the prompt.
+    Declined,
+    Failed(String),
+}
+
+/// The erase to ask for, or why these choices will not do.
+pub fn plan(d: &Disk, format: Format, name: &str) -> Result<Erase, String> {
+    let seq = d.seq.ok_or("this disk cannot be erased here")?.to_string();
+    Erase::parse(&[&d.name, &seq, &d.size.to_string(), format.word(), name]).map_err(|e| sentence(&e))
+}
+
+/// Whether this drive can be made one volume of the format.
+pub fn fits(d: &Disk, format: Format) -> bool {
+    plan(d, format, "").is_ok()
+}
+
+/// What is on the drive now, each volume by its name, its file system and how full it is.
+pub fn holds(d: &Disk) -> Vec<String> {
+    parts(d)
+        .map(|p| {
+            let what = [p.label.as_str(), p.fs.as_str(), p.ptype.as_str()].into_iter().find(|w| !w.is_empty());
+            let mut more = Vec::new();
+            if !p.label.is_empty() && !p.fs.is_empty() {
+                more.push(p.fs.clone());
+            }
+            more.push(match p.usage {
+                Some((total, free)) => format!("{} used", size_text(total.saturating_sub(free))),
+                None => size_text(p.size),
+            });
+            format!("{} ({})", what.unwrap_or("A volume"), more.join(", "))
+        })
+        .collect()
+}
+
+fn parts(d: &Disk) -> impl Iterator<Item = &Part> {
+    d.parts.iter().chain(d.whole.iter())
+}
+
+/// Unmounts the drive, asks vdm, and waits: for the person's answer, then the erase. On a thread.
+/// Not erased, what was mounted is mounted again.
+pub fn run(d: &Disk, ask: &Erase) -> Outcome {
+    if let Some(dir) = fixture_dir() {
+        return pretend(&dir, ask);
+    }
+    let mounted: Vec<String> = parts(d).filter(|p| p.mount.is_some()).map(|p| format!("/dev/{}", p.name)).collect();
+    let mounted = match vergence_media::unmount(&mounted) {
+        Ok(m) => m,
+        Err(e) => {
+            return Outcome::Failed(format!("The drive could not be unmounted: {} Nothing was changed.", sentence(&e)));
+        }
+    };
+    let words = ask.words();
+    let mut all = vec!["disks.erase"];
+    all.extend(words.iter().map(String::as_str));
+    let outcome = heard(vergence_dm::elevate::request(&all));
+    if !matches!(outcome, Outcome::Done(_)) {
+        vergence_media::mount(&mounted);
+    }
+    outcome
+}
+
+fn heard(said: Result<String, String>) -> Outcome {
+    match said {
+        Ok(s) => Outcome::Done(sentence(&s)),
+        Err(e) if e == vergence_dm::elevate::DECLINED => Outcome::Declined,
+        Err(e) if e == "vdm is not running here" => {
+            Outcome::Failed("Vergence's login service (vdm) is not running, and only it may erase a drive.".into())
+        }
+        Err(e) => Outcome::Failed(sentence(&e)),
+    }
+}
+
+/// With made-up disks nothing real is touched: what would be asked is written beside them, and
+/// the answer is a file there ("yes ..." or "no ...").
+fn pretend(dir: &std::path::Path, ask: &Erase) -> Outcome {
+    let _ = std::fs::write(dir.join("asked"), ask.words().join(" "));
+    loop {
+        if let Ok(said) = std::fs::read_to_string(dir.join("answer")) {
+            let said = said.trim();
+            return heard(match said.strip_prefix("yes ") {
+                Some(s) => Ok(s.into()),
+                None => Err(said.trim_start_matches("no ").into()),
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// vdm's words as a sentence.
+fn sentence(s: &str) -> String {
+    let mut c = s.trim().chars();
+    let mut out: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    if !out.is_empty() && !out.ends_with(['.', '?', '!']) {
+        out.push('.');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stick() -> Disk {
+        Disk {
+            name: "sdb".into(),
+            size: 32_010_928_128,
+            seq: Some(41),
+            parts: vec![
+                Part {
+                    label: "PHOTOS".into(),
+                    fs: "FAT32".into(),
+                    usage: Some((32_000_000_000, 20_000_000_000)),
+                    ..Default::default()
+                },
+                Part { ptype: "EFI system".into(), size: 100_000_000, ..Default::default() },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn what_is_asked_is_what_vdm_reads() {
+        let ask = plan(&stick(), Format::ExFat, "My photos").unwrap();
+        assert_eq!(ask.words(), ["sdb", "41", "32010928128", "exfat", "My photos"]);
+        assert!(plan(&stick(), Format::Fat32, "my photos").unwrap_err().starts_with("A FAT32 volume's name"));
+        assert!(plan(&Disk { seq: None, ..stick() }, Format::ExFat, "").is_err());
+        let big = Disk { size: 3_000_000_000_000, ..stick() };
+        assert!(fits(&big, Format::ExFat) && !fits(&big, Format::Fat32));
+    }
+
+    #[test]
+    fn what_is_lost_is_named() {
+        assert_eq!(holds(&stick()), ["PHOTOS (FAT32, 12.0 GB used)", "EFI system (100 MB)"]);
+    }
+
+    #[test]
+    fn an_answer_is_told_apart_and_put_in_a_sentence() {
+        assert_eq!(heard(Ok("the drive is erased".into())), Outcome::Done("The drive is erased.".into()));
+        assert_eq!(heard(Err(vergence_dm::elevate::DECLINED.into())), Outcome::Declined);
+        assert_eq!(heard(Err("the drive is in use".into())), Outcome::Failed("The drive is in use.".into()));
+    }
+}

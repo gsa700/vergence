@@ -2314,9 +2314,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-disks"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "vergence-config",
+ "vergence-dm",
+ "vergence-media",
  "vergence-scene",
  "vergence-sysinfo",
  "vergence-ui",

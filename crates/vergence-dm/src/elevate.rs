@@ -732,6 +732,9 @@ mod tests {
     }
 }
 
+/// What [`request`] says when the person said no.
+pub const DECLINED: &str = "declined at the prompt";
+
 /// A program's side (Settings): ask vdm for an action and wait for the
 /// person's answer at the prompt (up to about two minutes: run it in a
 /// thread). What vdm said it did, or why not.

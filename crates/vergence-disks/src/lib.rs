@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 mod btrfs;
+pub mod erase;
 mod geom;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -49,6 +50,9 @@ pub struct Disk {
     /// A file system on the whole disk, no table (a stick formatted bare, a disk image).
     pub whole: Option<Part>,
     pub temp: Option<f32>,
+    /// The kernel's number for this drive in this port (diskseq), of a USB drive or a memory
+    /// card: what an erase names it by. None: a disk that is not erased here.
+    pub seq: Option<u64>,
 }
 
 /// One partition (or a file system on a whole disk).
@@ -301,6 +305,7 @@ fn disks_from_fixture(dir: &std::path::Path) -> Vec<Disk> {
             "serial" => set_disk(&mut cur, |d| d.serial = v.to_string()),
             "firmware" => set_disk(&mut cur, |d| d.firmware = v.to_string()),
             "size" => set_disk(&mut cur, |d| d.size = v.parse().unwrap_or(0)),
+            "seq" => set_disk(&mut cur, |d| d.seq = v.parse().ok()),
             "scheme" => set_disk(&mut cur, |d| d.scheme = v.to_string()),
             "part" => {
                 if let Some(d) = cur.as_mut() {
