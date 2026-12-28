@@ -1172,8 +1172,11 @@ impl<'a> Native<'a> {
             WinEvent::DragOver { window, x, y, kinds, mods } => {
                 let y = y + self.index(window).map_or(0.0, |i| self.windows[i].inset as f64);
                 let mut action = crate::DROP_NONE;
-                let ctrl = mods & vergence_protocol::window::DRAG_CTRL != 0;
-                self.with_window(window, |app, w| action = app.drag_over(x as f32, y as f32, &kinds, ctrl, w))?;
+                let keys = crate::DragKeys {
+                    ctrl: mods & vergence_protocol::window::DRAG_CTRL != 0,
+                    shift: mods & vergence_protocol::window::DRAG_SHIFT != 0,
+                };
+                self.with_window(window, |app, w| action = app.drag_over(x as f32, y as f32, &kinds, keys, w))?;
                 self.send(WinRequest::DragAccept { window, action })?;
             }
             WinEvent::DragLeave { window } => self.with_window(window, |app, w| app.drag_left(w))?,

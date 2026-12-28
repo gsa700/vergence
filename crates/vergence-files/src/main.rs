@@ -40,6 +40,7 @@
 mod actions;
 mod archive;
 mod asking;
+mod between;
 mod clip;
 mod commands;
 mod desktop;
@@ -1048,8 +1049,15 @@ impl Program for Viewer {
         used
     }
 
-    fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, on: Option<DropOn<Msg>>) -> u8 {
-        self.on_drag_over(x, y, kinds, ctrl, on.map(|on| on.message))
+    fn drag_over_on(
+        &mut self,
+        x: f32,
+        y: f32,
+        kinds: &[String],
+        keys: vergence_ui::DragKeys,
+        on: Option<DropOn<Msg>>,
+    ) -> u8 {
+        self.on_drag_over(x, y, kinds, keys, on.map(|on| on.message))
     }
 
     fn drag_left(&mut self) {

@@ -41,7 +41,7 @@ pub struct NativeDrag {
     /// What a drop where it is would do.
     action: u8,
     /// The ghost's picture (for its scale and words).
-    ghost: Option<((String, u64, bool), MemoryRenderBuffer, (i32, i32), (f32, f32))>,
+    ghost: Option<((String, u64, bool, bool), MemoryRenderBuffer, (i32, i32), (f32, f32))>,
 }
 
 /// The files a drag carries (its text/uri-list's file:// lines).
@@ -59,6 +59,10 @@ fn files_of(items: &[(String, Vec<u8>)]) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn drag_bits(ctrl: bool, shift: bool) -> u8 {
+    (if ctrl { DRAG_CTRL } else { 0 }) | (if shift { DRAG_SHIFT } else { 0 })
 }
 
 impl Server {
@@ -87,14 +91,25 @@ impl Server {
     }
 
     fn drag_mods(&self) -> u8 {
-        self.seat
-            .get_keyboard()
-            .map(|k| k.modifier_state())
-            .map_or(0, |m| (if m.ctrl { DRAG_CTRL } else { 0 }) | (if m.shift { DRAG_SHIFT } else { 0 }))
+        self.seat.get_keyboard().map(|k| k.modifier_state()).map_or(0, |m| drag_bits(m.ctrl, m.shift))
     }
 
     /// The pointer moved during a drag: whatever is under it hears.
     pub fn native_drag_motion(&mut self, pos: Point<f64, Logical>) {
+        self.native_drag_over(pos, self.drag_mods());
+    }
+
+    /// Ctrl or Shift went down or up during a drag, the pointer where it was:
+    /// what a drop does may be another thing now. (The seat's keyboard hears of
+    /// the key only after this.)
+    pub fn native_drag_keys(&mut self, ctrl: bool, shift: bool) {
+        if self.native_drag.is_some() {
+            let pos = self.pointer_location();
+            self.native_drag_over(pos, drag_bits(ctrl, shift));
+        }
+    }
+
+    fn native_drag_over(&mut self, pos: Point<f64, Logical>, mods: u8) {
         let Some(drag) = self.native_drag.as_ref() else { return };
         let (kinds, has_files) =
             (drag.items.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), !files_of(&drag.items).is_empty());
@@ -116,7 +131,6 @@ impl Server {
         {
             self.bus_send(n.client, ServerMsg::Window(WinEvent::DragLeave { window: n.id }));
         }
-        let mods = self.drag_mods();
         match &now {
             Over::Native(Win::Native(n)) => {
                 let loc = self.space.element_location(&Win::Native(n.clone())).unwrap_or_default();
@@ -202,7 +216,8 @@ impl Server {
     }
 
     /// The ghost under the pointer: the drag's words in a rounded box, the
-    /// accent's while a drop there would do something.
+    /// accent's while a drop there would do something, with a plus while it
+    /// would add the files there and leave them where they are.
     pub fn native_drag_ghost(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -215,11 +230,13 @@ impl Server {
         let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
         let d = self.native_drag.as_mut()?;
         let active = d.action != DROP_NONE;
-        let key = (d.label.clone(), scale.to_bits(), active);
+        let adds = d.action == DROP_COPY && matches!(d.over, Over::Native(_)) && !files_of(&d.items).is_empty();
+        let key = (d.label.clone(), scale.to_bits(), active, adds);
         if d.ghost.as_ref().is_none_or(|(k, ..)| *k != key) {
             let face = fonts.face("sans-serif", 400, false);
             let tw = face.map_or(80.0, |f| fonts.layout(f, 13.0, &d.label).1);
-            let (w, h) = ((tw + 28.0).clamp(60.0, 360.0), 30.0f32);
+            let (words, h) = ((tw + 28.0).clamp(60.0, 360.0), 30.0f32);
+            let w = if adds { words + 22.0 } else { words };
             let style = vergence_look::bar_look(light);
             let mut scene = vergence_scene::Scene::new(w, h);
             let (fill, ink) = if active {
@@ -234,6 +251,13 @@ impl Server {
                 )
             };
             vergence_bar::draw_ghost(&mut scene, fonts, w, h, &d.label, face, 13.0, fill, ink);
+            if adds {
+                let (x, y) = (w - 18.0, h / 2.0);
+                scene.fill_rounded(vergence_scene::Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), 8.0, ink);
+                let solid = vergence_scene::Color::rgb(accent.r, accent.g, accent.b);
+                scene.fill(vergence_scene::Rect::new(x - 4.0, y - 1.0, 8.0, 2.0), solid);
+                scene.fill(vergence_scene::Rect::new(x - 1.0, y - 4.0, 2.0, 8.0), solid);
+            }
             let p = vergence_render::Cpu::new()
                 .render(&scene, fonts, scale as f32, vergence_scene::Color::rgba(0, 0, 0, 0))
                 .ok()?;
