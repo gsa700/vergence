@@ -1,4 +1,4 @@
-//! The terminal's colors: the palettes (Tango, Catppuccin, their light
+//! The terminal's colors: the palettes (vergence_look::TERM_SCHEMES, their light
 //! ones), the desktop's choice of them, and text kept readable on the light
 //! ones. The window itself is in main.rs.
 
@@ -81,7 +81,7 @@ const fn from_look(c: vergence_look::TermColors) -> Palette {
 /// Tango: GNOME Terminal's palette, the look 16-color programs were tuned against.
 #[cfg(test)]
 pub(crate) const TANGO: Palette = from_look(vergence_look::TERM_TANGO);
-/// Catppuccin Mocha, the first terminal's default (Tango since).
+/// Catppuccin Mocha, the first terminal's default.
 #[cfg(test)]
 pub(crate) const CATPPUCCIN: Palette = from_look(vergence_look::TERM_CATPPUCCIN);
 /// Tango on white, for the light desktop.
@@ -90,6 +90,10 @@ pub(crate) const TANGO_LIGHT: Palette = from_look(vergence_look::TERM_TANGO_LIGH
 /// Catppuccin Latte, the light one.
 #[cfg(test)]
 pub(crate) const LATTE: Palette = from_look(vergence_look::TERM_LATTE);
+#[cfg(test)]
+pub(crate) const SLATE: Palette = from_look(vergence_look::TERM_SLATE);
+#[cfg(test)]
+pub(crate) const SLATE_LIGHT: Palette = from_look(vergence_look::TERM_SLATE_LIGHT);
 
 /// The colors desktop.toml asks for (vergence_look::term_colors), with the
 /// terminal's own style if it chose one, else the desktop's (dark under

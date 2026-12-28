@@ -19,8 +19,8 @@ scenario() {
         printf '%s\n' "$kept" | awk '/^\[/ { skip = ($0 == "[appearance]" || $0 == "[terminal]") } !skip' > "$cfg"
         printf '\n[appearance]\ncolor-scheme = "dark"\n' >> "$cfg"
         # Catppuccin's near-black ground: the check below measures how much
-        # more of the ground covers the pattern behind; Tango's lighter grey
-        # (the default since 0.5.1pre13) is too near the pattern's average
+        # more of the ground covers the pattern behind; Slate's lighter one
+        # (the default) is too near the pattern's average
         # for that to show, though the frost itself is the same.
         printf '\n[terminal]\nopacity = 0.8\nscheme = "catppuccin"\nfrosted = %s\n' "$1" >> "$cfg"
         pattern P --size 900 600 || return 1

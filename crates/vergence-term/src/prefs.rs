@@ -49,10 +49,12 @@ impl Rows for TermRows {
             .map(|s| Choice::number(&s.to_string(), *s))
             .collect();
         let fonts: Vec<Choice> = self.monos.iter().map(|f| Choice::text(f, f)).collect();
-        let desktop_colors = match vergence_ui::table_value(text, "[appearance]", "terminal-colors").as_deref() {
-            Some(c) if c.eq_ignore_ascii_case("catppuccin") => "Catppuccin",
-            _ => "Tango",
-        };
+        let desktop_colors = vergence_ui::table_value(text, "[appearance]", "terminal-colors")
+            .and_then(|c| vergence_look::term_scheme(&c))
+            .unwrap_or_else(vergence_look::term_default)
+            .name;
+        let schemes =
+            vergence_look::TERM_SCHEMES.iter().map(|s| Choice::text(s.name, &s.name.to_ascii_lowercase())).collect();
         let opacity = vergence_ui::opacity_setting(text, "[appearance]");
         let styles = vec![Choice::text("Dark", "dark"), Choice::text("Light", "light")];
         // With frosted glass on and the window see-through, the bar is the
@@ -74,8 +76,8 @@ impl Rows for TermRows {
                     Row {
                         key: "scheme".into(),
                         name: "Colors".into(),
-                        help: "Tango is the classic set mc, htop and vim were tuned for; Catppuccin is softer.".into(),
-                        control: Control::Choose { choices: vec![Choice::text("Catppuccin", "catppuccin"), Choice::text("Tango", "tango")], desktop: Some(format!("Desktop default ({desktop_colors})")), app_default: 0 },
+                        help: vergence_look::TERM_SCHEMES_HELP.into(),
+                        control: Control::Choose { choices: schemes, desktop: Some(format!("Desktop default ({desktop_colors})")), app_default: 0 },
                         locked: None,
                     },
                     Row {
