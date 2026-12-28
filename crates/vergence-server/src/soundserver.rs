@@ -77,8 +77,26 @@ static WIREPLUMBER: AtomicU32 = AtomicU32::new(0);
 type Rules = (bool, Vec<(String, u32)>);
 static APPLIED: Mutex<Option<Rules>> = Mutex::new(None);
 
+/// Its programs are started, or will not be.
+static SETTLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether programs that look for a sound server need wait for it no longer.
+pub fn settled() -> bool {
+    SETTLED.load(Ordering::Relaxed)
+}
+
+/// Says so once dropped, however the start ends.
+struct Settles;
+
+impl Drop for Settles {
+    fn drop(&mut self) {
+        SETTLED.store(true, Ordering::Relaxed);
+    }
+}
+
 /// PipeWire and its two companions, if this session should have them.
 pub fn start() {
+    let settles = Settles;
     let forced = std::env::var("VERGENCE_SOUND_SERVER").unwrap_or_default();
     if !cfg!(target_os = "linux") || crate::greeter() || forced == "off" {
         return;
@@ -95,6 +113,7 @@ pub fn start() {
         return tracing::info!("sound server: PipeWire is not installed; programs that need one get no sound");
     }
     std::thread::spawn(move || {
+        let _settles = settles;
         // One that answers may be the last session's, on its way out.
         let gone = || !answers(&dir.join("pipewire-0")) && !answers(&dir.join("pulse/native"));
         if !within(LAST_SESSION_ENDS, gone) {

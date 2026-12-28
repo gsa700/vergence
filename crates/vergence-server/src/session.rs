@@ -35,8 +35,8 @@ use std::{
 
 use crate::Server;
 
-/// How long after the session's start the applications are started: the X
-/// server for X11 applications is up by then.
+/// The longest that applications not Vergence's own wait at the session's start
+/// for what they may need: the X server, and the sound server.
 const WAIT: Duration = Duration::from_secs(3);
 /// How long a restored application counts as running before it has shown a window.
 const HOLD: Duration = Duration::from_secs(20);
@@ -58,6 +58,8 @@ pub struct Session {
     off: bool,
     /// When this session restored, and what.
     restored: Option<(Instant, Vec<String>)>,
+    /// Those of them not started yet ([`Server::others_may_start`]).
+    waiting: Vec<String>,
     /// What the start came to, for `vctl session`.
     said: String,
     /// An exit is closing the apps (exit.rs): the list stays as it was, so
@@ -114,7 +116,19 @@ fn wanted() -> bool {
         .unwrap_or(true)
 }
 
+/// Vergence's own applications need neither X11 nor the sound server.
+fn ours(id: &str) -> bool {
+    id.starts_with("vergence-")
+}
+
 impl Server {
+    /// The X server is up, or X11 is off, and so with the sound server; or
+    /// either has had its time.
+    fn others_may_start(&self) -> bool {
+        let x11 = !self.xwayland_started || self.xdisplay.is_some();
+        (x11 && crate::soundserver::settled()) || self.start_time.elapsed() >= WAIT
+    }
+
     /// Start the user's autostart entries, each as the dock starts an application.
     fn autostart(&mut self) {
         let Some(dir) = vergence_shell::autostart::dir() else { return };
@@ -126,8 +140,8 @@ impl Server {
         }
     }
 
-    /// Once a second: at the session's start, the applications of the last
-    /// one are started; after that, the list of what is running is kept.
+    /// As the session starts, then once a second: first the applications of the
+    /// last one are started; after that, the list of what is running is kept.
     pub fn session_tick(&mut self) {
         // The login screen restores nothing and starts nothing (review C3).
         if crate::greeter() {
@@ -136,7 +150,7 @@ impl Server {
         // Once, at the session's start, on the real monitors: what the user
         // put in ~/.config/autostart (dock milestone 1: lab tiles, say),
         // whether or not the last session is restored.
-        if !self.resume.autostarted && self.start_time.elapsed() >= WAIT {
+        if !self.resume.autostarted && self.others_may_start() {
             self.resume.autostarted = true;
             if at_desk() {
                 self.autostart();
@@ -146,9 +160,6 @@ impl Server {
             return;
         }
         if !self.resume.begun {
-            if self.start_time.elapsed() < WAIT {
-                return;
-            }
             self.resume.begun = true;
             if !at_desk() && !crate::monitorless() {
                 self.resume.off = true;
@@ -157,6 +168,11 @@ impl Server {
             }
             self.session_begin();
             return;
+        }
+        if !self.resume.waiting.is_empty() && self.others_may_start() {
+            for id in std::mem::take(&mut self.resume.waiting) {
+                self.shelf_act(crate::shelf::Act::Start(id));
+            }
         }
         // A session that has lasted is no longer held against restoring.
         if self.resume.record.pending
@@ -211,8 +227,10 @@ impl Server {
         } else if !wanted() {
             "restore is switched off".to_string()
         } else {
-            for id in &last.running {
-                self.shelf_act(crate::shelf::Act::Start(id.clone()));
+            let (now, later): (Vec<String>, _) = last.running.iter().cloned().partition(|id| ours(id));
+            self.resume.waiting = later;
+            for id in now {
+                self.shelf_act(crate::shelf::Act::Start(id));
             }
             self.resume.restored = Some((Instant::now(), last.running.clone()));
             format!("restored {}", last.running.join(", "))

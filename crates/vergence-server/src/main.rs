@@ -241,6 +241,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn_client();
     }
 
+    // The last session's applications (session.rs).
+    state.session_tick();
+
     // After each turn of the loop: idle screens are looked at when something
     // happened, or when something drawn from the clock changes (wake.rs).
     let ran = event_loop.run(None, &mut state, crate::drm::wake_idle);
