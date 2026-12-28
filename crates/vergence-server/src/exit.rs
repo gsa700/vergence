@@ -38,7 +38,7 @@ impl Server {
     pub fn begin_exit(&mut self) {
         let windows = self.exit_waits_for();
         if windows.is_empty() {
-            return self.loop_signal.stop();
+            return self.leave();
         }
         tracing::info!("exit: asking {} window(s) to close", windows.len());
         // What is running now is what the next session starts again.
@@ -64,12 +64,12 @@ impl Server {
             let left = state.exit_waits_for();
             if left.is_empty() {
                 tracing::info!("exit: every app closed; the session ends");
-                state.loop_signal.stop();
+                state.leave();
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;
             }
             if started.elapsed() >= GRACE && state.low_battery.shutting_down {
                 tracing::info!("exit: {} window(s) still open; the battery will not wait", left.len());
-                state.loop_signal.stop();
+                state.leave();
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;
             }
             if started.elapsed() >= GRACE {
@@ -102,7 +102,13 @@ impl Server {
         });
         if let Err(e) = inserted {
             tracing::warn!("exit: {e}; ending now");
-            self.loop_signal.stop();
+            self.leave();
         }
+    }
+
+    /// The session ends now, as it was asked to: whoever views it is told first.
+    fn leave(&mut self) {
+        self.remote_session_over();
+        self.loop_signal.stop();
     }
 }

@@ -86,7 +86,7 @@ older host passes over the option: both draw it at scale 1.
 | 1 | Welcome | host str, count u16, then each screen: name str, width u32, height u32 (logical) |
 | 2 | Frame | seq u32, width u32, height u32 (the view's pixels), scale f32, count u32 (at most 4,096), then each rectangle: x, y, w, h u32, encoding u8, length u32, data |
 | 3 | Notice | text str (to show the person: "Ended from the desk") |
-| 4 | Bye | reason str |
+| 4 | Bye | reason str; `logged out`: a session with no monitors was logged out of, and the viewer's window closes |
 | 5 | Privacy | on u8: whether the desk is blanked now (the answer to Privacy; `0` when the curtain went) |
 | 6 | Clip | the shared clipboard; see below. Only to a viewer that runs `vergence-remote --clipboard` |
 | 7 | Outdated | log_out u8: the session is older than the Vergence installed there, and whether LogOut can be asked for. Only to a viewer that runs `vergence-remote --session-age` |

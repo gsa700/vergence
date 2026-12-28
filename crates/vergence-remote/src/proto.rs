@@ -248,6 +248,12 @@ pub enum ToHost {
     Sharp,
 }
 
+/// The reason in [`ToViewer::Bye`] when a session with no monitors was logged
+/// out of: there is nothing left to say or to come back to, so a viewer's
+/// window closes. A reason rather than a message of its own: a viewer from
+/// before it shows the words.
+pub const LOGGED_OUT: &str = "logged out";
+
 /// What the host sends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToViewer {

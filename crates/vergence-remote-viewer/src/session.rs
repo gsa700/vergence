@@ -636,6 +636,17 @@ impl App for Viewer {
         if self.session.as_ref().is_some_and(left) {
             self.connect_again(window);
         }
+        // Logged out of from in here: done with, as the person knows. Any other
+        // end keeps the window, which says why.
+        let over = |s: &Session| {
+            s.shared
+                .lock()
+                .is_ok_and(|sh| matches!(&sh.state, State::Ended(why) if why == vergence_remote::proto::LOGGED_OUT))
+        };
+        if self.session.as_ref().is_some_and(over) {
+            self.end(window);
+            return window.close();
+        }
         if self.said.take() == Some(Said::Go) {
             self.end(window);
             return window.close();

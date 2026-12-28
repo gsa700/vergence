@@ -493,6 +493,11 @@ fn main() -> ExitCode {
         if bye {
             logged_out();
         }
+        // Connected to again right after, it would be the old session that is
+        // found, on its way out.
+        if matches!(&m, ToViewer::Bye { reason } if reason == vergence_remote::proto::LOGGED_OUT) {
+            age::gone(server, &path);
+        }
         if say(&out, &m).is_err() {
             break ExitCode::from(1);
         }
