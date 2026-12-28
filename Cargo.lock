@@ -2238,6 +2238,7 @@ dependencies = [
 name = "vergence-calibrate"
 version = "0.7.1"
 dependencies = [
+ "vergence-color",
  "vergence-config",
  "vergence-dm",
  "vergence-edid",
@@ -2258,6 +2259,10 @@ dependencies = [
  "vergence-ui",
  "vergence-widgets",
 ]
+
+[[package]]
+name = "vergence-color"
+version = "0.7.1"
 
 [[package]]
 name = "vergence-config"
@@ -2626,6 +2631,7 @@ dependencies = [
  "tracing-subscriber",
  "vergence-bar",
  "vergence-bluetooth",
+ "vergence-color",
  "vergence-config",
  "vergence-dbus",
  "vergence-decode",

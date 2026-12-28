@@ -49,6 +49,7 @@ mod battery;
 mod bluetooth_tile;
 mod brightness;
 mod bus;
+mod color;
 mod control;
 mod cursor;
 mod dbus;

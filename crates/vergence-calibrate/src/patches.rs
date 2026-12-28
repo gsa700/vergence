@@ -1,6 +1,6 @@
 //! The colors a screen is measured in.
 
-use crate::{Rgb, WHITE};
+use crate::{BLACK, Rgb, WHITE};
 
 /// Steps of gray, black and white included: every fifth of the 256 numbers a
 /// picture has, so that each is shown exactly as asked.
@@ -33,6 +33,14 @@ pub fn all() -> Vec<Rgb> {
     all
 }
 
+/// A third of those, spread over all of them, white first and last: enough to
+/// tell whether a correction does what it should.
+pub fn some() -> Vec<Rgb> {
+    let mut some: Vec<Rgb> = all().into_iter().step_by(3).collect();
+    some.extend([BLACK, WHITE]);
+    some
+}
+
 pub fn grays() -> Vec<Rgb> {
     (0..GRAYS as u16).map(|i| [i * 5 * 257; 3]).collect()
 }
@@ -46,7 +54,6 @@ fn brightness([r, g, b]: &Rgb) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::BLACK;
 
     #[test]
     fn each_once_but_white_and_exact() {

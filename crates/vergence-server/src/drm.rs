@@ -171,6 +171,8 @@ struct Surface {
     vrr_capable: bool,
     vrr: crate::displays::Vrr,
     vrr_on: Option<bool>,
+    /// Its colors corrected by its profile (color.rs).
+    colors: crate::color::Colors,
     /// Drawing on change (wake.rs): the last look found nothing new and no
     /// frame or timer is coming by itself; drawn again when something happens.
     idle: bool,
@@ -810,6 +812,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
                     for s in b.surfaces.values_mut() {
                         s.relay_again();
                         s.refusals.at_once();
+                        s.colors.unknown();
                     }
                     b.surfaces.keys().copied().collect()
                 })
@@ -1457,6 +1460,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
         tracing::info!("{name}: variable refresh available");
     }
     let vrr = crate::displays::load().vrr_for(&id);
+    let colors = crate::color::Colors::of(&id, &name);
     // Told to the clients only now that it is up: a setup that failed above
     // left them a monitor nothing would ever take away.
     let global = output.create_global::<Server>(&dh);
@@ -1481,6 +1485,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             vrr_capable,
             vrr,
             vrr_on: None,
+            colors,
             idle: false,
             renders: 0,
             times: FrameTimes::default(),
@@ -1693,6 +1698,7 @@ fn reset_gpu(b: &mut Backend, gpu: usize) -> Result<(), String> {
     let done = d.manager.lock().activate(true).map_err(|e| format!("{} could not be set up again: {e:?}", d.path));
     for (_, s) in b.surfaces.iter_mut().filter(|(k, _)| k.0 == gpu) {
         s.reset_buffers();
+        s.colors.unknown();
     }
     done
 }
@@ -1917,6 +1923,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     if s.vrr_capable {
         // A refresh that wanders changes how bright some panels are.
         s.follow_vrr(state.fullscreen_on(geo) && !measuring);
+    }
+    if crtc.0 != MEMORY {
+        let gpu = b.devices[crtc.0].manager.device();
+        s.colors.follow(gpu, crtc.1, measuring, &s.connector);
     }
     let built = t_build.elapsed();
     let t_render = std::time::Instant::now();
@@ -2821,6 +2831,7 @@ pub fn add_memory_screen(
             vrr_capable: false,
             vrr: crate::displays::Vrr::Off,
             vrr_on: None,
+            colors: Default::default(),
             idle: false,
             renders: 0,
             times: FrameTimes::default(),
@@ -3235,6 +3246,21 @@ pub fn screens_on(state: &mut Server) {
 }
 
 impl Backend {
+    /// A screen's colors corrected or not, from now on (color.rs).
+    pub fn correct(&mut self, screen: &str, on: bool, filled: bool, measuring: bool) -> Result<(), String> {
+        let found = self.surfaces.iter_mut().find(|(_, s)| s.connector == screen);
+        let (key, s) = found.ok_or("there is no such screen")?;
+        if key.0 == MEMORY {
+            return Err("it is a screen in memory: there is nothing to correct".into());
+        }
+        if self.paused {
+            return Err("another console has the screens".into());
+        }
+        s.colors.ask(&s.id, on, filled)?;
+        s.colors.follow(self.devices[key.0].manager.device(), key.1, measuring, screen);
+        if s.colors.refused() { Err("this screen's graphics chip cannot correct its colors".into()) } else { Ok(()) }
+    }
+
     /// A screen's modes and the index of the one running (u32::MAX: unknown).
     /// The screen can change its refresh to meet the frames (bus `OutputInfo::vrr`).
     pub fn vrr_capable(&self, connector: &str) -> bool {

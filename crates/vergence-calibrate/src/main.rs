@@ -1,9 +1,12 @@
-//! vergence-calibrate: a screen's brightness and white set with a meter, and
-//! what it then shows measured and kept as a color profile.
+//! vergence-calibrate: a screen's brightness and white set with a meter, what
+//! it then shows measured and kept as a color profile, and its colors
+//! corrected by it from then on.
 //!
-//!   vergence-calibrate                    the screen the meter is on, set and measured
+//!   vergence-calibrate                    the screen the meter is on: all of it, and checked
 //!   vergence-calibrate set                only its brightness and white set
 //!   vergence-calibrate profile            only measured, as it is
+//!   vergence-calibrate check              what it shows, corrected
+//!   vergence-calibrate on|off SCREEN      corrected or as it is, to compare
 //!   vergence-calibrate find               which screen that is
 //!   vergence-calibrate measure RRGGBB...  the light of these colors on it
 //!   vergence-calibrate show SCREEN RRGGBB one color on a screen, until Escape or Ctrl+C
@@ -20,7 +23,9 @@ use std::ffi::{c_int, c_short, c_ulong};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use vergence_calibrate::{Desk, Rgb, Stop, adjust, color, find, icc, patches, report, screen::Screen, screen::Seen};
+use vergence_calibrate::{
+    Desk, Rgb, Stop, WHITE, adjust, color, find, icc, patches, report, screen::Screen, screen::Seen,
+};
 use vergence_dm::brightness;
 use vergence_dm::monitor::{self, At, Knob};
 use vergence_edid::{Edid, MadeIn};
@@ -117,6 +122,19 @@ impl Screens {
                 Some(_) => {}
                 None => return Err(format!("{screen} did not show the color")),
             }
+        }
+    }
+
+    /// A screen's colors corrected by its profile, or not (`ClientMsg::Correct`).
+    fn correct(&mut self, screen: &str, on: bool, filled: bool) -> Result<(), Stop> {
+        if !self.bus.speaks(76) {
+            return Err("this session is older than the program and corrects no colors: log out and in again".into());
+        }
+        match self.bus.request(|serial| ClientMsg::Correct { serial, screen: screen.into(), on, filled }) {
+            Ok(ServerMsg::Done { .. }) => Ok(()),
+            Ok(ServerMsg::Error { message, .. }) => Err(message),
+            Ok(other) => Err(format!("an answer to something else: {other:?}")),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -293,7 +311,8 @@ fn line(seen: &Xyz) -> String {
     format!("{:.2} nits, x {x:.4} y {y:.4}", seen.nits())
 }
 
-fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
+/// The brightness and white set. What the monitor was at before.
+fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<Vec<At>, Stop> {
     let target = adjust::Target::default();
     let was = knobs(screen);
     for a in &was {
@@ -319,6 +338,31 @@ fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
         };
         println!("The {what} {words}.");
     }
+    Ok(was)
+}
+
+/// Each of these colors' light.
+fn read(screens: &mut Screens, eye: &mut Eye, screen: &str, colors: &[Rgb]) -> Result<Vec<Seen>, Stop> {
+    println!("Measuring {} colors...", colors.len());
+    let mut here = Here { screens, eye, screen: screen.into() };
+    let mut seen: Vec<Seen> = Vec::with_capacity(colors.len());
+    for (i, c) in colors.iter().enumerate() {
+        seen.push((*c, here.look(*c)?));
+        if (i + 1) % 20 == 0 {
+            println!("  {} of {}", i + 1, colors.len());
+        }
+    }
+    Ok(seen)
+}
+
+/// What the screen shows, its colors corrected.
+fn check(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
+    // Filled first: only a filled screen is checked, and keeps to it.
+    screens.fill(screen, WHITE)?;
+    screens.correct(screen, true, true)?;
+    let seen = read(screens, eye, screen, &patches::some())?;
+    let (_, words) = report::check(&seen).ok_or("white and black were not measured")?;
+    println!("\n{words}");
     Ok(())
 }
 
@@ -326,16 +370,7 @@ fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
 /// monitor's identity, beside the person's other settings.
 fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
     let (_, id, model) = screens.all()?.into_iter().find(|(n, ..)| n == screen).ok_or("the screen went")?;
-    let all = patches::all();
-    println!("Measuring {} colors...", all.len());
-    let mut here = Here { screens, eye: &mut *eye, screen: screen.into() };
-    let mut seen: Vec<Seen> = Vec::with_capacity(all.len());
-    for (i, c) in all.iter().enumerate() {
-        seen.push((*c, here.look(*c)?));
-        if (i + 1) % 20 == 0 {
-            println!("  {} of {}", i + 1, all.len());
-        }
-    }
+    let seen = read(screens, eye, screen, &patches::all())?;
     let is = Screen::from_seen(&seen)?;
     let words = report::Report::of(&is, &seen).words();
     println!("\n{words}");
@@ -343,11 +378,8 @@ fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Sto
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let model = if model.is_empty() { screen } else { &model };
     let profile = icc::profile(&is, &format!("{model}, measured by Vergence"), when);
-    // An identity is letters and digits, or a name of the server's for a
-    // screen without one: never a path.
-    let id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let folder = vergence_config::user_path().ok_or("there is no home folder to keep the profile in")?;
-    let file = folder.with_file_name("color").join(format!("{id}.icc"));
+    let file = folder.with_file_name("color").join(vergence_color::file_name(&id));
     let keep = |path: &std::path::Path, bytes: &[u8]| {
         vergence_config::write_private(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     };
@@ -384,14 +416,29 @@ fn run() -> Result<(), Stop> {
             let screen = found(&mut screens, &mut eye)?;
             println!("The meter is on {screen}.");
             eye.suit(&screen, said);
-            if args[..] != ["profile"] {
-                set(&mut screens, &mut eye, &screen)?;
+            let was = if args[..] == ["profile"] { Vec::new() } else { set(&mut screens, &mut eye, &screen)? };
+            if args[..] == ["set"] {
+                println!("A profile measured before this is no longer true: \"vergence-calibrate profile\" makes a new one.");
+                return Ok(());
             }
-            if args[..] != ["set"] {
-                measure(&mut screens, &mut eye, &screen)?;
+            if let Err(why) = measure(&mut screens, &mut eye, &screen) {
+                // The profile there is, if any, is of the monitor as it was.
+                if !was.is_empty() {
+                    println!("Putting the monitor back as it was.");
+                    put_back(&screen, &was);
+                }
+                return Err(why);
             }
-            Ok(())
+            check(&mut screens, &mut eye, &screen)
         }
+        ["check"] => {
+            let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
+            let screen = found(&mut screens, &mut eye)?;
+            println!("The meter is on {screen}.");
+            eye.suit(&screen, said);
+            check(&mut screens, &mut eye, &screen)
+        }
+        [how @ ("on" | "off"), screen] => Screens::open()?.correct(screen, how == "on", false),
         ["find"] => {
             println!("{}", found(&mut Screens::open()?, &mut Eye::open()?)?);
             Ok(())
@@ -425,7 +472,7 @@ fn run() -> Result<(), Stop> {
             Ok(())
         }
         _ => {
-            Err("vergence-calibrate [set | profile | find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN] [light=...]"
+            Err("vergence-calibrate [set | profile | check | on SCREEN | off SCREEN | find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN] [light=...]"
                 .into())
         }
     }
