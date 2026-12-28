@@ -23,9 +23,9 @@ WORK = Path.home() / ".cache/vergence-lab/erase-vm"
 KERNEL = platform.release()
 TOOLS = """bash sh cat ls mkdir mount umount sleep stty chmod grep sed tr head tail cmp sync setsid setpriv unshare
  modprobe udevd udevadm sfdisk blkid fsck.exfat fsck.vfat cryptsetup dmsetup losetup kill readlink mknod touch seq""".split()
-MODULES = """xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt dm-mod loop sdhci-pci mmc_block
+MODULES = """xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt dm-mod loop fuse sdhci-pci mmc_block
  nls_iso8859-1 nls_utf8 nls_cp437 xts aesni-intel algif_skcipher af_alg algif_hash""".split()
-LIMIT = 300
+LIMIT = 420
 GB = 1000 * 1000 * 1000
 
 
@@ -144,23 +144,33 @@ class Machine:
                 return said["return"]
 
     def plug(self, name, *how):
-        """how: size=GIGABYTES, sector=N, readonly, slow (1 MB/s), bad=SECTOR (a write there fails), again (with what was on it)."""
+        """how: size=GIGABYTES, sector=N, readonly, slow (1 MB/s), bad=SECTOR (a write there fails),
+        badread=SECTOR (a read there does), again (with what was on it)."""
         o = dict(h.split("=") if "=" in h else (h, True) for h in how)
         path = str(WORK / f"{name}.img") if "again" in o else image(name, int(o.get("size", 8)) * GB)
         n = self.count = self.count + 1
         node = {"driver": "raw", "node-name": f"n{n}", "read-only": "readonly" in o,
                 "file": {"driver": "file", "filename": path}}
-        if "bad" in o:
-            node["file"] = {"driver": "blkdebug", "image": node["file"], "inject-error": [
-                {"event": "none", "iotype": "write", "errno": 5, "sector": int(o["bad"]), "once": False}]}
+        for word, kind in {"bad": "write", "badread": "read"}.items():
+            if word in o:
+                node["file"] = {"driver": "blkdebug", "image": node["file"], "inject-error": [
+                    {"event": "none", "iotype": kind, "errno": 5, "sector": int(o[word]), "once": False}]}
         if "slow" in o:
             self.tell("object-add", **{"qom-type": "throttle-group", "id": f"t{n}", "limits": {"bps-write": 1000000}})
             node = {"driver": "throttle", "node-name": f"n{n}", "throttle-group": f"t{n}",
                     "file": {**node, "node-name": f"n{n}-raw"}}
         self.tell("blockdev-add", **node)
         sector = int(o.get("sector", 512))
-        self.tell("device_add", driver="usb-storage", id=f"d{n}", drive=f"n{n}", bus="usb.0",
-                  logical_block_size=sector, physical_block_size=sector)
+        # A stick just unplugged keeps its image for a moment after the machine has seen it go.
+        for left in range(100, -1, -1):
+            try:
+                self.tell("device_add", driver="usb-storage", id=f"d{n}", drive=f"n{n}", bus="usb.0",
+                          logical_block_size=sector, physical_block_size=sector)
+                break
+            except RuntimeError as e:
+                if "lock" not in str(e) or not left:
+                    raise
+                time.sleep(0.1)
         self.devices[name] = f"d{n}"
 
     def unplug(self, name):

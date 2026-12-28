@@ -290,7 +290,10 @@ fn open(at: &Places, ask: &Erase) -> Result<(File, File, u32), (Ended, String)> 
     // still writes would land in the new volume. The kernel reads the table
     // again only when no part of the drive is open to anyone (a loop device
     // too); the drive itself is looked for in every process.
-    settles(|| read_table_again(&to).is_ok())
+    // Any other error than EBUSY says nothing about that: a first sector that
+    // cannot be read is a reason to erase, and writing often mends it.
+    const EBUSY: i32 = 16;
+    settles(|| read_table_again(&to).err().and_then(|e| e.raw_os_error()) != Some(EBUSY))
         .and_then(|_| settles(|| !opened_elsewhere(at, ask)))
         .ok_or((Ended::InUse, "a program has it open".into()))?;
     Ok((to, from, sector as u32))
@@ -310,7 +313,9 @@ fn settles(done: impl Fn() -> bool) -> Option<()> {
 }
 
 /// Whether another process has the drive or a part of it open; also when that
-/// cannot be found out.
+/// cannot be found out. By the name each open file has in /proc, which asks
+/// nothing of the file systems they are on: a network drive whose server is
+/// gone would hold this process, and with it sleep and shutdown, for good.
 #[cfg(target_os = "linux")]
 fn opened_elsewhere(at: &Places, ask: &Erase) -> bool {
     let Some(parts) = super::parts(&at.sys.join("block").join(&ask.disk), &ask.disk) else { return true };
@@ -321,8 +326,8 @@ fn opened_elsewhere(at: &Places, ask: &Erase) -> bool {
         // A process that ends meanwhile has nothing open.
         .filter_map(|p| std::fs::read_dir(p.path().join("fd")).ok())
         .flat_map(|fds| fds.flatten())
-        .filter_map(|f| std::fs::metadata(f.path()).ok())
-        .any(|m| m.file_type().is_block_device() && parts.iter().any(|p| p.number == device_number(&m)))
+        .filter_map(|f| std::fs::read_link(f.path()).ok())
+        .any(|open| parts.iter().any(|p| open == Path::new("/dev").join(&p.name)))
 }
 
 /// A device's number as /sys has it, "8:17".

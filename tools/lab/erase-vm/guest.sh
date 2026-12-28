@@ -33,7 +33,7 @@ plug() {
     local i d
     S=
     host plug "$@" || return 1
-    for i in $(seq 100); do
+    for i in $(seq 400); do
         for d in /sys/block/sd*; do on_usb "$d" && S=${d##*/}; done
         [ -n "$S" ] && [ "$(bytes_of "$S")" != 0 ] && [ -e "/dev/$S" ] && break
         sleep 0.1
@@ -58,9 +58,13 @@ sound() {
 table() { sfdisk -d "/dev/$1" 2>&1 | grep -q "label: $2" && sfdisk --verify "/dev/$1" 2>&1 | grep -q "No errors"; }
 
 for m in xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt sdhci-pci mmc_block nls_iso8859-1 \
-    nls_utf8 nls_cp437 loop; do modprobe $m; done
+    nls_utf8 nls_cp437 loop fuse; do modprobe $m; done
 udevd --daemon
 udevadm trigger; settle
+# The emulated card reader sometimes stalls for ten seconds or more, and what is
+# plugged in meanwhile waits behind it.
+for i in $(seq 600); do [ -e /sys/block/mmcblk0 ] && break; sleep 0.1; done
+settle
 
 # Erased, and what others make of it.
 plug a; erase "$S" exfat "MY PHOTOS"
@@ -115,6 +119,18 @@ exec 7>&-; settle; erase "$S" exfat FREE
 check "closed again, it is erased" ended 0
 check "it is sound" sound "$V" exfat FREE
 
+# A program with a folder open on a file system that no longer answers.
+mkdir -p /tmp/gone; "$HELPER" stuck /tmp/gone >/tmp/held 2>&1 & GONE=$!
+for i in $(seq 100); do grep -q HELD /tmp/held && break; sleep 0.1; done
+check "a file system no longer answers" grep -q HELD /tmp/held
+$VDM disks-erase "$S" "$(seq_of "$S")" "$(bytes_of "$S")" exfat GONE >/tmp/said 2>&1 & RUN=$!
+goes "/proc/$RUN"
+check "it does not hold an erase" test ! -d "/proc/$RUN"
+kill -9 $GONE
+wait $RUN; LAST=$?
+check "which is done" ended 0
+umount -l /tmp/gone
+
 # Encrypted.
 appears "/dev/$V"
 echo -n secret >/tmp/key
@@ -132,6 +148,10 @@ plug b sector=4096; erase "$S" exfat BIG
 check "a stick with sectors of 4096 is erased" ended 0
 check "it is sound" sound "$V" exfat BIG
 unplug b
+
+plug k badread=0; erase "$S" exfat X
+check "a first sector that cannot be read is not called in use" ended 51
+unplug k
 
 plug h size=3000; erase "$S" exfat HUGE
 check "a drive of 3 TB is erased" ended 0
