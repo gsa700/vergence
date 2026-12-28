@@ -183,6 +183,75 @@ fn gpt_is_read_by_sfdisk() {
 }
 
 #[test]
+fn an_older_table_is_read_by_sfdisk() {
+    let path = temp_dir().join("mbr.img");
+    let bytes = 2 * 1024 * 1024 * 1024u64;
+    let mut f = sparse(&path, bytes);
+    write_mbr(&mut f, bytes, 512, 0x1234_ABCD, MBR_FAT32, 2048, 4_190_208).expect("mbr");
+    f.flush().unwrap();
+    let Some(sfdisk) =
+        ["/usr/sbin/sfdisk", "/sbin/sfdisk", "/usr/bin/sfdisk"].into_iter().find(|p| Path::new(p).is_file())
+    else {
+        eprintln!("skip: sfdisk is not installed");
+        return;
+    };
+    let (ok, text) = run(sfdisk, &["-d", path.to_str().unwrap()]);
+    assert!(ok, "{text}");
+    let flat: String = text.split_whitespace().collect();
+    for want in ["label:dos", "label-id:0x1234abcd", "start=2048,size=4190208,type=c"] {
+        assert!(flat.contains(want), "{want}: {text}");
+    }
+    assert_eq!(text.matches("start=").count(), 1, "{text}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn an_older_table_refuses_what_it_cannot_say() {
+    let tib = 1024 * 1024 * 1024 * 1024u64;
+    let mut out = Sink::new(4 * tib);
+    let mut write = |bytes, start, sectors| write_mbr(&mut out, bytes, 512, 1, MBR_EXFAT, start, sectors);
+    assert_eq!(write(4 * tib, 2048, 1 << 32), Err(Error::Overflow));
+    assert_eq!(write(tib, 0, 100), Err(Error::BadPartition));
+    assert_eq!(write(tib, 2048, 0), Err(Error::BadPartition));
+    assert_eq!(write(1024 * 1024, 2048, 1), Err(Error::BadPartition));
+    assert_eq!(write(tib, 2048, u64::MAX), Err(Error::Overflow));
+    assert_eq!(write(tib, 2048, 1 << 30), Ok(()));
+}
+
+#[test]
+fn a_partition_is_written_within_its_bounds() {
+    let mut disk = std::io::Cursor::new(vec![7u8; 64]);
+    let mut part = Within::new(&mut disk, 16, 32);
+    part.write_all(&[1; 32]).unwrap();
+    assert!(part.write(&[2]).is_err());
+    part.seek(SeekFrom::Start(31)).unwrap();
+    assert!(part.write(&[2, 2]).is_err());
+    part.write_all(&[3]).unwrap();
+    assert!(part.seek(SeekFrom::Current(-40)).is_err());
+    let b = disk.into_inner();
+    assert!(b[..16].iter().chain(&b[48..]).all(|b| *b == 7) && b[16..47].iter().all(|b| *b == 1) && b[47] == 3);
+}
+
+#[test]
+fn a_failed_write_says_how() {
+    struct Pulled;
+    impl Write for Pulled {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(5))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Seek for Pulled {
+        fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+            Ok(0)
+        }
+    }
+    assert!(matches!(write_exfat(&mut Pulled, 1 << 30, 512, "A", 1, 0), Err(Error::Io(_, Some(5)))));
+}
+
+#[test]
 fn fat32_is_accepted_by_fsck_vfat() {
     let Some(fsck) = ["/usr/sbin/fsck.vfat", "/sbin/fsck.vfat"].into_iter().find(|p| Path::new(p).is_file()) else {
         eprintln!("skip: fsck.vfat is not installed");

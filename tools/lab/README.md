@@ -15,6 +15,10 @@ those machines.
 - `fuzz-long.sh <host> [-n N] [-H N] [-t MIN] [crate...]`: the fuzz tests'
   long run on a dev box, detached (hours; before each release). On your own
   machine: `tools/fuzz-long.sh`.
+- `erase-vm/run.py VDM EXAMPLE`: erases made-up USB drives and a memory card
+  with the real vdm, as root in a virtual machine (in use, swapped, read-only,
+  encrypted, failing, pulled out halfway, and asked for through the prompt).
+  After any change to vdm's disks code.
 - `fetch-gpu-reports.sh [host...]`: copy the boxes' GPU hang reports
   (`tools/gpu-report.sh`) off them.
 - `ups-tile`, `vtile-demo`, `autostart.desktop`: dock tiles fed by scripts

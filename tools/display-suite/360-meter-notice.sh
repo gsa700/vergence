@@ -64,6 +64,8 @@ EOF
     press_card
     wait_for 10 says vergence-settings 'Not calibrated|colorimeter is plugged in'
     check "$(yes_if "says vergence-settings 'colorimeter is plugged in'")" "Calibrate opens the screen's page"
+    # The page asks the server for it, so it comes a moment later.
+    wait_for 5 says vergence-settings 'let it warm up for another'
     check "$(yes_if "says vergence-settings 'let it warm up for another'")" "which says it is warming up too"
     check "$(yes_if "[ ! -s '$OUT/asked.txt' ]")" "nothing is measured by that"
     pull

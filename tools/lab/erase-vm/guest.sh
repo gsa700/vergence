@@ -1,0 +1,247 @@
+#!/bin/bash
+# The virtual machine's first program (run.py). It erases drives, so it runs
+# nowhere else: as process 1, of a kernel started with run.py's word.
+export PATH=/usr/bin
+[ $$ = 1 ] || { echo "only in run.py's virtual machine" >&2; exit 1; }
+mount -t proc proc /proc
+grep -qw vergence.erase-vm /proc/cmdline || exit 1
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+exec 9<>/dev/ttyS1
+stty raw -echo <&9
+
+VDM=/usr/libexec/vergence/vdm
+HELPER=/usr/libexec/vergence/vergence-server
+LAST=
+say() { echo "$*" >&9; echo "== $*"; }
+host() { local a; echo "$*" >&9; read -r a <&9; [ "$a" = done ]; }
+# A name, then the test.
+check() {
+    local name=$1; shift
+    if "$@"; then say "PASS $name"; else say "FAIL $name (exit $LAST) $(tail -c 400 /tmp/said | tr '\n' ' ')"; fi
+}
+settle() { udevadm settle -t 10; }
+appears() { local i; for i in $(seq 100); do [ -e "$1" ] && settle && return; sleep 0.1; done; return 1; }
+goes() { local i; for i in $(seq 100); do [ -e "$1" ] || return 0; sleep 0.1; done; return 1; }
+seq_of() { cat "/sys/block/$1/diskseq"; }
+bytes_of() { echo $(($(cat "/sys/block/$1/size") * 512)); }
+on_usb() { case $(readlink -f "$1") in */usb*) return 0 ;; esac; return 1; }
+# The stick's name in the kernel, S, and its first volume's, V.
+plug() {
+    local i d
+    S=
+    host plug "$@" || return 1
+    for i in $(seq 400); do
+        for d in /sys/block/sd*; do on_usb "$d" && S=${d##*/}; done
+        [ -n "$S" ] && [ "$(bytes_of "$S")" != 0 ] && [ -e "/dev/$S" ] && break
+        sleep 0.1
+    done
+    V=${S}1
+    settle
+}
+unplug() { host unplug "$1"; goes "/sys/block/$S"; settle; }
+# DISK FORMAT NAME: the erase's root process alone, as vdm starts it.
+erase() { $VDM disks-erase "$1" "$(seq_of "$1")" "$(bytes_of "$1")" "$2" "$3" >/tmp/said 2>&1; LAST=$?; }
+ended() { [ "$LAST" = "$1" ]; }
+# PARTITION KIND LABEL: it mounts, keeps a file, and its checker finds nothing.
+sound() {
+    local r
+    appears "/dev/$1" && [ "$(blkid -p -o value -s LABEL "/dev/$1")" = "$3" ] && mount -t "$2" "/dev/$1" /mnt || return 1
+    echo hello >/mnt/file.txt; umount /mnt
+    mount -t "$2" "/dev/$1" /mnt || return 1
+    [ "$(cat /mnt/file.txt)" = hello ]; r=$?
+    umount /mnt
+    [ $r = 0 ] && "fsck.$2" -n "/dev/$1" >/tmp/said 2>&1
+}
+table() { sfdisk -d "/dev/$1" 2>&1 | grep -q "label: $2" && sfdisk --verify "/dev/$1" 2>&1 | grep -q "No errors"; }
+
+for m in xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt sdhci-pci mmc_block nls_iso8859-1 \
+    nls_utf8 nls_cp437 loop fuse; do modprobe $m; done
+udevd --daemon
+udevadm trigger; settle
+# The emulated card reader sometimes stalls for ten seconds or more, and what is
+# plugged in meanwhile waits behind it.
+for i in $(seq 600); do [ -e /sys/block/mmcblk0 ] && break; sleep 0.1; done
+settle
+
+# Erased, and what others make of it.
+plug a; erase "$S" exfat "MY PHOTOS"
+check "a stick is erased as exFAT" ended 0
+check "it mounts, keeps a file and is sound" sound "$V" exfat "MY PHOTOS"
+check "with the older table, which cameras read" table "$S" dos
+erase "$S" fat32 CAMERA
+check "the same stick is erased as FAT32" ended 0
+check "it is sound" sound "$V" vfat CAMERA
+check "with the older table" table "$S" dos
+
+# Another drive in its place.
+OLD=$(seq_of "$S"); SIZE=$(bytes_of "$S")
+unplug a; plug a again
+$VDM disks-erase "$S" "$OLD" "$SIZE" exfat X >/tmp/said 2>&1; LAST=$?
+check "the same stick plugged in again is another drive" ended 42
+$VDM disks-erase "$S" "$(seq_of "$S")" $((SIZE - 512)) exfat X >/tmp/said 2>&1; LAST=$?
+check "another size is another drive" ended 42
+check "it was left as it was" sound "$V" vfat CAMERA
+
+# In use.
+mount -t vfat "/dev/$V" /mnt; erase "$S" exfat X
+check "a mounted stick is refused" ended 42
+umount /mnt
+unshare -m bash -c "mount -t vfat /dev/$V /mnt && touch /tmp/up && read -r <>/run/hold$(mknod /run/hold p)" & HOLD=$!
+appears /tmp/up; erase "$S" exfat X
+check "one mounted where vdm cannot see it is refused by the kernel" ended 43
+echo >/run/hold; wait $HOLD
+check "it was left as it was" sound "$V" vfat CAMERA
+erase "$S" exfat FREE
+check "free again, it is erased" ended 0
+
+# Open to others, which O_EXCL does not see.
+appears "/dev/$V"
+losetup /dev/loop0 "/dev/$V"; mount -t exfat /dev/loop0 /mnt; echo kept >/mnt/kept
+check "a volume is mounted through a loop device" grep -q "^/dev/loop0 /mnt" /proc/mounts
+erase "$S" exfat X
+check "and refused" ended 42
+check "and is as it was" test "$(cat /mnt/kept)" = kept
+umount /mnt; losetup -d /dev/loop0; settle
+losetup /dev/loop0 "/dev/$S"
+check "a loop device stands on the whole stick" test -e /sys/block/loop0/loop/backing_file
+erase "$S" exfat X
+check "refused" ended 42
+losetup -d /dev/loop0; settle
+exec 7<>"/dev/$V"; echo late >&7; erase "$S" exfat X
+check "a program that has the volume open: refused" ended 43
+exec 7>&-; settle
+exec 7<>"/dev/$S"; erase "$S" exfat X
+check "a program that has the drive open: refused" ended 43
+exec 7>&-; settle; erase "$S" exfat FREE
+check "closed again, it is erased" ended 0
+check "it is sound" sound "$V" exfat FREE
+
+# A program with a folder open on a file system that no longer answers.
+mkdir -p /tmp/gone; "$HELPER" stuck /tmp/gone >/tmp/held 2>&1 & GONE=$!
+for i in $(seq 100); do grep -q HELD /tmp/held && break; sleep 0.1; done
+check "a file system no longer answers" grep -q HELD /tmp/held
+$VDM disks-erase "$S" "$(seq_of "$S")" "$(bytes_of "$S")" exfat GONE >/tmp/said 2>&1 & RUN=$!
+goes "/proc/$RUN"
+check "it does not hold an erase" test ! -d "/proc/$RUN"
+kill -9 $GONE
+wait $RUN; LAST=$?
+check "which is done" ended 0
+umount -l /tmp/gone
+
+# Encrypted.
+appears "/dev/$V"
+echo -n secret >/tmp/key
+cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "/dev/$V" /tmp/key >/tmp/said 2>&1
+cryptsetup open "/dev/$V" vault --key-file /tmp/key >>/tmp/said 2>&1
+check "an encrypted volume was made and opened" test -e "/sys/block/$S/$V/holders/dm-0"
+erase "$S" exfat X
+check "an open encrypted volume is refused" ended 42
+cryptsetup close vault; settle; erase "$S" exfat PLAIN
+check "a closed one is erased" ended 0
+check "nothing of it is left" sound "$V" exfat PLAIN
+unplug a
+
+plug b sector=4096; erase "$S" exfat BIG
+check "a stick with sectors of 4096 is erased" ended 0
+check "it is sound" sound "$V" exfat BIG
+unplug b
+
+plug k badread=0; erase "$S" exfat X
+check "a first sector that cannot be read is not called in use" ended 51
+unplug k
+
+plug h size=3000; erase "$S" exfat HUGE
+check "a drive of 3 TB is erased" ended 0
+check "it is sound" sound "$V" exfat HUGE
+check "with a GPT" table "$S" gpt
+unplug h
+
+# What must never be touched.
+for d in /sys/block/sd*; do on_usb "$d" || IN=${d##*/}; done
+check "there is a disk inside the machine" test -n "$IN"
+erase "$IN" exfat X
+check "a disk inside the machine is refused" ended 42
+check "nothing was written to it" cmp -n 100000000 "/dev/$IN" /dev/zero
+plug c readonly; erase "$S" exfat X
+check "a stick that can only be read is refused" ended 42
+unplug c
+
+appears /dev/mmcblk0; erase mmcblk0 exfat CARD
+check "a memory card is erased" ended 0
+check "it is sound" sound mmcblk0p1 exfat CARD
+check "with the older table" table mmcblk0 dos
+
+# Things going wrong halfway.
+plug d bad=4096; erase "$S" exfat X
+check "a stick that stops taking writes is said to" ended 50
+check "it names no volume" test ! -e "/dev/$V"
+unplug d
+plug e; erase "$S" exfat OLD; unplug e; plug e again slow
+$VDM disks-erase "$S" "$(seq_of "$S")" "$(bytes_of "$S")" exfat X >/tmp/said 2>&1 & RUN=$!
+W=
+for i in $(seq 200); do
+    read -r W _ <"/proc/$RUN/task/$RUN/children"
+    [ -n "$W" ] && grep -q "^Seccomp:.2" "/proc/$W/status" && break
+    sleep 0.02
+done
+cat "/proc/$W/status" >/tmp/status; ls -l "/proc/$W/fd" >/tmp/fds
+has() { grep -qE "$1" /tmp/status; }
+check "the writer is nobody" has "^Uid:.65534.65534.65534.65534"
+check "in no group" eval 'has "^Gid:.65534.65534.65534.65534" && has "^Groups:[[:space:]]*$"'
+check "with no capability" eval 'has "^CapEff:.0+$" && has "^CapPrm:.0+$"'
+check "under the filter, for good" eval 'has "^Seccomp:.2" && has "^NoNewPrivs:.1"'
+check "it holds the drive and nothing else" eval '[ $(grep -c -- "->" /tmp/fds) = 3 ] && [ $(grep -c -- "-> /dev/$S\$" /tmp/fds) = 2 ]'
+host unplug e; wait $RUN; LAST=$?
+check "a stick pulled out halfway is said to be unplugged" ended 49
+goes "/sys/block/$S"; settle
+plug e again
+check "plugged in again it names no volume" test ! -e "/dev/$V"
+erase "$S" exfat AGAIN
+check "it can be erased again" ended 0
+check "it is sound" sound "$V" exfat AGAIN
+unplug e
+
+plug i slow
+$VDM disks-erase "$S" "$(seq_of "$S")" "$(bytes_of "$S")" exfat X >/tmp/said 2>&1 & RUN=$!
+W=
+for i in $(seq 400); do
+    read -r W _ <"/proc/$RUN/task/$RUN/children"
+    [ -n "$W" ] && grep -q "^Seccomp:.2" "/proc/$W/status" && break
+    sleep 0.02
+done
+check "the writer is at work" test -d "/proc/$W"
+kill -9 $RUN; wait $RUN; goes "/proc/$W"
+check "the first process killed: the writer does not go on" test ! -d "/proc/$W"
+unplug i
+
+# The whole way: vdm running, a program that asks, the prompt, the yes.
+[ -e /dev/tty2 ] || mknod /dev/tty2 c 4 2
+$VDM >/tmp/vdm.log 2>&1 & DAEMON=$!
+appears /run/vdm/elevate
+ask() {
+    setsid -c -w setpriv --reuid 1000 --regid 1000 --init-groups $HELPER server disks.erase "$S" "$(seq_of "$S")" \
+        "$(bytes_of "$S")" "$1" "$2" </dev/tty2 >/tmp/said 2>&1
+}
+said() { grep -qF -- "$1" /tmp/said; }
+LAST=
+plug f; erase "$S" exfat "Old name"; appears "/dev/$V"
+ask exfat "Été 2026"; cat /tmp/said
+check "the prompt says which drive, its size and what it holds" said 'ASKED Erase “QEMU QEMU HARDDISK”, 8 GB, connected by USB, and make one empty exFAT volume named “Été 2026”. Everything on it is lost. It now holds “Old name”'
+check "the program is told when it is erased" said "ENDED yes: the drive is erased"
+check "it is sound" sound "$V" exfat "Été 2026"
+mount -t exfat "/dev/$V" /mnt; ask exfat X; umount /mnt; cat /tmp/said
+check "in use: told without a prompt" eval 'said "is still in use" && ! said ASKED'
+unplug f
+plug g slow; ask exfat SLOW & RUN=$!
+for i in $(seq 100); do [ "$(grep -c begun /tmp/vdm.log)" = 2 ] && break; sleep 0.1; done
+POWER=$($HELPER power sleep 2>&1); echo "power: $POWER"
+check "sleep waits for an erase" test "$POWER" = "no: a drive is being erased; try again when it is finished"
+host unplug g; wait $RUN; cat /tmp/said
+check "pulled out: the program is told" said "ENDED no: The drive was unplugged before it was finished."
+check "vdm runs on" test -d /proc/$DAEMON
+cat /tmp/vdm.log
+echo over >&9
+sleep 100

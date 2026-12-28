@@ -40,8 +40,12 @@ EOF
         n=$(vctl find "* > $1" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
         [ -n "$n" ] && vctl act "$w" "$n" press >/dev/null
     }
-    press "button:Open Advanced"
-    wait_for 5 says vergence-settings 'from its EDID'
+    # The page may be drawn anew between finding the button and pressing it, as
+    # what the server says of the screen comes in: pressed again if it stayed shut.
+    for _ in 1 2 3 4; do
+        press "button:Open Advanced"
+        wait_for 3 says vergence-settings 'from its EDID' && break
+    done
     app_tree vergence-settings | grep -oE '[0-9a-f]{16} \(from its EDID' | head -1 | cut -d' ' -f1 >"$OUT/id"
     check "$(yes_if "[ -s '$OUT/id' ]")" "its identity ($(cat "$OUT/id"))"
     press "button:Close Advanced"

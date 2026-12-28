@@ -51,6 +51,13 @@ pub enum Action {
     },
     /// A kept VPN taken down and forgotten, by its name.
     VpnRemove(String),
+    /// A removable drive erased, one empty volume made on it (disks.rs). vdm
+    /// looks at the drive before the prompt ([`Action::with_file`] fills
+    /// `found`), so the prompt says what the kernel knows of it.
+    DiskErase {
+        ask: crate::disks::Erase,
+        found: Option<crate::disks::Found>,
+    },
 }
 
 /// The login shells Settings > Shell offers: the ones Vergence sets up.
@@ -153,7 +160,7 @@ fn process_words(pid: u32, started: u64) -> String {
 /// A process's name as the prompt shows it: the program chose it (Linux's
 /// prctl), so what could reorder or hide text, or close the quotes early,
 /// is replaced.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     crate::proto::clean(name)
         .chars()
         .map(|c| if deceptive(c) || matches!(c, '\u{201c}' | '\u{201d}' | '"') { '\u{FFFD}' } else { c })
@@ -200,6 +207,7 @@ impl Action {
             ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
             ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
             ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
+            ["disks.erase", rest @ ..] => Ok(Action::DiskErase { ask: crate::disks::Erase::parse(rest)?, found: None }),
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
         }
@@ -207,14 +215,18 @@ impl Action {
 
     /// The action with the file it names read and checked, for the one that
     /// names one to be read before the prompt (a VPN's settings): `read`
-    /// reads a path as the person who asks. Every other action comes back as
-    /// it was. Err: the file could not be read, or is not what it should be.
+    /// reads a path as the person who asks. A drive to be erased is looked at
+    /// here as well, by vdm itself. Every other action comes back as it was. Err: the file could not be read, or is not what it should be.
     pub fn with_file(self, read: impl FnOnce(&str) -> Result<Vec<u8>, String>) -> Result<Action, String> {
         match self {
             Action::VpnAdd { path, read: None } => {
                 let bytes = read(&path).map_err(|_| "the settings file could not be read".to_string())?;
                 let checked = crate::vpn::read(&path, &bytes)?;
                 Ok(Action::VpnAdd { path, read: Some(checked) })
+            }
+            Action::DiskErase { ask, .. } => {
+                let found = crate::disks::look(&crate::disks::Places::system(), &ask)?;
+                Ok(Action::DiskErase { ask, found: Some(found) })
             }
             other => Ok(other),
         }
@@ -308,6 +320,7 @@ impl Action {
             Action::VpnRemove(n) => {
                 format!("Remove the VPN \u{201c}{n}\u{201d} from this computer, turning it off first")
             }
+            Action::DiskErase { ask, found } => ask.describe(found.as_ref()),
         }
     }
 
@@ -323,6 +336,7 @@ impl Action {
             Action::LoginShell(sh) => format!("{} {sh}", self.name()),
             Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
             Action::VpnRemove(n) => format!("{} {n}", self.name()),
+            Action::DiskErase { ask, .. } => format!("{} {}", self.name(), ask.logged()),
             _ => self.name().to_string(),
         }
     }
@@ -343,6 +357,7 @@ impl Action {
             Action::LoginShell(_) => "login-shell.set",
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
+            Action::DiskErase { .. } => "disks.erase",
         }
     }
 
@@ -373,7 +388,7 @@ fn deceptive(c: char) -> bool {
 }
 
 /// Text at most `max` characters, its middle replaced by "…" past that.
-fn shortened(s: &str, max: usize) -> String {
+pub(crate) fn shortened(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {
         return s.to_string();
@@ -495,6 +510,7 @@ pub fn program_shown(pid: u32) -> String {
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-hw") => {
             "System Monitor".into()
         }
+        Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-disks") => "Disks".into(),
         Some(p) => format!("A program ({})", crate::proto::clean(&p.display().to_string())),
         None => format!("A program (process {pid})"),
     }
@@ -706,6 +722,13 @@ mod tests {
         // A name cannot reorder the prompt or close its quotes.
         assert_eq!(shown_name("a\u{202e}b\u{201d} (process 1"), "a\u{FFFD}b\u{FFFD} (process 1");
         assert!(Action::parse(&[]).is_err());
+        // A drive: read from its words, and not there, so no prompt.
+        let erase = Action::parse(&w(&["disks.erase", "sdzzzz", "7", "32010928128", "exfat", "BACKUP"])).unwrap();
+        assert_eq!(erase.logged(), "disks.erase sdzzzz 7 32010928128 exfat");
+        assert!(!erase.own_account_only());
+        assert!(erase.with_file(|_| panic!("read")).is_err());
+        assert!(Action::parse(&w(&["disks.erase", "/dev/sda", "7", "32010928128", "exfat", ""])).is_err());
+        assert!(Action::parse(&w(&["disks.erase"])).is_err());
     }
 }
 
@@ -716,8 +739,10 @@ pub fn request(words: &[&str]) -> Result<String, String> {
     use crate::proto::{self, FromVdm, Service, ToVdm};
     let mut s = std::os::unix::net::UnixStream::connect(crate::paths::ELEVATE_SOCKET)
         .map_err(|_| "vdm is not running here".to_string())?;
-    // The prompt waits 120 s, and a check after it may take as long again.
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(260)));
+    // The prompt waits 120 s, and a check after it may take as long again. An
+    // erase answers when it is done: hours, on a large and slow drive.
+    let most = if words.first() == Some(&"disks.erase") { 6 * 60 * 60 } else { 260 };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(most)));
     proto::send_to_vdm(&mut s, &ToVdm::Hello { version: proto::VERSION, service: Service::Elevate })
         .map_err(|e| e.to_string())?;
     proto::send_to_vdm(&mut s, &ToVdm::Act(words.iter().map(|w| w.to_string()).collect()))

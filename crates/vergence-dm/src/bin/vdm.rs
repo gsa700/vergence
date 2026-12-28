@@ -1384,6 +1384,8 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             None => vergence_dm::vpn::save(r).map(|()| format!("the VPN {} is kept; turn it on in Settings", r.name)),
         },
         Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
+        // Answered when it is done: see erase_begins.
+        Action::DiskErase { .. } => Err("not carried out here".into()),
         Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
@@ -1460,6 +1462,48 @@ fn wallpapers_ended(pid: i32, status: c_int) -> Option<String> {
         let _ = std::fs::set_permissions(collections::RESULT_FILE, std::fs::Permissions::from_mode(0o644));
     }
     Some(format!("wallpapers: {words}"))
+}
+
+/// The drive being erased: its process, who waits to hear, and the words for
+/// the log. One at a time.
+static ERASE_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::sync::Mutex::new(None);
+
+/// After the yes: the drive looked at again (the prompt may have waited two
+/// minutes) and its erase started as a child vdm does not wait for. The program
+/// that asked hears how it ended, from erase_ended.
+fn erase_begins(ask: &vergence_dm::disks::Erase, program: UnixStream, words: String) {
+    let mut job = ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner());
+    let started = if job.is_some() {
+        Err("Another drive is being erased. Try again when it is finished.".to_string())
+    } else {
+        vergence_dm::disks::look(&vergence_dm::disks::Places::system(), ask)
+            .and_then(|_| vergence_dm::disks::run::start(ask))
+    };
+    match started {
+        Ok(pid) => {
+            log(&format!("{words}: begun"));
+            *job = Some((pid as i32, program, words));
+        }
+        Err(why) => {
+            log(&format!("{words}: failed: {why}"));
+            finish(program, Err(why));
+        }
+    }
+}
+
+/// If `pid` was the erase: the program that asked is told, and the words to log.
+fn erase_ended(pid: i32, status: c_int) -> Option<String> {
+    let (_, program, words) =
+        ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(erasing, ..)| *erasing == pid)?;
+    let ended = vergence_dm::disks::run::Ended::from_code((status & 0x7f == 0).then_some((status >> 8) & 0xff));
+    finish(program, ended.told());
+    Some(format!("{words}: {ended:?}"))
+}
+
+/// The connection of the program waiting for an erase, if there is one: also
+/// whether a drive is being erased.
+fn erase_waits() -> Option<c_int> {
+    ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, program, _)| program.as_raw_fd())
 }
 
 /// The most a login screen picture may be (an 8K JPEG is about 20 MB).
@@ -1795,6 +1839,17 @@ fn main() {
             .and_then(|exe| exe.parent().and_then(|d| d.parent()).map(|p| p.join("bin/vergence-server"))),
     );
     let args: Vec<String> = std::env::args().collect();
+    // An erase's two processes (disks/run.rs), started by vdm as itself anew.
+    {
+        use vergence_dm::disks::run;
+        let words: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
+        match args.get(1).map(String::as_str) {
+            Some(run::OPEN) => std::process::exit(run::open_and_erase(&words).code()),
+            Some(run::WRITE) if words == ["check"] => std::process::exit(run::try_to_escape()),
+            Some(run::WRITE) => std::process::exit(run::write(&words).code()),
+            _ => {}
+        }
+    }
     if args.get(1).map(String::as_str) == Some("before-sleep") {
         before_sleep();
     }
@@ -2170,7 +2225,7 @@ fn main() {
                 wifi_run.ended(status);
                 continue;
             }
-            if let Some(words) = wallpapers_ended(pid, status) {
+            if let Some(words) = wallpapers_ended(pid, status).or_else(|| erase_ended(pid, status)) {
                 log(&words);
                 continue;
             }
@@ -2204,6 +2259,11 @@ fn main() {
                     declined.remove(&uid);
                     let e = elevations.remove(i);
                     let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: true, wait: 0 });
+                    if let vergence_dm::elevate::Action::DiskErase { ask, .. } = &e.action {
+                        let words = format!("elevation: {} by {} through {}", e.action.logged(), e.name, e.who);
+                        erase_begins(ask, e.program, words);
+                        continue;
+                    }
                     let asker = account(&e.name).filter(|a| a.uid == e.uid);
                     let outcome = carry_out(&e.action, asker.as_ref());
                     log(&format!(
@@ -2688,6 +2748,11 @@ fn main() {
                             if !allowed {
                                 log(&format!("power: {} for {who}: refused (no session here)", p.word()));
                                 "no: only someone logged in at this machine can do that".to_string()
+                            } else if word != vergence_dm::power::BATTERY_SHUT_DOWN && erase_waits().is_some() {
+                                // The drive would be left without a volume. An empty
+                                // battery does not wait for it.
+                                log(&format!("power: {} for {who}: refused (a drive is being erased)", p.word()));
+                                "no: a drive is being erased; try again when it is finished".to_string()
                             } else if p != vergence_dm::power::Power::Sleep
                                 && word != vergence_dm::power::BATTERY_SHUT_DOWN
                                 && u != 0
@@ -2907,6 +2972,7 @@ fn main() {
                                         .flatten(),
                                 );
                                 ours.extend(&elevation_fds);
+                                ours.extend(erase_waits());
                                 ours.push(c.as_raw_fd());
                                 // SAFETY: vdm is single-threaded; the child runs check() and exits.
                                 let pid = unsafe { fork() };

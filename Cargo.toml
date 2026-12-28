@@ -22,6 +22,7 @@ vergence-pdf = { path = "crates/vergence-pdf" }
 vergence-archive = { path = "crates/vergence-archive" }
 vergence-remote = { path = "crates/vergence-remote" }
 vergence-fuzz = { path = "crates/vergence-fuzz" }
+vergence-diskfmt = { path = "crates/vergence-diskfmt" }
 vergence-syntax = { path = "crates/vergence-syntax" }
 vergence-regex = { path = "crates/vergence-regex" }
 vergence-markdown = { path = "crates/vergence-markdown" }

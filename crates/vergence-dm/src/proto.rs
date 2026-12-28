@@ -80,7 +80,8 @@ pub enum ToVdm {
         session: u8,
     },
     /// A named action and its arguments (elevation): 1 to 8 words of
-    /// letters, digits, '.', '_' and '-', 256 bytes at most in all.
+    /// letters, digits, '.', '_' and '-', 256 bytes at most in all; a path or
+    /// a volume's name where the action has one.
     Act(Vec<String>),
     /// The server answers prompt `id` (the conversation follows). A prompt's
     /// id is 128 random bits only vdm and the server it asked know (elevation
@@ -322,8 +323,16 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
             let names_a_file = words.len() == 2
                 && matches!(words[0].as_str(), "login-wallpaper.set" | "vpn.add")
                 && words[1].starts_with('/');
+            // An erase ends with the new volume's name, which may be empty or
+            // have spaces and letters of any alphabet; Erase::parse checks it.
+            let checked = match words.as_slice() {
+                [erase, .., name] if erase == "disks.erase" && words.len() == 6 && !name.contains(char::is_control) => {
+                    &words[..5]
+                }
+                all => all,
+            };
             let fits =
-                if names_a_file { ok(&words[0]) } else { len <= 256 && words.len() <= 8 && words.iter().all(ok) };
+                if names_a_file { ok(&words[0]) } else { len <= 256 && words.len() <= 8 && checked.iter().all(ok) };
             if !fits {
                 return Err(ProtoError::Bad("act"));
             }
@@ -555,6 +564,26 @@ mod tests {
         let mut b = Vec::new();
         send_to_vdm(&mut b, &ToVdm::Act(vec!["vpn.remove".into(), "Lab-WG".into()])).unwrap();
         assert!(matches!(read_to_vdm(&mut Cursor::new(b)).unwrap(), ToVdm::Act(w) if w[1] == "Lab-WG"));
+        // A drive's new name, as people write one; nothing else in the request.
+        for name in ["MY PHOTOS", "Été 日本", "", "-x"] {
+            let words: Vec<String> =
+                ["disks.erase", "sdb", "41", "32010928128", "exfat", name].map(String::from).into();
+            let mut b = Vec::new();
+            send_to_vdm(&mut b, &ToVdm::Act(words.clone())).unwrap();
+            let ToVdm::Act(read) = read_to_vdm(&mut Cursor::new(b)).unwrap() else { panic!("not an action") };
+            assert_eq!(read, words);
+            assert!(crate::elevate::Action::parse(&read).is_ok(), "{name}");
+        }
+        for bad in [
+            ["disks.erase", "s db", "41", "32010928128", "exfat", "A"],
+            ["disks.erase", "sdb", "41", "32010928128", "", "A"],
+            ["disks.erase", "sdb", "41", "32010928128", "exfat", "a\nb"],
+            ["disks.other", "sdb", "41", "32010928128", "exfat", "A B"],
+        ] {
+            let mut b = Vec::new();
+            send_to_vdm(&mut b, &ToVdm::Act(bad.map(String::from).into())).unwrap();
+            assert!(read_to_vdm(&mut Cursor::new(b)).is_err(), "{bad:?}");
+        }
         for bad in [
             vec!["autologin.on".to_string(), path.clone()],
             vec!["login-wallpaper.set".into(), "rel/a.png".into()],

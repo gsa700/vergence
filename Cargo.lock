@@ -2327,6 +2327,8 @@ dependencies = [
 name = "vergence-dm"
 version = "0.7.1"
 dependencies = [
+ "vergence-diskfmt",
+ "vergence-fuzz",
  "vergence-power",
  "vergence-sysinfo",
  "vergence-wireguard",
