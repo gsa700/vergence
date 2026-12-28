@@ -1,0 +1,19 @@
+  pool: tank
+ state: DEGRADED
+  scan: scrub in progress since Sun Nov 22 10:00:00 2026
+	1.2T / 3.4T scanned, 35% done
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	tank        DEGRADED     0     0     0
+	  mirror-0  DEGRADED     0     0     0
+	    disk-a  ONLINE       0     0     0
+	    disk-b  FAULTED      3     1     2
+	  logs
+	    disk-log  ONLINE     0     0     0
+	  cache
+	    disk-cache ONLINE    0     0     0
+	  spares
+	    disk-spare AVAIL     0     0     0
+
+errors: No known data errors
