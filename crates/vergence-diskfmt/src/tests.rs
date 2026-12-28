@@ -157,6 +157,7 @@ fn gpt_is_read_by_sfdisk() {
         let start = (1024 * 1024) / u64::from(sector);
         let entry_sectors = (128 * 128u64).div_ceil(u64::from(sector));
         let end = sectors - 1 - entry_sectors - 1;
+        let size = end - start + 1;
         write_gpt(&mut f, bytes, sector, DISK_GUID, &[one_part(start, end)]).expect("gpt");
         f.flush().unwrap();
         let path_s = path.to_str().unwrap();
@@ -175,6 +176,8 @@ fn gpt_is_read_by_sfdisk() {
         assert!(text.contains(&format!("sector-size: {sector}")), "{text}");
         assert!(text.contains("type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"), "{text}");
         assert!(text.contains("name=\"BACKUP\""), "{text}");
+        assert!(text.contains(&format!("start={start:>12}")) || text.contains(&format!("start={start}")), "{text}");
+        assert!(text.contains(&format!("size={size:>12}")) || text.contains(&format!("size={size}")), "{text}");
         let _ = std::fs::remove_file(&path);
     }
 }
