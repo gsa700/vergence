@@ -2238,6 +2238,7 @@ dependencies = [
 name = "vergence-calibrate"
 version = "0.7.1"
 dependencies = [
+ "vergence-config",
  "vergence-dm",
  "vergence-meter",
  "vergence-protocol",
