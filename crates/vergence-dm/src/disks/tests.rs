@@ -186,6 +186,13 @@ fn a_drives_own_words_cannot_change_the_prompt() {
     let said = ask("sdb", 41, STICK).describe(Some(&m.stick().unwrap()));
     assert_eq!(said.matches('\u{201d}').count(), 3, "only the prompt's own quotes: {said}");
     assert!(!said.contains(['\n', '\u{202e}', '"']) && said.chars().count() < 260, "{said}");
+    // The longest there can be: what is cut off is only what it holds.
+    m.device("sdb", &[("vendor", ""), ("model", &"\u{20000}".repeat(60))]);
+    m.part("sdb", "sdb1", "8:17", "vfat", &"\u{20000}".repeat(60));
+    let words = ["sdb", "41", "32010928128", "exfat", &"日".repeat(11)];
+    let said = crate::proto::clean(&Erase::parse(&words).unwrap().describe(Some(&m.stick().unwrap())));
+    assert!(said.contains("Everything on it is lost. It now holds"), "{said}");
+    m.device("sdb", &[("vendor", "SanDisk"), ("model", "Ultra")]);
     for (n, name) in ["sdb2", "sdb3", "sdb10"].iter().enumerate() {
         m.part("sdb", name, &format!("8:{}", 18 + n), "ext4", "");
     }

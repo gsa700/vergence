@@ -166,9 +166,7 @@ pub fn open_and_erase(words: &[&str]) -> Ended {
     if !ended.begun() {
         return ended;
     }
-    let here = std::fs::read_to_string(places.sys.join("block").join(&ask.disk).join("diskseq"))
-        .is_ok_and(|s| s.trim() == ask.sequence.to_string());
-    if !here && ended != Ended::Erased {
+    if ended != Ended::Erased && went(&places, &ask) {
         return Ended::Removed;
     }
     // Also after a failure: what the kernel still shows is not there any more.
@@ -179,6 +177,19 @@ pub fn open_and_erase(words: &[&str]) -> Ended {
         }
         _ => ended,
     }
+}
+
+/// Whether the drive was taken out. A write to it fails a moment before the
+/// kernel lets go of it, so it is given two seconds.
+fn went(at: &Places, ask: &Erase) -> bool {
+    let file = at.sys.join("block").join(&ask.disk).join("diskseq");
+    for _ in 0..40 {
+        if !std::fs::read_to_string(&file).is_ok_and(|s| s.trim() == ask.sequence.to_string()) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
 }
 
 #[cfg(target_os = "linux")]
