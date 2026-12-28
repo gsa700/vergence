@@ -53,7 +53,8 @@ impl From<io::Error> for Wrong {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Table {
     Gpt,
-    /// The older one, which cameras, car stereos and printers read.
+    /// The older one, which everything reads: cameras, car stereos and printers
+    /// often read no other.
     Mbr,
 }
 
@@ -79,8 +80,9 @@ impl Plan {
             return Err(fmt::Error::BadSectorSize);
         }
         let (all, mib) = (ask.bytes / u64::from(sector), MIB / u64::from(sector));
-        let old = ask.format == Format::Fat32 || ask.disk.starts_with("mmcblk");
-        let table = if old && all <= u64::from(u32::MAX) { Table::Mbr } else { Table::Gpt };
+        // For every drive it can address: a camera's card in a USB reader looks
+        // like any stick.
+        let table = if all <= u64::from(u32::MAX) { Table::Mbr } else { Table::Gpt };
         // The last mebibyte is the second copy of a GPT's; left free by both.
         let sectors = (all / mib).checked_sub(2).filter(|n| *n > 0).ok_or(fmt::Error::TooSmall)? * mib;
         let plan = Plan {

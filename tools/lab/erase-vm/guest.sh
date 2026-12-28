@@ -58,7 +58,7 @@ sound() {
 table() { sfdisk -d "/dev/$1" 2>&1 | grep -q "label: $2" && sfdisk --verify "/dev/$1" 2>&1 | grep -q "No errors"; }
 
 for m in xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt sdhci-pci mmc_block nls_iso8859-1 \
-    nls_utf8 nls_cp437; do modprobe $m; done
+    nls_utf8 nls_cp437 loop; do modprobe $m; done
 udevd --daemon
 udevadm trigger; settle
 
@@ -66,7 +66,7 @@ udevadm trigger; settle
 plug a; erase "$S" exfat "MY PHOTOS"
 check "a stick is erased as exFAT" ended 0
 check "it mounts, keeps a file and is sound" sound "$V" exfat "MY PHOTOS"
-check "with a GPT" table "$S" gpt
+check "with the older table, which cameras read" table "$S" dos
 erase "$S" fat32 CAMERA
 check "the same stick is erased as FAT32" ended 0
 check "it is sound" sound "$V" vfat CAMERA
@@ -93,6 +93,28 @@ check "it was left as it was" sound "$V" vfat CAMERA
 erase "$S" exfat FREE
 check "free again, it is erased" ended 0
 
+# Open to others, which O_EXCL does not see.
+appears "/dev/$V"
+losetup /dev/loop0 "/dev/$V"; mount -t exfat /dev/loop0 /mnt; echo kept >/mnt/kept
+check "a volume is mounted through a loop device" grep -q "^/dev/loop0 /mnt" /proc/mounts
+erase "$S" exfat X
+check "and refused" ended 42
+check "and is as it was" test "$(cat /mnt/kept)" = kept
+umount /mnt; losetup -d /dev/loop0; settle
+losetup /dev/loop0 "/dev/$S"
+check "a loop device stands on the whole stick" test -e /sys/block/loop0/loop/backing_file
+erase "$S" exfat X
+check "refused" ended 42
+losetup -d /dev/loop0; settle
+exec 7<>"/dev/$V"; echo late >&7; erase "$S" exfat X
+check "a program that has the volume open: refused" ended 43
+exec 7>&-; settle
+exec 7<>"/dev/$S"; erase "$S" exfat X
+check "a program that has the drive open: refused" ended 43
+exec 7>&-; settle; erase "$S" exfat FREE
+check "closed again, it is erased" ended 0
+check "it is sound" sound "$V" exfat FREE
+
 # Encrypted.
 appears "/dev/$V"
 echo -n secret >/tmp/key
@@ -110,6 +132,12 @@ plug b sector=4096; erase "$S" exfat BIG
 check "a stick with sectors of 4096 is erased" ended 0
 check "it is sound" sound "$V" exfat BIG
 unplug b
+
+plug h size=3000; erase "$S" exfat HUGE
+check "a drive of 3 TB is erased" ended 0
+check "it is sound" sound "$V" exfat HUGE
+check "with a GPT" table "$S" gpt
+unplug h
 
 # What must never be touched.
 for d in /sys/block/sd*; do on_usb "$d" || IN=${d##*/}; done
@@ -155,6 +183,19 @@ erase "$S" exfat AGAIN
 check "it can be erased again" ended 0
 check "it is sound" sound "$V" exfat AGAIN
 unplug e
+
+plug i slow
+$VDM disks-erase "$S" "$(seq_of "$S")" "$(bytes_of "$S")" exfat X >/tmp/said 2>&1 & RUN=$!
+W=
+for i in $(seq 400); do
+    read -r W _ <"/proc/$RUN/task/$RUN/children"
+    [ -n "$W" ] && grep -q "^Seccomp:.2" "/proc/$W/status" && break
+    sleep 0.02
+done
+check "the writer is at work" test -d "/proc/$W"
+kill -9 $RUN; wait $RUN; goes "/proc/$W"
+check "the first process killed: the writer does not go on" test ! -d "/proc/$W"
+unplug i
 
 # The whole way: vdm running, a program that asks, the prompt, the yes.
 [ -e /dev/tty2 ] || mknod /dev/tty2 c 4 2

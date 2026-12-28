@@ -191,8 +191,10 @@ pub fn look(at: &Places, ask: &Erase) -> Result<Found, String> {
     let swaps = std::fs::read_to_string(&at.swaps).map_err(|_| unknown("what is in use"))?;
     let mut holds = Vec::new();
     for p in &parts {
-        let udev = std::fs::read_to_string(at.udev.join(format!("b{}", p.number))).unwrap_or_default();
-        let held = held(&udev);
+        let held = match std::fs::read_to_string(at.udev.join(format!("b{}", p.number))) {
+            Ok(udev) => held(&udev),
+            Err(_) => Some("something that could not be read".into()),
+        };
         let name = held.clone().unwrap_or_else(|| "something on it".into());
         let points = mounted_at(&mounts, p);
         if points.iter().any(|m| system_place(m)) {
@@ -209,7 +211,17 @@ pub fn look(at: &Places, ask: &Erase) -> Result<Found, String> {
         if p.held || btrfs_has(&at.sys, &p.name) {
             return Err(format!("{name} is still in use: lock or stop it and try again"));
         }
+        // A disk image's device, on the drive or a part of it: nothing else tells.
+        if loops(&at.sys).ok_or_else(|| unknown("what is in use"))?.contains(&p.name) {
+            return Err(format!("{name} is still in use as a disk image: close it and try again"));
+        }
         holds.extend(held);
+    }
+    // Said now and not after the password; the writer decides for itself.
+    if let Some(sector) = line(&dir.join("queue/logical_block_size")).and_then(|s| s.parse().ok())
+        && write::Plan::new(ask, sector, [0; 40]).is_err()
+    {
+        return Err(format!("the drive cannot hold a volume of the format {}", ask.format.label()));
     }
     let model = if card {
         line(&dir.join("device/name")).unwrap_or_default()
@@ -269,6 +281,25 @@ fn mounted_at(mounts: &str, p: &Piece) -> Vec<String> {
 
 fn system_place(point: &str) -> bool {
     ["/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home"].contains(&point)
+}
+
+/// What the loop devices stand on, by the last word of its path ("sdb1").
+/// None: it could not be found out.
+fn loops(sys: &Path) -> Option<Vec<String>> {
+    let mut all = Vec::new();
+    for e in std::fs::read_dir(sys.join("block")).ok()? {
+        let e = e.ok()?;
+        if !e.file_name().to_string_lossy().starts_with("loop") {
+            continue;
+        }
+        // One that stands on nothing has no such file.
+        match std::fs::read_to_string(e.path().join("loop/backing_file")) {
+            Ok(p) => all.extend(Path::new(p.trim_end()).file_name().map(|n| n.to_string_lossy().into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(all)
 }
 
 fn btrfs_has(sys: &Path, name: &str) -> bool {

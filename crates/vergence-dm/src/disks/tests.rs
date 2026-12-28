@@ -54,6 +54,7 @@ impl Machine {
         self.put(&format!("{dir}/ro"), "0\n");
         std::fs::create_dir_all(self.root.join(&dir).join("holders")).unwrap();
         std::fs::create_dir_all(self.root.join(&dir).join("device")).unwrap();
+        self.put(&format!("udev/b{number}"), "S:x\nE:ID_PART_TABLE_TYPE=gpt\n");
         std::fs::create_dir_all(self.at.sys.join("block")).unwrap();
         std::os::unix::fs::symlink(self.root.join(&dir), self.at.sys.join("block").join(name)).unwrap();
     }
@@ -139,6 +140,38 @@ fn what_is_in_use_is_refused() {
     m.put("swaps", "Filename Type Size Used Priority\n");
     m.put("sys/fs/btrfs/uuid/devices/sdb1", "");
     assert!(m.stick().unwrap_err().contains("still in use"));
+}
+
+#[test]
+fn a_drive_under_a_disk_image_is_refused() {
+    let m = Machine::new("loops");
+    m.put("sys/block/loop0/size", "0\n");
+    m.put("sys/block/loop1/loop/backing_file", "/home/me/sdb.iso\n");
+    assert!(m.stick().is_ok());
+    for on in ["/dev/sdb", "/dev/sdb1"] {
+        m.put("sys/block/loop0/loop/backing_file", &format!("{on}\n"));
+        assert!(m.stick().unwrap_err().contains("in use as a disk image"), "{on}");
+    }
+}
+
+#[test]
+fn what_could_not_be_read_is_said() {
+    let m = Machine::new("unread");
+    std::fs::remove_file(m.at.udev.join("b8:17")).unwrap();
+    let said = ask("sdb", 41, STICK).describe(Some(&m.stick().unwrap()));
+    assert!(said.ends_with("It now holds something that could not be read"), "{said}");
+}
+
+#[test]
+fn a_format_the_drive_cannot_hold_is_refused_before_the_prompt() {
+    let m = Machine::new("small");
+    m.disk("sdc", "pci0000:00/usb1/1-3/host7", "8:32", 50, 67_108_864);
+    let look = |format| look(&m.at, &Erase::parse(&["sdc", "50", "67108864", format, "A"]).unwrap());
+    m.put("sys/block/sdc/queue/logical_block_size", "4096\n");
+    assert!(look("fat32").unwrap_err().contains("cannot hold"));
+    assert!(look("exfat").is_ok());
+    m.put("sys/block/sdc/queue/logical_block_size", "512\n");
+    assert!(look("fat32").is_ok());
 }
 
 #[test]

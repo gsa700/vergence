@@ -149,14 +149,18 @@ fn random() -> [u8; 40] {
 const SMALL: u64 = 80 * 1024 * 1024;
 
 fn kinds() -> [Plan; 4] {
-    [("sdb", "exfat", 512), ("sdb", "fat32", 512), ("mmcblk0", "exfat", 512), ("sdb", "exfat", 4096)]
-        .map(|(d, f, s)| Plan::new(&ask(d, SMALL, f), s, random()).unwrap())
+    let mut all = [("exfat", 512), ("fat32", 512), ("exfat", 512), ("exfat", 4096)]
+        .map(|(f, s)| Plan::new(&ask("sdb", SMALL, f), s, random()).unwrap());
+    // What a drive of more than two terabytes gets.
+    all[2].table = Table::Gpt;
+    all[3].table = Table::Gpt;
+    all
 }
 
 #[test]
 fn which_table_a_drive_gets() {
     let table = |disk, bytes, format| Plan::new(&ask(disk, bytes, format), 512, random()).unwrap().table;
-    assert_eq!(table("sdb", 32_010_928_128, "exfat"), Table::Gpt);
+    assert_eq!(table("sdb", 32_010_928_128, "exfat"), Table::Mbr);
     assert_eq!(table("sdb", 32_010_928_128, "fat32"), Table::Mbr);
     assert_eq!(table("mmcblk0", 63_864_569_856, "exfat"), Table::Mbr);
     assert_eq!(table("mmcblk0", 4_000_787_030_016, "exfat"), Table::Gpt, "more than the older one can say");

@@ -20,7 +20,14 @@ impl Image {
         let to = OpenOptions::new().write(true).open(&self.0).unwrap();
         let from = File::open(&self.0).unwrap();
         let mut c = Command::new(env!("CARGO_BIN_EXE_vdm"));
-        c.arg("disks-write").args(words).stdin(to).stdout(from).status().unwrap().code()
+        c.arg("disks-write")
+            .args(words)
+            .arg(std::process::id().to_string())
+            .stdin(to)
+            .stdout(from)
+            .status()
+            .unwrap()
+            .code()
     }
 }
 
@@ -47,8 +54,8 @@ fn says(tool: &Path, args: &[&str]) -> (bool, String) {
 fn an_erased_image_is_what_others_read() {
     const GIB: u64 = 1 << 30;
     let cases = [
-        ("sdb", "exfat", 512, 32_010_928_128, "gpt"),
-        ("sdb", "exfat", 4096, 8 * GIB, "gpt"),
+        ("sdb", "exfat", 512, 32_010_928_128, "dos"),
+        ("sdb", "exfat", 4096, 8 * GIB, "dos"),
         ("sdb", "exfat", 512, 4_000_787_030_016, "gpt"),
         ("sdb", "fat32", 512, 32_010_928_128, "dos"),
         ("sdb", "fat32", 512, 64_000_000 / 512 * 512, "dos"),
@@ -110,9 +117,21 @@ fn a_smaller_drive_than_it_says_is_not_called_erased() {
     let image = Image::new("short", 80 << 20);
     let to = OpenOptions::new().write(true).open("/dev/null").unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_vdm"));
-    c.args(["disks-write", "sdb", "7", &(80u64 << 20).to_string(), "exfat", "BACKUP", "512"]);
+    c.args(["disks-write", "sdb", "7", &(80u64 << 20).to_string(), "exfat", "BACKUP", "512"])
+        .arg(std::process::id().to_string());
     let code = c.stdin(to).stdout(File::open(&image.0).unwrap()).status().unwrap().code();
     assert!(code.is_some_and(|c| c > 48), "{code:?}");
+}
+
+#[test]
+fn the_writer_does_not_go_on_alone() {
+    let image = Image::new("alone", 80 << 20);
+    let to = OpenOptions::new().write(true).open(&image.0).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vdm"));
+    // Started by another than the process it is told of.
+    c.args(["disks-write", "sdb", "7", &(80u64 << 20).to_string(), "exfat", "BACKUP", "512", "1"]);
+    assert_eq!(c.stdin(to).stdout(File::open(&image.0).unwrap()).status().unwrap().code(), Some(48));
+    assert!(std::fs::read(&image.0).unwrap().iter().all(|b| *b == 0));
 }
 
 #[test]

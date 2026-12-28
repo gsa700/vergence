@@ -104,7 +104,10 @@ impl Ended {
             Ended::Differs => "The drive did not keep what was written to it. It is failing, or smaller than it says. \
                  Do not trust it with anything."
                 .into(),
-            Ended::Crashed => format!("Erasing stopped unexpectedly. {AGAIN}"),
+            // Not known: it may have ended before the first write.
+            Ended::Crashed => "Erasing stopped unexpectedly. What was on the drive may be lost: erase it again \
+                               before you use it."
+                .into(),
         };
         Err(e)
     }
@@ -150,7 +153,8 @@ pub fn open_and_erase(words: &[&str]) -> Ended {
         }
     };
     let Ok(table) = to.try_clone() else { return Ended::CannotOpen };
-    let status = anew(WRITE, &ask).arg(sector.to_string()).stdin(to).stdout(from).status();
+    let status =
+        anew(WRITE, &ask).arg(sector.to_string()).arg(std::process::id().to_string()).stdin(to).stdout(from).status();
     let ended = match status {
         Ok(s) => {
             if let Some(signal) = s.signal() {
@@ -240,13 +244,15 @@ fn read_table_again(_: &File) -> std::io::Result<()> {
 #[cfg(target_os = "linux")]
 fn open(at: &Places, ask: &Erase) -> Result<(File, File, u32), (Ended, String)> {
     const O_EXCL: i32 = 0o200;
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    const O_DSYNC: i32 = 0o10000;
+    // ARM has these two at places of its own.
+    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
     const O_NOFOLLOW: i32 = 0o400000;
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
     const O_DIRECT: i32 = 0o40000;
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
     const O_NOFOLLOW: i32 = 0o100000;
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
     const O_DIRECT: i32 = 0o200000;
     let path = Path::new("/dev").join(&ask.disk);
     let failed = |e: std::io::Error| {
@@ -259,15 +265,17 @@ fn open(at: &Places, ask: &Erase) -> Result<(File, File, u32), (Ended, String)> 
     };
     // On a block device O_EXCL is refused while it, or a part of it, is mounted
     // or built on, and holds those off while it is open.
-    let to = std::fs::OpenOptions::new().write(true).custom_flags(O_EXCL | O_NOFOLLOW).open(&path).map_err(failed)?;
+    // O_DSYNC: each write is on the drive before the next, so that none waits in
+    // memory and lands on another card put in the reader meanwhile.
+    let flags = O_EXCL | O_NOFOLLOW | O_DSYNC;
+    let to = std::fs::OpenOptions::new().write(true).custom_flags(flags).open(&path).map_err(failed)?;
     let from =
         std::fs::OpenOptions::new().read(true).custom_flags(O_DIRECT | O_NOFOLLOW).open(&path).map_err(failed)?;
     let number_in_sys = std::fs::read_to_string(at.sys.join("block").join(&ask.disk).join("dev")).map_err(failed)?;
     for f in [&to, &from] {
         let m = f.metadata().map_err(failed)?;
-        let (major, minor) = (m.rdev() >> 8 & 0xFFF, m.rdev() & 0xFF | m.rdev() >> 12 & 0xF_FF00);
         if !m.file_type().is_block_device()
-            || number_in_sys.trim() != format!("{major}:{minor}")
+            || number_in_sys.trim() != device_number(&m)
             || number(f, asks::BLKGETDISKSEQ).map_err(failed)? != ask.sequence
             || number(f, asks::BLKGETSIZE64).map_err(failed)? != ask.bytes
         {
@@ -278,7 +286,49 @@ fn open(at: &Places, ask: &Erase) -> Result<(File, File, u32), (Ended, String)> 
         return Err((Ended::ReadOnly, "it can only be read".into()));
     }
     let sector = number(&to, asks::BLKSSZGET).map_err(failed)?;
+    // O_EXCL does not see a program that merely has it open, and what that one
+    // still writes would land in the new volume. The kernel reads the table
+    // again only when no part of the drive is open to anyone (a loop device
+    // too); the drive itself is looked for in every process.
+    settles(|| read_table_again(&to).is_ok())
+        .and_then(|_| settles(|| !opened_elsewhere(at, ask)))
+        .ok_or((Ended::InUse, "a program has it open".into()))?;
     Ok((to, from, sector as u32))
+}
+
+/// Tried for three seconds: udev and its like open a drive for a moment
+/// whenever something about it changes.
+#[cfg(target_os = "linux")]
+fn settles(done: impl Fn() -> bool) -> Option<()> {
+    for _ in 0..30 {
+        if done() {
+            return Some(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
+/// Whether another process has the drive or a part of it open; also when that
+/// cannot be found out.
+#[cfg(target_os = "linux")]
+fn opened_elsewhere(at: &Places, ask: &Erase) -> bool {
+    let Some(parts) = super::parts(&at.sys.join("block").join(&ask.disk), &ask.disk) else { return true };
+    let Ok(all) = std::fs::read_dir("/proc") else { return true };
+    let me = std::process::id().to_string();
+    all.flatten()
+        .filter(|p| p.file_name().to_str().is_some_and(|n| n != me && n.bytes().all(|c| c.is_ascii_digit())))
+        // A process that ends meanwhile has nothing open.
+        .filter_map(|p| std::fs::read_dir(p.path().join("fd")).ok())
+        .flat_map(|fds| fds.flatten())
+        .filter_map(|f| std::fs::metadata(f.path()).ok())
+        .any(|m| m.file_type().is_block_device() && parts.iter().any(|p| p.number == device_number(&m)))
+}
+
+/// A device's number as /sys has it, "8:17".
+#[cfg(target_os = "linux")]
+fn device_number(m: &std::fs::Metadata) -> String {
+    format!("{}:{}", m.rdev() >> 8 & 0xFFF, m.rdev() & 0xFF | m.rdev() >> 12 & 0xF_FF00)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -288,15 +338,19 @@ fn open(_: &Places, _: &Erase) -> Result<(File, File, u32), (Ended, String)> {
 }
 
 /// The second process: the drive for writing is its standard input, and for
-/// reading its standard output. The last word is the sector size.
+/// reading its standard output. The last two words are the sector size and the
+/// first process's number: without that one it does not go on, as nobody would
+/// hear how it ended or keep the computer awake.
 pub fn write(words: &[&str]) -> Ended {
-    let Some((sector, words)) = words.split_last() else { return Ended::Refused };
-    let (Ok(ask), Ok(sector)) = (Erase::parse(words), sector.parse::<u32>()) else { return Ended::Refused };
+    let [words @ .., sector, parent] = words else { return Ended::Refused };
+    let (Ok(ask), Ok(sector), Ok(parent)) = (Erase::parse(words), sector.parse::<u32>(), parent.parse::<u32>()) else {
+        return Ended::Refused;
+    };
     let mut random = [0u8; 40];
     if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).is_err() {
         return Ended::NotSafe;
     }
-    if let Err(what) = confine() {
+    if let Err(what) = confine(Some(parent)) {
         eprintln!("vdm: erase: {what} could not be set; nothing was written");
         return Ended::NotSafe;
     }
@@ -318,7 +372,7 @@ pub fn write(words: &[&str]) -> Ended {
 /// For the tests: confined as the writer is, then a file opened, which must be
 /// the end of this process.
 pub fn try_to_escape() -> i32 {
-    if confine().is_err() {
+    if confine(None).is_err() {
         return 3;
     }
     i32::from(File::open("/dev/null").is_ok())
@@ -328,7 +382,7 @@ pub fn try_to_escape() -> i32 {
 /// other account's rights, and no system call that opens, connects, starts or
 /// signals anything. Any other call ends it.
 #[cfg(target_os = "linux")]
-fn confine() -> Result<(), &'static str> {
+fn confine(parent: Option<u32>) -> Result<(), &'static str> {
     use std::ffi::c_long;
     unsafe extern "C" {
         fn setgroups(n: usize, list: *const u32) -> c_int;
@@ -348,6 +402,14 @@ fn confine() -> Result<(), &'static str> {
         };
         if !dropped {
             return Err("an account without rights");
+        }
+    }
+    if let Some(parent) = parent {
+        // Killed when the first process ends. PR_SET_PDEATHSIG is 1, SIGKILL 9;
+        // after the change of account, which forgets it. SAFETY: plain numbers.
+        let set = unsafe { prctl(1, 9, 0, 0, 0) } == 0;
+        if !set || std::os::unix::process::parent_id() != parent {
+            return Err("an end with the process that started it");
         }
     }
     // SAFETY: close_range(2), 436 on every processor: all but the standard three.
@@ -388,7 +450,7 @@ fn confine() -> Result<(), &'static str> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn confine() -> Result<(), &'static str> {
+fn confine(_: Option<u32>) -> Result<(), &'static str> {
     Err("a sandbox (none on this system yet)")
 }
 
