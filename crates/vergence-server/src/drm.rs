@@ -1303,6 +1303,7 @@ pub fn displays_changed(state: &mut Server) {
             s.output.change_current_state(None, None, Some(Scale::Fractional(scales.shown)), None);
         }
         s.vrr = cfg.vrr_for(&s.id);
+        s.colors.switched(cfg.correct_for(&s.id));
         notes.push((s.connector.clone(), scales));
     }
     b.redraw_all();
@@ -1459,8 +1460,10 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
     if vrr_capable {
         tracing::info!("{name}: variable refresh available");
     }
-    let vrr = crate::displays::load().vrr_for(&id);
-    let colors = crate::color::Colors::of(&id, &name);
+    let chosen = crate::displays::load();
+    let vrr = chosen.vrr_for(&id);
+    let mut colors = crate::color::Colors::of(&id, &name);
+    colors.switched(chosen.correct_for(&id));
     // Told to the clients only now that it is up: a setup that failed above
     // left them a monitor nothing would ever take away.
     let global = output.create_global::<Server>(&dh);

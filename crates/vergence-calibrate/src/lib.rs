@@ -18,6 +18,7 @@
 pub mod adjust;
 pub mod color;
 pub mod find;
+pub mod first;
 pub mod icc;
 pub mod patches;
 pub mod report;

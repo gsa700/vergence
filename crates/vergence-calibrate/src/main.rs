@@ -7,6 +7,7 @@
 //!   vergence-calibrate profile            only measured, as it is
 //!   vergence-calibrate check              what it shows, corrected
 //!   vergence-calibrate on|off SCREEN      corrected or as it is, to compare
+//!   vergence-calibrate remove SCREEN      its profile gone, its monitor as it was before the first time
 //!   vergence-calibrate find               which screen that is
 //!   vergence-calibrate measure RRGGBB...  the light of these colors on it
 //!   vergence-calibrate corrected RRGGBB... the same, its colors corrected
@@ -18,16 +19,22 @@
 //! made of. That is guessed from what the monitor says of itself; a last word
 //! `light=white`, `light=fluoride`, `light=dots` or `light=unknown` says it.
 //!
+//! `screen=DP-1` says which screen it is to be: with the meter on another,
+//! nothing is done. `--told` is for a program that runs this one (Settings):
+//! where it is comes as lines that begin with @ (`@measuring 60 119`, and
+//! `@done` or `@failed` and why at the end), and it stops once its input ends.
+//!
 //! Escape, or Ctrl+C here, stops it at any time: the monitor is then put
 //! back as it was.
 
 use std::ffi::{c_int, c_short, c_ulong};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use vergence_calibrate::{
-    Desk, Rgb, Stop, WHITE, adjust, color, find, icc, patches, report, screen::Screen, screen::Seen,
+    Desk, Rgb, Stop, WHITE, adjust, color, find, first, icc, patches, report, screen::Screen, screen::Seen,
 };
+use vergence_color::{Facts, Off};
 use vergence_dm::brightness;
 use vergence_dm::monitor::{self, At, Knob};
 use vergence_edid::{Edid, MadeIn};
@@ -46,6 +53,24 @@ const PRESET: Duration = Duration::from_millis(1500);
 
 /// How often Ctrl+C was pressed.
 static STOPPED: AtomicU32 = AtomicU32::new(0);
+/// Another program listens (`--told`).
+static TOLD: AtomicBool = AtomicBool::new(false);
+
+/// A line printed. Whoever read it may be gone: the monitor is still to be put
+/// back, so that is no reason to end, as println! would.
+macro_rules! say {
+    ($($what:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($what)*);
+    }};
+}
+
+/// Where it is, for a program that listens.
+fn tell(what: std::fmt::Arguments) {
+    if TOLD.load(Ordering::SeqCst) {
+        say!("@{what}");
+    }
+}
 
 unsafe extern "C" {
     fn signal(signum: c_int, handler: usize) -> usize;
@@ -170,7 +195,7 @@ impl Eye {
         let mut meter = open()?;
         if meter.locked().map_err(|e| e.to_string())? {
             drop(meter);
-            println!("Unlocking the meter...");
+            say!("Unlocking the meter...");
             unlock::with_argyll().map_err(|e| {
                 format!("the meter is locked, and Argyll's spotread, which unlocks it, cannot run: {e}")
             })?;
@@ -190,7 +215,7 @@ impl Eye {
         let light = said.unwrap_or_else(|| likely(screen));
         let suited = light.filter(|l| self.sensors.suit(&l.spectra()));
         self.light = suited.map_or("unknown, read as an ordinary meter would", Light::name);
-        println!("Its light: {}{}.", self.light, if said.is_none() && suited.is_some() { " (likely)" } else { "" });
+        say!("Its light: {}{}.", self.light, if said.is_none() && suited.is_some() { " (likely)" } else { "" });
     }
 
     fn once(&mut self) -> Result<Xyz, Stop> {
@@ -253,7 +278,7 @@ impl Desk for Here<'_> {
 
     fn turn(&mut self, knob: Knob, value: u16) -> Result<(), Stop> {
         if knob != Knob::Preset {
-            println!("  {} {value}", knob.word());
+            say!("  {} {value}", knob.word());
         }
         turn(&self.screen, knob, value)
     }
@@ -268,7 +293,7 @@ fn knobs(screen: &str) -> Vec<At> {
         return level.map(|l| At { knob: Knob::Brightness, now: l as u16, max: 100 }).into_iter().collect();
     }
     monitor::ask(screen).unwrap_or_else(|why| {
-        println!("The monitor's own controls cannot be used: {why}");
+        say!("The monitor's own controls cannot be used: {why}");
         Vec::new()
     })
 }
@@ -301,22 +326,44 @@ impl Desk for Controls<'_> {
 }
 
 /// The monitor as it was, whatever happened since. The preset first: choosing
-/// one may bring its own colors along.
-fn put_back(screen: &str, was: &[At]) {
+/// one may bring its own colors along. Whether all of it was done.
+fn put_back(screen: &str, was: &[At]) -> bool {
     let mut was = was.to_vec();
     was.sort_by_key(|a| std::cmp::Reverse(a.knob));
+    let mut all = true;
     for a in was {
-        let differs = knobs(screen).iter().any(|n| n.knob == a.knob && n.now != a.now);
-        if differs && let Err(why) = turn(screen, a.knob, a.now) {
-            println!("{} could not be put back to {}: {why}", a.knob.word(), a.now);
+        let now = knobs(screen).into_iter().find(|n| n.knob == a.knob);
+        let done = match now {
+            Some(n) if n.now == a.now => Ok(()),
+            Some(_) => turn(screen, a.knob, a.now),
+            None => Err("the monitor does not answer".into()),
+        };
+        if let Err(why) = done {
+            say!("{} could not be put back to {}: {why}", a.knob.word(), a.now);
+            all = false;
         }
     }
     if let Err(why) = adjust::settle(&mut Controls(screen)) {
-        println!("The monitor may still change a little: {why}");
+        say!("The monitor may still change a little: {why}");
+        all = false;
     }
+    all
 }
 
-fn found(screens: &mut Screens, eye: &mut Eye) -> Result<String, Stop> {
+/// The screen the meter is on: the one `wanted`, if one is.
+fn found(screens: &mut Screens, eye: &mut Eye, wanted: Option<&str>) -> Result<String, Stop> {
+    tell(format_args!("finding"));
+    let screen = found_any(screens, eye)?;
+    if wanted.is_none_or(|w| w == screen) {
+        return Ok(screen);
+    }
+    let all = screens.all()?;
+    let name =
+        all.into_iter().find(|(n, ..)| *n == screen).map(|(n, _, model)| if model.is_empty() { n } else { model });
+    Err(format!("the meter is on another screen ({}): hang it on this one", name.unwrap_or(screen)))
+}
+
+fn found_any(screens: &mut Screens, eye: &mut Eye) -> Result<String, Stop> {
     let names: Vec<String> = screens.all()?.into_iter().map(|(name, ..)| name).collect();
     let mut both = (screens, eye);
     find::find(
@@ -337,24 +384,56 @@ fn line(seen: &Xyz) -> String {
     format!("{:.2} nits, x {x:.4} y {y:.4}", seen.nits())
 }
 
+/// A screen's make and model, and the file its profile is kept in, by the
+/// monitor's identity, beside the person's other settings.
+fn kept(screens: &mut Screens, screen: &str) -> Result<(String, std::path::PathBuf), Stop> {
+    let (name, id, model) = screens.all()?.into_iter().find(|(n, ..)| n == screen).ok_or("the screen went")?;
+    let settings = vergence_config::user_path().ok_or("there is no home folder to keep the profile in")?;
+    let file = settings.with_file_name("color").join(vergence_color::file_name(&id));
+    Ok((if model.is_empty() { name } else { model }, file))
+}
+
+/// The colors back up to what they were before the monitor was first
+/// calibrated (first.rs); at the first calibration, that kept.
+fn from_first(screens: &mut Screens, screen: &str, was: &[At]) -> Result<(), Stop> {
+    let file = kept(screens, screen)?.1.with_extension("first");
+    let wrong = |e: std::io::Error| format!("{}: {e}", file.display());
+    let first = match std::fs::read_to_string(&file) {
+        Ok(first) => first,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            vergence_config::write_private(&file, first::words(was).as_bytes()).map_err(wrong)?;
+            return Ok(());
+        }
+        Err(e) => return Err(wrong(e)),
+    };
+    let up = first::back_up(&first, was);
+    for (knob, value) in &up {
+        say!("  {} back to {value}, as it was at first", knob.word());
+        turn(screen, *knob, *value)?;
+    }
+    if up.is_empty() { Ok(()) } else { adjust::settle(&mut Controls(screen)) }
+}
+
 /// The brightness and white set. What the monitor was at before.
 fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<Vec<At>, Stop> {
+    tell(format_args!("setting"));
     let target = adjust::Target::default();
     let was = knobs(screen);
     for a in &was {
-        println!("  {} is at {} of {}", a.knob.word(), a.now, a.max);
+        say!("  {} is at {} of {}", a.knob.word(), a.now, a.max);
     }
-    let done = adjust::adjust(&mut Here { screens, eye, screen: screen.into() }, target);
+    let done = from_first(screens, screen, &was)
+        .and_then(|()| adjust::adjust(&mut Here { screens, eye, screen: screen.into() }, target));
     let o = match done {
         Ok(o) => o,
         Err(why) => {
-            println!("Putting the monitor back as it was.");
+            say!("Putting the monitor back as it was.");
             put_back(screen, &was);
             return Err(why);
         }
     };
-    println!("White was  {}, {:.4} from D65", line(&o.before), color::apart(&o.before, target.white));
-    println!("White is   {}, {:.4} from D65", line(&o.after), color::apart(&o.after, target.white));
+    say!("White was  {}, {:.4} from D65", line(&o.before), color::apart(&o.before, target.white));
+    say!("White is   {}, {:.4} from D65", line(&o.after), color::apart(&o.after, target.white));
     for (what, turned) in [("color", o.color), ("brightness", o.brightness)] {
         let words = match turned {
             adjust::Turned::Done => continue,
@@ -362,7 +441,7 @@ fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<Vec<At>, St
             adjust::Turned::Dead => "is held by the monitor (its picture mode, most likely): left as it was",
             adjust::Turned::Missing => "is not the monitor's to set",
         };
-        println!("The {what} {words}.");
+        say!("The {what} {words}.");
     }
     Ok(was)
 }
@@ -373,21 +452,22 @@ const AGAIN: usize = 2;
 /// Each of these colors' light. White is looked at again now and then: a
 /// meter that slipped or a backlight that changed makes what came before and
 /// after it two different screens, so it all starts over.
-fn read(screens: &mut Screens, eye: &mut Eye, screen: &str, colors: &[Rgb]) -> Result<Vec<Seen>, Stop> {
-    println!("Measuring {} colors...", colors.len());
+fn read(screens: &mut Screens, eye: &mut Eye, screen: &str, colors: &[Rgb], doing: &str) -> Result<Vec<Seen>, Stop> {
+    say!("Measuring {} colors...", colors.len());
     let mut here = Here { screens, eye, screen: screen.into() };
     for _ in 0..=AGAIN {
         let first = here.look(WHITE)?.nits();
         let mut seen: Vec<Seen> = Vec::with_capacity(colors.len());
         let mut steady = true;
         for (i, c) in colors.iter().enumerate() {
+            tell(format_args!("{doing} {i} {}", colors.len()));
             seen.push((*c, here.look(*c)?));
             if (i + 1) % 20 == 0 || i + 1 == colors.len() {
-                println!("  {} of {}", i + 1, colors.len());
+                say!("  {} of {}", i + 1, colors.len());
                 steady = report::steady(first, here.look(WHITE)?.nits());
             }
             if !steady {
-                println!("The light changed meanwhile (the meter slipped, or the screen dimmed itself): again.");
+                say!("The light changed meanwhile (the meter slipped, or the screen dimmed itself): again.");
                 break;
             }
         }
@@ -403,34 +483,94 @@ fn check(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop>
     // Filled first: only a filled screen is checked, and keeps to it.
     screens.fill(screen, WHITE)?;
     screens.correct(screen, true, true)?;
-    let seen = read(screens, eye, screen, &patches::some())?;
-    let (_, words) = report::check(&seen).ok_or("white and black were not measured")?;
-    println!("\n{words}");
+    let seen = read(screens, eye, screen, &patches::some(), "checking")?;
+    let (off, words) = report::check(&seen).ok_or("white and black were not measured")?;
+    say!("\n{words}");
+    let file = kept(screens, screen)?.1.with_extension("facts");
+    // None beside a profile from before these were kept: a new one, with what is known.
+    let mut facts = std::fs::read_to_string(&file).map(|t| Facts::read(&t)).unwrap_or_default();
+    facts.after = Some(Off { mean: off.mean, worst: off.worst });
+    vergence_config::write_private(&file, facts.words().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(())
 }
 
 /// The screen measured as it is; its profile and report kept, by the
 /// monitor's identity, beside the person's other settings.
 fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
-    let (_, id, model) = screens.all()?.into_iter().find(|(n, ..)| n == screen).ok_or("the screen went")?;
-    let seen = read(screens, eye, screen, &patches::all())?;
+    let (model, file) = kept(screens, screen)?;
+    let seen = read(screens, eye, screen, &patches::all(), "measuring")?;
     let is = Screen::from_seen(&seen)?;
-    let words = report::Report::of(&is, &seen).words();
-    println!("\n{words}");
+    let report = report::Report::of(&is, &seen);
+    let words = report.words();
+    say!("\n{words}");
 
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let model = if model.is_empty() { screen } else { &model };
     let profile = icc::profile(&is, &format!("{model}, measured by Vergence"), when);
-    let folder = vergence_config::user_path().ok_or("there is no home folder to keep the profile in")?;
-    let file = folder.with_file_name("color").join(vergence_color::file_name(&id));
     let keep = |path: &std::path::Path, bytes: &[u8]| {
         vergence_config::write_private(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     };
     keep(&file, &profile)?;
+    let facts = Facts {
+        when,
+        light: eye.light.into(),
+        white: report.nits,
+        black: report.black,
+        apart: Some(report.white_apart),
+        before: Some(Off { mean: report.now.mean, worst: report.now.worst }),
+        after: None,
+    };
+    keep(&file.with_extension("facts"), facts.words().as_bytes())?;
     let told = format!("{model}\nIts light: {}\n\n{words}\n{}", eye.light, report::readings(&seen));
     keep(&file.with_extension("txt"), told.as_bytes())?;
-    println!("Kept in {}, with a report beside it.", file.display());
+    say!("Kept in {}, with a report beside it.", file.display());
     Ok(())
+}
+
+/// A switch turned off for the last calibration (Settings' Correct colors) is
+/// not one for this.
+fn switched_on(id: &str) -> Result<(), Stop> {
+    const KEY: &str = "correct-colors";
+    let Some(settings) = vergence_config::user_path() else { return Ok(()) };
+    // Looked at first: a file with nothing to change is left as it is.
+    let now = vergence_config::effective_with(Some(&settings));
+    let all = now.get("displays").and_then(|d| d.get("screen")).and_then(|s| s.as_array());
+    if !all.is_some_and(|a| a.iter().any(|s| s.get("id").and_then(|i| i.as_str()) == Some(id) && s.get(KEY).is_some()))
+    {
+        return Ok(());
+    }
+    let done = vergence_config::change_table(&settings, |t| {
+        let all = t.get_mut("displays").and_then(|d| d.get_mut("screen")).and_then(|s| s.as_array_mut());
+        for s in all.into_iter().flatten().filter_map(|s| s.as_table_mut()) {
+            if s.get("id").and_then(|i| i.as_str()) == Some(id) {
+                s.remove(KEY);
+            }
+        }
+    });
+    done.map(|_| ())
+}
+
+/// The profile gone, and the monitor as it was before it was ever calibrated.
+fn remove(screens: &mut Screens, screen: &str) -> Result<(), Stop> {
+    let (_, file) = kept(screens, screen)?;
+    let gone = |file: &std::path::Path| match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+        _ => Ok(()),
+    };
+    for file in [file.clone(), file.with_extension("txt"), file.with_extension("facts")] {
+        gone(&file)?;
+    }
+    // Nothing to correct by: the chip is told so. A screen it never corrected says no.
+    if let Err(why) = screens.correct(screen, false, false) {
+        say!("{why}");
+    }
+    let first = file.with_extension("first");
+    match std::fs::read_to_string(&first) {
+        Ok(kept) if put_back(screen, &first::read(&kept)) => gone(&first),
+        // Kept, so that it can be tried again.
+        Ok(_) => Err("the calibration is removed, but the monitor could not be put back as it was: is it on?".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", first.display())),
+    }
 }
 
 fn rgb(hex: &str) -> Result<Rgb, Stop> {
@@ -441,55 +581,69 @@ fn rgb(hex: &str) -> Result<Rgb, Stop> {
 
 fn run() -> Result<(), Stop> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (args, said) = match args.split_last() {
-        Some((last, before)) if last.starts_with("light=") => {
-            let word = &last["light=".len()..];
+    let (mut said, mut only) = (None, None);
+    let mut words: Vec<&str> = Vec::new();
+    for a in &args {
+        if let Some(word) = a.strip_prefix("light=") {
             let light = Light::from_word(word);
             if light.is_none() && word != "unknown" {
                 return Err(format!("{word}: a light is white, fluoride, dots or unknown"));
             }
-            (before.to_vec(), Some(light))
+            said = Some(light);
+        } else if let Some(screen) = a.strip_prefix("screen=") {
+            only = Some(screen);
+        } else if a == "--told" {
+            TOLD.store(true, Ordering::SeqCst);
+            // Whoever started this closes our input to stop it, or by ending.
+            std::thread::spawn(|| {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                STOPPED.fetch_add(1, Ordering::SeqCst);
+            });
+        } else {
+            words.push(a);
         }
-        _ => (args, None),
-    };
+    }
+    let args = words;
     match args[..] {
         [] | ["set"] | ["profile"] => {
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
-            let screen = found(&mut screens, &mut eye)?;
-            println!("The meter is on {screen}.");
+            let screen = found(&mut screens, &mut eye, only)?;
+            say!("The meter is on {screen}.");
             eye.suit(&screen, said);
             let was = if args[..] == ["profile"] { Vec::new() } else { set(&mut screens, &mut eye, &screen)? };
             if args[..] == ["set"] {
-                println!("A profile measured before this is no longer true: \"vergence-calibrate profile\" makes a new one.");
+                say!("A profile measured before this is no longer true: \"vergence-calibrate profile\" makes a new one.");
                 return Ok(());
             }
             if let Err(why) = measure(&mut screens, &mut eye, &screen) {
                 // The profile there is, if any, is of the monitor as it was.
                 if !was.is_empty() {
-                    println!("Putting the monitor back as it was.");
+                    say!("Putting the monitor back as it was.");
                     put_back(&screen, &was);
                 }
                 return Err(why);
             }
+            let id = screens.all()?.into_iter().find(|(n, ..)| *n == screen).map(|(_, id, _)| id);
+            switched_on(&id.unwrap_or_default())?;
             check(&mut screens, &mut eye, &screen)
         }
         ["check"] => {
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
-            let screen = found(&mut screens, &mut eye)?;
-            println!("The meter is on {screen}.");
+            let screen = found(&mut screens, &mut eye, only)?;
+            say!("The meter is on {screen}.");
             eye.suit(&screen, said);
             check(&mut screens, &mut eye, &screen)
         }
         [how @ ("on" | "off"), screen] => Screens::open()?.correct(screen, how == "on", false),
+        ["remove", screen] => remove(&mut Screens::open()?, screen),
         ["find"] => {
-            println!("{}", found(&mut Screens::open()?, &mut Eye::open()?)?);
+            say!("{}", found(&mut Screens::open()?, &mut Eye::open()?, None)?);
             Ok(())
         }
         [how @ ("measure" | "corrected"), ref colors @ ..] if !colors.is_empty() => {
             let wanted = colors.iter().map(|c| rgb(c)).collect::<Result<Vec<Rgb>, Stop>>()?;
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
-            let screen = found(&mut screens, &mut eye)?;
+            let screen = found(&mut screens, &mut eye, only)?;
             eye.suit(&screen, said);
             if how == "corrected" {
                 screens.fill(&screen, WHITE)?;
@@ -497,7 +651,7 @@ fn run() -> Result<(), Stop> {
             }
             let mut here = Here { screens: &mut screens, eye: &mut eye, screen };
             for (name, c) in colors.iter().zip(wanted) {
-                println!("{name}  {}", line(&here.look(c)?));
+                say!("{name}  {}", line(&here.look(c)?));
             }
             Ok(())
         }
@@ -505,7 +659,7 @@ fn run() -> Result<(), Stop> {
             let color = rgb(color)?;
             let mut screens = Screens::open()?;
             screens.fill(screen, color)?;
-            println!("shown");
+            say!("shown");
             loop {
                 if let Some(ServerMsg::MeasureEnded { why, .. }) = screens.next(None)? {
                     return Err(why);
@@ -520,12 +674,12 @@ fn run() -> Result<(), Stop> {
         }
         ["controls", screen] => {
             for a in knobs(screen) {
-                println!("{} {} of {}", a.knob.word(), a.now, a.max);
+                say!("{} {} of {}", a.knob.word(), a.now, a.max);
             }
             Ok(())
         }
         _ => {
-            Err("vergence-calibrate [set | profile | check | on SCREEN | off SCREEN | find | measure RRGGBB... | corrected RRGGBB... | show SCREEN RRGGBB | controls SCREEN | turn SCREEN CONTROL VALUE] [light=...]"
+            Err("vergence-calibrate [set | profile | check | on SCREEN | off SCREEN | remove SCREEN | find | measure RRGGBB... | corrected RRGGBB... | show SCREEN RRGGBB | controls SCREEN | turn SCREEN CONTROL VALUE] [light=...] [screen=...] [--told]"
                 .into())
         }
     }
@@ -539,8 +693,12 @@ fn main() -> std::process::ExitCode {
         unsafe { signal(s, on_stop as extern "C" fn(c_int) as usize) };
     }
     match run() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(()) => {
+            tell(format_args!("done"));
+            std::process::ExitCode::SUCCESS
+        }
         Err(why) => {
+            tell(format_args!("failed {}", why.replace('\n', " ")));
             eprintln!("vergence-calibrate: {why}");
             std::process::ExitCode::FAILURE
         }

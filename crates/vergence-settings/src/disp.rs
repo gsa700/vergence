@@ -154,6 +154,49 @@ pub fn set_vrr(desktop: &mut Table, id: &str, label: &str, choice: usize) {
     };
 }
 
+fn chosen<'a>(desktop: &'a Table, id: &str, key: &str) -> Option<&'a Value> {
+    let all = desktop.get("displays")?.get("screen")?.as_array()?;
+    all.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id))?.get(key)
+}
+
+/// One key of a screen's settings; None takes it away.
+fn choose(desktop: &mut Table, id: &str, label: &str, key: &str, value: Option<Value>) {
+    let list = list_mut(displays_mut(desktop), "screen");
+    let i = list.iter().position(|s| s.get("id").and_then(Value::as_str) == Some(id)).unwrap_or_else(|| {
+        list.push(Value::Table(Table::from_iter([("id".to_string(), id.into())])));
+        list.len() - 1
+    });
+    let t = list[i].as_table_mut().unwrap();
+    t.insert("label".into(), label.into());
+    match value {
+        Some(v) => t.insert(key.into(), v),
+        None => t.remove(key),
+    };
+}
+
+/// Whether a calibrated screen's colors are corrected: yes, unless switched off.
+pub fn correct_colors(desktop: &Table, id: &str) -> bool {
+    chosen(desktop, id, "correct-colors").and_then(Value::as_bool).unwrap_or(true)
+}
+
+pub fn set_correct_colors(desktop: &mut Table, id: &str, label: &str, on: bool) {
+    choose(desktop, id, label, "correct-colors", (!on).then(|| false.into()));
+}
+
+/// The kinds of light a screen may have, as vergence-calibrate takes them
+/// (`light=`); the first, unset, is its own guess.
+pub const LIGHTS: [&str; 5] = ["", "white", "fluoride", "dots", "unknown"];
+
+pub fn light(desktop: &Table, id: &str) -> usize {
+    let word = chosen(desktop, id, "light").and_then(Value::as_str);
+    word.and_then(|w| LIGHTS.iter().position(|l| *l == w)).unwrap_or(0)
+}
+
+pub fn set_light(desktop: &mut Table, id: &str, label: &str, choice: usize) {
+    let word = LIGHTS.get(choice).filter(|w| !w.is_empty());
+    choose(desktop, id, label, "light", word.map(|w| (*w).into()));
+}
+
 /// The scale slider's marks: every whole number from 1 to `max`, and the
 /// default if it falls between them.
 pub fn detents(default: f64, max: f64) -> Vec<f64> {
@@ -295,6 +338,15 @@ mod tests {
         set_vrr(&mut d, "a", "LG", 0);
         assert_eq!(vrr(&d, "a"), 0);
         assert!(!toml::to_string(&d).unwrap().contains("vrr"), "the default takes the key away");
+        assert!(correct_colors(&d, "a") && correct_colors(&d, "never seen"));
+        set_correct_colors(&mut d, "a", "LG", false);
+        set_light(&mut d, "b", "Dell", 2);
+        assert!(!correct_colors(&d, "a") && correct_colors(&d, "b"));
+        assert_eq!((light(&d, "a"), light(&d, "b")), (0, 2));
+        set_correct_colors(&mut d, "a", "LG", true);
+        set_light(&mut d, "b", "Dell", 0);
+        let text = toml::to_string(&d).unwrap();
+        assert!(!text.contains("correct-colors") && !text.contains("light"), "the defaults take the keys away");
     }
 
     #[test]
