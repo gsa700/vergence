@@ -326,6 +326,25 @@ impl WindowStore {
         n
     }
 
+    /// Keep the `n` most recently changed profiles, in their order; the rest
+    /// are forgotten. Returns how many were.
+    pub fn keep_recent(&mut self, n: usize) -> usize {
+        if self.profiles.len() <= n {
+            return 0;
+        }
+        // The later of two changed in the same second is the newer.
+        let mut order: Vec<usize> = (0..self.profiles.len()).collect();
+        order.sort_by(|&a, &b| (&self.profiles[b].updated, b).cmp(&(&self.profiles[a].updated, a)));
+        let kept: std::collections::HashSet<usize> = order.into_iter().take(n).collect();
+        let before = self.profiles.len();
+        let mut i = 0;
+        self.profiles.retain(|_| {
+            i += 1;
+            kept.contains(&(i - 1))
+        });
+        before - self.profiles.len()
+    }
+
     /// The apps with places (their class, else instance) and how many places
     /// each, on every setup, by name.
     pub fn apps(&self) -> Vec<(String, u32)> {
@@ -367,6 +386,18 @@ impl WindowStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_most_recent_sizes_are_kept() {
+        let mut s = WindowStore::default();
+        for (key, at) in [("a", "2026-01-03"), ("b", "2026-01-01"), ("c", "2026-01-02"), ("d", "2026-01-02")] {
+            s.get_mut_or_new(key).updated = at.into();
+        }
+        assert_eq!(s.keep_recent(4), 0);
+        assert_eq!(s.keep_recent(2), 2);
+        let keys: Vec<&str> = s.profiles.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["a", "d"]);
+    }
 
     #[test]
     fn sized_keys_round_trip_and_places_scale_in_proportion() {

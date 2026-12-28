@@ -19,8 +19,13 @@
 // --clean` (VERGENCE_CLEAN) for one start; and by itself after two sessions
 // in a row that ended within a minute of their restore (vergence-shell's
 // session.rs), so an application that takes the session down as it starts
-// cannot do so for ever. Only a session on the real monitors (--drm)
-// restores or records: a nested test run does neither.
+// cannot do so for ever. Only a person's session restores or records: one on
+// the real monitors (--drm), or one with no monitors, used through Vergence
+// Remote. A nested or headless test run does neither.
+//
+// Remote's desktop keeps a list of its own, session-remote.toml: what is
+// closed there is still opened at the desk, and the two can run at once
+// without writing over each other's list.
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -49,7 +54,7 @@ pub struct Session {
     record: Record,
     /// The start has been dealt with (restored, or not).
     begun: bool,
-    /// This run neither restores nor records (not on the real monitors).
+    /// This run neither restores nor records (a test's, not a person's).
     off: bool,
     /// When this session restored, and what.
     restored: Option<(Instant, Vec<String>)>,
@@ -67,7 +72,16 @@ fn path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(state.join("vergence/session.toml"))
+    Some(state.join("vergence").join(file_name(crate::monitorless())))
+}
+
+fn file_name(monitorless: bool) -> &'static str {
+    if monitorless { "session-remote.toml" } else { "session.toml" }
+}
+
+/// On the real monitors.
+fn at_desk() -> bool {
+    std::env::args().any(|a| a == "--drm")
 }
 
 fn read() -> Record {
@@ -124,7 +138,7 @@ impl Server {
         // whether or not the last session is restored.
         if !self.resume.autostarted && self.start_time.elapsed() >= WAIT {
             self.resume.autostarted = true;
-            if std::env::args().any(|a| a == "--drm") {
+            if at_desk() {
                 self.autostart();
             }
         }
@@ -136,13 +150,9 @@ impl Server {
                 return;
             }
             self.resume.begun = true;
-            if !std::env::args().any(|a| a == "--drm") {
+            if !at_desk() && !crate::monitorless() {
                 self.resume.off = true;
-                self.resume.said = "off: not a session on the real monitors".into();
-                // One with no monitors is a person's all the same: it has a desktop.
-                if crate::monitorless() {
-                    self.desktop_start();
-                }
+                self.resume.said = "off: not a person's session".into();
                 return;
             }
             self.session_begin();
@@ -181,11 +191,12 @@ impl Server {
         // The desktop's icons (desktop.rs) first, under whatever is restored.
         self.desktop_start();
         // Drives plugged in are mounted (vergence-media: udisks2 on Linux),
-        // unless desktop.toml `[media] automount = false`.
+        // unless desktop.toml `[media] automount = false`; at the desk only,
+        // where the person who plugged them in is.
         let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
         let automount =
             text.parse::<toml::Table>().ok().and_then(|t| t.get("media")?.get("automount")?.as_bool()).unwrap_or(true);
-        if automount {
+        if automount && at_desk() {
             std::thread::spawn(|| vergence_media::automount(|said| tracing::info!("{said}")));
         }
         let last = read();
@@ -233,5 +244,14 @@ impl Server {
             r.pending,
             r.strikes
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn remote_and_the_desk_keep_lists_of_their_own() {
+        assert_eq!(super::file_name(false), "session.toml");
+        assert_ne!(super::file_name(true), super::file_name(false));
     }
 }
