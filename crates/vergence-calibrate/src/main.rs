@@ -9,8 +9,10 @@
 //!   vergence-calibrate on|off SCREEN      corrected or as it is, to compare
 //!   vergence-calibrate find               which screen that is
 //!   vergence-calibrate measure RRGGBB...  the light of these colors on it
+//!   vergence-calibrate corrected RRGGBB... the same, its colors corrected
 //!   vergence-calibrate show SCREEN RRGGBB one color on a screen, until Escape or Ctrl+C
 //!   vergence-calibrate controls SCREEN    what its monitor lets be set
+//!   vergence-calibrate turn SCREEN CONTROL VALUE  one of those set
 //!
 //! The meter reads a screen's colors right only if it knows what its light is
 //! made of. That is guessed from what the monitor says of itself; a last word
@@ -39,6 +41,8 @@ const SHOWN_WITHIN: Duration = Duration::from_secs(5);
 const PANEL: Duration = Duration::from_millis(200);
 /// A monitor's time to do what it is told over DDC/CI.
 const MONITOR: Duration = Duration::from_millis(400);
+/// And to change its color preset, dark for a moment meanwhile on some.
+const PRESET: Duration = Duration::from_millis(1500);
 
 /// How often Ctrl+C was pressed.
 static STOPPED: AtomicU32 = AtomicU32::new(0);
@@ -248,7 +252,9 @@ impl Desk for Here<'_> {
     }
 
     fn turn(&mut self, knob: Knob, value: u16) -> Result<(), Stop> {
-        println!("  {} {value}", knob.word());
+        if knob != Knob::Preset {
+            println!("  {} {value}", knob.word());
+        }
         turn(&self.screen, knob, value)
     }
 }
@@ -273,8 +279,25 @@ fn turn(screen: &str, knob: Knob, value: u16) -> Result<(), Stop> {
     } else {
         monitor::ask_set(screen, knob, value)?;
     }
-    std::thread::sleep(MONITOR);
+    std::thread::sleep(if knob == Knob::Preset { PRESET } else { MONITOR });
     Ok(())
+}
+
+/// A monitor's controls alone, with no meter.
+struct Controls<'a>(&'a str);
+
+impl Desk for Controls<'_> {
+    fn look(&mut self, _: Rgb) -> Result<Xyz, Stop> {
+        Err("there is no meter here".into())
+    }
+
+    fn knobs(&mut self) -> Result<Vec<At>, Stop> {
+        Ok(knobs(self.0))
+    }
+
+    fn turn(&mut self, knob: Knob, value: u16) -> Result<(), Stop> {
+        turn(self.0, knob, value)
+    }
 }
 
 /// The monitor as it was, whatever happened since. The preset first: choosing
@@ -287,6 +310,9 @@ fn put_back(screen: &str, was: &[At]) {
         if differs && let Err(why) = turn(screen, a.knob, a.now) {
             println!("{} could not be put back to {}: {why}", a.knob.word(), a.now);
         }
+    }
+    if let Err(why) = adjust::settle(&mut Controls(screen)) {
+        println!("The monitor may still change a little: {why}");
     }
 }
 
@@ -341,18 +367,35 @@ fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<Vec<At>, St
     Ok(was)
 }
 
-/// Each of these colors' light.
+/// How many times the colors are begun again where the light changed meanwhile.
+const AGAIN: usize = 2;
+
+/// Each of these colors' light. White is looked at again now and then: a
+/// meter that slipped or a backlight that changed makes what came before and
+/// after it two different screens, so it all starts over.
 fn read(screens: &mut Screens, eye: &mut Eye, screen: &str, colors: &[Rgb]) -> Result<Vec<Seen>, Stop> {
     println!("Measuring {} colors...", colors.len());
     let mut here = Here { screens, eye, screen: screen.into() };
-    let mut seen: Vec<Seen> = Vec::with_capacity(colors.len());
-    for (i, c) in colors.iter().enumerate() {
-        seen.push((*c, here.look(*c)?));
-        if (i + 1) % 20 == 0 {
-            println!("  {} of {}", i + 1, colors.len());
+    for _ in 0..=AGAIN {
+        let first = here.look(WHITE)?.nits();
+        let mut seen: Vec<Seen> = Vec::with_capacity(colors.len());
+        let mut steady = true;
+        for (i, c) in colors.iter().enumerate() {
+            seen.push((*c, here.look(*c)?));
+            if (i + 1) % 20 == 0 || i + 1 == colors.len() {
+                println!("  {} of {}", i + 1, colors.len());
+                steady = report::steady(first, here.look(WHITE)?.nits());
+            }
+            if !steady {
+                println!("The light changed meanwhile (the meter slipped, or the screen dimmed itself): again.");
+                break;
+            }
+        }
+        if steady {
+            return Ok(seen);
         }
     }
-    Ok(seen)
+    Err("the light keeps changing: is the meter flat and still, and the monitor's own dimming off?".into())
 }
 
 /// What the screen shows, its colors corrected.
@@ -443,11 +486,15 @@ fn run() -> Result<(), Stop> {
             println!("{}", found(&mut Screens::open()?, &mut Eye::open()?)?);
             Ok(())
         }
-        ["measure", ref colors @ ..] if !colors.is_empty() => {
+        [how @ ("measure" | "corrected"), ref colors @ ..] if !colors.is_empty() => {
             let wanted = colors.iter().map(|c| rgb(c)).collect::<Result<Vec<Rgb>, Stop>>()?;
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
             let screen = found(&mut screens, &mut eye)?;
             eye.suit(&screen, said);
+            if how == "corrected" {
+                screens.fill(&screen, WHITE)?;
+                screens.correct(&screen, true, true)?;
+            }
             let mut here = Here { screens: &mut screens, eye: &mut eye, screen };
             for (name, c) in colors.iter().zip(wanted) {
                 println!("{name}  {}", line(&here.look(c)?));
@@ -465,6 +512,12 @@ fn run() -> Result<(), Stop> {
                 }
             }
         }
+        ["turn", screen, knob, value] => {
+            let to = Knob::from_word(knob).zip(value.parse().ok());
+            let (knob, value) = to.ok_or("a control's name and a number, as \"controls\" lists them")?;
+            turn(screen, knob, value)?;
+            if matches!(knob, Knob::Red | Knob::Green | Knob::Blue) { adjust::settle(&mut Controls(screen)) } else { Ok(()) }
+        }
         ["controls", screen] => {
             for a in knobs(screen) {
                 println!("{} {} of {}", a.knob.word(), a.now, a.max);
@@ -472,7 +525,7 @@ fn run() -> Result<(), Stop> {
             Ok(())
         }
         _ => {
-            Err("vergence-calibrate [set | profile | check | on SCREEN | off SCREEN | find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN] [light=...]"
+            Err("vergence-calibrate [set | profile | check | on SCREEN | off SCREEN | find | measure RRGGBB... | corrected RRGGBB... | show SCREEN RRGGBB | controls SCREEN | turn SCREEN CONTROL VALUE] [light=...]"
                 .into())
         }
     }

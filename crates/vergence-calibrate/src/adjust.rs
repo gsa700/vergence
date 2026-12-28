@@ -6,6 +6,11 @@
 //! monitor half as much red is half the number, on another three quarters of
 //! it, and in some of its picture modes a control does nothing at all. Each
 //! turn is measured, and the next goes by what the last one did.
+//!
+//! Some monitors do a change of color by half at once, and the rest when they
+//! next start up or lose the signal: white set right would be wrong the next
+//! day. Another preset chosen and the person's own again makes them do all of
+//! it ([`settle`]), so that what is measured is what stays.
 
 use vergence_dm::monitor::{At, Knob};
 use vergence_meter::sensors::Xyz;
@@ -51,6 +56,8 @@ pub enum Turned {
 const COLORS: [Knob; 3] = [Knob::Red, Knob::Green, Knob::Blue];
 /// MCCS's "User 1" color preset, where red, green and blue are the person's.
 const OWN: u16 = 11;
+/// Another of its presets, one nearly every monitor has: 6500 K.
+const OTHER: u16 = 5;
 /// Rounds of color before the best so far is good enough.
 const ROUNDS: usize = 8;
 
@@ -110,6 +117,7 @@ fn white(desk: &mut impl Desk, target: Target) -> Result<Turned, Stop> {
     let mut anchor = None;
     let mut last: Option<([u16; 3], Three)> = None;
     let mut best: Option<(f64, [u16; 3])> = None;
+    let mut tried: Vec<[u16; 3]> = Vec::new();
     for round in 0..ROUNDS {
         let seen = desk.look(WHITE)?;
         let off = color::apart(&seen, target.white);
@@ -142,9 +150,11 @@ fn white(desk: &mut impl Desk, target: Target) -> Result<Turned, Stop> {
             let k = (need[i] / need[a]).powf(1.0 / power[i]);
             (f64::from(now[i]) * k).round().clamp(1.0, f64::from(start[i])) as u16
         });
-        if next == now {
+        // Where it was before: the target is between two of its steps.
+        if next == now || tried.contains(&next) {
             break;
         }
+        tried.push(now);
         last = Some((now, share));
         turn_all(desk, now, next)?;
         now = next;
@@ -158,6 +168,33 @@ fn white(desk: &mut impl Desk, target: Target) -> Result<Turned, Stop> {
 fn turn_all(desk: &mut impl Desk, now: [u16; 3], to: [u16; 3]) -> Result<(), Stop> {
     for i in (0..3).filter(|i| now[*i] != to[*i]) {
         desk.turn(COLORS[i], to[i])?;
+    }
+    if now != to { settle(desk) } else { Ok(()) }
+}
+
+/// Has the monitor do all of what its colors were set to: see the module's
+/// notes. Only where its own preset is chosen, the only one they are of.
+pub fn settle(desk: &mut impl Desk) -> Result<(), Stop> {
+    let was = desk.knobs()?;
+    if value(&was, Knob::Preset) != Some(OWN) {
+        return Ok(());
+    }
+    // One that will not take another preset stays as it is.
+    if desk.turn(Knob::Preset, OTHER).is_err() {
+        return Ok(());
+    }
+    desk.turn(Knob::Preset, OWN)?;
+    let now = desk.knobs()?;
+    if value(&now, Knob::Preset) != Some(OWN) {
+        return Err("the monitor did not go back to its own color preset".into());
+    }
+    // A preset may bring numbers of its own along.
+    for knob in COLORS.into_iter().chain([Knob::Brightness]) {
+        if let (Some(a), Some(b)) = (value(&was, knob), value(&now, knob))
+            && a != b
+        {
+            desk.turn(knob, a)?;
+        }
     }
     Ok(())
 }
@@ -240,6 +277,9 @@ mod tests {
         /// Controls that do nothing (unless the preset is its own).
         held: Vec<Knob>,
         turns: usize,
+        /// Does a color by half at once, the rest when a preset is chosen:
+        /// what it shows of each meanwhile.
+        slow: Option<Three>,
     }
 
     fn at(knob: Knob, now: u16) -> At {
@@ -260,6 +300,7 @@ mod tests {
             tint: [0.86, 0.97, 1.0],
             held: vec![],
             turns: 0,
+            slow: None,
         }
     }
 
@@ -274,7 +315,8 @@ mod tests {
             let nits = self.range.0 + (self.range.1 - self.range.0) * level;
             let mut out = [0.001 * nits; 3];
             for i in 0..3 {
-                let gain = (f64::from(get(COLORS[i], 100)) / 100.0).powf(self.power) * self.tint[i];
+                let shown = self.slow.filter(|_| own).map_or(f64::from(get(COLORS[i], 100)) / 100.0, |s| s[i]);
+                let gain = shown.powf(self.power) * self.tint[i];
                 let on = (f64::from(color[i]) / 65535.0).powf(2.2);
                 for (o, l) in out.iter_mut().zip(SRGB[i]) {
                     *o += nits * gain * on * l;
@@ -289,7 +331,16 @@ mod tests {
             self.turns += 1;
             let k = self.knobs.iter_mut().find(|k| k.knob == knob).ok_or("no such control")?;
             assert!(value <= k.max && value > 0);
-            k.now = value;
+            let was = std::mem::replace(&mut k.now, value);
+            if let Some(shown) = &mut self.slow {
+                if let Some(i) = COLORS.iter().position(|c| *c == knob) {
+                    shown[i] *= (f64::from(value) / f64::from(was)).sqrt();
+                    // The first turn of one takes it to its own preset.
+                    self.knobs.iter_mut().filter(|k| k.knob == Knob::Preset).for_each(|k| k.now = OWN);
+                } else if knob == Knob::Preset {
+                    *shown = COLORS.map(|c| super::value(&self.knobs, c).map_or(1.0, |v| f64::from(v) / 100.0));
+                }
+            }
             Ok(())
         }
     }
@@ -306,8 +357,23 @@ mod tests {
                 // Half a step of the brightness is the nearest it can come.
                 let step = (range.1 - range.0) / 100.0;
                 assert!((o.after.nits() - 120.0).abs() < step * 0.6 + 0.5, "{power} {range:?}: {}", o.after.nits());
-                assert!(m.turns < 45, "{} turns", m.turns);
+                assert!(m.turns < 70, "{} turns", m.turns);
             }
+        }
+    }
+
+    #[test]
+    fn a_monitor_that_does_half_now_and_half_later_stays_right() {
+        for power in [1.0, 2.2] {
+            let mut m = Pretend { power, slow: Some([1.0; 3]), ..monitor() };
+            let o = adjust(&mut m, Target::default()).unwrap();
+            assert_eq!(o.color, Turned::Done);
+            // The next day: all of what it was set to.
+            m.turn(Knob::Preset, OWN).unwrap();
+            let next = m.look(WHITE).unwrap();
+            let off = color::apart(&next, color::D65);
+            assert!(off < 0.0025, "{power}: {off}");
+            assert!((next.nits() / o.after.nits() - 1.0).abs() < 0.001);
         }
     }
 
