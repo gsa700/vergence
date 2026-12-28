@@ -2306,6 +2306,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-diskfmt"
+version = "0.1.0"
+dependencies = [
+ "vergence-fuzz",
+]
+
+[[package]]
 name = "vergence-disks"
 version = "0.2.4"
 dependencies = [
