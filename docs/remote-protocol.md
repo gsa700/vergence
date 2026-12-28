@@ -61,6 +61,7 @@ fields: shorter or longer is an error, as is an unknown type.
 | 14 | Files | ticket u64, gives u8: not a viewer's to send; see Files below |
 | 15 | LogOut | (none): the session's own Log Out dialog, please; only after Outdated said that it can be had |
 | 16 | OwnPointer | (none): the viewer's own pointer shows the shape; only after Shape. See below |
+| 17 | Sharp | (none): not a viewer's to send; see below |
 
 Widths and heights are 1 to 16,384.
 
@@ -70,6 +71,13 @@ its own choosing, not its window's, runs `vergence-remote --desktop=1920x1080`
 not change it, and the view is never drawn larger than it: the viewer enlarges
 the picture. An older host passes over the option. `vergence-remote` tells the
 session with Desktop, before Hello, on their own socket.
+
+With `--sharp` as well, that size is the desktop's room, and the desktop is
+drawn with the pixels of the viewer's window: 1920x1080 in a window 2,880 wide is
+at scale 1.5. Resize then changes the scale, never the room; a window smaller
+than the size has it at scale 1, and a smaller view. The session is told with
+Sharp, after Desktop; one that does not know it is asked again without, and an
+older host passes over the option: both draw it at scale 1.
 
 ## Host to viewer
 

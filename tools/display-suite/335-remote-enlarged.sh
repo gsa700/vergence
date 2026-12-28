@@ -40,6 +40,9 @@ EOF
     sizes=$HEADLESS_HOME/.config/vergence/remote-desktops
     # A size that puts the tiles' edges between the window's pixels.
     echo "far 900x520" > "$sizes"
+    # Light: enlarged here.
+    light=$HEADLESS_HOME/.config/vergence/remote-light
+    echo "far on" > "$light"
     vctl spawn "env PATH=$base/bin:$PATH $TARGET/vergence-remote-viewer far" >/dev/null
     i=0; while ! far screen 2>/dev/null | grep -q '^MEM-1' && [ $i -lt 80 ]; do sleep 0.25; i=$((i + 1)); done
     check "$(yes_if "far screen | grep -q '^MEM-1 .* 900x520 pt'")" "the far desktop at the size chosen"
@@ -59,6 +62,6 @@ print(len(px), max(max(p[i] for p in px) - min(p[i] for p in px) for i in range(
     set -- $r 0 999 0 0 0
     check "$(yes_if "[ $1 -gt 100000 ] && [ $3 -gt $(($4 + 60)) ]")" "the far window's flat color in the middle of it"
     check "$(yes_if "[ $2 -le 2 ]")" "no lines in it where tiles meet"
-    rm -f "$sizes"
+    rm -f "$sizes" "$light"
     stop_it
 }

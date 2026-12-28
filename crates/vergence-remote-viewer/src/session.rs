@@ -10,7 +10,8 @@
 //! window's pointer, buttons, keys and scrolling sent as the host's own, and
 //! the view resized with the window (the host draws at exactly the window's
 //! pixels, so the picture is sharp, one pixel to one; at most at the size
-//! chosen for the desktop in the list, if one is, and enlarged here).
+//! chosen for the desktop in the list, if one is and its picture is to be light,
+//! and enlarged here).
 //!
 //! Its sound comes beside the picture, on a connection of its own (sound.rs),
 //! and the bar's button mutes it.
@@ -173,7 +174,8 @@ fn this_host() -> String {
 impl Viewer {
     /// A window for a session with `host` (an SSH destination, or "localhost").
     pub fn new(host: &str) -> Viewer {
-        Viewer::with_command(host, vergence_remote::client::command_for(host, crate::machines::desktop_of(host)))
+        let (size, sharp) = (crate::machines::desktop_of(host), !crate::machines::light_of(host));
+        Viewer::with_command(host, vergence_remote::client::command_for(host, size, sharp))
     }
 
     /// A window for a session through `command` (tests: a stand-in host).
@@ -412,6 +414,9 @@ impl Viewer {
         // pixel to one when the host drew it at the window's size.
         let (aw, ah) = (frame.width, frame.height - frame.top);
         let k = (aw / self.size.0 as f32).min(ah / self.size.1 as f32);
+        // Less than a hundredth short of the window: not enlarged, which would
+        // only blur it (vergence_remote::looks_like).
+        let k = if (1.0..1.01).contains(&(k * frame.scale)) { 1.0 / frame.scale } else { k };
         // On whole device pixels: a tile at a fraction of a pixel is blended
         // at its edges, and the seams show as a faint grid.
         let snap = |v: f32| snap(v, frame.scale);

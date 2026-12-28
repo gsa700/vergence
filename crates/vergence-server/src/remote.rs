@@ -109,6 +109,8 @@ pub struct Conn {
     /// The size it wants for the desktop of a session with no monitors, if
     /// not its window's.
     desktop: Option<(u32, u32)>,
+    /// That is its room, drawn with the window's pixels, not at scale 1.
+    sharp: bool,
     /// Its window's pixels and scale, as last said.
     window: ((u32, u32), f32),
     /// It listens to the session's sound, and sees nothing: no viewer, and
@@ -453,6 +455,7 @@ impl Server {
                     allowed: ssh.is_some() || local_allowed(),
                     ssh,
                     desktop: None,
+                    sharp: false,
                     listens: false,
                     carries: None,
                     stream,
@@ -476,6 +479,10 @@ impl Server {
         // Said before Hello, and only kept here: nothing comes of it until then.
         if let ToHost::Desktop { width, height } = msg {
             self.remote.conns[c].desktop = Some((width.clamp(640, 8192), height.clamp(400, 8192)));
+            return;
+        }
+        if msg == ToHost::Sharp {
+            self.remote.conns[c].sharp = true;
             return;
         }
         if msg == ToHost::Listen {
@@ -559,12 +566,17 @@ impl Server {
                     }
                 }
             }
-            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen | ToHost::Files { .. } | ToHost::LogOut => {}
+            ToHost::Hello { .. }
+            | ToHost::Desktop { .. }
+            | ToHost::Listen
+            | ToHost::Files { .. }
+            | ToHost::LogOut
+            | ToHost::Sharp => {}
             ToHost::Resize { width, height } => {
                 self.remote.conns[c].window.0 = (width, height);
                 if let Some(v) = self.remote.conns[c].view {
                     crate::drm::remote_resize(self, v, (width, height));
-                    if crate::monitorless() && self.remote.conns[c].desktop.is_none() {
+                    if crate::monitorless() && (self.remote.conns[c].desktop.is_none() || self.remote.conns[c].sharp) {
                         self.remote.screen_want = Some(((width, height), std::time::Instant::now()));
                     }
                 }
@@ -866,7 +878,7 @@ impl Server {
     }
 
     /// The desktop of a session with no monitors as its one viewer wants it: a
-    /// size it chose, at scale 1; or its window's again, if the size there now
+    /// size it chose, at scale 1 or drawn with its window's pixels; or its window's again, if the size there now
     /// was another's choice. A window's size already stays as it is until the
     /// window is resized. Decided when a viewer comes and when one goes; with
     /// two looking, neither changes it under the other.
@@ -877,6 +889,7 @@ impl Server {
         let live = crate::drm::remote_ids(self);
         let Some(c) = self.remote.conns.iter().find(|c| c.view.is_some_and(|v| live.contains(&v))) else { return };
         let (px, scale) = match c.desktop {
+            Some(size) if c.sharp => vergence_remote::looks_like(size, c.window.0),
             Some(px) => (px, 1.0),
             None if self.remote.chosen => {
                 let ((w, h), scale) = c.window;
@@ -906,6 +919,10 @@ impl Server {
         self.remote.screen_want = None;
         if crate::drm::remote_count(self) != 1 {
             return;
+        }
+        // A desktop of a size chosen keeps its room: its scale follows instead.
+        if self.remote.conns.iter().any(|c| c.view.is_some() && c.sharp && c.desktop.is_some()) {
+            return self.remote_desktop();
         }
         let px = (px.0.clamp(640, 8192), px.1.clamp(400, 8192));
         let Some(screen) = crate::drm::memory_screens(self).into_iter().next() else { return };
@@ -1006,6 +1023,7 @@ mod tests {
     fn conn(view: Option<u32>, ssh: Option<&str>) -> Conn {
         Conn {
             desktop: None,
+            sharp: false,
             listens: false,
             carries: None,
             stream: None,

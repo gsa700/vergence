@@ -100,6 +100,7 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Files { ticket: 77, gives: true },
         ToHost::LogOut,
         ToHost::OwnPointer,
+        ToHost::Sharp,
     ];
     plain.into_iter().chain(clip_samples().into_iter().map(ToHost::Clip)).map(|m| bytes_of_host(&m)).collect()
 }

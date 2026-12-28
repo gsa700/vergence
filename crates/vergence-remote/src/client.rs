@@ -315,11 +315,13 @@ fn run(
 /// questions it could not answer here (a password prompt has no terminal),
 /// or this machine's own `vergence-remote` for "localhost". `desktop`: the
 /// size of the desktop in a session with no monitors there, if it is not to
-/// follow the window. The clipboard is asked for too (whether it is shared is
+/// follow the window; `sharp`: that is its room, drawn with the window's pixels.
+/// The clipboard is asked for too (whether it is shared is
 /// said once connected), word of a session older than what is installed
 /// there, and the pointer's shape. (A host too old to know an option passes over it.)
-pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
+pub fn command_for(host: &str, desktop: Option<(u32, u32)>, sharp: bool) -> Vec<String> {
     let size = desktop.map(|(w, h)| format!("--desktop={w}x{h}"));
+    let size = size.into_iter().chain((desktop.is_some() && sharp).then(|| "--sharp".to_string()));
     if host == "localhost" || host.is_empty() {
         return std::iter::once("vergence-remote".into()).chain(size).collect();
     }

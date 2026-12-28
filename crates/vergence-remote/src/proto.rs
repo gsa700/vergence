@@ -241,6 +241,11 @@ pub enum ToHost {
     /// left out of the picture while it is where this viewer put it. Only
     /// after [`ToViewer::Shape`] said that the session can.
     OwnPointer,
+    /// The size in [`ToHost::Desktop`] is the room on the desktop, drawn with
+    /// the pixels of the viewer's window ([`crate::looks_like`]). Said by
+    /// `vergence-remote` for its `--sharp`, between Desktop and Hello, never by
+    /// a viewer.
+    Sharp,
 }
 
 /// What the host sends.
@@ -448,6 +453,7 @@ impl ToHost {
             }
             ToHost::LogOut => 15,
             ToHost::OwnPointer => 16,
+            ToHost::Sharp => 17,
         };
         frame_out(w, kind, &b)
     }
@@ -497,6 +503,7 @@ impl ToHost {
             }
             15 => ToHost::LogOut,
             16 => ToHost::OwnPointer,
+            17 => ToHost::Sharp,
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -662,6 +669,7 @@ mod tests {
             ToHost::Files { ticket: 1 << 40 | 9, gives: true },
             ToHost::LogOut,
             ToHost::OwnPointer,
+            ToHost::Sharp,
         ];
         let mut b = Vec::new();
         for m in &to_host {

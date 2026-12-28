@@ -39,7 +39,7 @@ scenario() {
             VERGENCE_MONITORLESS_DIR="$mrun" \
             VERGENCE_SESSION="$base/session.sh" VERGENCE_SERVER="$TARGET/vergence-server" \
             VERGENCE_DEFAULTS=none VERGENCE_CONTROL=1 PATH="$TARGET:$PATH" \
-            "$TARGET/vergence-remote-probe" "$@" -- "$TARGET/vergence-remote" ${size:+--desktop=$size}
+            "$TARGET/vergence-remote-probe" "$@" -- "$TARGET/vergence-remote" ${size:+--desktop=$size} ${sharp:+--sharp}
     }
     printf '[remote]\nenabled = true\n\n[x11]\nenabled = false\n' > "$mhome/.config/vergence/desktop.toml"
     log=$mhome/.local/state/vergence/server.log
@@ -59,6 +59,14 @@ scenario() {
     check "$(yes_if "grep -q 'MEM-1: now 1600x900 (was 1920x1080)' '$log' && grep -q ' 1600x900 scale 2.000' '$OUT/follow.txt'")" "none chosen: the window's size again, at the viewer's scale"
     probe --size 1600x900 --frames 3 --seconds 10 --script "wait 300; resize 1280 800; wait 2000" > "$OUT/follows.txt" 2>&1
     check "$(yes_if "grep -q 'MEM-1: now 1280x800 (was 1600x900)' '$log'")" "and it follows the window"
+    # That size as the desktop's room, drawn with the window's own pixels.
+    size=1280x720 sharp=1
+    probe --size 2560x1440 --frames 100000 --seconds 5 --script "wait 1500; resize 1600 1000; wait 2000" > "$OUT/sharp.txt" 2>&1
+    check "$(yes_if "grep -q 'MEM-1: now 2560x1440' '$log'")" "sharp: drawn with the window's pixels"
+    check "$(yes_if "grep -q 'MEM-1: now 1600x900 (was 2560x1440)' '$log'")" "and with those of a window resized, its shape kept"
+    r=$(VCTL_SOCKET=$mrun/vergence-control vctl screen | sed -nE 's/^MEM-1 .* ([0-9]+x[0-9]+ pt) at .* scale ([0-9.]+).*/\1 \2/p')
+    check "$(yes_if "[ '$r' = '1280x720 pt 1.2500' ]")" "with the same room in both ($r)"
+    sharp=
     size=99999x1
     probe --size 1280x800 --frames 1 --seconds 10 > "$OUT/bad.txt" 2>&1
     check "$(yes_if "grep -q 'probe: 1 frame(s), 1280x800' '$OUT/bad.txt'")" "a size that is none is passed over"
