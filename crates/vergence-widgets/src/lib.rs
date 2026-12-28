@@ -254,7 +254,7 @@ pub trait Program {
     /// Drag and drop (files milestone 1, step 8; vergence_ui::App's):
     /// what a drop at (x, y) would do, the drag leaving, the drop with its
     /// data, and the end of a drag this window started.
-    fn drag_over(&mut self, _x: f32, _y: f32, _kinds: &[String], _ctrl: bool) -> u8 {
+    fn drag_over(&mut self, _x: f32, _y: f32, _kinds: &[String], _keys: vergence_ui::DragKeys) -> u8 {
         vergence_ui::DROP_NONE
     }
     fn drag_left(&mut self) {}
@@ -264,8 +264,15 @@ pub trait Program {
     /// (the row a drop would go into, or the two it would go between). The
     /// window is drawn again as that changes, so `view` may light the row or
     /// give it a [`crate::Element::drop_line`]. By default, drag_over.
-    fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, _on: Option<DropOn<Self::Message>>) -> u8 {
-        self.drag_over(x, y, kinds, ctrl)
+    fn drag_over_on(
+        &mut self,
+        x: f32,
+        y: f32,
+        kinds: &[String],
+        keys: vergence_ui::DragKeys,
+        _on: Option<DropOn<Self::Message>>,
+    ) -> u8 {
+        self.drag_over(x, y, kinds, keys)
     }
     /// As [`Program::dropped`], told also what is under the point. By
     /// default, dropped.
@@ -660,11 +667,11 @@ impl<P: Program> vergence_ui::App for Host<P> {
         self.changed(window);
     }
 
-    fn drag_over(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, window: &mut Window) -> u8 {
+    fn drag_over(&mut self, x: f32, y: f32, kinds: &[String], keys: vergence_ui::DragKeys, window: &mut Window) -> u8 {
         let on = self.ui.drop_at(x, y);
         let quarter = |part: f32| (part * 4.0) as u8;
         let place = on.as_ref().map(|(id, on)| (*id, quarter(on.across), quarter(on.down)));
-        let action = self.program.drag_over_on(x, y, kinds, ctrl, on.map(|(_, on)| on));
+        let action = self.program.drag_over_on(x, y, kinds, keys, on.map(|(_, on)| on));
         // Drawn again only as the answer can have changed: the pointer moves
         // far oftener. Over what has no message, the program works the place
         // out from the point.

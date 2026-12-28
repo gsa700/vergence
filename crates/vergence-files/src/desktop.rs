@@ -1392,13 +1392,12 @@ impl Program for Desktop {
                         many => format!("{} items", many.len()),
                     };
                     if uris.len() + plain.len() <= vergence_protocol::window::MAX_DRAG_BYTES {
-                        window.start_drag(
-                            &label,
-                            vec![
-                                ("text/uri-list".into(), uris.into_bytes()),
-                                ("text/plain".into(), plain.into_bytes()),
-                            ],
-                        );
+                        let mut items = vec![
+                            ("text/uri-list".into(), uris.into_bytes()),
+                            ("text/plain".into(), plain.into_bytes()),
+                        ];
+                        items.extend(crate::between::marks(&paths));
+                        window.start_drag(&label, items);
                     }
                 }
             }
@@ -1837,8 +1836,9 @@ impl Program for Desktop {
         self.look()
     }
 
-    /// Files dragged here: moved in (Ctrl copies); the desktop's own: placed where let go.
-    fn drag_over(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool) -> u8 {
+    /// Files dragged here: moved in, or copied from another disk (between.rs);
+    /// the desktop's own: placed where let go.
+    fn drag_over(&mut self, x: f32, y: f32, kinds: &[String], keys: vergence_ui::DragKeys) -> u8 {
         if kinds.iter().any(|k| k == FIXED_KIND) {
             return vergence_ui::DROP_MOVE;
         }
@@ -1849,11 +1849,13 @@ impl Program for Desktop {
         if !kinds.iter().any(|k| k == "text/uri-list") {
             return vergence_ui::DROP_NONE;
         }
+        let onto = self.icon_at(x, y).and_then(|i| self.entries.get(i));
         // Over the Trash: moved there.
-        if self.icon_at(x, y).and_then(|i| self.entries.get(i)).and_then(|e| self.fixed_of(e)) == Some(Fixed::Trash) {
+        if onto.and_then(|e| self.fixed_of(e)) == Some(Fixed::Trash) {
             return vergence_ui::DROP_MOVE;
         }
-        if ctrl { vergence_ui::DROP_COPY } else { vergence_ui::DROP_MOVE }
+        let folder = onto.filter(|e| e.dir).map_or(&self.dir, |e| &e.path);
+        crate::between::action(kinds, folder, keys)
     }
 
     fn dropped(&mut self, x: f32, y: f32, action: u8, items: &[(String, Vec<u8>)], window: &mut Window) {

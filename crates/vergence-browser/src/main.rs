@@ -4979,7 +4979,14 @@ impl Program for Navigate {
         changed
     }
 
-    fn drag_over_on(&mut self, _x: f32, _y: f32, kinds: &[String], _ctrl: bool, on: Option<DropOn<Msg>>) -> u8 {
+    fn drag_over_on(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        kinds: &[String],
+        _keys: vergence_ui::DragKeys,
+        on: Option<DropOn<Msg>>,
+    ) -> u8 {
         self.landing = self.mark_landing(kinds, on);
         self.landing.map_or(vergence_ui::DROP_NONE, |_| drops::action(kinds))
     }

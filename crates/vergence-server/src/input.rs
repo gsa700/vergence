@@ -41,6 +41,7 @@ impl Server {
         // keypad goes by its Num Lock light).
         if key.mods_changed {
             self.update_lock_lights();
+            self.native_drag_keys(mods.ctrl, mods.shift);
         }
         // Caps Lock as the Hand key (evdev 58): whatever else takes the key.
         if code.raw() == 58 + 8 {

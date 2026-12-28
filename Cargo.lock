@@ -2363,6 +2363,7 @@ dependencies = [
  "vergence-archive",
  "vergence-config",
  "vergence-decode",
+ "vergence-media",
  "vergence-pdf",
  "vergence-play",
  "vergence-protocol",
