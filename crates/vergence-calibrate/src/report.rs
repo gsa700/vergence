@@ -94,6 +94,12 @@ impl Report {
     }
 }
 
+/// Whether white is as bright as it was at first: within what a warm screen
+/// wanders in some minutes.
+pub fn steady(first: f64, now: f64) -> bool {
+    (now / first - 1.0).abs() < 0.015
+}
+
 /// What a corrected screen shows, from readings that have white and black
 /// among them.
 pub fn check(seen: &[Seen]) -> Option<(Differences, String)> {
@@ -135,6 +141,12 @@ mod tests {
     use super::*;
     use crate::patches;
     use vergence_meter::sensors::Xyz;
+
+    #[test]
+    fn a_step_in_the_light_is_seen() {
+        assert!(steady(119.5, 119.3) && steady(119.5, 120.5));
+        assert!(!steady(119.5, 114.2) && !steady(119.5, 0.0) && !steady(0.0, 0.0));
+    }
 
     #[test]
     fn a_check_needs_its_white_and_black() {
