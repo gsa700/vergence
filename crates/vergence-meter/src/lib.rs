@@ -83,8 +83,9 @@ pub struct Raw(pub [f64; 3]);
 const SOON: Duration = Duration::from_secs(1);
 /// The first count: long enough for a lit screen, and to tell how dim a dark one is.
 const FIRST: f64 = 0.2;
-/// The longest a dim color is timed for.
-const LONGEST: f64 = 3.0;
+/// The longest a dim color is timed for. The meter's clock tells far finer
+/// than its pulses come: longer adds next to nothing.
+const LONGEST: f64 = 1.5;
 /// Edges too few to go by.
 const FEW: u32 = 20;
 /// Edges enough that one more or less is no matter (a part in a thousand).
@@ -143,15 +144,21 @@ impl<L: Link> Meter<L> {
         Ok((read(false, protocol::INNER_MEMORY)?, read(true, protocol::OUTER_MEMORY)?))
     }
 
+    /// A quick look, to tell whether the light still changes: pulses in a fifth
+    /// of a second. Too coarse for a color where it is dim.
+    pub fn glance(&mut self) -> Result<[u32; 3], MeterError> {
+        let clocks = (FIRST * protocol::CLOCK) as u32;
+        Ok(self.ask(Command::Count { clocks }, SOON + Duration::from_secs_f64(FIRST))?.three())
+    }
+
     /// The light now. Counted for a fifth of a second; a sensor that saw too
     /// little for a good number is then timed over a number of its edges, for
-    /// a few seconds at most, twice that near the dark.
+    /// a second or two at most, twice that near the dark.
     pub fn raw(&mut self) -> Result<Raw, MeterError> {
         if self.locked()? {
             return Err(MeterError::Locked);
         }
-        let clocks = (FIRST * protocol::CLOCK) as u32;
-        let counts = self.ask(Command::Count { clocks }, SOON + Duration::from_secs_f64(FIRST))?.three();
+        let counts = self.glance()?;
         let mut rate = counts.map(|edges| f64::from(edges) / FIRST);
         // Near the dark a fifth of a second holds an edge or none, which says
         // next to nothing: those are counted again for longer.

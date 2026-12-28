@@ -1,6 +1,9 @@
-//! vergence-calibrate: a screen's brightness and white set with a meter.
+//! vergence-calibrate: a screen's brightness and white set with a meter, and
+//! what it then shows measured and kept as a color profile.
 //!
-//!   vergence-calibrate                    the screen the meter is on, found and set
+//!   vergence-calibrate                    the screen the meter is on, set and measured
+//!   vergence-calibrate set                only its brightness and white set
+//!   vergence-calibrate profile            only measured, as it is
 //!   vergence-calibrate find               which screen that is
 //!   vergence-calibrate measure RRGGBB...  the light of these colors on it
 //!   vergence-calibrate show SCREEN RRGGBB one color on a screen, until Escape or Ctrl+C
@@ -13,7 +16,7 @@ use std::ffi::{c_int, c_short, c_ulong};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use vergence_calibrate::{Desk, Rgb, Stop, adjust, color, find};
+use vergence_calibrate::{Desk, Rgb, Stop, adjust, color, find, icc, patches, report, screen::Screen, screen::Seen};
 use vergence_dm::brightness;
 use vergence_dm::monitor::{self, At, Knob};
 use vergence_meter::{Meter, hid, sensors::Sensors, sensors::Xyz, unlock};
@@ -65,9 +68,12 @@ impl Screens {
         Ok(Screens { bus })
     }
 
-    fn names(&mut self) -> Result<Vec<String>, Stop> {
+    /// The screens: connector, identity, and make and model.
+    fn all(&mut self) -> Result<Vec<(String, String, String)>, Stop> {
         match self.bus.request(|serial| ClientMsg::GetOutputs { serial }).map_err(|e| e.to_string())? {
-            ServerMsg::Outputs { outputs, .. } => Ok(outputs.into_iter().map(|o| o.name).collect()),
+            ServerMsg::Outputs { outputs, .. } => {
+                Ok(outputs.into_iter().map(|o| (o.name, o.id, o.description)).collect())
+            }
             other => Err(format!("an answer to something else: {other:?}")),
         }
     }
@@ -154,15 +160,18 @@ impl Eye {
         Ok(self.sensors.color(&self.meter.raw().map_err(|e| format!("the meter: {e}"))?))
     }
 
-    /// The light once it holds still: two readings alike, one after the other.
+    /// The light once it holds still: two glances alike, then a reading.
     fn settled(&mut self) -> Result<Xyz, Stop> {
-        let mut last = self.once()?;
-        for _ in 0..8 {
-            let now = self.once()?;
-            if (now.nits() - last.nits()).abs() <= 0.003 * now.nits() + 0.003 {
-                return Ok(now);
+        let mut last = None;
+        for _ in 0..12 {
+            stopped()?;
+            let now = self.meter.glance().map_err(|e| format!("the meter: {e}"))?;
+            // Pulses come whole: a few more or less are none.
+            let alike = |was: [u32; 3]| was.iter().zip(now).all(|(a, b)| a.abs_diff(b) <= 3 + b / 100);
+            if last.is_some_and(alike) {
+                return self.once();
             }
-            last = now;
+            last = Some(now);
         }
         Err("the light does not hold still: is the meter flat on the screen?".into())
     }
@@ -232,7 +241,7 @@ fn put_back(screen: &str, was: &[At]) {
 }
 
 fn found(screens: &mut Screens, eye: &mut Eye) -> Result<String, Stop> {
-    let names = screens.names()?;
+    let names: Vec<String> = screens.all()?.into_iter().map(|(name, ..)| name).collect();
     let mut both = (screens, eye);
     find::find(
         &mut both,
@@ -252,20 +261,18 @@ fn line(seen: &Xyz) -> String {
     format!("{:.2} nits, x {x:.4} y {y:.4}", seen.nits())
 }
 
-fn set(screens: &mut Screens, eye: &mut Eye) -> Result<(), Stop> {
-    let screen = found(screens, eye)?;
-    println!("The meter is on {screen}.");
+fn set(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
     let target = adjust::Target::default();
-    let was = knobs(&screen);
+    let was = knobs(screen);
     for a in &was {
         println!("  {} is at {} of {}", a.knob.word(), a.now, a.max);
     }
-    let done = adjust::adjust(&mut Here { screens, eye, screen: screen.clone() }, target);
+    let done = adjust::adjust(&mut Here { screens, eye, screen: screen.into() }, target);
     let o = match done {
         Ok(o) => o,
         Err(why) => {
             println!("Putting the monitor back as it was.");
-            put_back(&screen, &was);
+            put_back(screen, &was);
             return Err(why);
         }
     };
@@ -283,6 +290,42 @@ fn set(screens: &mut Screens, eye: &mut Eye) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The screen measured as it is; its profile and report kept, by the
+/// monitor's identity, beside the person's other settings.
+fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
+    let (_, id, model) = screens.all()?.into_iter().find(|(n, ..)| n == screen).ok_or("the screen went")?;
+    let all = patches::all();
+    println!("Measuring {} colors...", all.len());
+    let mut here = Here { screens, eye, screen: screen.into() };
+    let mut seen: Vec<Seen> = Vec::with_capacity(all.len());
+    for (i, c) in all.iter().enumerate() {
+        seen.push((*c, here.look(*c)?));
+        if (i + 1) % 20 == 0 {
+            println!("  {} of {}", i + 1, all.len());
+        }
+    }
+    let is = Screen::from_seen(&seen)?;
+    let words = report::Report::of(&is, &seen).words();
+    println!("\n{words}");
+
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let model = if model.is_empty() { screen } else { &model };
+    let profile = icc::profile(&is, &format!("{model}, measured by Vergence"), when);
+    // An identity is letters and digits, or a name of the server's for a
+    // screen without one: never a path.
+    let id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let folder = vergence_config::user_path().ok_or("there is no home folder to keep the profile in")?;
+    let file = folder.with_file_name("color").join(format!("{id}.icc"));
+    let keep = |path: &std::path::Path, bytes: &[u8]| {
+        vergence_config::write_private(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    keep(&file, &profile)?;
+    let told = format!("{model}\n\n{words}\n{}", report::readings(&seen));
+    keep(&file.with_extension("txt"), told.as_bytes())?;
+    println!("Kept in {}, with a report beside it.", file.display());
+    Ok(())
+}
+
 fn rgb(hex: &str) -> Result<Rgb, Stop> {
     let v = (hex.len() == 6).then(|| u32::from_str_radix(hex, 16).ok()).flatten();
     let v = v.ok_or_else(|| format!("{hex}: a color is six digits, as ff8000"))?;
@@ -293,7 +336,18 @@ fn run() -> Result<(), Stop> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        [] => set(&mut Screens::open()?, &mut Eye::open()?),
+        [] | ["set"] | ["profile"] => {
+            let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
+            let screen = found(&mut screens, &mut eye)?;
+            println!("The meter is on {screen}.");
+            if args[..] != ["profile"] {
+                set(&mut screens, &mut eye, &screen)?;
+            }
+            if args[..] != ["set"] {
+                measure(&mut screens, &mut eye, &screen)?;
+            }
+            Ok(())
+        }
         ["find"] => {
             println!("{}", found(&mut Screens::open()?, &mut Eye::open()?)?);
             Ok(())
@@ -325,7 +379,10 @@ fn run() -> Result<(), Stop> {
             }
             Ok(())
         }
-        _ => Err("vergence-calibrate [find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN]".into()),
+        _ => {
+            Err("vergence-calibrate [set | profile | find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN]"
+                .into())
+        }
     }
 }
 

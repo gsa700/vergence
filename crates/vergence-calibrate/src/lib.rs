@@ -6,6 +6,10 @@
 //! brightness wanted ([`adjust`]). What is done in the monitor costs none of
 //! the picture's levels, so it comes before any correction of the picture.
 //!
+//! Then the screen is measured in some hundred colors ([`patches`]), which say
+//! what it is ([`screen`]): kept as a color profile ([`icc`]) and told in
+//! words ([`report`]).
+//!
 //! Which screen the meter is on is found by lighting each in turn ([`find`]).
 //!
 //! The thinking is here, against [`Desk`], so it is tested on pretend
@@ -14,6 +18,10 @@
 pub mod adjust;
 pub mod color;
 pub mod find;
+pub mod icc;
+pub mod patches;
+pub mod report;
+pub mod screen;
 
 use vergence_dm::monitor::{At, Knob};
 use vergence_meter::sensors::Xyz;
