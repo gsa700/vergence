@@ -12,3 +12,8 @@ vergence-sysinfo.workspace = true
 vergence-power.workspace = true
 # A VPN's settings file checked, and its tunnel brought up and down (vpn.rs).
 vergence-wireguard.workspace = true
+# The tables and volumes an erased drive gets (disks/write.rs).
+vergence-diskfmt.workspace = true
+
+[dev-dependencies]
+vergence-fuzz.workspace = true

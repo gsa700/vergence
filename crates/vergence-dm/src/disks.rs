@@ -14,6 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod run;
+mod write;
+
 /// What the one volume is to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -82,6 +85,12 @@ impl Erase {
             format,
             name: name.to_string(),
         })
+    }
+
+    /// The words [`Erase::parse`] reads.
+    pub fn words(&self) -> [String; 5] {
+        let format = self.format.word().to_string();
+        [self.disk.clone(), self.sequence.to_string(), self.bytes.to_string(), format, self.name.clone()]
     }
 
     /// What the prompt says, of the drive as vdm found it.

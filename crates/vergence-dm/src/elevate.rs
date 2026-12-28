@@ -739,8 +739,10 @@ pub fn request(words: &[&str]) -> Result<String, String> {
     use crate::proto::{self, FromVdm, Service, ToVdm};
     let mut s = std::os::unix::net::UnixStream::connect(crate::paths::ELEVATE_SOCKET)
         .map_err(|_| "vdm is not running here".to_string())?;
-    // The prompt waits 120 s, and a check after it may take as long again.
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(260)));
+    // The prompt waits 120 s, and a check after it may take as long again. An
+    // erase answers when it is done: hours, on a large and slow drive.
+    let most = if words.first() == Some(&"disks.erase") { 6 * 60 * 60 } else { 260 };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(most)));
     proto::send_to_vdm(&mut s, &ToVdm::Hello { version: proto::VERSION, service: Service::Elevate })
         .map_err(|e| e.to_string())?;
     proto::send_to_vdm(&mut s, &ToVdm::Act(words.iter().map(|w| w.to_string()).collect()))
