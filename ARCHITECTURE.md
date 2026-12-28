@@ -432,9 +432,9 @@ of its entry file saying what it is for and where to start.
 | vergence-seat | Who gets each pointer, keyboard and touch event, as plain decisions | `src/lib.rs` |
 | vergence-shell | The shell's logic with no drawing: dock geometry, applications from desktop entries, icons, snapping, named actions, the app menu's lines (`appmenu.rs`, opened by the server's `appmenu.rs`); `vergence-open` | `src/lib.rs` |
 | vergence-dbus | Our own D-Bus wire protocol, for the session bus's edge and a small system-bus client | `src/lib.rs` |
-| vergence-edid | EDID parser: identity, physical size, native mode | `src/lib.rs` |
+| vergence-edid | EDID parser: identity, physical size, native mode, primaries | `src/lib.rs` |
 | vergence-calibrate | Calibrating a screen with that meter: which screen it is on, the monitor's own brightness and white set, and the screen measured into an ICC profile and a report (the picture is not corrected yet) | `src/lib.rs` |
-| vergence-meter | The colorimeter for calibrating screens (i1Display Pro family): found, asked, its raw readings | `src/lib.rs` |
+| vergence-meter | The colorimeter for calibrating screens (i1Display Pro family): found, asked, its readings made colors, suited to the kind of light a screen has (`src/lights.rs`) | `src/lib.rs` |
 | vergence-profile | Monitor-setup keys and scales calculated from EDIDs | `src/lib.rs` |
 | vergence-xsettings | The XSETTINGS wire format, for X11 apps | `src/lib.rs` |
 

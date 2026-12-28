@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 vergence-config.workspace = true
+vergence-edid.workspace = true
 vergence-dm.workspace = true
 vergence-meter.workspace = true
 vergence-protocol.workspace = true

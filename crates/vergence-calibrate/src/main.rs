@@ -9,6 +9,10 @@
 //!   vergence-calibrate show SCREEN RRGGBB one color on a screen, until Escape or Ctrl+C
 //!   vergence-calibrate controls SCREEN    what its monitor lets be set
 //!
+//! The meter reads a screen's colors right only if it knows what its light is
+//! made of. That is guessed from what the monitor says of itself; a last word
+//! `light=white`, `light=fluoride`, `light=dots` or `light=unknown` says it.
+//!
 //! Escape, or Ctrl+C here, stops it at any time: the monitor is then put
 //! back as it was.
 
@@ -19,7 +23,8 @@ use std::time::{Duration, Instant};
 use vergence_calibrate::{Desk, Rgb, Stop, adjust, color, find, icc, patches, report, screen::Screen, screen::Seen};
 use vergence_dm::brightness;
 use vergence_dm::monitor::{self, At, Knob};
-use vergence_meter::{Meter, hid, sensors::Sensors, sensors::Xyz, unlock};
+use vergence_edid::{Edid, MadeIn};
+use vergence_meter::{Meter, hid, lights::Light, sensors::Sensors, sensors::Xyz, unlock};
 use vergence_protocol::Client;
 use vergence_protocol::bus::{ClientMsg, ServerMsg};
 
@@ -130,6 +135,8 @@ impl Screens {
 struct Eye {
     meter: Meter<hid::Hid>,
     sensors: Sensors,
+    /// The screen's kind of light, in words.
+    light: &'static str,
 }
 
 impl Eye {
@@ -152,7 +159,16 @@ impl Eye {
         }
         let memory = meter.memory().map_err(|e| e.to_string())?.1;
         let sensors = Sensors::from_memory(&memory).map_err(|e| e.to_string())?;
-        Ok(Eye { meter, sensors })
+        Ok(Eye { meter, sensors, light: "unknown" })
+    }
+
+    /// Suits the readings to a screen's kind of light: the one said, or the
+    /// likely one.
+    fn suit(&mut self, screen: &str, said: Option<Option<Light>>) {
+        let light = said.unwrap_or_else(|| likely(screen));
+        let suited = light.filter(|l| self.sensors.suit(&l.spectra()));
+        self.light = suited.map_or("unknown, read as an ordinary meter would", Light::name);
+        println!("Its light: {}{}.", self.light, if said.is_none() && suited.is_some() { " (likely)" } else { "" });
     }
 
     fn once(&mut self) -> Result<Xyz, Stop> {
@@ -175,6 +191,22 @@ impl Eye {
         }
         Err("the light does not hold still: is the meter flat on the screen?".into())
     }
+}
+
+/// A screen's likely light, from its monitor's EDID where the system gives it.
+fn likely(screen: &str) -> Option<Light> {
+    let made = |bytes: Vec<u8>| {
+        let edid = Edid::parse(&bytes).ok()?;
+        let (MadeIn::Week { year, .. } | MadeIn::ModelYear(year)) = edid.made;
+        Light::likely(edid.primaries, year)
+    };
+    // One folder a connector: card1-DP-1.
+    let cards = std::fs::read_dir("/sys/class/drm").ok()?;
+    let folder = cards.flatten().find(|e| {
+        let name = e.file_name();
+        name.to_str().and_then(|n| n.split_once('-')).is_some_and(|(_, connector)| connector == screen)
+    })?;
+    made(std::fs::read(folder.path().join("edid")).ok()?)
 }
 
 /// One screen under the meter.
@@ -296,7 +328,7 @@ fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Sto
     let (_, id, model) = screens.all()?.into_iter().find(|(n, ..)| n == screen).ok_or("the screen went")?;
     let all = patches::all();
     println!("Measuring {} colors...", all.len());
-    let mut here = Here { screens, eye, screen: screen.into() };
+    let mut here = Here { screens, eye: &mut *eye, screen: screen.into() };
     let mut seen: Vec<Seen> = Vec::with_capacity(all.len());
     for (i, c) in all.iter().enumerate() {
         seen.push((*c, here.look(*c)?));
@@ -320,7 +352,7 @@ fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Sto
         vergence_config::write_private(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     };
     keep(&file, &profile)?;
-    let told = format!("{model}\n\n{words}\n{}", report::readings(&seen));
+    let told = format!("{model}\nIts light: {}\n\n{words}\n{}", eye.light, report::readings(&seen));
     keep(&file.with_extension("txt"), told.as_bytes())?;
     println!("Kept in {}, with a report beside it.", file.display());
     Ok(())
@@ -335,11 +367,23 @@ fn rgb(hex: &str) -> Result<Rgb, Stop> {
 fn run() -> Result<(), Stop> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (args, said) = match args.split_last() {
+        Some((last, before)) if last.starts_with("light=") => {
+            let word = &last["light=".len()..];
+            let light = Light::from_word(word);
+            if light.is_none() && word != "unknown" {
+                return Err(format!("{word}: a light is white, fluoride, dots or unknown"));
+            }
+            (before.to_vec(), Some(light))
+        }
+        _ => (args, None),
+    };
     match args[..] {
         [] | ["set"] | ["profile"] => {
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
             let screen = found(&mut screens, &mut eye)?;
             println!("The meter is on {screen}.");
+            eye.suit(&screen, said);
             if args[..] != ["profile"] {
                 set(&mut screens, &mut eye, &screen)?;
             }
@@ -356,6 +400,7 @@ fn run() -> Result<(), Stop> {
             let wanted = colors.iter().map(|c| rgb(c)).collect::<Result<Vec<Rgb>, Stop>>()?;
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
             let screen = found(&mut screens, &mut eye)?;
+            eye.suit(&screen, said);
             let mut here = Here { screens: &mut screens, eye: &mut eye, screen };
             for (name, c) in colors.iter().zip(wanted) {
                 println!("{name}  {}", line(&here.look(c)?));
@@ -380,7 +425,7 @@ fn run() -> Result<(), Stop> {
             Ok(())
         }
         _ => {
-            Err("vergence-calibrate [set | profile | find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN]"
+            Err("vergence-calibrate [set | profile | find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN] [light=...]"
                 .into())
         }
     }
