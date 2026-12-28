@@ -65,6 +65,10 @@ scenario() {
     probe --size 1600x900 --frames 1 --seconds 40 > "$OUT/second.txt" 2>&1
     check "$(yes_if "shows vergence-calc")" "connected again: it is started"
     now=$(geo vergence-calc)
+    # The log's times: the screen made, and what was running started.
+    at() { grep -a "$1" "$mhome/.local/state/vergence/server.log" | tail -1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z' | head -1; }
+    made=$(date -d "$(at 'MEM-1: in memory')" +%s%3N) began=$(date -d "$(at 'session: restored')" +%s%3N)
+    check "$(yes_if "[ $((began - made)) -lt 1000 ]")" "without a wait ($((began - made)) ms after the screen)"
     check "$(yes_if "[ -n '$was' ] && [ '$now' = '$was' ]")" "where it was ($now, $was wanted)"
     check "$(yes_if "log_out")" "logged out again"
 

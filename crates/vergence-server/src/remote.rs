@@ -635,6 +635,29 @@ impl Server {
         }
     }
 
+    /// The session ends as somebody asked: its viewers are told so, or a log out
+    /// would look to them as a lost connection does. Only a session with no
+    /// monitors says [`proto::LOGGED_OUT`], at which a viewer's window closes:
+    /// at a desk it may be the person sitting there who logged out.
+    pub fn remote_session_over(&mut self) {
+        use vergence_dm::power::Power;
+        if self.remote.conns.is_empty() {
+            return;
+        }
+        let reason = match self.session_dialog.after_exit {
+            _ if self.low_battery.shutting_down => "its battery is almost empty: it is shutting down",
+            Some(Power::ShutDown) => "it is shutting down",
+            Some(Power::Restart) => "it is restarting",
+            _ if crate::monitorless() => proto::LOGGED_OUT,
+            _ => "the session there was logged out of",
+        };
+        for c in &self.remote.conns {
+            send(&c.writer, &ToViewer::Bye { reason: reason.into() });
+        }
+        // Written by threads of their own, which end with this program.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
     /// The session's sound asked for (`vergence-remote --sound`): let in as a
     /// viewer is, and only while one from the same place looks: the desk's tile
     /// then says who is there whenever its sound is heard elsewhere, and
