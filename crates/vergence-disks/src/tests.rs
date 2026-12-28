@@ -95,6 +95,48 @@ fn zpool_status_of_a_mirror() {
     parse_zpool_status(text, &mut p);
     assert_eq!(p.members, vec![("ada0p3".into(), "ONLINE".into()), ("ada1p3".into(), "FAULTED".into())]);
     assert_eq!(p.scan, "scrub in progress since Sun Nov 22 10:00:00 2026 1.2T / 3.4T scanned, 35% done");
+    assert_eq!(p.tree.len(), 1);
+    assert_eq!(p.tree[0].kind, "mirror");
+    assert_eq!(p.tree[0].children.len(), 2);
+    assert_eq!(p.tree[0].children[1].read_errors, 3);
+    assert_eq!(scan_percent(&p.scan), Some(35));
+    assert!(scan_running(&p.scan));
+}
+
+/// A pool with a mirror, a log, a cache and a spare: the tree keeps the groups,
+/// and each disk keeps its error counts.
+#[test]
+fn zpool_status_keeps_the_vdev_tree() {
+    let mut p = Pool { name: "tank".into(), ..Default::default() };
+    parse_zpool_status(include_str!("../testdata/zpool-status-tank.txt"), &mut p);
+    let kinds: Vec<&str> = p.tree.iter().map(|v| v.kind.as_str()).collect();
+    assert_eq!(kinds, ["mirror", "log", "cache", "spare"]);
+    assert_eq!(p.tree[0].children[1].name, "disk-b");
+    assert_eq!(
+        (p.tree[0].children[1].read_errors, p.tree[0].children[1].write_errors, p.tree[0].children[1].cksum_errors),
+        (3, 1, 2)
+    );
+    assert_eq!(p.members.len(), 5);
+    assert_eq!(scan_percent(&p.scan), Some(35));
+}
+
+/// Saved sysfs: one device, data single, metadata and system mirrored (DUP).
+#[test]
+fn btrfs_from_saved_sysfs() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/btrfs");
+    let vols = crate::btrfs::volumes_in(&root);
+    assert_eq!(vols.len(), 1);
+    let v = &vols[0];
+    assert_eq!(v.uuid, "00000000-0000-4000-8000-000000000001");
+    assert_eq!(v.devices, vec!["disk-root".to_string()]);
+    assert_eq!(v.data_profile, "single");
+    assert_eq!(v.metadata_profile, "mirrored");
+    assert_eq!(v.system_profile, "mirrored");
+    assert_eq!(v.allocated, 330_000_000_000 + 6_400_000_000 + 16_000_000);
+    assert_eq!(v.used, 310_000_000_000 + 4_200_000_000 + 131_072);
+    assert!(v.doing.is_empty());
+    assert_eq!(crate::btrfs::profile_word("raid1"), "mirrored");
+    assert_eq!(crate::btrfs::profile_word("raid10"), "striped and mirrored");
 }
 
 /// An EFI partition as udev records it.

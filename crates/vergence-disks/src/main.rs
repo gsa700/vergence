@@ -13,7 +13,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use vergence_disks::{Disk, Kind, Part, Pool, Segment, disk_use, size_text};
+use vergence_disks::{
+    BtrfsFs, Disk, Kind, Part, Pool, Segment, Vdev, disk_use, scan_percent, scan_running, size_text, volume_for,
+};
 use vergence_scene::Color;
 use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::meter;
@@ -42,6 +44,7 @@ enum Msg {
 struct Disks {
     disks: Vec<Disk>,
     pools: Vec<Pool>,
+    btrfs: Vec<BtrfsFs>,
     /// What is chosen, kept by name across readings (disks come and go).
     sel: Option<(bool, String)>,
     part: Option<String>,
@@ -51,7 +54,7 @@ struct Disks {
     desktop: String,
     /// Whether the window is seen: the thread that reads waits on it.
     seen: std::sync::Arc<Seen>,
-    /// The reading thread's latest (disks, pools), taken when it wakes the
+    /// The reading thread's latest (disks, pools, btrfs), taken when it wakes the
     /// window; and how to ask it to read again at once (after an eject).
     fresh: Fresh,
     again: Option<std::sync::mpsc::Sender<()>>,
@@ -59,15 +62,15 @@ struct Disks {
     read_once: bool,
 }
 
-type Fresh = std::sync::Arc<std::sync::Mutex<Option<(Vec<Disk>, Vec<Pool>)>>>;
+type Fresh = std::sync::Arc<std::sync::Mutex<Option<(Vec<Disk>, Vec<Pool>, Vec<BtrfsFs>)>>>;
 
 /// How long the window waits for its first reading before it shows without
 /// it (APP-29): long enough for lsblk, udev and df on a working machine;
 /// a mount that does not answer makes `df` slower than that.
 const FIRST_WAIT: Duration = Duration::from_millis(300);
 
-fn reading() -> (Vec<Disk>, Vec<Pool>) {
-    (vergence_disks::disks(), vergence_disks::pools())
+fn reading() -> (Vec<Disk>, Vec<Pool>, Vec<BtrfsFs>) {
+    (vergence_disks::disks(), vergence_disks::pools(), vergence_disks::btrfs_volumes())
 }
 
 impl Disks {
@@ -76,6 +79,7 @@ impl Disks {
         let mut d = Disks {
             disks: Vec::new(),
             pools: Vec::new(),
+            btrfs: Vec::new(),
             sel: None,
             part: None,
             note: String::new(),
@@ -92,16 +96,17 @@ impl Disks {
         std::thread::spawn(move || {
             let _ = tx.send(reading());
         });
-        if let Ok((disks, pools)) = rx.recv_timeout(FIRST_WAIT) {
-            d.take(disks, pools);
+        if let Ok((disks, pools, btrfs)) = rx.recv_timeout(FIRST_WAIT) {
+            d.take(disks, pools, btrfs);
         }
         d
     }
 
-    fn take(&mut self, disks: Vec<Disk>, pools: Vec<Pool>) {
+    fn take(&mut self, disks: Vec<Disk>, pools: Vec<Pool>, btrfs: Vec<BtrfsFs>) {
         self.read_once = true;
         self.disks = disks;
         self.pools = pools;
+        self.btrfs = btrfs;
         if self.current().is_none() {
             self.sel = self.disks.first().map(|d| (false, d.name.clone()));
             self.part = None;
@@ -331,6 +336,13 @@ impl Disks {
                 .wrap(),
             );
         }
+        for p in d.parts.iter().chain(d.whole.iter()) {
+            if p.fs == "Btrfs"
+                && let Some(vol) = self.btrfs_of(p)
+            {
+                v.push(self.btrfs_group(t, vol));
+            }
+        }
         let mut rows = Vec::new();
         let mut add = |k: &str, v: String| {
             if !v.is_empty() {
@@ -365,6 +377,48 @@ impl Disks {
         v
     }
 
+    fn btrfs_of(&self, p: &Part) -> Option<&BtrfsFs> {
+        if let Some(v) = volume_for(&self.btrfs, &p.uuid, &p.name) {
+            return Some(v);
+        }
+        // A fixture volume's UUID is invented, so a Btrfs partition on the
+        // machine still shows the pretend volume in a display-suite run.
+        if std::env::var_os("VERGENCE_DISKS_FIXTURE").is_some() && p.fs == "Btrfs" {
+            return self.btrfs.first();
+        }
+        None
+    }
+
+    /// A Btrfs volume over all its devices: profiles, allocated and used, and
+    /// that free space is only an estimate.
+    fn btrfs_group(&self, t: &Theme, vol: &BtrfsFs) -> Element<Msg> {
+        let mut rows = Vec::new();
+        if !vol.devices.is_empty() {
+            rows.push(Disks::line("Devices", vol.devices.join(", ")));
+        }
+        if !vol.data_profile.is_empty() {
+            rows.push(Disks::line("Data", vol.data_profile.clone()));
+        }
+        if !vol.metadata_profile.is_empty() {
+            rows.push(Disks::line("Metadata", vol.metadata_profile.clone()));
+        }
+        if vol.allocated > 0 {
+            rows.push(Disks::line(
+                "Allocated",
+                format!("{} allocated, {} used", size_text(vol.allocated), size_text(vol.used)),
+            ));
+        }
+        if !vol.doing.is_empty() {
+            rows.push(Disks::line("Now", format!("A {} is under way", vol.doing)));
+        }
+        rows.push(Disks::wide(
+            label("Free space is an estimate: Btrfs counts copies and reserved metadata apart from the bytes a file can still take.")
+                .dim()
+                .wrap(),
+        ));
+        self.group(t, Some("Btrfs"), rows)
+    }
+
     fn pool_page(&self, t: &Theme, p: &Pool) -> Vec<Element<Msg>> {
         let mut v = vec![label(format!("ZFS pool, {}", health_word(&p.health))).dim()];
         let used = p.alloc;
@@ -382,15 +436,65 @@ impl Disks {
                 ),
                 Disks::line_with("Health", health_chip(t, &p.health)),
                 Disks::line("Errors", if p.errors.is_empty() { "—".into() } else { p.errors.clone() }),
-                Disks::line("Last check", if p.scan.is_empty() { "Never scrubbed".into() } else { p.scan.clone() }),
+                Disks::line("Last check", scan_words(p)),
             ],
         ));
-        let members: Vec<Element<Msg>> =
-            p.members.iter().map(|(m, s)| Disks::line_with(m, health_chip(t, s))).collect();
+        let members = vdev_rows(&p.tree, 0);
         if !members.is_empty() {
             v.push(self.group(t, Some("Disks in the pool"), members));
+        } else if !p.members.is_empty() {
+            let flat: Vec<Element<Msg>> =
+                p.members.iter().map(|(m, s)| Disks::line_with(m, health_chip(t, s))).collect();
+            v.push(self.group(t, Some("Disks in the pool"), flat));
         }
         v
+    }
+}
+
+fn scan_words(p: &Pool) -> String {
+    if p.scan.is_empty() {
+        return "Never scrubbed".into();
+    }
+    if scan_running(&p.scan) {
+        if let Some(n) = scan_percent(&p.scan) {
+            let kind = if p.scan.to_ascii_lowercase().contains("resilver") { "Resilver" } else { "Scrub" };
+            return format!("{kind} under way, {n}% done");
+        }
+        return p.scan.clone();
+    }
+    p.scan.clone()
+}
+
+fn vdev_rows(tree: &[Vdev], depth: usize) -> Vec<Element<Msg>> {
+    let mut rows = Vec::new();
+    for v in tree {
+        let pad = "    ".repeat(depth);
+        let title = if v.kind == "disk" {
+            format!("{pad}{}", v.name)
+        } else {
+            format!("{pad}{} ({})", vdev_title(&v.kind), v.name)
+        };
+        let mut value = health_word(&v.state);
+        let errs = v.read_errors + v.write_errors + v.cksum_errors;
+        if errs > 0 {
+            value = format!("{value}; {} read, {} write, {} checksum", v.read_errors, v.write_errors, v.cksum_errors);
+        }
+        rows.push(Disks::line_with(&title, label(value).dim()));
+        rows.extend(vdev_rows(&v.children, depth + 1));
+    }
+    rows
+}
+
+fn vdev_title(kind: &str) -> &'static str {
+    match kind {
+        "mirror" => "Mirror",
+        "raidz" => "RAID-Z",
+        "spare" => "Spare",
+        "log" => "Log",
+        "cache" => "Cache",
+        "special" => "Special",
+        "dedup" => "Dedup",
+        _ => "Disk",
     }
 }
 
@@ -433,6 +537,8 @@ fn health_word(h: &str) -> String {
         "UNAVAIL" => "Not available".into(),
         "REMOVED" => "Removed".into(),
         "SUSPENDED" => "Suspended: I/O failures".into(),
+        "AVAIL" => "Available".into(),
+        "" => "—".into(),
         o => o.to_string(),
     }
 }
@@ -621,11 +727,11 @@ impl Program for Disks {
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
-        let Some((disks, pools)) = self.fresh.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        let Some((disks, pools, btrfs)) = self.fresh.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return false;
         };
-        let changed = !self.read_once || (&disks, &pools) != (&self.disks, &self.pools);
-        self.take(disks, pools);
+        let changed = !self.read_once || (&disks, &pools, &btrfs) != (&self.disks, &self.pools, &self.btrfs);
+        self.take(disks, pools, btrfs);
         changed
     }
 
@@ -703,7 +809,7 @@ fn main() {
         }
         for p in vergence_disks::pools() {
             println!(
-                "pool {} {} {} alloc={} health={} members={:?} scan={:?} errors={:?}",
+                "pool {} {} {} alloc={} health={} members={:?} scan={:?} errors={:?} tree={}",
                 p.name,
                 size_text(p.size),
                 p.size,
@@ -711,7 +817,14 @@ fn main() {
                 p.health,
                 p.members,
                 p.scan,
-                p.errors
+                p.errors,
+                p.tree.len()
+            );
+        }
+        for v in vergence_disks::btrfs_volumes() {
+            println!(
+                "btrfs {} devices={:?} data={} metadata={} allocated={} used={} doing={:?}",
+                v.uuid, v.devices, v.data_profile, v.metadata_profile, v.allocated, v.used, v.doing
             );
         }
         return;
