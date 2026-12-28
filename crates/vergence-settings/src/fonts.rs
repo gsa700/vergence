@@ -5,25 +5,20 @@
 
 use super::*;
 
-// ---- Terminal: desktop.toml [appearance] terminal-colors, the default each
-// terminal's own settings start from (vergence-term reads it) ----
-const TERM_SCHEMES: [&str; 2] = ["Catppuccin", "Tango"];
 /// Text weight's choices, in `[appearance] text-weight`'s words
 /// (vergence_text::weight).
 const WEIGHT_NAMES: [&str; 3] = ["Light", "Standard", "Full"];
 const WEIGHT_VALUES: [&str; 3] = ["light", "standard", "full"];
 
+/// desktop.toml's `[appearance] terminal-colors`, what each terminal's own
+/// settings start from (vergence-term reads it).
 fn term_scheme(d: &toml::Table) -> &'static str {
-    match d
-        .get("appearance")
+    d.get("appearance")
         .and_then(|a| a.get("terminal-colors"))
         .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("catppuccin") => "Catppuccin",
-        _ => "Tango",
-    }
+        .and_then(vergence_look::term_scheme)
+        .unwrap_or_else(vergence_look::term_default)
+        .name
 }
 
 impl App {
@@ -72,8 +67,8 @@ impl App {
         };
         let weight_at =
             WEIGHT_VALUES.iter().position(|v| *v == appearance_text(&self.desktop, "text-weight")).unwrap_or(1);
-        let schemes: Vec<String> = TERM_SCHEMES.iter().map(|s| s.to_string()).collect();
-        let term_at = TERM_SCHEMES.iter().position(|s| *s == term_scheme(&self.desktop));
+        let schemes: Vec<String> = vergence_look::TERM_SCHEMES.iter().map(|s| s.name.to_string()).collect();
+        let term_at = schemes.iter().position(|s| s == term_scheme(&self.desktop));
         self.page_layout(
             "Theme and fonts",
             "How apps look: their theme, icons, pointer and fonts. GTK and X11 apps follow at once; the newest GNOME apps keep their own look.",
@@ -94,7 +89,7 @@ impl App {
                 ]),
                 self.group(Some("Terminal"), vec![setting(
                     "Colors",
-                    "Terminals' 16 colors, unless a terminal's own settings choose (Ctrl+, in it). Tango is the classic set that mc, htop and vim were tuned for; Catppuccin is softer.",
+                    &format!("Terminals' colors, unless a terminal's own settings choose (Ctrl+, in it). {}", vergence_look::TERM_SCHEMES_HELP),
                     choice(schemes.clone(), term_at, move |i| Message::TermScheme(schemes[i].clone())).width(Length::Fixed(160.0)).name("Terminal colors"),
                 )]),
                 self.status_line(),
