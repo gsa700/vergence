@@ -129,6 +129,7 @@ mod tests {
         Panel {
             lights: [0, 1, 2].map(|c| one[c].map(|v| v * share[c])),
             curves: powers.map(|g| (0..1024).map(|i| (f64::from(i) / 1023.0).powf(g)).collect()),
+            nits: None,
         }
     }
 

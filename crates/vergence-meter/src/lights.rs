@@ -48,6 +48,10 @@ impl Light {
         Self::ALL.into_iter().find(|l| l.word() == word)
     }
 
+    pub fn from_name(name: &str) -> Option<Light> {
+        Self::ALL.into_iter().find(|l| l.name() == name)
+    }
+
     /// The likely kind, from the panel's own red, green and blue (x and y, as
     /// its EDID has them) and its year. None where nothing is likely: wide
     /// screens from before the fluoride red had several kinds of light, and

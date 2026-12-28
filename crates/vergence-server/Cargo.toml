@@ -27,6 +27,7 @@ vergence-decode.workspace = true
 vergence-shell.workspace = true
 vergence-dm.workspace = true
 vergence-color.workspace = true
+vergence-meter.workspace = true
 vergence-bluetooth.workspace = true
 vergence-seat.workspace = true
 vergence-bar.workspace = true

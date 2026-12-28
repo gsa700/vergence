@@ -54,6 +54,10 @@ impl App {
         if want == "screenshots" {
             return Some(Page::Screenshots);
         }
+        // A screen's own page by its connector, as the server knows it.
+        if let Some(i) = self.outputs.iter().position(|o| key(&o.name) == want) {
+            return Some(Page::Screen(i));
+        }
         self.page_groups().into_iter().flat_map(|(_, rows)| rows).find(|(n, ..)| key(n) == want).map(|(_, p, ..)| p)
     }
 

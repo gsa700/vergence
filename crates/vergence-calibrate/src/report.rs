@@ -19,7 +19,7 @@ impl Differences {
     }
 }
 
-fn differences(all: impl Iterator<Item = (Rgb, Three, Three)>, white: Three) -> Differences {
+pub(crate) fn differences(all: impl Iterator<Item = (Rgb, Three, Three)>, white: Three) -> Differences {
     let mut d = Differences { mean: 0.0, worst: 0.0, at: WHITE };
     let mut n = 0;
     for (c, one, two) in all {

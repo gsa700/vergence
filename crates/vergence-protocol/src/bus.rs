@@ -250,11 +250,14 @@
 //!
 //! Version 76: a monitor's colors corrected by its profile, or not
 //! ([`ClientMsg::Correct`]): once a new profile is kept, and to compare.
+//!
+//! Version 77: how long a monitor has been on ([`ClientMsg::LitFor`]): its
+//! colors shift until it is warm, and whoever measures it should know.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 76;
+pub const VERSION: u32 = 77;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -766,6 +769,12 @@ pub enum ClientMsg {
         on: bool,
         filled: bool,
     },
+    /// How long a monitor (`screen`, its connector) has been on, as far as
+    /// this session knows. Reply: LitFor, or an error if there is no such one.
+    LitFor {
+        serial: u32,
+        screen: String,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinRequest),
     /// An agent's request (agent.rs; meaning milestone 1, step 3).
@@ -808,6 +817,7 @@ impl ClientMsg {
             ClientMsg::LogOutDialog { .. } => 60,
             ClientMsg::Measure { .. } => 75,
             ClientMsg::Correct { .. } => 76,
+            ClientMsg::LitFor { .. } => 77,
         }
     }
 }
@@ -1004,6 +1014,12 @@ pub enum ServerMsg {
         screen: String,
         why: String,
     },
+    /// The answer to [`ClientMsg::LitFor`]. At least this long: a monitor may
+    /// have been on before the session began.
+    LitFor {
+        serial: u32,
+        seconds: u32,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinEvent),
     /// A reply to an agent (agent.rs; meaning milestone 1, step 3).
@@ -1042,6 +1058,7 @@ impl ServerMsg {
             | ServerMsg::Agent { .. } => 58,
             ServerMsg::DesktopChanged => 64,
             ServerMsg::MeasureEnded { .. } => 75,
+            ServerMsg::LitFor { .. } => 77,
             ServerMsg::Holds { .. } => crate::window::HOLDS,
         }
     }
@@ -1073,6 +1090,7 @@ mod op {
     pub const LOG_OUT_DIALOG: u16 = 22;
     pub const MEASURE: u16 = 23;
     pub const CORRECT: u16 = 24;
+    pub const LIT_FOR: u16 = 25;
     // Server to client.
     pub const WELCOME: u16 = 1;
     pub const PONG: u16 = 2;
@@ -1098,6 +1116,7 @@ mod op {
     pub const DESKTOP_CHANGED: u16 = 22;
     pub const HOLDS: u16 = 23;
     pub const MEASURE_ENDED: u16 = 24;
+    pub const LIT: u16 = 25;
 }
 
 fn put_setting_value(e: &mut Encoder, v: &SettingValue) {
@@ -1227,6 +1246,11 @@ impl ClientMsg {
             ClientMsg::Correct { serial, screen, on, filled } => {
                 let mut e = Encoder::frame(op::CORRECT);
                 e.u32(*serial).str(screen).bool(*on).bool(*filled);
+                e
+            }
+            ClientMsg::LitFor { serial, screen } => {
+                let mut e = Encoder::frame(op::LIT_FOR);
+                e.u32(*serial).str(screen);
                 e
             }
             ClientMsg::ScreenshotBar { serial } => {
@@ -1386,6 +1410,11 @@ impl ClientMsg {
                 })();
                 rest.map_err(|e| bad(serial, e))
             }
+            op::LIT_FOR => {
+                let serial = d.u32().map_err(|e| bad(0, e))?;
+                let screen = d.str().map_err(|e| bad(serial, e))?;
+                Ok(ClientMsg::LitFor { serial, screen })
+            }
             op::CORRECT => {
                 let serial = d.u32().map_err(|e| bad(0, e))?;
                 let rest = (|| -> Result<ClientMsg, WireError> {
@@ -1510,6 +1539,11 @@ impl ServerMsg {
             ServerMsg::MeasureEnded { screen, why } => {
                 let mut e = Encoder::frame(op::MEASURE_ENDED);
                 e.str(screen).str(why);
+                e
+            }
+            ServerMsg::LitFor { serial, seconds } => {
+                let mut e = Encoder::frame(op::LIT);
+                e.u32(*serial).u32(*seconds);
                 e
             }
             ServerMsg::Holds { serial, holds } => {
@@ -1708,6 +1742,7 @@ impl ServerMsg {
             op::ACTION_INVOKED => ServerMsg::ActionInvoked { id: d.u32()?, key: d.str()? },
             op::DESKTOP_CHANGED => ServerMsg::DesktopChanged,
             op::MEASURE_ENDED => ServerMsg::MeasureEnded { screen: d.str()?, why: d.str()? },
+            op::LIT => ServerMsg::LitFor { serial: d.u32()?, seconds: d.u32()? },
             op::HOLDS => {
                 let serial = d.u32()?;
                 let n = d.count(3)?;
@@ -2034,6 +2069,7 @@ mod tests {
             ClientMsg::Measure { serial: 32, screen: "DP-1".into(), color: Some([0, 32768, 65535]) },
             ClientMsg::Measure { serial: 33, screen: "DP-1".into(), color: None },
             ClientMsg::Correct { serial: 34, screen: "DP-1".into(), on: true, filled: false },
+            ClientMsg::LitFor { serial: 35, screen: "DP-1".into() },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
                 serial: 26,
@@ -2070,6 +2106,7 @@ mod tests {
             ServerMsg::ActionInvoked { id: 3, key: "log".into() },
             ServerMsg::DesktopChanged,
             ServerMsg::MeasureEnded { screen: "DP-1".into(), why: "the screen was locked".into() },
+            ServerMsg::LitFor { serial: 35, seconds: 480 },
             ServerMsg::Holds {
                 serial: 0,
                 holds: vec![HoldInfo { screens: true, app: "Navigate".into(), why: "playing a video".into() }],

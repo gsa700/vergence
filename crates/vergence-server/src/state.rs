@@ -135,6 +135,8 @@ pub struct Server {
     pub zoom: crate::zoom::Zoom,
     /// Screens filled for a meter to read (measure.rs).
     pub measure: crate::measure::Measure,
+    /// The colorimeter, and how long the screens have been on (meter.rs).
+    pub meter: crate::meter::Meter,
     /// Windows drawn from their scenes (scenes.rs).
     pub scenes: crate::scenes::Scenes,
     /// Windows' pictures (thumbs.rs), and those still to save for `vctl
@@ -415,6 +417,7 @@ impl Server {
             agents: Default::default(),
             zoom: Default::default(),
             measure: Default::default(),
+            meter: Default::default(),
             scenes: Default::default(),
             thumbs: Default::default(),
             picker: None,

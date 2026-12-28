@@ -302,7 +302,8 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         | ServerMsg::Places { serial, .. }
         | ServerMsg::Apps { serial, .. }
         | ServerMsg::ServerGpu { serial, .. }
-        | ServerMsg::Grants { serial, .. } => *serial,
+        | ServerMsg::Grants { serial, .. }
+        | ServerMsg::LitFor { serial, .. } => *serial,
         ServerMsg::Drives { serial, .. } | ServerMsg::DriveDone { serial, .. } | ServerMsg::Holds { serial, .. } => {
             *serial
         }

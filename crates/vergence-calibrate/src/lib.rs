@@ -17,6 +17,7 @@
 
 pub mod adjust;
 pub mod color;
+pub mod drift;
 pub mod find;
 pub mod first;
 pub mod icc;
