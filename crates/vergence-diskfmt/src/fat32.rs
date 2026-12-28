@@ -2,27 +2,31 @@
 //! root directory. Microsoft FAT specification, and the layout fsck.vfat
 //! accepts today.
 
-use crate::{Error, check_sector, put_u16, put_u32, write_at};
+use crate::{Error, check_sector, put_u16, put_u32, write_at, write_zeros};
 
 const RESERVED: u32 = 32;
 const FATS: u32 = 2;
 const EOC: u32 = 0x0FFF_FFFF;
+/// Below this cluster count the volume is FAT16 or FAT12, not FAT32.
+const MIN_CLUSTERS: u32 = 65_525;
 
 /// Write an empty FAT32 volume. The label is at most 11 characters, upper
-/// case: A-Z, 0-9, space, and `_` or `-`. Empty means no name.
+/// case: A-Z, 0-9, space, and `_` or `-`. Empty means `NO NAME`.
+/// `hidden` is the partition's first sector, or 0 when there is no table.
 pub fn write_fat32<W: std::io::Write + std::io::Seek>(
     volume: &mut W,
     volume_bytes: u64,
     sector_size: u32,
     label: &str,
     volume_id: u32,
+    hidden: u32,
 ) -> Result<(), Error> {
+    let label = fat_label(label)?;
     let total = check_sector(volume_bytes, sector_size)?;
     if total > u64::from(u32::MAX) {
         return Err(Error::Overflow);
     }
     let total = total as u32;
-    let label = fat_label(label)?;
     let spc = sectors_per_cluster(volume_bytes, sector_size);
     let fat_sz = fat_size(total, spc, sector_size)?;
     let data_start = RESERVED + FATS * fat_sz;
@@ -30,7 +34,7 @@ pub fn write_fat32<W: std::io::Write + std::io::Seek>(
         return Err(Error::TooSmall);
     }
     let clusters = (total - data_start) / spc;
-    if clusters < 2 {
+    if clusters < MIN_CLUSTERS {
         return Err(Error::TooSmall);
     }
     // FAT32 cluster numbers are 28 bits, and cluster 0 and 1 are reserved.
@@ -42,7 +46,7 @@ pub fn write_fat32<W: std::io::Write + std::io::Seek>(
         return Err(Error::TooSmall);
     }
 
-    let boot = boot_sector(sector_size, spc, total, fat_sz, volume_id, &label);
+    let boot = boot_sector(sector_size, spc, total, fat_sz, volume_id, hidden, &label);
     let fsinfo = fsinfo_sector(sector_size, clusters - 1);
     let ss = u64::from(sector_size);
     // Clear the reserved area first so a reused image keeps no old boot code.
@@ -55,16 +59,22 @@ pub fn write_fat32<W: std::io::Write + std::io::Seek>(
     write_at(volume, 6 * ss, &boot)?;
     write_at(volume, 7 * ss, &fsinfo)?;
 
-    let mut fat = vec![0u8; fat_sz as usize * sector_size as usize];
-    put_u32(&mut fat, 0, 0x0FFF_FF00 | 0xF8);
-    put_u32(&mut fat, 4, EOC);
-    put_u32(&mut fat, 8, EOC);
-    write_at(volume, u64::from(RESERVED) * ss, &fat)?;
-    write_at(volume, u64::from(RESERVED + fat_sz) * ss, &fat)?;
+    let fat_bytes = u64::from(fat_sz) * ss;
+    let mut head = [0u8; 12];
+    head[0..4].copy_from_slice(&(0x0FFF_FF00u32 | 0xF8).to_le_bytes());
+    head[4..8].copy_from_slice(&EOC.to_le_bytes());
+    head[8..12].copy_from_slice(&EOC.to_le_bytes());
+    for n in 0..FATS {
+        let at = u64::from(RESERVED + n * fat_sz) * ss;
+        write_zeros(volume, at, fat_bytes)?;
+        write_at(volume, at, &head)?;
+    }
 
     let root_bytes = spc as usize * sector_size as usize;
     let mut root = vec![0u8; root_bytes];
-    if label.iter().any(|&b| b != b' ') {
+    // An empty label is stored as NO NAME in the boot sector and has no
+    // label entry in the root directory.
+    if label != *b"NO NAME    " {
         root[..11].copy_from_slice(&label);
         root[11] = 0x08;
     }
@@ -74,6 +84,9 @@ pub fn write_fat32<W: std::io::Write + std::io::Seek>(
 }
 
 fn fat_label(label: &str) -> Result<[u8; 11], Error> {
+    if label.is_empty() {
+        return Ok(*b"NO NAME    ");
+    }
     if label.chars().count() > 11 {
         return Err(Error::BadLabel);
     }
@@ -145,7 +158,15 @@ fn fat_size(total: u32, spc: u32, sector_size: u32) -> Result<u32, Error> {
     Err(Error::Overflow)
 }
 
-fn boot_sector(sector_size: u32, spc: u32, total: u32, fat_sz: u32, volume_id: u32, label: &[u8; 11]) -> Vec<u8> {
+fn boot_sector(
+    sector_size: u32,
+    spc: u32,
+    total: u32,
+    fat_sz: u32,
+    volume_id: u32,
+    hidden: u32,
+    label: &[u8; 11],
+) -> Vec<u8> {
     let mut b = vec![0u8; sector_size as usize];
     b[0] = 0xEB;
     b[1] = 0x58;
@@ -158,6 +179,7 @@ fn boot_sector(sector_size: u32, spc: u32, total: u32, fat_sz: u32, volume_id: u
     b[21] = 0xF8;
     put_u16(&mut b, 24, 63);
     put_u16(&mut b, 26, 255);
+    put_u32(&mut b, 28, hidden);
     put_u32(&mut b, 32, total);
     put_u32(&mut b, 36, fat_sz);
     put_u32(&mut b, 44, 2);

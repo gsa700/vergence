@@ -56,6 +56,9 @@ pub fn write_gpt<W: std::io::Write + std::io::Seek>(
             if a.start_lba <= b.end_lba && b.start_lba <= a.end_lba {
                 return Err(Error::BadPartition);
             }
+            if a.unique_guid == b.unique_guid {
+                return Err(Error::BadPartition);
+            }
         }
     }
 

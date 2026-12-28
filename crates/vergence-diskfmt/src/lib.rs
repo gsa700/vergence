@@ -75,6 +75,22 @@ pub(crate) fn write_at<W: std::io::Write + std::io::Seek>(w: &mut W, at: u64, bu
     Ok(())
 }
 
+/// Write `len` zero bytes, in pieces of at most 1 MiB. A large FAT must not
+/// be built as one buffer: the caller may be a root process.
+pub(crate) fn write_zeros<W: std::io::Write + std::io::Seek>(w: &mut W, at: u64, len: u64) -> Result<(), Error> {
+    const CHUNK: usize = 1024 * 1024;
+    let zeros = vec![0u8; CHUNK];
+    let mut off = at;
+    let mut left = len;
+    while left > 0 {
+        let n = (left as usize).min(CHUNK);
+        write_at(w, off, &zeros[..n])?;
+        off += n as u64;
+        left -= n as u64;
+    }
+    Ok(())
+}
+
 pub(crate) fn put_u16(buf: &mut [u8], at: usize, v: u16) {
     buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }
