@@ -487,6 +487,7 @@ of its entry file saying what it is for and where to start.
 | vergence-deadwax | Deadwax's engine: disc ids, AccurateRip, ReplayGain, release tags, filing, a FLAC encoder for CD audio, a Linux read of the disc's table of contents and of a track, C2 flags remembered on the open drive, and only a refusal settles a drive that has none, a best copy of several reads, a measurement of the drive's sample offset on every core, and filing a rip from audio the caller read. The library draws nothing; the window is the program, which also asks MusicBrainz, the Cover Art Archive and, through Marginal's client, LRCLIB | `src/lib.rs`, `src/app/main.rs` |
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
+| vergence-diskfmt | GPT, FAT32 and exFAT writers: they write and seek, and never open a device or take a path | `src/lib.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
 | vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
 | vergence-markdown | Markdown read into a document tree (CommonMark and GitHub's tables, task lists, strikethrough, autolinks), each block with its source lines; draws nothing | `src/lib.rs` |
