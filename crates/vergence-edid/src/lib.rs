@@ -95,6 +95,9 @@ pub struct Edid {
     pub version: (u8, u8),
     /// Physical size from the base block, in cm. (0, 0) = unknown.
     pub size_cm: (u8, u8),
+    /// The panel's own red, green and blue, as x and y, to a thousandth.
+    /// What the maker wrote, which may be no more than a wish.
+    pub primaries: [(f64, f64); 3],
     /// The first detailed timing: by the EDID rules, the preferred (native) mode.
     pub preferred_timing: Option<DetailedTiming>,
     /// Number of extension blocks the base block announces.
@@ -135,6 +138,14 @@ impl Edid {
             made,
             version: (b[18], b[19]),
             size_cm: (b[21], b[22]),
+            primaries: {
+                // Ten bits each: the high eight in a byte of their own, the
+                // low two of four numbers together.
+                let at = |high: usize, low: usize, shift: u8| {
+                    f64::from(u16::from(b[high]) << 2 | u16::from(b[low] >> shift & 3)) / 1024.0
+                };
+                [(at(27, 25, 6), at(28, 25, 4)), (at(29, 25, 2), at(30, 25, 0)), (at(31, 26, 6), at(32, 26, 4))]
+            },
             preferred_timing: None,
             extensions: b[126],
         };
@@ -210,6 +221,10 @@ mod tests {
         assert_eq!(e.version, (1, 3));
         assert_eq!(e.size_cm, (48, 27));
         assert_eq!(e.extensions, 1);
+        let near = |(x, y): (f64, f64), want: (f64, f64)| (x - want.0).abs() < 0.02 && (y - want.1).abs() < 0.02;
+        assert!(near(e.primaries[0], (0.64, 0.33)), "{:?}", e.primaries);
+        assert!(near(e.primaries[1], (0.31, 0.62)), "{:?}", e.primaries);
+        assert!(near(e.primaries[2], (0.15, 0.06)), "{:?}", e.primaries);
         let t = e.preferred_timing.unwrap();
         assert_eq!((t.h_active, t.v_active), (1920, 1080));
         let hz = t.refresh_hz().unwrap();

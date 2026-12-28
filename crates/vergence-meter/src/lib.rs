@@ -18,6 +18,7 @@
 //! length, its result and the command it answers.
 
 pub mod hid;
+pub mod lights;
 pub mod observer;
 pub mod protocol;
 pub mod sensors;

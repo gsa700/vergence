@@ -4,8 +4,8 @@
 //! are close to the eye's, not the same, so the colors of three lights are
 //! matched exactly and those of others nearly.
 //!
-//! Which three: with nothing known of the screen, lights shaped as the
-//! sensors' own curves. A screen's own spectra would do better (later).
+//! Which three: those of the screen's kind ([`crate::lights`]), or with
+//! nothing known of it, lights shaped as the sensors' own curves.
 
 use crate::observer::{LUMENS_PER_WATT, observer};
 use crate::{MeterError, Raw};
@@ -73,7 +73,7 @@ impl Sensors {
 }
 
 /// A light's X, Y and Z, from its watts at each wavelength.
-fn seen(light: &[f64]) -> [f64; 3] {
+pub(crate) fn seen(light: &[f64]) -> [f64; 3] {
     let mut sum = [0.0; 3];
     for (i, watts) in light.iter().enumerate() {
         let o = observer(380.0 + i as f64);
