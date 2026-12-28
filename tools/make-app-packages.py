@@ -88,20 +88,20 @@ OWN_COMMITS = {}
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.7.2pre29: every app built from the core's commit.
-    "vergence-term": 25,
-    "vergence-browser": 25,
-    "vergence-edit": 37,
-    "vergence-calc": 37,
-    "vergence-closeup": 29,
-    "vergence-reader": 27,
-    "vergence-disks": 37,
-    "vergence-hw": 36,
-    "vergence-albumwall": 21,
-    "vergence-remote-viewer": 46,
-    "vergence-player": 37,
-    "vergence-marginal": 21,
-    "vergence-deadwax": 20,
+    # Core 0.7.2pre30: every app built from the core's commit.
+    "vergence-term": 26,
+    "vergence-browser": 26,
+    "vergence-edit": 38,
+    "vergence-calc": 38,
+    "vergence-closeup": 30,
+    "vergence-reader": 28,
+    "vergence-disks": 38,
+    "vergence-hw": 37,
+    "vergence-albumwall": 22,
+    "vergence-remote-viewer": 47,
+    "vergence-player": 38,
+    "vergence-marginal": 22,
+    "vergence-deadwax": 21,
 }
 
 
