@@ -1165,7 +1165,7 @@ pub trait App {
 
     /// A drag is over the window at (x, y) with these kinds: what a drop
     /// would do ([`DROP_NONE`], [`DROP_COPY`], [`DROP_MOVE`]).
-    fn drag_over(&mut self, _x: f32, _y: f32, _kinds: &[String], _ctrl: bool, _window: &mut Window) -> u8 {
+    fn drag_over(&mut self, _x: f32, _y: f32, _kinds: &[String], _keys: DragKeys, _window: &mut Window) -> u8 {
         DROP_NONE
     }
 
@@ -1189,6 +1189,15 @@ pub trait App {
     fn meaning(&mut self) -> Option<MeaningTree> {
         None
     }
+}
+
+/// The keys held during a drag that say what a drop is to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DragKeys {
+    /// Copy.
+    pub ctrl: bool,
+    /// Move.
+    pub shift: bool,
 }
 
 /// Sets, moves or (with no time) forgets the timer `id`.

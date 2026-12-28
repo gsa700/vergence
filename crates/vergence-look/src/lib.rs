@@ -721,14 +721,69 @@ pub const TERM_LATTE: TermColors = TermColors {
     light: true,
 };
 
+/// Slate: a dark blue-gray with muted colors, those of the Mac terminal's
+/// Clear Dark.
+pub const TERM_SLATE: TermColors = TermColors {
+    bg: 0x212734,
+    fg: 0xe6e6e6,
+    accent: 0x67b5ed,
+    ansi: [
+        0x35424c, 0xb45648, 0x6caa71, 0xc4ac62, 0x6d96b4, 0xbd7bcd, 0x7ccbcd, 0xdee5eb, 0x465c6d, 0xdf6c5a, 0x79be7e,
+        0xe5c872, 0x67b5ed, 0xd389e5, 0x84dde0, 0xe5eff5,
+    ],
+    light: false,
+};
+
+/// Slate on white, those of its Clear Light.
+pub const TERM_SLATE_LIGHT: TermColors = TermColors {
+    bg: 0xffffff,
+    fg: 0x3a4851,
+    accent: 0x49a2e1,
+    ansi: [
+        0x2d3840, 0xb45648, 0x6caa71, 0xc4ac62, 0x5685a8, 0xad64be, 0x69c6c9, 0xc1c8cc, 0x506573, 0xdf6c5a, 0x79be7e,
+        0xe5c872, 0x49a2e1, 0xd389e5, 0x77e1e5, 0xd8e1e7,
+    ],
+    light: true,
+};
+
+/// A choice of terminal colors: its name (the settings file has it in small
+/// letters), and its dark and its light side.
+pub struct TermScheme {
+    pub name: &'static str,
+    pub dark: TermColors,
+    pub light: TermColors,
+}
+
+/// Every choice, as Settings and Terminal's own settings list them.
+pub const TERM_SCHEMES: [TermScheme; 3] = [
+    TermScheme { name: "Catppuccin", dark: TERM_CATPPUCCIN, light: TERM_LATTE },
+    TermScheme { name: "Slate", dark: TERM_SLATE, light: TERM_SLATE_LIGHT },
+    TermScheme { name: "Tango", dark: TERM_TANGO, light: TERM_TANGO_LIGHT },
+];
+
+/// The choices in a sentence, for the settings' help.
+pub const TERM_SCHEMES_HELP: &str = "Slate is a dark blue-gray with the muted colors of the Mac's terminal; Tango is \
+                                     the classic set mc, htop and vim were tuned for; Catppuccin is softer.";
+
+/// The choice where nobody made one.
+pub fn term_default() -> &'static TermScheme {
+    const SLATE: &TermScheme = &TERM_SCHEMES[1];
+    SLATE
+}
+
+/// The choice a settings file names; None for a name that is none of them.
+pub fn term_scheme(name: &str) -> Option<&'static TermScheme> {
+    const ALL: &[TermScheme] = &TERM_SCHEMES;
+    ALL.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+}
+
 /// The terminal colors desktop.toml asks for: `[terminal] scheme` chooses
-/// Tango or Catppuccin, else `[appearance] terminal-colors` (Tango if
-/// nothing does: the set 16-color programs such as mc, htop and vim were
-/// tuned for); `light` (the terminal's style, which the caller works out)
+/// one of TERM_SCHEMES, else `[appearance] terminal-colors`, else
+/// term_default; `light` (the terminal's style, which the caller works out)
 /// the light one of the pair; `[appearance] contrast = "high"` the text on
 /// pure black or white; `accent = "#rrggbb"` the cursor's and highlights' color.
 pub fn term_colors(desktop_toml: &str, light: bool) -> TermColors {
-    let (mut tango, mut own, mut high, mut accent) = (true, None, false, None);
+    let (mut desktop, mut own, mut high, mut accent) = (None, None, false, None);
     let mut section = "";
     for line in desktop_toml.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -738,19 +793,15 @@ pub fn term_colors(desktop_toml: &str, light: bool) -> TermColors {
         let Some((key, value)) = line.split_once('=') else { continue };
         let value = value.trim().trim_matches('"');
         match (section, key.trim()) {
-            ("[terminal]", "scheme") => own = Some(value.eq_ignore_ascii_case("tango")),
-            ("[appearance]", "terminal-colors") => tango = !value.eq_ignore_ascii_case("catppuccin"),
+            ("[terminal]", "scheme") => own = term_scheme(value),
+            ("[appearance]", "terminal-colors") => desktop = term_scheme(value),
             ("[appearance]", "contrast") => high = value == "high",
             ("[appearance]", "accent") => accent = parse_rgb_hex(value),
             _ => {}
         }
     }
-    let mut c = match (own.unwrap_or(tango), light) {
-        (true, false) => TERM_TANGO,
-        (true, true) => TERM_TANGO_LIGHT,
-        (false, false) => TERM_CATPPUCCIN,
-        (false, true) => TERM_LATTE,
-    };
+    let scheme = own.or(desktop).unwrap_or_else(term_default);
+    let mut c = if light { scheme.light } else { scheme.dark };
     if high {
         (c.bg, c.fg) = if light { (0xffffff, 0x000000) } else { (0x000000, 0xffffff) };
     }

@@ -5,9 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
+use vergence_ui::DragKeys;
 use vergence_widgets::Window;
 
-use crate::{Msg, SIDEBAR_KIND, Viewer, ops, sidebar};
+use crate::{Msg, SIDEBAR_KIND, Viewer, between, ops, sidebar};
 
 impl Viewer {
     /// A row pulled away: what is chosen goes (this row alone if it is not
@@ -32,10 +33,9 @@ impl Viewer {
             [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             many => format!("{} items", many.len()),
         };
-        window.start_drag(
-            &label,
-            vec![("text/uri-list".into(), uris.into_bytes()), ("text/plain".into(), plain.into_bytes())],
-        );
+        let mut items = vec![("text/uri-list".into(), uris.into_bytes()), ("text/plain".into(), plain.into_bytes())];
+        items.extend(between::marks(&paths));
+        window.start_drag(&label, items);
     }
 
     /// Where a drop at (x, y) goes, with `on` the menu message of the row
@@ -106,8 +106,9 @@ impl Viewer {
     }
 
     /// Files dragged over: into the folder under the pointer, or the one
-    /// shown; moved, or copied with Ctrl; onto a favorite's edge, a shortcut.
-    pub(crate) fn on_drag_over(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, on: Option<Msg>) -> u8 {
+    /// shown; moved, or copied to another disk (between.rs); onto a favorite's
+    /// edge, a shortcut.
+    pub(crate) fn on_drag_over(&mut self, x: f32, y: f32, kinds: &[String], keys: DragKeys, on: Option<Msg>) -> u8 {
         let sources = self.dragging.clone();
         let l = self.dest(x, y, kinds, on.as_ref(), &sources);
         self.drop_on = l.row;
@@ -118,8 +119,7 @@ impl Viewer {
             Dest::Trash => vergence_ui::DROP_MOVE,
             // A shortcut: nothing on the disk changes (a copy, so the source keeps its files).
             Dest::Favorites(_) => vergence_ui::DROP_COPY,
-            Dest::Folder(_) if ctrl => vergence_ui::DROP_COPY,
-            Dest::Folder(_) => vergence_ui::DROP_MOVE,
+            Dest::Folder(folder) => between::action(kinds, &folder, keys),
         }
     }
 

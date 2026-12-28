@@ -3,7 +3,8 @@
 use super::*;
 use crate::grid::{Color as CellColor, Grid};
 use crate::palette::{
-    CATPPUCCIN, LATTE, LIGHT_FLOOR, TANGO, TANGO_LIGHT, palette_from, readable, readable_cached, rgb,
+    CATPPUCCIN, LATTE, LIGHT_FLOOR, SLATE, SLATE_LIGHT, TANGO, TANGO_LIGHT, palette_from, readable, readable_cached,
+    rgb,
 };
 use crate::session::Screen;
 use crate::settings::font_name;
@@ -16,28 +17,37 @@ const NONE: Modifiers =
 #[test]
 fn colors_follow_the_desktop() {
     let same = |a: &Palette, b: &Palette| (a.bg, a.fg, a.accent, a.ansi) == (b.bg, b.fg, b.accent, b.ansi);
-    assert!(same(&palette_from(""), &TANGO));
+    assert!(same(&palette_from(""), &SLATE));
     assert!(same(&palette_from("[appearance]\nterminal-colors = \"catppuccin\"\n"), &CATPPUCCIN));
     assert!(same(&palette_from("[terminal]\nscheme = \"Catppuccin\"\n"), &CATPPUCCIN));
     assert!(same(&palette_from("[terminal]\nscheme = \"Tango\"\n"), &TANGO));
-    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"light\"\n"), &TANGO_LIGHT));
+    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"light\"\n"), &SLATE_LIGHT));
     assert!(same(&palette_from("[appearance]\ncolor-scheme = \"light\"\nterminal-colors = \"catppuccin\"\n"), &LATTE));
-    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"default\"\n"), &TANGO));
+    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"default\"\n"), &SLATE));
     assert!(same(
         &palette_from("[appearance]\ncolor-scheme = \"light\"\n[terminal]\nscheme = \"tango\"\n"),
         &TANGO_LIGHT
     ));
+    assert!(same(&palette_from("[appearance]\nterminal-colors = \"tango\"\n"), &TANGO));
+    assert!(same(
+        &palette_from("[appearance]\ncolor-scheme = \"light\"\n[terminal]\nscheme = \"slate\"\n"),
+        &SLATE_LIGHT
+    ));
+    // The terminal's own choice before the desktop's; a name that is none is no choice.
+    let both = |own| format!("[appearance]\nterminal-colors = \"tango\"\n[terminal]\nscheme = \"{own}\"\n");
+    assert!(same(&palette_from(&both("catppuccin")), &CATPPUCCIN));
+    assert!(same(&palette_from(&both("mauve")), &TANGO));
     // A key of the same name in another section is not ours.
-    assert!(same(&palette_from("[wallpaper]\nscheme = \"catppuccin\"\ncontrast = \"high\"\n"), &TANGO));
+    assert!(same(&palette_from("[wallpaper]\nscheme = \"catppuccin\"\ncontrast = \"high\"\n"), &SLATE));
     // High contrast: the text on black or white; the 16 colors stay.
     let p = palette_from("[appearance]\ncontrast = \"high\"\naccent = \"#ff8800\"\n");
     assert_eq!((p.bg, p.fg, p.accent), (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255), Color::rgb(0xff, 0x88, 0)));
-    assert_eq!(p.ansi, TANGO.ansi);
+    assert_eq!(p.ansi, SLATE.ansi);
     let p = palette_from("[appearance]\ncolor-scheme = \"light\"\ncontrast = \"high\"\n");
     assert_eq!((p.bg, p.fg), (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0)));
     // A broken accent is no accent.
     for bad in ["blue", "#12345", "#+12345", "#gggggg", ""] {
-        assert_eq!(palette_from(&format!("[appearance]\naccent = \"{bad}\"\n")).accent, TANGO.accent, "{bad}");
+        assert_eq!(palette_from(&format!("[appearance]\naccent = \"{bad}\"\n")).accent, SLATE.accent, "{bad}");
     }
 }
 
@@ -200,7 +210,7 @@ fn the_remembered_answer_is_the_worked_out_one() {
 #[test]
 fn light_palettes_keep_text_readable() {
     let rgb3 = |c: Color| vergence_look::Rgb(c.r, c.g, c.b);
-    for p in [&TANGO_LIGHT, &LATTE] {
+    for p in [&TANGO_LIGHT, &LATTE, &SLATE_LIGHT] {
         for i in 0..16u8 {
             for bold in [false, true] {
                 let ink = readable(p.resolve(CellColor::Indexed(i), p.fg, bold), p.bg, p.floor);

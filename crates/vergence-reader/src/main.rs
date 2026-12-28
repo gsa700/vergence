@@ -540,7 +540,7 @@ impl Program for Viewer {
     }
 
     /// Files dropped here open in tabs.
-    fn drag_over(&mut self, _x: f32, _y: f32, kinds: &[String], _ctrl: bool) -> u8 {
+    fn drag_over(&mut self, _x: f32, _y: f32, kinds: &[String], _keys: vergence_ui::DragKeys) -> u8 {
         if kinds.iter().any(|k| k == "text/uri-list") { vergence_ui::DROP_COPY } else { vergence_ui::DROP_NONE }
     }
 
