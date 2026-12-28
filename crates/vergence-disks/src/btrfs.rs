@@ -21,8 +21,8 @@ pub struct BtrfsFs {
     /// Bytes the volume has set aside on its devices, and bytes of that in use.
     pub allocated: u64,
     pub used: u64,
-    /// What the volume is doing now, when sysfs says: "scrub", "balance".
-    /// Empty when it is idle or the file cannot be read.
+    /// What the volume is doing now, in words for the page. Empty when idle.
+    /// sysfs names balance, device add and the like; a scrub is not among them.
     pub doing: String,
 }
 
@@ -139,9 +139,16 @@ pub fn profile_word(profile: &str) -> String {
         .join(", ")
 }
 
-fn doing_word(text: &str) -> String {
+pub(crate) fn doing_word(text: &str) -> String {
     match text.trim() {
         "" | "none" => String::new(),
+        "balance" => "Balancing".into(),
+        "balance paused" => "Balance paused".into(),
+        "device add" => "Adding a device".into(),
+        "device remove" => "Removing a device".into(),
+        "device replace" => "Replacing a device".into(),
+        "resize" => "Resizing".into(),
+        "swap activate" => "Activating swap".into(),
         other => other.to_string(),
     }
 }

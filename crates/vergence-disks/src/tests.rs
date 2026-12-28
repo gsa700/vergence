@@ -99,7 +99,8 @@ fn zpool_status_of_a_mirror() {
     assert_eq!(p.tree[0].kind, "mirror");
     assert_eq!(p.tree[0].children.len(), 2);
     assert_eq!(p.tree[0].children[1].read_errors, 3);
-    assert_eq!(scan_percent(&p.scan), Some(35));
+    assert_eq!(scan_percent(&p.scan), Some(35.0));
+    assert_eq!(scan_percent_words(&p.scan).as_deref(), Some("35%"));
     assert!(scan_running(&p.scan));
 }
 
@@ -117,10 +118,65 @@ fn zpool_status_keeps_the_vdev_tree() {
         (3, 1, 2)
     );
     assert_eq!(p.members.len(), 5);
-    assert_eq!(scan_percent(&p.scan), Some(35));
+    assert_eq!(scan_percent(&p.scan), Some(35.0));
 }
 
-/// Saved sysfs: one device, data single, metadata and system mirrored (DUP).
+/// RAID-Z, dRAID and a replacing pair are groups, with their disks under them.
+#[test]
+fn zpool_status_knows_raidz_draid_and_replacing() {
+    assert_eq!(vdev_kind("raidz1-0"), "raidz");
+    assert_eq!(vdev_kind("raidz2-1"), "raidz");
+    assert_eq!(vdev_kind("raidz3-0"), "raidz");
+    assert_eq!(vdev_kind("draid2:4d:8c:1s-0"), "draid");
+    assert_eq!(vdev_kind("replacing-0"), "replacing");
+    assert_eq!(vdev_kind("disk-a"), "disk");
+
+    let raidz = "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME        STATE     READ WRITE CKSUM\n\ttank        ONLINE       0     0     0\n\t  raidz2-0  ONLINE       0     0     0\n\t    disk-a  ONLINE       0     0     0\n\t    disk-b  ONLINE       0     0     0\n\t    disk-c  ONLINE       0     0     0\n\t    disk-d  ONLINE       0     0     0\n\nerrors: No known data errors\n";
+    let mut p = Pool { name: "tank".into(), ..Default::default() };
+    parse_zpool_status(raidz, &mut p);
+    assert_eq!(p.tree.len(), 1);
+    assert_eq!(p.tree[0].kind, "raidz");
+    assert_eq!(p.tree[0].name, "raidz2-0");
+    assert_eq!(p.tree[0].children.len(), 4);
+    assert_eq!(p.members.len(), 4);
+    assert!(!p.members.iter().any(|(m, _)| m.starts_with("raidz")));
+
+    let draid = "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME                    STATE     READ WRITE CKSUM\n\ttank                    ONLINE       0     0     0\n\t  draid2:4d:8c:1s-0     ONLINE       0     0     0\n\t    disk-a              ONLINE       0     0     0\n\t    disk-b              ONLINE       0     0     0\n\nerrors: No known data errors\n";
+    parse_zpool_status(draid, &mut p);
+    assert_eq!(p.tree.len(), 1);
+    assert_eq!(p.tree[0].kind, "draid");
+    assert_eq!(p.tree[0].children.len(), 2);
+    assert_eq!(p.members.len(), 2);
+
+    let replacing = "  pool: tank\n state: DEGRADED\nconfig:\n\n\tNAME          STATE     READ WRITE CKSUM\n\ttank          DEGRADED     0     0     0\n\t  mirror-0    DEGRADED     0     0     0\n\t    disk-a    ONLINE       0     0     0\n\t    replacing-0  DEGRADED  0     0     0\n\t      disk-b  FAULTED      1     0     0\n\t      disk-c  ONLINE       0     0     0\n\nerrors: No known data errors\n";
+    parse_zpool_status(replacing, &mut p);
+    assert_eq!(p.tree[0].kind, "mirror");
+    assert_eq!(p.tree[0].children[1].kind, "replacing");
+    assert_eq!(p.tree[0].children[1].children.len(), 2);
+    let names: Vec<&str> = p.members.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(names, ["disk-a", "disk-b", "disk-c"]);
+}
+
+/// OpenZFS prints two decimals; a paused scrub still has "% done".
+#[test]
+fn scan_percent_reads_the_whole_number_and_paused() {
+    let old = "scrub in progress since Sun Nov 22 10:00:00 2026 1.2T / 3.4T scanned, 35% done";
+    assert_eq!(scan_percent(old), Some(35.0));
+    assert_eq!(scan_percent_words(old).as_deref(), Some("35%"));
+    assert!(scan_running(old) && !scan_paused(old));
+
+    let now = "scrub in progress since Mon Dec 28 10:00:00 2026, 0B repaired, 25.86% done, 00:52:10 to go";
+    assert_eq!(scan_percent(now), Some(25.86));
+    assert_eq!(scan_percent_words(now).as_deref(), Some("25.9%"));
+    assert!(scan_running(now));
+
+    let paused = "scrub paused since Mon Dec 28 10:00:00 2026, 0B repaired, 25.86% done";
+    assert_eq!(scan_percent(paused), Some(25.86));
+    assert!(scan_paused(paused));
+    assert!(!scan_running(paused));
+}
+
+/// Saved sysfs: two devices of one volume, data single, metadata and system mirrored (DUP).
 #[test]
 fn btrfs_from_saved_sysfs() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/btrfs");
@@ -128,7 +184,7 @@ fn btrfs_from_saved_sysfs() {
     assert_eq!(vols.len(), 1);
     let v = &vols[0];
     assert_eq!(v.uuid, "00000000-0000-4000-8000-000000000001");
-    assert_eq!(v.devices, vec!["disk-root".to_string()]);
+    assert_eq!(v.devices, vec!["disk-rootp2".to_string(), "disk-rootp3".to_string()]);
     assert_eq!(v.data_profile, "single");
     assert_eq!(v.metadata_profile, "mirrored");
     assert_eq!(v.system_profile, "mirrored");
@@ -137,6 +193,44 @@ fn btrfs_from_saved_sysfs() {
     assert!(v.doing.is_empty());
     assert_eq!(crate::btrfs::profile_word("raid1"), "mirrored");
     assert_eq!(crate::btrfs::profile_word("raid10"), "striped and mirrored");
+    // Git keeps a folder only when it holds a file, as the kernel's profile folders do.
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/btrfs/00000000-0000-4000-8000-000000000001");
+    for rel in [
+        "allocation/data/single/total_bytes",
+        "allocation/metadata/dup/total_bytes",
+        "allocation/system/dup/total_bytes",
+    ] {
+        assert!(root.join(rel).is_file(), "{rel}");
+    }
+}
+
+/// The fixture disk is made up, and two of its partitions share the Btrfs volume.
+#[test]
+fn fixture_disk_is_its_own() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let list = disks_from_fixture(&dir);
+    assert_eq!(list.len(), 1);
+    let d = &list[0];
+    assert_eq!(d.name, "disk-root");
+    assert_eq!(d.model, "Example NVMe 1TB");
+    assert_eq!(d.serial, "DISKFIX0001");
+    let btrfs: Vec<&Part> = d.parts.iter().filter(|p| p.fs == "Btrfs").collect();
+    assert_eq!(btrfs.len(), 2);
+    assert!(btrfs.iter().all(|p| p.uuid == "00000000-0000-4000-8000-000000000001"));
+}
+
+/// Each exclusive operation has its own words. A scrub is never among them.
+#[test]
+fn btrfs_doing_words() {
+    assert_eq!(crate::btrfs::doing_word("balance"), "Balancing");
+    assert_eq!(crate::btrfs::doing_word("balance paused"), "Balance paused");
+    assert_eq!(crate::btrfs::doing_word("device add"), "Adding a device");
+    assert_eq!(crate::btrfs::doing_word("device remove"), "Removing a device");
+    assert_eq!(crate::btrfs::doing_word("device replace"), "Replacing a device");
+    assert_eq!(crate::btrfs::doing_word("resize"), "Resizing");
+    assert_eq!(crate::btrfs::doing_word("swap activate"), "Activating swap");
+    assert_eq!(crate::btrfs::doing_word("none"), "");
 }
 
 /// An EFI partition as udev records it.

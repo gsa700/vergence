@@ -13,9 +13,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use vergence_disks::{
-    BtrfsFs, Disk, Kind, Part, Pool, Segment, Vdev, disk_use, scan_percent, scan_running, size_text, volume_for,
-};
+use vergence_disks::{BtrfsFs, Disk, Kind, Part, Pool, Segment, Vdev, disk_use, scan_running, size_text, volume_for};
 use vergence_scene::Color;
 use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::meter;
@@ -336,10 +334,13 @@ impl Disks {
                 .wrap(),
             );
         }
+        let mut seen_btrfs = Vec::new();
         for p in d.parts.iter().chain(d.whole.iter()) {
             if p.fs == "Btrfs"
-                && let Some(vol) = self.btrfs_of(p)
+                && let Some(vol) = volume_for(&self.btrfs, &p.uuid, &p.name)
+                && !seen_btrfs.iter().any(|u| u == &vol.uuid)
             {
+                seen_btrfs.push(vol.uuid.clone());
                 v.push(self.btrfs_group(t, vol));
             }
         }
@@ -377,18 +378,6 @@ impl Disks {
         v
     }
 
-    fn btrfs_of(&self, p: &Part) -> Option<&BtrfsFs> {
-        if let Some(v) = volume_for(&self.btrfs, &p.uuid, &p.name) {
-            return Some(v);
-        }
-        // A fixture volume's UUID is invented, so a Btrfs partition on the
-        // machine still shows the pretend volume in a display-suite run.
-        if std::env::var_os("VERGENCE_DISKS_FIXTURE").is_some() && p.fs == "Btrfs" {
-            return self.btrfs.first();
-        }
-        None
-    }
-
     /// A Btrfs volume over all its devices: profiles, allocated and used, and
     /// that free space is only an estimate.
     fn btrfs_group(&self, t: &Theme, vol: &BtrfsFs) -> Element<Msg> {
@@ -409,7 +398,7 @@ impl Disks {
             ));
         }
         if !vol.doing.is_empty() {
-            rows.push(Disks::line("Now", format!("A {} is under way", vol.doing)));
+            rows.push(Disks::line("Now", vol.doing.clone()));
         }
         rows.push(Disks::wide(
             label("Free space is an estimate: Btrfs counts copies and reserved metadata apart from the bytes a file can still take.")
@@ -439,7 +428,7 @@ impl Disks {
                 Disks::line("Last check", scan_words(p)),
             ],
         ));
-        let members = vdev_rows(&p.tree, 0);
+        let members = vdev_rows(t, &p.tree, 0);
         if !members.is_empty() {
             v.push(self.group(t, Some("Disks in the pool"), members));
         } else if !p.members.is_empty() {
@@ -455,41 +444,70 @@ fn scan_words(p: &Pool) -> String {
     if p.scan.is_empty() {
         return "Never scrubbed".into();
     }
+    let kind = if p.scan.to_ascii_lowercase().contains("resilver") { "Resilver" } else { "Scrub" };
+    if vergence_disks::scan_paused(&p.scan) {
+        return match vergence_disks::scan_percent_words(&p.scan) {
+            Some(n) => format!("{kind} paused, {n} done"),
+            None => format!("{kind} paused"),
+        };
+    }
     if scan_running(&p.scan) {
-        if let Some(n) = scan_percent(&p.scan) {
-            let kind = if p.scan.to_ascii_lowercase().contains("resilver") { "Resilver" } else { "Scrub" };
-            return format!("{kind} under way, {n}% done");
+        if let Some(n) = vergence_disks::scan_percent_words(&p.scan) {
+            return format!("{kind} under way, {n} done");
         }
         return p.scan.clone();
     }
     p.scan.clone()
 }
 
-fn vdev_rows(tree: &[Vdev], depth: usize) -> Vec<Element<Msg>> {
+fn vdev_rows(t: &Theme, tree: &[Vdev], depth: usize) -> Vec<Element<Msg>> {
     let mut rows = Vec::new();
     for v in tree {
         let pad = "    ".repeat(depth);
-        let title = if v.kind == "disk" {
-            format!("{pad}{}", v.name)
-        } else {
-            format!("{pad}{} ({})", vdev_title(&v.kind), v.name)
-        };
-        let mut value = health_word(&v.state);
+        let title = format!("{pad}{}", vdev_row_name(v));
         let errs = v.read_errors + v.write_errors + v.cksum_errors;
-        if errs > 0 {
-            value = format!("{value}; {} read, {} write, {} checksum", v.read_errors, v.write_errors, v.cksum_errors);
-        }
-        rows.push(Disks::line_with(&title, label(value).dim()));
-        rows.extend(vdev_rows(&v.children, depth + 1));
+        let value = if v.state.is_empty() && errs == 0 {
+            label("").dim()
+        } else if errs == 0 {
+            health_chip(t, &v.state)
+        } else {
+            row(vec![
+                health_chip(t, &v.state),
+                label(format!("{} read, {} write, {} checksum", v.read_errors, v.write_errors, v.cksum_errors)).dim(),
+            ])
+            .spacing(8.0)
+            .align(Align::Center)
+        };
+        rows.push(Disks::line_with(&title, value));
+        rows.extend(vdev_rows(t, &v.children, depth + 1));
     }
     rows
+}
+
+/// Log, Cache and Spares stand alone. A mirror or RAID-Z keeps its name, which
+/// tells mirror-0 from mirror-1.
+fn vdev_row_name(v: &Vdev) -> String {
+    match v.kind.as_str() {
+        "disk" => v.name.clone(),
+        "log" | "cache" | "spare"
+            if v.name.eq_ignore_ascii_case("logs")
+                || v.name.eq_ignore_ascii_case("cache")
+                || v.name.eq_ignore_ascii_case("spares")
+                || v.name.eq_ignore_ascii_case(&v.kind) =>
+        {
+            vdev_title(&v.kind).into()
+        }
+        _ => format!("{} ({})", vdev_title(&v.kind), v.name),
+    }
 }
 
 fn vdev_title(kind: &str) -> &'static str {
     match kind {
         "mirror" => "Mirror",
         "raidz" => "RAID-Z",
-        "spare" => "Spare",
+        "draid" => "dRAID",
+        "replacing" => "Replacing",
+        "spare" => "Spares",
         "log" => "Log",
         "cache" => "Cache",
         "special" => "Special",
@@ -538,7 +556,6 @@ fn health_word(h: &str) -> String {
         "REMOVED" => "Removed".into(),
         "SUSPENDED" => "Suspended: I/O failures".into(),
         "AVAIL" => "Available".into(),
-        "" => "—".into(),
         o => o.to_string(),
     }
 }
