@@ -14,6 +14,11 @@ impl Viewer {
     fn pdf_input(&mut self, input: &Input, window: &mut Window) -> bool {
         let r = self.area.get();
         let ctrl = self.ctrl;
+        if let Input::Hand { held } = input {
+            self.hand_held = *held;
+            window.redraw();
+            return true;
+        }
         if self.pdf_mut().is_none() {
             return false;
         }

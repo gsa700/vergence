@@ -1755,6 +1755,14 @@ pub enum WinEvent {
         window: u32,
         on: bool,
     },
+    /// The Hand key held with the pointer over this window, or no longer (let
+    /// go, or the pointer elsewhere) (bus v74): a drag moves what the window
+    /// shows, as a hand moves a sheet of paper. Told to the window under the
+    /// pointer, or to the one a held button belongs to.
+    Hand {
+        window: u32,
+        held: bool,
+    },
 }
 
 impl WinEvent {
@@ -1829,6 +1837,7 @@ impl WinEvent {
             WinEvent::Wallpaper { .. } => 63,
             WinEvent::Fullscreen { .. } => 68,
             WinEvent::Gesture { .. } => 69,
+            WinEvent::Hand { .. } => 74,
         }
     }
 }
@@ -1967,6 +1976,7 @@ pub(crate) mod op {
     pub const GESTURE: u16 = 153;
     pub const ANSWERS: u16 = 154;
     pub const HOLD: u16 = 155;
+    pub const HAND: u16 = 156;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -3241,6 +3251,11 @@ impl WinEvent {
                 e.f64(*x).f64(*y).f64(*dx).f64(*dy).f64(*scale).f64(*turn);
                 e
             }
+            WinEvent::Hand { window, held } => {
+                let mut e = Encoder::frame(op::HAND);
+                e.u32(*window).bool(*held);
+                e
+            }
             WinEvent::Fullscreen { window, on } => {
                 let mut e = Encoder::frame(op::FULLSCREEN_EVENT);
                 e.u32(*window).bool(*on);
@@ -3391,6 +3406,7 @@ impl WinEvent {
                 let rgb = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
                 WinEvent::Wallpaper { window, rgb }
             }
+            op::HAND => WinEvent::Hand { window: d.u32()?, held: d.bool()? },
             op::FULLSCREEN_EVENT => WinEvent::Fullscreen { window: d.u32()?, on: d.bool()? },
             op::GESTURE => {
                 let (window, time_ms) = (d.u32()?, d.u32()?);
@@ -4347,6 +4363,7 @@ mod tests {
             WinEvent::Wallpaper { window: 1, rgb: Some(0x203a5c) },
             WinEvent::Wallpaper { window: 1, rgb: None },
             WinEvent::Fullscreen { window: 1, on: false },
+            WinEvent::Hand { window: 1, held: true },
             WinEvent::Gesture {
                 window: 1,
                 time_ms: 40,

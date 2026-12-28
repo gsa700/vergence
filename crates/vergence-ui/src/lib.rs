@@ -281,6 +281,11 @@ pub enum Input {
         x: f32,
         y: f32,
     },
+    /// The Hand key held with the pointer over the window, or no longer (bus
+    /// v74): while it is, a drag moves what the window shows.
+    Hand {
+        held: bool,
+    },
     /// A trackpad's pinch (bus v69, gestures milestone 1), told to the window
     /// the pointer was on when it began, till it ends. `x`, `y`: its center,
     /// the pointer's place at the start moved as the fingers' middle slides;

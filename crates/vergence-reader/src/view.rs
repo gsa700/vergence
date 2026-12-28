@@ -57,7 +57,7 @@ impl Viewer {
             layout.draw(scene, r, scale.max(0.25), ground.unwrap_or(theme.page), theme.accent, held, wide);
         })
         .on_touch(|t| Some(Msg::Touch(t)))
-        .cursor(match (self.hand, self.drag.is_some() && !self.selecting) {
+        .cursor(match (self.hand || self.hand_held, self.drag.is_some() && !self.selecting) {
             // Over a scroll bar (or holding one): the arrow, whatever the tool.
             _ if self.over_bar || self.bar_drag.is_some() => vergence_ui::Cursor::Default,
             // Over a link, not dragging: the pointing hand, with either tool.

@@ -413,6 +413,7 @@ impl Server {
         if self.native_drag.is_some() {
             self.native_drag_motion(pos);
         }
+        self.hand_follow();
     }
 
     /// Hover: each of the server's parts looks for itself.

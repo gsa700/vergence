@@ -56,6 +56,22 @@ pub struct ServerHost {
     cursor: u16,
 }
 
+/// The Hand key over a view's window: while it is held the page hears nothing
+/// of the pointer, and a drag with the left button scrolls it.
+#[derive(Default)]
+struct Hand {
+    held: bool,
+    /// The pointer: whether it is on the window, and where.
+    inside: bool,
+    at: (f64, f64),
+    /// The page's own shape for it, to go back to.
+    shape: u16,
+    /// The left button went down on the hand: its release is not the page's.
+    pressed: bool,
+    /// The buttons the page has: its own drag goes on till they are let go.
+    page: u32,
+}
+
 /// A CSS cursor name as the cursor-shape protocol's number (default 1).
 fn cursor_shape(name: &str) -> u16 {
     match name {
@@ -280,6 +296,14 @@ impl Host for ServerHost {
         let shape = cursor_shape(name);
         if shape != self.cursor {
             self.cursor = shape;
+            let hidden = HANDS.with_borrow_mut(|h| {
+                let h = h.entry(self.window).or_default();
+                h.shape = shape;
+                h.held
+            });
+            if hidden {
+                return;
+            }
             let _ =
                 self.client.borrow_mut().send(&ClientMsg::Window(WinRequest::Cursor { window: self.window, shape }));
         }
@@ -290,6 +314,105 @@ thread_local! {
     /// The serial of the last key or button the server sent (the clipboard's
     /// Copy names the input it answers).
     static LAST_INPUT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The Hand key over each window.
+    static HANDS: RefCell<std::collections::BTreeMap<u32, Hand>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// What the Hand key makes of an event over `window`; true: the page is not to
+/// hear of it.
+fn hand_takes(client: &Rc<RefCell<Client>>, window: u32, view: &mut WebView, ev: &WinEvent) -> bool {
+    const BTN_LEFT: u32 = 0x110;
+    /// How many points WebKit moves a page for one of a touchpad's (2.54).
+    const EXACT_STEP: f64 = 2.5;
+    const GRAB: u16 = vergence_protocol::window::shape::GRAB;
+    const GRABBING: u16 = vergence_protocol::window::shape::GRABBING;
+    let shape = |shape: u16| {
+        let _ = client.borrow_mut().send(&ClientMsg::Window(WinRequest::Cursor { window, shape }));
+    };
+    // (What the page is told is told with the hands let go of: it may answer
+    // at once with a shape.)
+    let hand = |f: &mut dyn FnMut(&mut Hand)| HANDS.with_borrow_mut(|h| f(h.entry(window).or_default()));
+    match ev {
+        WinEvent::Hand { held, .. } => {
+            let mut back = None;
+            let mut show = GRAB;
+            hand(&mut |h| {
+                h.held = *held;
+                if *held {
+                    show = if h.pressed { GRABBING } else { GRAB };
+                } else {
+                    show = h.shape.max(1);
+                    back = h.inside.then_some(h.at);
+                }
+            });
+            shape(show);
+            // The page hears where the pointer is now.
+            if let Some((x, y)) = back {
+                view.pointer_motion(0, x, y);
+            }
+            true
+        }
+        WinEvent::PointerEnter { x, y, .. } => {
+            hand(&mut |h| (h.inside, h.at) = (true, (*x, *y)));
+            false
+        }
+        WinEvent::PointerLeave { .. } => {
+            hand(&mut |h| (h.inside, h.pressed, h.page) = (false, false, 0));
+            false
+        }
+        WinEvent::PointerMotion { time_ms, x, y, .. } => {
+            let (mut takes, mut by) = (false, None);
+            hand(&mut |h| {
+                let was = std::mem::replace(&mut h.at, (*x, *y));
+                takes = h.held && h.page == 0;
+                by = (takes && h.pressed).then_some((was.0 - x, was.1 - y));
+            });
+            // As a touchpad's: exact points. All of it goes to where the drag
+            // began, so what was taken hold of there moves.
+            if let Some((dx, dy)) = by {
+                view.scroll(*time_ms, 1, dx / EXACT_STEP, dy / EXACT_STEP, 0, 0);
+            }
+            takes
+        }
+        WinEvent::PointerButton { button, pressed, .. } => {
+            let (mut takes, mut show, mut from) = (false, None, None);
+            hand(&mut |h| match (*button == BTN_LEFT, *pressed) {
+                (true, true) if h.held && h.page == 0 => {
+                    (takes, h.pressed, show) = (true, true, Some(GRABBING));
+                    from = Some(h.at);
+                }
+                (true, false) if h.pressed => {
+                    (takes, h.pressed) = (true, false);
+                    show = h.held.then_some(GRAB);
+                }
+                (_, true) => h.page += 1,
+                (_, false) => h.page = h.page.saturating_sub(1),
+            });
+            if let Some((x, y)) = from {
+                view.scroll_from(x, y);
+            }
+            if let Some(s) = show {
+                shape(s);
+            }
+            takes
+        }
+        // The wheel goes to what is under the pointer, which the page may not
+        // have heard of.
+        WinEvent::PointerAxis { .. } => {
+            let mut from = None;
+            hand(&mut |h| from = (h.held && h.page == 0 && !h.pressed).then_some(h.at));
+            if let Some((x, y)) = from {
+                view.scroll_from(x, y);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The view's window is gone.
+pub fn forget(window: u32) {
+    HANDS.with_borrow_mut(|h| h.remove(&window));
 }
 
 /// The serial of the last key or button press or release heard.
@@ -300,6 +423,9 @@ pub fn last_input_serial() -> u32 {
 /// One event from the server for the view's window (`window`): its size,
 /// its frame callback, input. False: the server closed it.
 pub fn handle_event(client: &Rc<RefCell<Client>>, window: u32, view: &mut WebView, ev: WinEvent) -> bool {
+    if hand_takes(client, window, view, &ev) {
+        return true;
+    }
     match ev {
         WinEvent::Configure { serial, width, height, scale, .. } => {
             let _ = client.borrow_mut().send(&ClientMsg::Window(WinRequest::AckConfigure { window, serial }));

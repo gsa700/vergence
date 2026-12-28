@@ -159,6 +159,8 @@ struct Viewer {
     thumb_bar_drag: Option<f32>,
     /// The Hand: a drag always moves the pages (else text is selected).
     hand: bool,
+    /// The Hand key is held: the same, whatever the tool.
+    hand_held: bool,
     /// The pointer is over a scroll bar (the arrow there).
     over_bar: bool,
     /// The pointer is over a link: the pointing hand, as Preview and
@@ -239,6 +241,7 @@ impl Viewer {
             bar_drag: None,
             thumb_bar_drag: None,
             hand: hand_remembered(),
+            hand_held: false,
             bar_wide: None,
             bar_wait: None,
             over_bar: false,

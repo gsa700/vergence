@@ -74,7 +74,9 @@ pub fn keyboard_choices(desktop: Option<&str>) -> (String, bool) {
     let on = |k: &str| keyboard.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     let mut options = Vec::new();
     options.extend(match text("caps-lock").as_str() {
-        "off" => Some("caps:none"),
+        // (The Hand key is told to the window under the pointer, not a letter
+        // or a lock of any kind: input.rs.)
+        "off" | "hand" => Some("caps:none"),
         "ctrl" => Some("ctrl:nocaps"),
         "escape" => Some("caps:escape"),
         "backspace" => Some("caps:backspace"),
@@ -95,6 +97,14 @@ pub fn keyboard_choices(desktop: Option<&str>) -> (String, bool) {
     (options.join(","), on("num-lock"))
 }
 
+/// Whether Caps Lock is the Hand key.
+fn hand_chosen(desktop: Option<&str>) -> bool {
+    desktop
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("keyboard")?.get("caps-lock")?.as_str().map(|c| c == "hand"))
+        .unwrap_or(false)
+}
+
 #[derive(Default)]
 pub struct SettingsState {
     pub current: Map,
@@ -102,6 +112,8 @@ pub struct SettingsState {
     /// The keyboard's special keys as last applied: xkb options, Num Lock at
     /// the start (None: not yet).
     keyboard: Option<(String, bool)>,
+    /// Caps Lock is the Hand key.
+    pub hand: bool,
 }
 
 fn config(name: &str) -> Option<PathBuf> {
@@ -431,6 +443,7 @@ impl Server {
     /// with no locks).
     pub fn apply_keyboard_choices(&mut self, start: bool) {
         let desktop = config("desktop.toml").and_then(|p| std::fs::read_to_string(p).ok());
+        self.settings.hand = hand_chosen(desktop.as_deref());
         let (options, num) = keyboard_choices(desktop.as_deref());
         let was = self.settings.keyboard.replace((options.clone(), num));
         let rebuilt = match &was {
@@ -586,6 +599,9 @@ mod tests {
         let off = "[keyboard]\ncaps-lock = \"off\"\ncompose = \"none\"\n";
         assert_eq!(keyboard_choices(Some(off)), ("caps:none".to_string(), false));
         assert_eq!(keyboard_choices(Some("[keyboard]\ncaps-lock = \"escape\"\n")).0, "caps:escape");
+        let hand = "[keyboard]\ncaps-lock = \"hand\"\n";
+        assert_eq!(keyboard_choices(Some(hand)).0, "caps:none", "it never locks");
+        assert!(super::hand_chosen(Some(hand)) && !super::hand_chosen(Some(off)) && !super::hand_chosen(None));
         assert_eq!(
             keyboard_choices(Some("[keyboard]\ncaps-lock = \"backspace\"\ncompose = \"menu\"\n")).0,
             "caps:backspace,compose:menu"

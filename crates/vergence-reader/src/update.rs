@@ -120,7 +120,7 @@ impl Viewer {
                 // two (reader milestone 1): the Text tool selects,
                 // from the nearest character on the page pressed, and never
                 // moves the pages; the Hand only moves them.
-                let hand = self.hand;
+                let hand = self.hand || self.hand_held;
                 let spot = self.front_tab().and_then(|t| match &t.content {
                     Content::Pdf(d) if !hand => {
                         d.text_at(r, r.x + x, r.y + y).or_else(|| d.spot_near(r, r.x + x, r.y + y))
@@ -153,7 +153,7 @@ impl Viewer {
                         }
                     }
                 } else if pressed
-                    && self.hand
+                    && (self.hand || self.hand_held)
                     && let Some((sx, sy)) = self.drag
                 {
                     if let Some(d) = self.pdf_mut() {
