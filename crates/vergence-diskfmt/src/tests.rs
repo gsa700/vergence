@@ -146,7 +146,9 @@ fn exfat_is_accepted_by_fsck_exfat() {
         write_exfat(&mut f, bytes, sector, "BACKUP", 0x1234_ABCD).expect("exfat");
         f.flush().unwrap();
         let (ok, text) = run(fsck, &["-n", path.to_str().unwrap()]);
+        eprintln!("fsck.exfat -n {sector}/{bytes}:\n{text}");
         assert!(ok, "fsck.exfat -n failed for {sector}/{bytes}: {text}");
+        assert!(text.contains("clean"), "{text}");
         let _ = std::fs::remove_file(&path);
     }
 }
