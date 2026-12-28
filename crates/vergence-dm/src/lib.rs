@@ -25,6 +25,7 @@ pub mod bluetooth;
 pub mod brightness;
 pub mod collections;
 pub mod ddc;
+pub mod disks;
 pub mod elevate;
 pub mod encryption;
 pub mod keyboard;

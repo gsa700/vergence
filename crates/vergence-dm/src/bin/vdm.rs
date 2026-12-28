@@ -1384,6 +1384,9 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             None => vergence_dm::vpn::save(r).map(|()| format!("the VPN {} is kept; turn it on in Settings", r.name)),
         },
         Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
+        // Looked at again: the prompt may have waited two minutes.
+        Action::DiskErase { ask, .. } => vergence_dm::disks::look(&vergence_dm::disks::Places::system(), ask)
+            .and_then(|_| Err("erasing a drive is not built yet; nothing was changed".into())),
         Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
