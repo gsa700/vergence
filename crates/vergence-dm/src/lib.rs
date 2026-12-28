@@ -12,7 +12,7 @@
 //! ([`paths`]), the system calls they share ([`sys`]), our own declarations of PAM ([`pam`]),
 //! the operating system's interface for logging in, and the actions an elevation prompt may
 //! approve ([`elevate`]). Also here, each with a line or two of vdm's power socket: screens'
-//! brightness, the Bluetooth radio, and the VPNs the machine keeps ([`vpn`]).
+//! brightness and a monitor's color controls ([`monitor`]), the Bluetooth radio, and the VPNs the machine keeps ([`vpn`]).
 //!
 //! Start reading: [`proto`] (what crosses the socket), [`secret`] (how a password is held),
 //! src/bin/vdm.rs (the daemon), then [`pam`].
@@ -28,6 +28,7 @@ pub mod ddc;
 pub mod elevate;
 pub mod encryption;
 pub mod keyboard;
+pub mod monitor;
 pub mod pam;
 pub mod paths;
 pub mod power;

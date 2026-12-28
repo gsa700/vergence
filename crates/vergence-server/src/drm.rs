@@ -361,7 +361,8 @@ impl RelayTurn {
 
     /// A turn begins, the session having locked `locks` times: a frame drawn
     /// before the last lock is never copied after it (it shows the session,
-    /// and would count as the lock's own frame).
+    /// and would count as the lock's own frame). Colors for a meter are
+    /// counted in with them (measure.rs), for the same reason.
     fn begin(&mut self, locks: u64) {
         if self.locks != locks {
             self.again();
@@ -874,6 +875,7 @@ fn watch_vblanks(
             // The lock's frame is on this screen now (lock.rs, before sleep).
             if let Some((name, screens, frame)) = shown {
                 state.lock_frame_shown(&name, screens);
+                state.measure_frame_shown(&name);
                 // The answers drawn into it are on the screen (latency.rs).
                 state.latency.shown(&name, frame);
             }
@@ -1210,6 +1212,7 @@ fn disconnect(state: &mut Server, key: Key) {
     state.space.unmap_output(&s.output);
     state.display_handle.remove_global::<Server>(s.global);
     tracing::info!("{} removed", s.connector);
+    state.measure_screen_gone(&s.connector);
     state.bus_outputs_changed();
 }
 
@@ -1803,9 +1806,17 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     let views_only =
         crtc.0 == MEMORY && !state.lock.on && !crate::greeter() && b.remotes.iter().any(|r| r.source == s.connector);
     let unseen = views_only && !state.shot_pending.contains(&s.connector);
-    let front =
-        if unseen { Vec::new() } else { screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at) };
-    let elements: Vec<OutputElements> = match state.zoom_here(geo).filter(|_| !unseen) {
+    // Filled for a meter (measure.rs): the color is all there is.
+    let measured = state.measure_element(&s.connector, (s.px.0 as i32, s.px.1 as i32).into());
+    let front = if let Some(e) = measured.filter(|_| !unseen) {
+        vec![crate::zoom::Inner::Scene(e)]
+    } else if unseen {
+        Vec::new()
+    } else {
+        screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at)
+    };
+    let measuring = state.measure.on(&s.connector);
+    let elements: Vec<OutputElements> = match state.zoom_here(geo).filter(|_| !unseen && !measuring) {
         None => front
             .into_iter()
             .map(|e| match e {
@@ -1904,7 +1915,8 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
         views = remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
     }
     if s.vrr_capable {
-        s.follow_vrr(state.fullscreen_on(geo));
+        // A refresh that wanders changes how bright some panels are.
+        s.follow_vrr(state.fullscreen_on(geo) && !measuring);
     }
     let built = t_build.elapsed();
     let t_render = std::time::Instant::now();
@@ -1925,7 +1937,14 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             None => Err("not a monitor".to_string()),
         }
     } else {
-        relay_frame(&mut b.renderer, b.devices[crtc.0].renderer.as_mut(), s, &elements, clear, state.lock.times)
+        relay_frame(
+            &mut b.renderer,
+            b.devices[crtc.0].renderer.as_mut(),
+            s,
+            &elements,
+            clear,
+            state.lock.times + state.measure.times,
+        )
     };
     if frame_times_on() {
         s.times.add(built, t_render.elapsed(), elements.len(), on_cursor_plane, matches!(outcome, Ok(Relayed::Shown)));
@@ -1961,6 +1980,8 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
             state.lock_frame_shown(&name, screens);
+            state.measure_frame_queued(&name);
+            state.measure_frame_shown(&name);
             // Drawn is shown, in memory: the answers in it are timed now (latency.rs).
             let on = state.natives_on(&output);
             state.latency.drawn(&name, &on);
@@ -1975,6 +1996,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
                 // The answers in it are timed at its VBlank (latency.rs).
                 let on = state.natives_on(&output);
                 state.latency.drawn(&name, &on);
+                state.measure_frame_queued(&name);
                 state.lock_frame_queued(name);
                 s.refusals.good();
             }

@@ -242,11 +242,16 @@
 //! Version 74: the Hand key (Caps Lock, where the person chose so) held or let
 //! go is told to the native window under the pointer, whichever has the
 //! keyboard (`WinEvent::Hand`): a drag then moves what it shows.
+//!
+//! Version 75 (color milestone 1): a program calibrating the screens has one
+//! filled with an exact color ([`ClientMsg::Measure`]), answered once it is
+//! on the screen, and is told when that ends without its asking
+//! ([`ServerMsg::MeasureEnded`]).
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 74;
+pub const VERSION: u32 = 75;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -737,6 +742,16 @@ pub enum ClientMsg {
         action: DriveAction,
         path: String,
     },
+    /// Fill a monitor (`screen`, its connector) with one color for a meter to
+    /// read: red, green and blue as the screen is sent them, 0 to 65535. No
+    /// pointer, nothing over it, nothing done to the color; the screens stay
+    /// on. `None` gives the monitor back, as this connection's end does.
+    /// Reply: Done, once the color is on the screen, or an error.
+    Measure {
+        serial: u32,
+        screen: String,
+        color: Option<[u16; 3]>,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinRequest),
     /// An agent's request (agent.rs; meaning milestone 1, step 3).
@@ -777,6 +792,7 @@ impl ClientMsg {
             | ClientMsg::Drive { .. }
             | ClientMsg::Agent { .. } => 58,
             ClientMsg::LogOutDialog { .. } => 60,
+            ClientMsg::Measure { .. } => 75,
         }
     }
 }
@@ -967,6 +983,12 @@ pub enum ServerMsg {
         control: String,
         value: f64,
     },
+    /// A monitor this client had filled for a meter ([`ClientMsg::Measure`])
+    /// was given back without its asking; `why` is for people.
+    MeasureEnded {
+        screen: String,
+        why: String,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinEvent),
     /// A reply to an agent (agent.rs; meaning milestone 1, step 3).
@@ -1004,6 +1026,7 @@ impl ServerMsg {
             | ServerMsg::TileAction { .. }
             | ServerMsg::Agent { .. } => 58,
             ServerMsg::DesktopChanged => 64,
+            ServerMsg::MeasureEnded { .. } => 75,
             ServerMsg::Holds { .. } => crate::window::HOLDS,
         }
     }
@@ -1033,6 +1056,7 @@ mod op {
     pub const DRIVE: u16 = 20;
     pub const SERVER_GPU: u16 = 21;
     pub const LOG_OUT_DIALOG: u16 = 22;
+    pub const MEASURE: u16 = 23;
     // Server to client.
     pub const WELCOME: u16 = 1;
     pub const PONG: u16 = 2;
@@ -1057,6 +1081,7 @@ mod op {
     pub const SERVER_GPU_INFO: u16 = 21;
     pub const DESKTOP_CHANGED: u16 = 22;
     pub const HOLDS: u16 = 23;
+    pub const MEASURE_ENDED: u16 = 24;
 }
 
 fn put_setting_value(e: &mut Encoder, v: &SettingValue) {
@@ -1173,6 +1198,14 @@ impl ClientMsg {
             ClientMsg::LogOutDialog { serial } => {
                 let mut e = Encoder::frame(op::LOG_OUT_DIALOG);
                 e.u32(*serial);
+                e
+            }
+            ClientMsg::Measure { serial, screen, color } => {
+                let mut e = Encoder::frame(op::MEASURE);
+                e.u32(*serial).str(screen).bool(color.is_some());
+                for v in color.iter().flatten() {
+                    e.u16(*v);
+                }
                 e
             }
             ClientMsg::ScreenshotBar { serial } => {
@@ -1323,6 +1356,15 @@ impl ClientMsg {
             op::SERVER_GPU => Ok(ClientMsg::ServerGpu { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::SCREENSHOT_BAR => Ok(ClientMsg::ScreenshotBar { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::LOG_OUT_DIALOG => Ok(ClientMsg::LogOutDialog { serial: d.u32().map_err(|e| bad(0, e))? }),
+            op::MEASURE => {
+                let serial = d.u32().map_err(|e| bad(0, e))?;
+                let rest = (|| -> Result<ClientMsg, WireError> {
+                    let screen = d.str()?;
+                    let color = if d.bool()? { Some([d.u16()?, d.u16()?, d.u16()?]) } else { None };
+                    Ok(ClientMsg::Measure { serial, screen, color })
+                })();
+                rest.map_err(|e| bad(serial, e))
+            }
             op::DRIVE => {
                 let serial = d.u32().map_err(|e| bad(0, e))?;
                 let action = DriveAction::from_wire(d.u8().map_err(|e| bad(serial, e))?)
@@ -1437,6 +1479,11 @@ impl ServerMsg {
                 e
             }
             ServerMsg::DesktopChanged => Encoder::frame(op::DESKTOP_CHANGED),
+            ServerMsg::MeasureEnded { screen, why } => {
+                let mut e = Encoder::frame(op::MEASURE_ENDED);
+                e.str(screen).str(why);
+                e
+            }
             ServerMsg::Holds { serial, holds } => {
                 let mut e = Encoder::frame(op::HOLDS);
                 e.u32(*serial).count(holds.len());
@@ -1632,6 +1679,7 @@ impl ServerMsg {
             op::NOTIFICATION_CLOSED => ServerMsg::NotificationClosed { id: d.u32()?, reason: d.u32()? },
             op::ACTION_INVOKED => ServerMsg::ActionInvoked { id: d.u32()?, key: d.str()? },
             op::DESKTOP_CHANGED => ServerMsg::DesktopChanged,
+            op::MEASURE_ENDED => ServerMsg::MeasureEnded { screen: d.str()?, why: d.str()? },
             op::HOLDS => {
                 let serial = d.u32()?;
                 let n = d.count(3)?;
@@ -1955,6 +2003,8 @@ mod tests {
             ClientMsg::ForceQuit { serial: 23, app: "firefox".into() },
             ClientMsg::ScreenshotBar { serial: 24 },
             ClientMsg::LogOutDialog { serial: 31 },
+            ClientMsg::Measure { serial: 32, screen: "DP-1".into(), color: Some([0, 32768, 65535]) },
+            ClientMsg::Measure { serial: 33, screen: "DP-1".into(), color: None },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
                 serial: 26,
@@ -1990,6 +2040,7 @@ mod tests {
             ServerMsg::NotificationClosed { id: 3, reason: 2 },
             ServerMsg::ActionInvoked { id: 3, key: "log".into() },
             ServerMsg::DesktopChanged,
+            ServerMsg::MeasureEnded { screen: "DP-1".into(), why: "the screen was locked".into() },
             ServerMsg::Holds {
                 serial: 0,
                 holds: vec![HoldInfo { screens: true, app: "Navigate".into(), why: "playing a video".into() }],

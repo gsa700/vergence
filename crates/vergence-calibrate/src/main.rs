@@ -1,0 +1,346 @@
+//! vergence-calibrate: a screen's brightness and white set with a meter.
+//!
+//!   vergence-calibrate                    the screen the meter is on, found and set
+//!   vergence-calibrate find               which screen that is
+//!   vergence-calibrate measure RRGGBB...  the light of these colors on it
+//!   vergence-calibrate show SCREEN RRGGBB one color on a screen, until Escape or Ctrl+C
+//!   vergence-calibrate controls SCREEN    what its monitor lets be set
+//!
+//! Escape, or Ctrl+C here, stops it at any time: the monitor is then put
+//! back as it was.
+
+use std::ffi::{c_int, c_short, c_ulong};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use vergence_calibrate::{Desk, Rgb, Stop, adjust, color, find};
+use vergence_dm::brightness;
+use vergence_dm::monitor::{self, At, Knob};
+use vergence_meter::{Meter, hid, sensors::Sensors, sensors::Xyz, unlock};
+use vergence_protocol::Client;
+use vergence_protocol::bus::{ClientMsg, ServerMsg};
+
+/// How long the server has to show a color: ages, for a screen that is on.
+const SHOWN_WITHIN: Duration = Duration::from_secs(5);
+/// A panel's own time to change after the frame is sent.
+const PANEL: Duration = Duration::from_millis(200);
+/// A monitor's time to do what it is told over DDC/CI.
+const MONITOR: Duration = Duration::from_millis(400);
+
+/// How often Ctrl+C was pressed.
+static STOPPED: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" {
+    fn signal(signum: c_int, handler: usize) -> usize;
+    fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+
+extern "C" fn on_stop(_: c_int) {
+    // Only this: little else may be done in a signal's handler.
+    STOPPED.fetch_add(1, Ordering::SeqCst);
+}
+
+fn stopped() -> Result<(), Stop> {
+    if STOPPED.load(Ordering::SeqCst) > 0 { Err("stopped".into()) } else { Ok(()) }
+}
+
+/// The server, filling screens.
+struct Screens {
+    bus: Client,
+}
+
+impl Screens {
+    fn open() -> Result<Self, Stop> {
+        let bus = Client::connect("vergence-calibrate").map_err(|e| e.to_string())?;
+        if !bus.speaks(75) {
+            return Err("this session is older than the program: log out and in again".into());
+        }
+        Ok(Screens { bus })
+    }
+
+    fn names(&mut self) -> Result<Vec<String>, Stop> {
+        match self.bus.request(|serial| ClientMsg::GetOutputs { serial }).map_err(|e| e.to_string())? {
+            ServerMsg::Outputs { outputs, .. } => Ok(outputs.into_iter().map(|o| o.name).collect()),
+            other => Err(format!("an answer to something else: {other:?}")),
+        }
+    }
+
+    /// What has come from the server by `until`, waited for a little at a
+    /// time so that Ctrl+C is heard.
+    fn next(&mut self, until: Option<Instant>) -> Result<Option<ServerMsg>, Stop> {
+        loop {
+            stopped()?;
+            if let Some(m) = self.bus.try_event().map_err(|e| e.to_string())? {
+                return Ok(Some(m));
+            }
+            if until.is_some_and(|t| Instant::now() >= t) {
+                return Ok(None);
+            }
+            const POLLIN: c_short = 1;
+            let mut p = PollFd { fd: self.bus.raw_fd(), events: POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd, for the length of the call.
+            if unsafe { poll(&mut p, 1, 100) } > 0 && !self.bus.read_ready().map_err(|e| e.to_string())? {
+                return Err("the session ended".into());
+            }
+        }
+    }
+
+    /// Fills a screen, and returns once it shows.
+    fn fill(&mut self, screen: &str, color: Rgb) -> Result<(), Stop> {
+        let serial = self.bus.next_serial();
+        let ask = ClientMsg::Measure { serial, screen: screen.into(), color: Some(color) };
+        self.bus.send(&ask).map_err(|e| e.to_string())?;
+        let until = Instant::now() + SHOWN_WITHIN;
+        loop {
+            match self.next(Some(until))? {
+                Some(ServerMsg::Done { serial: s }) if s == serial => return Ok(()),
+                Some(ServerMsg::Error { serial: s, message, .. }) if s == serial => return Err(message),
+                Some(ServerMsg::MeasureEnded { why, .. }) => return Err(why),
+                Some(_) => {}
+                None => return Err(format!("{screen} did not show the color")),
+            }
+        }
+    }
+
+    /// Whether a screen was taken back meanwhile (Escape), without waiting.
+    fn still_ours(&mut self) -> Result<(), Stop> {
+        while let Some(m) = self.next(Some(Instant::now()))? {
+            if let ServerMsg::MeasureEnded { why, .. } = m {
+                return Err(why);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The meter, unlocked and ready.
+struct Eye {
+    meter: Meter<hid::Hid>,
+    sensors: Sensors,
+}
+
+impl Eye {
+    fn open() -> Result<Self, Stop> {
+        let open = || -> Result<Meter<hid::Hid>, Stop> {
+            let path = hid::found().into_iter().next().ok_or("no meter is plugged in")?;
+            Ok(Meter::new(hid::Hid::open(&path).map_err(|e| format!("the meter cannot be opened: {e}"))?))
+        };
+        let mut meter = open()?;
+        if meter.locked().map_err(|e| e.to_string())? {
+            drop(meter);
+            println!("Unlocking the meter...");
+            unlock::with_argyll().map_err(|e| {
+                format!("the meter is locked, and Argyll's spotread, which unlocks it, cannot run: {e}")
+            })?;
+            meter = open()?;
+        }
+        if meter.dome_over().map_err(|e| e.to_string())? {
+            return Err("the white dome is over the meter: swing it out of the way".into());
+        }
+        let memory = meter.memory().map_err(|e| e.to_string())?.1;
+        let sensors = Sensors::from_memory(&memory).map_err(|e| e.to_string())?;
+        Ok(Eye { meter, sensors })
+    }
+
+    fn once(&mut self) -> Result<Xyz, Stop> {
+        stopped()?;
+        Ok(self.sensors.color(&self.meter.raw().map_err(|e| format!("the meter: {e}"))?))
+    }
+
+    /// The light once it holds still: two readings alike, one after the other.
+    fn settled(&mut self) -> Result<Xyz, Stop> {
+        let mut last = self.once()?;
+        for _ in 0..8 {
+            let now = self.once()?;
+            if (now.nits() - last.nits()).abs() <= 0.003 * now.nits() + 0.003 {
+                return Ok(now);
+            }
+            last = now;
+        }
+        Err("the light does not hold still: is the meter flat on the screen?".into())
+    }
+}
+
+/// One screen under the meter.
+struct Here<'a> {
+    screens: &'a mut Screens,
+    eye: &'a mut Eye,
+    screen: String,
+}
+
+impl Desk for Here<'_> {
+    fn look(&mut self, color: Rgb) -> Result<Xyz, Stop> {
+        self.screens.fill(&self.screen, color)?;
+        std::thread::sleep(PANEL);
+        let seen = self.eye.settled()?;
+        self.screens.still_ours()?;
+        Ok(seen)
+    }
+
+    fn knobs(&mut self) -> Result<Vec<At>, Stop> {
+        Ok(knobs(&self.screen))
+    }
+
+    fn turn(&mut self, knob: Knob, value: u16) -> Result<(), Stop> {
+        println!("  {} {value}", knob.word());
+        turn(&self.screen, knob, value)
+    }
+}
+
+/// A screen's controls: its monitor's, or a built-in panel's backlight. One
+/// with none is no error: its picture alone can be corrected.
+fn knobs(screen: &str) -> Vec<At> {
+    if brightness::is_internal(screen) {
+        let panel = brightness::controls().into_iter().find(|c| c.connector == screen);
+        let level = panel.and_then(|c| brightness::level(&c));
+        return level.map(|l| At { knob: Knob::Brightness, now: l as u16, max: 100 }).into_iter().collect();
+    }
+    monitor::ask(screen).unwrap_or_else(|why| {
+        println!("The monitor's own controls cannot be used: {why}");
+        Vec::new()
+    })
+}
+
+fn turn(screen: &str, knob: Knob, value: u16) -> Result<(), Stop> {
+    if brightness::is_internal(screen) {
+        brightness::ask(screen, value.into())?;
+    } else {
+        monitor::ask_set(screen, knob, value)?;
+    }
+    std::thread::sleep(MONITOR);
+    Ok(())
+}
+
+/// The monitor as it was, whatever happened since. The preset first: choosing
+/// one may bring its own colors along.
+fn put_back(screen: &str, was: &[At]) {
+    let mut was = was.to_vec();
+    was.sort_by_key(|a| std::cmp::Reverse(a.knob));
+    for a in was {
+        let differs = knobs(screen).iter().any(|n| n.knob == a.knob && n.now != a.now);
+        if differs && let Err(why) = turn(screen, a.knob, a.now) {
+            println!("{} could not be put back to {}: {why}", a.knob.word(), a.now);
+        }
+    }
+}
+
+fn found(screens: &mut Screens, eye: &mut Eye) -> Result<String, Stop> {
+    let names = screens.names()?;
+    let mut both = (screens, eye);
+    find::find(
+        &mut both,
+        &names,
+        |(s, _), screen, color| s.fill(screen, color),
+        |(s, eye)| {
+            std::thread::sleep(PANEL);
+            s.still_ours()?;
+            Ok(eye.settled()?.nits())
+        },
+    )?
+    .ok_or_else(|| "the meter is not on a screen: hang it flat on the glass".into())
+}
+
+fn line(seen: &Xyz) -> String {
+    let (x, y) = seen.xy().unwrap_or_default();
+    format!("{:.2} nits, x {x:.4} y {y:.4}", seen.nits())
+}
+
+fn set(screens: &mut Screens, eye: &mut Eye) -> Result<(), Stop> {
+    let screen = found(screens, eye)?;
+    println!("The meter is on {screen}.");
+    let target = adjust::Target::default();
+    let was = knobs(&screen);
+    for a in &was {
+        println!("  {} is at {} of {}", a.knob.word(), a.now, a.max);
+    }
+    let done = adjust::adjust(&mut Here { screens, eye, screen: screen.clone() }, target);
+    let o = match done {
+        Ok(o) => o,
+        Err(why) => {
+            println!("Putting the monitor back as it was.");
+            put_back(&screen, &was);
+            return Err(why);
+        }
+    };
+    println!("White was  {}, {:.4} from D65", line(&o.before), color::apart(&o.before, target.white));
+    println!("White is   {}, {:.4} from D65", line(&o.after), color::apart(&o.after, target.white));
+    for (what, turned) in [("color", o.color), ("brightness", o.brightness)] {
+        let words = match turned {
+            adjust::Turned::Done => continue,
+            adjust::Turned::AtItsEnd => "goes no further",
+            adjust::Turned::Dead => "is held by the monitor (its picture mode, most likely): left as it was",
+            adjust::Turned::Missing => "is not the monitor's to set",
+        };
+        println!("The {what} {words}.");
+    }
+    Ok(())
+}
+
+fn rgb(hex: &str) -> Result<Rgb, Stop> {
+    let v = (hex.len() == 6).then(|| u32::from_str_radix(hex, 16).ok()).flatten();
+    let v = v.ok_or_else(|| format!("{hex}: a color is six digits, as ff8000"))?;
+    Ok([v >> 16, v >> 8 & 255, v & 255].map(|c| c as u16 * 257))
+}
+
+fn run() -> Result<(), Stop> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [] => set(&mut Screens::open()?, &mut Eye::open()?),
+        ["find"] => {
+            println!("{}", found(&mut Screens::open()?, &mut Eye::open()?)?);
+            Ok(())
+        }
+        ["measure", ref colors @ ..] if !colors.is_empty() => {
+            let wanted = colors.iter().map(|c| rgb(c)).collect::<Result<Vec<Rgb>, Stop>>()?;
+            let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
+            let screen = found(&mut screens, &mut eye)?;
+            let mut here = Here { screens: &mut screens, eye: &mut eye, screen };
+            for (name, c) in colors.iter().zip(wanted) {
+                println!("{name}  {}", line(&here.look(c)?));
+            }
+            Ok(())
+        }
+        ["show", screen, color] => {
+            let color = rgb(color)?;
+            let mut screens = Screens::open()?;
+            screens.fill(screen, color)?;
+            println!("shown");
+            loop {
+                if let Some(ServerMsg::MeasureEnded { why, .. }) = screens.next(None)? {
+                    return Err(why);
+                }
+            }
+        }
+        ["controls", screen] => {
+            for a in knobs(screen) {
+                println!("{} {} of {}", a.knob.word(), a.now, a.max);
+            }
+            Ok(())
+        }
+        _ => Err("vergence-calibrate [find | measure RRGGBB... | show SCREEN RRGGBB | controls SCREEN]".into()),
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+    for s in [SIGINT, SIGTERM] {
+        // SAFETY: the handler only counts.
+        unsafe { signal(s, on_stop as extern "C" fn(c_int) as usize) };
+    }
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("vergence-calibrate: {why}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

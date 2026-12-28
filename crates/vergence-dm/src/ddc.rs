@@ -13,8 +13,8 @@
 //! `0x03 code value_hi value_lo`, with no reply. A monitor needs a pause
 //! after each message (40 ms after a request before its reply, 50 ms after a
 //! set), and some miss a message now and then: a read is tried three times.
-//! Only code 0x10 is ever asked or set: nothing else of a monitor's is ours
-//! to change.
+//! Besides code 0x10 only those of monitor.rs are asked or set, for a program
+//! calibrating the screen: nothing else of a monitor's is ours to change.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -167,30 +167,40 @@ mod io {
     }
 }
 
-/// A monitor's brightness now and its range, read over its I²C line.
-pub fn get_luminance(bus: &Path) -> Result<(u16, u16), String> {
+/// One of a monitor's features now and its range, read over its I²C line.
+pub fn get(bus: &Path, code: u8) -> Result<(u16, u16), String> {
     #[cfg(target_os = "linux")]
     {
-        io::get(bus, LUMINANCE)
+        io::get(bus, code)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = bus;
+        let _ = (bus, code);
         Err("DDC/CI is Linux-only for now".into())
     }
 }
 
-/// Set a monitor's brightness, `value` in its own range.
-pub fn set_luminance(bus: &Path, value: u16) -> Result<(), String> {
+/// Set one, `value` in its own range.
+pub fn set(bus: &Path, code: u8, value: u16) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        io::set(bus, LUMINANCE, value)
+        io::set(bus, code, value)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (bus, value);
+        let _ = (bus, code, value);
         Err("DDC/CI is Linux-only for now".into())
     }
+}
+
+/// A monitor's brightness now and its range.
+pub fn get_luminance(bus: &Path) -> Result<(u16, u16), String> {
+    get(bus, LUMINANCE)
+}
+
+/// Set a monitor's brightness, `value` in its own range.
+pub fn set_luminance(bus: &Path, value: u16) -> Result<(), String> {
+    set(bus, LUMINANCE, value)
 }
 
 #[cfg(test)]

@@ -1,0 +1,12 @@
+[package]
+name = "vergence-calibrate"
+description = "Calibrates screens with a meter: finds the one it is on, sets the monitor's brightness and white"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vergence-dm.workspace = true
+vergence-meter.workspace = true
+vergence-protocol.workspace = true

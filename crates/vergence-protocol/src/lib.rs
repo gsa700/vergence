@@ -288,6 +288,7 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         | ServerMsg::NotificationClosed { .. }
         | ServerMsg::ActionInvoked { .. }
         | ServerMsg::DesktopChanged
+        | ServerMsg::MeasureEnded { .. }
         | ServerMsg::Alive { .. } => return None,
         ServerMsg::CardOpened { .. }
         | ServerMsg::CardClosed { .. }

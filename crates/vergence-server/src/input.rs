@@ -81,6 +81,24 @@ impl Server {
             }
             return self.agent_dialog_key(key.sym, pressed);
         }
+        // Behind a screen filled for a meter keys go nowhere (measure.rs).
+        let here = pressed && self.measure_has_keys();
+        if self.measure_eats(code.raw(), pressed, here) {
+            if let Some(k) = self.seat.get_keyboard() {
+                k.input::<(), _>(self, code, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| {
+                    FilterResult::Intercept(())
+                });
+            }
+            if pressed && crate::keys::seat_key(key.sym, code.raw()) == vergence_seat::keyboard::Key::Escape {
+                self.measure_end("Escape was pressed");
+            } else if pressed
+                && mods.logo
+                && matches!(key.sym, xkbcommon::xkb::keysyms::KEY_l | xkbcommon::xkb::keysyms::KEY_L)
+            {
+                self.lock_request("Super+L");
+            }
+            return;
+        }
         // A program's screenshot question takes every key while it shows (portal_shot.rs).
         if self.portal_asking() && !self.locked_for_input() {
             if let Some(k) = self.seat.get_keyboard() {
@@ -311,6 +329,9 @@ impl Server {
                 use smithay::backend::input::{Device, TouchEvent};
                 if let Some(screen) = self.touch_screen(&event.device().name()) {
                     let at = event.position_transformed(screen.size) + screen.loc.to_f64();
+                    if self.measure_at(at) {
+                        return;
+                    }
                     self.touch_down(event.slot(), at, Event::time(&event));
                 }
             }

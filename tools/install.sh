@@ -14,7 +14,7 @@
 #   cargo build --release
 #
 # What goes where (PREFIX=/usr/local):
-#   bin/vergence-server, vergence-term, vergence-term-keeper (holds its shells), vergence-settings, vergence-calc, vergence-quit, vergence-hw, vergence-disks, vergence-edit, vergence-closeup, vergence-reader, vergence-files, vergence-screenshot, vergence-open, vbus, vtile, vweb, vagent, vergence-browser (Navigate), vergence-agent-mcp, vnative, vsound, vshell, vergence-remote (SSH runs it for Vergence Remote), vergence-remote-probe, vergence-remote-viewer, vergence-albumwall, vergence-marginal, vergence-deadwax, vctl   the programs
+#   bin/vergence-server, vergence-term, vergence-term-keeper (holds its shells), vergence-settings, vergence-calc, vergence-quit, vergence-hw, vergence-disks, vergence-edit, vergence-closeup, vergence-reader, vergence-files, vergence-screenshot, vergence-open, vbus, vtile, vweb, vagent, vergence-browser (Navigate), vergence-agent-mcp, vnative, vsound, vshell, vergence-remote (SSH runs it for Vergence Remote), vergence-remote-probe, vergence-remote-viewer, vergence-calibrate and vergence-meter (screens and the colorimeter), vergence-albumwall, vergence-marginal, vergence-deadwax, vctl   the programs
 #   bin/vergence-session                     the session launcher (tools/vergence-session)
 #   bin/vergence -> vergence-session         start the session from a text console
 #   sbin/vergence-setup                      the system setup, run once as root (install.sh runs it with --yes)
@@ -104,7 +104,7 @@ applications=$destdir$prefix/share/applications
 icons=$destdir$prefix/share/icons/hicolor/scalable/apps
 docs=$destdir$prefix/share/doc/vergence       # license and notices (the settings app's About page names it)
 docfiles="LICENSE-APACHE LICENSE-GPL THIRD-PARTY-NOTICES.md"
-programs="vergence-server vergence-term vergence-term-keeper vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-albumwall vergence-player vergence-marginal vergence-deadwax"
+programs="vergence-server vergence-term vergence-term-keeper vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-calibrate vergence-meter vergence-albumwall vergence-player vergence-marginal vergence-deadwax"
 tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall vergence-player vergence-marginal vergence-deadwax vergence-browser vergence-remote-viewer"
 libexec=$destdir$prefix/libexec/vergence
 sbin=$destdir$prefix/sbin
@@ -160,7 +160,7 @@ if [ -n "$uninstall" ]; then
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
         for f in /etc/fonts/conf.d/90-vergence-fonts.conf /usr/local/etc/fonts/conf.d/90-vergence-fonts.conf \
-            /etc/zzz.d/suspend/50-vdm /etc/polkit-1/rules.d/50-vergence-drives.rules /etc/polkit-1/rules.d/50-vergence-realtime.rules /etc/modules-load.d/vergence-i2c.conf /etc/dbus-1/system.d/vergence-bluetooth.conf; do
+            /etc/zzz.d/suspend/50-vdm /etc/polkit-1/rules.d/50-vergence-drives.rules /etc/polkit-1/rules.d/50-vergence-realtime.rules /etc/modules-load.d/vergence-i2c.conf /etc/udev/rules.d/70-vergence-meter.rules /etc/dbus-1/system.d/vergence-bluetooth.conf; do
             ours "$f" && rm -f "$f"
         done
         [ -f /etc/sv/vdm/run ] && grep -q "$prefix/sbin/vdm" /etc/sv/vdm/run && rm -rf /etc/sv/vdm/run /etc/sv/vdm/log
@@ -661,6 +661,16 @@ if [ "$(uname -s)" = Linux ] && [ -z "$destdir" ]; then
     chmod 644 /etc/modules-load.d/vergence-i2c.conf
     modprobe i2c-dev 2>/dev/null || true
     echo "brightness: i2c-dev loads at boot (/etc/modules-load.d/vergence-i2c.conf), for external screens over DDC/CI"
+fi
+# ---- system setup: the colorimeter (color milestone 1) ----
+# Its device is root's alone until a rule gives it to whoever is at the
+# machine: logind where there is one, else the seat's group.
+if [ "$(uname -s)" = Linux ] && [ -z "$destdir" ] && [ -d /etc/udev/rules.d ]; then
+    if [ -n "${group:-}" ]; then to="s/\"_seatd\"/\"$group\"/"; else to='s/ GROUP="_seatd",//'; fi
+    { echo "# Written by Vergence's tools/install.sh (removed by --uninstall)."; sed "$to" "$here/linux/70-vergence-meter.rules"; } > /etc/udev/rules.d/70-vergence-meter.rules
+    chmod 644 /etc/udev/rules.d/70-vergence-meter.rules
+    udevadm control --reload 2>/dev/null || true
+    echo "calibration: a colorimeter plugged in from now on is for whoever is at the machine (/etc/udev/rules.d/70-vergence-meter.rules)"
 fi
 # ---- system setup: Bluetooth devices (Bluetooth, step 2) ----
 # BlueZ's own D-Bus policy lets every local account pair devices, one logged

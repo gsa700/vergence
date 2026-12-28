@@ -661,6 +661,7 @@ impl Server {
     }
 
     fn lock_now_keeping(&mut self, keep_keyboard: bool) {
+        self.measure_end("the screen was locked");
         self.lock.on = true;
         self.lock.times += 1;
         self.lock.presented = false;

@@ -133,6 +133,8 @@ pub struct Server {
     pub agents: crate::agents::Agents,
     /// The magnifier (zoom.rs).
     pub zoom: crate::zoom::Zoom,
+    /// Screens filled for a meter to read (measure.rs).
+    pub measure: crate::measure::Measure,
     /// Windows drawn from their scenes (scenes.rs).
     pub scenes: crate::scenes::Scenes,
     /// Windows' pictures (thumbs.rs), and those still to save for `vctl
@@ -412,6 +414,7 @@ impl Server {
             meaning_log: Default::default(),
             agents: Default::default(),
             zoom: Default::default(),
+            measure: Default::default(),
             scenes: Default::default(),
             thumbs: Default::default(),
             picker: None,
