@@ -226,8 +226,12 @@ impl Eye {
         if meter.locked().map_err(|e| e.to_string())? {
             drop(meter);
             say!("Unlocking the meter...");
-            unlock::with_argyll().map_err(|e| {
-                format!("the meter is locked, and Argyll's spotread, which unlocks it, cannot run: {e}")
+            unlock::with_argyll().map_err(|e| match e {
+                vergence_meter::MeterError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    "the meter is locked, and ArgyllCMS, which unlocks it, is not installed. Install it, then try again"
+                        .to_string()
+                }
+                e => format!("the meter is locked, and Argyll's spotread, which unlocks it, cannot run: {e}"),
             })?;
             meter = open()?;
         }
