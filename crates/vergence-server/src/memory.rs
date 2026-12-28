@@ -33,6 +33,12 @@
 // - ~/.config/vergence/server-windows.toml, 0600 (whitepaper §7.3), the shared
 //   WindowStore format; `skip = ["app"]` leaves an app alone. vergd's
 //   windows.toml is separate: its units are X pixels.
+// - A session with no monitors (Vergence Remote's desktop) keeps its places in
+//   server-windows-remote.toml, so it and a session at the desk, each writing
+//   its whole file, never undo each other's; `skip` is read from the desk's
+//   file for both. Its one screen is the same screen at every size
+//   (drm.rs `REMOTE_SCREEN`), and since a viewer's window can be dragged to
+//   any size, only the last REMOTE_SIZES are kept.
 
 use crate::win::Win;
 use std::{collections::HashMap, os::unix::fs::PermissionsExt, path::PathBuf};
@@ -51,6 +57,10 @@ use crate::Server;
 const MIN_W: i32 = 64;
 const MIN_H: i32 = 48;
 
+/// How many sizes of Remote's screen keep places: every size a person picks
+/// or often has, not every one a window was ever dragged to.
+const REMOTE_SIZES: usize = 16;
+
 /// A monitor's EDID-based ID, kept on its Output (set by the backend).
 pub struct MonitorId(pub String);
 
@@ -68,8 +78,18 @@ pub struct Memory {
     test_setups: std::collections::HashSet<String>,
 }
 
-fn path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/vergence/server-windows.toml"))
+fn path(monitorless: bool) -> Option<PathBuf> {
+    let name = if monitorless { "server-windows-remote.toml" } else { "server-windows.toml" };
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/vergence").join(name))
+}
+
+fn read(path: Option<PathBuf>) -> WindowStore {
+    let Some(p) = path else { return WindowStore::default() };
+    let Ok(text) = std::fs::read_to_string(&p) else { return WindowStore::default() };
+    WindowStore::from_toml(&text).unwrap_or_else(|e| {
+        tracing::warn!("{}: {e} (starting empty; the file is kept until the next save)", p.display());
+        WindowStore::default()
+    })
 }
 
 const HEADER: &str = "# Vergence server window memory: where each window was on each monitor\n\
@@ -79,16 +99,10 @@ const HEADER: &str = "# Vergence server window memory: where each window was on 
 
 impl Memory {
     pub fn load() -> Memory {
-        let store = path()
-            .and_then(|p| std::fs::read_to_string(&p).ok())
-            .and_then(|t| match WindowStore::from_toml(&t) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    tracing::warn!("server-windows.toml: {e} (starting empty; the file is kept until the next save)");
-                    None
-                }
-            })
-            .unwrap_or_default();
+        let mut store = read(path(crate::monitorless()));
+        if crate::monitorless() {
+            store.skip = read(path(false)).skip;
+        }
         Memory { store, setup: String::new(), ids: HashMap::new(), test_setups: Default::default() }
     }
 
@@ -117,7 +131,10 @@ impl Memory {
         if pruned > 0 {
             tracing::info!("memory: forgot {pruned} window places unseen for 90 days");
         }
-        let Some(p) = path() else { return };
+        if crate::monitorless() {
+            self.store.keep_recent(REMOTE_SIZES);
+        }
+        let Some(p) = path(crate::monitorless()) else { return };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
