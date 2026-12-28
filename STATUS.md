@@ -44,8 +44,8 @@ The order after 0.7.1:
    decides what a base install holds.
 4. **Passwords** (passwords milestone 1): the desktop's own password store.
 
-After those: the rest of **Disks** milestone 1 (health behind Advanced,
-erasing a stick, writing an image to one, then burning one to a disc);
+After those: the rest of **Disks** milestone 1 (writing an image
+to a stick, then burning one to a disc, and health behind Advanced);
 what AlbumWall's milestone 2 left (compact mode, the equalizer); Mail on the web component.
 
 ## Built

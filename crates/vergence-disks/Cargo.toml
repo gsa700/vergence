@@ -1,16 +1,19 @@
 [package]
 name = "vergence-disks"
-version = "0.2.4"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Vergence's Disks app: the disks, their partitions, file systems and pools"
 
 # Our own throughout: the readings from what the kernel and udev (or GEOM)
-# have already parsed, the window on the toolkit. Disks milestone 1, step 1:
-# seeing only, no root.
+# have already parsed, the window on the toolkit. What changes a disk is asked
+# of vdm; nothing here has root.
 [dependencies]
 vergence-config.workspace = true
+# An erase's words and the way to ask vdm for it; unmounting before it.
+vergence-dm.workspace = true
+vergence-media.workspace = true
 vergence-sysinfo.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true

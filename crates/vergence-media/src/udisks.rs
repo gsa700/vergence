@@ -176,6 +176,40 @@ pub fn eject(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Unmounts what is mounted of these devices ("/dev/sdb1"), the drive left on:
+/// those that were. If one cannot be, the others are mounted again.
+pub fn unmount(devices: &[String]) -> Result<Vec<String>, String> {
+    let mut c = Client::system().map_err(|e| e.to_string())?;
+    let mut done = Vec::new();
+    for (obj, ifaces) in &objects(&mut c)? {
+        let Some(device) = device(ifaces).filter(|d| devices.contains(d)) else { continue };
+        // One for each place it is mounted at.
+        for _ in mount_points(ifaces) {
+            if let Err(e) = c.call(Message::method_call(DEST, obj, FS, "Unmount", &[quiet()]), super::CALL) {
+                mount(&done);
+                return Err(plain(&e.to_string()));
+            }
+            if !done.contains(&device) {
+                done.push(device.clone());
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// Mounts these devices as a drive plugged in is; one that cannot be is left.
+pub fn mount(devices: &[String]) {
+    let Ok(mut c) = Client::system() else { return };
+    let Ok(all) = objects(&mut c) else { return };
+    for (obj, _) in all.iter().filter(|(_, i)| device(i).is_some_and(|d| devices.contains(&d))) {
+        let _ = c.call(Message::method_call(DEST, obj, FS, "Mount", &[mount_options()]), super::CALL);
+    }
+}
+
+fn device(ifaces: &Value) -> Option<String> {
+    lookup(ifaces, BLOCK).and_then(|b| lookup(b, "Device")).and_then(bytes_str)
+}
+
 /// A disk image mounted (files milestone 3, step 7): a read-only loop device
 /// for it, set up by `udisksctl loop-setup`, udisks2's own tool (udisks takes
 /// the file as an open descriptor, which our client cannot hand over yet),

@@ -3,12 +3,14 @@
 //! Disks milestone 1, step 1: seeing only, as any user may. The
 //! readings are this crate's library (sysfs and udev on Linux, GEOM on FreeBSD, `zpool` for
 //! pools), read again every five seconds; Open and Eject go through the toolkit's drive actions
-//! (the server's, drives milestone 1). Health (behind Advanced) and changes (Erase, Rename,
-//! Check, Scrub) come with vdm's actions in later steps.
+//! (the server's, drives milestone 1). Erasing a removable drive is sheet.rs, by vdm. Health
+//! (behind Advanced) and the other changes (Rename, Check, Scrub) come in later steps.
 //!
 //! Start reading: `Disks::view`, then `disk_page` and `pool_page`.
 //!
-//! Rule: read-only; nothing here opens a device or reads a disk's bytes.
+//! Rule: nothing here opens a device or reads a disk's bytes.
+
+mod sheet;
 
 use std::path::Path;
 use std::time::Duration;
@@ -37,6 +39,7 @@ enum Msg {
     Part(usize),
     Open(String),
     Eject(String),
+    Erase,
 }
 
 struct Disks {
@@ -58,6 +61,9 @@ struct Disks {
     again: Option<std::sync::mpsc::Sender<()>>,
     /// Whether any reading has come yet (before it, "Reading the disks…").
     read_once: bool,
+    /// To wake this window, and what became of an erase whose own window was closed meanwhile.
+    waker: Option<Waker>,
+    news: sheet::News,
 }
 
 type Fresh = std::sync::Arc<std::sync::Mutex<Option<(Vec<Disk>, Vec<Pool>, Vec<BtrfsFs>)>>>;
@@ -86,6 +92,8 @@ impl Disks {
             fresh: Default::default(),
             again: None,
             read_once: false,
+            waker: None,
+            news: Default::default(),
         };
         // The first reading, waited for a moment: on a working machine the
         // window opens with the disks in it. Later ones come from the
@@ -343,6 +351,29 @@ impl Disks {
                 seen_btrfs.push(vol.uuid.clone());
                 v.push(self.btrfs_group(t, vol));
             }
+        }
+        if d.seq.is_some() {
+            v.push(self.group(
+                t,
+                None,
+                vec![Disks::wide(
+                        row(vec![
+                            column(vec![
+                                label("Erase this drive"),
+                                label("Everything on it is lost, and it gets one new, empty volume.")
+                                    .size(11.0)
+                                    .dim()
+                                    .wrap(),
+                            ])
+                            .spacing(1.0)
+                            .width(Length::FILL),
+                            button(label("Erase…")).padding(Padding::hv(5.0, 14.0)).on_press(Msg::Erase).name("Erase…"),
+                        ])
+                        .spacing(16.0)
+                        .align(Align::Center)
+                        .width(Length::FILL),
+                    )],
+            ));
         }
         let mut rows = Vec::new();
         let mut add = |k: &str, v: String| {
@@ -706,6 +737,14 @@ impl Program for Disks {
                     let _ = again.send(());
                 }
             }
+            Msg::Erase => {
+                if let Some(Sel::Disk(i)) = self.current() {
+                    self.note.clear();
+                    let (disk, again) = (self.disks[i].clone(), self.again.clone());
+                    let sheet = sheet::Sheet::new(APP_ID, disk, self.waker.clone(), again, self.news.clone());
+                    window.open_window(vergence_widgets::window(sheet));
+                }
+            }
         }
         window.redraw();
     }
@@ -721,6 +760,7 @@ impl Program for Disks {
         let (seen, fresh) = (self.seen.clone(), self.fresh.clone());
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         self.again = Some(tx);
+        self.waker = Some(waker.clone());
         let first = !self.read_once;
         std::thread::spawn(move || {
             let mut now = first;
@@ -744,12 +784,17 @@ impl Program for Disks {
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
+        let news = self.news.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let told = news.is_some();
+        if let Some(news) = news {
+            self.note = news;
+        }
         let Some((disks, pools, btrfs)) = self.fresh.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-            return false;
+            return told;
         };
         let changed = !self.read_once || (&disks, &pools, &btrfs) != (&self.disks, &self.pools, &self.btrfs);
         self.take(disks, pools, btrfs);
-        changed
+        changed || told
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {

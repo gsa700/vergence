@@ -55,6 +55,26 @@ pub fn eject(path: &std::path::Path) -> Result<bool, String> {
     }
 }
 
+/// Unmounts what is mounted of these devices ("/dev/sdb1") and leaves the drive
+/// itself on, for what works on it next: those that were mounted, for [`mount`].
+pub fn unmount(devices: &[String]) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "linux")]
+    return udisks::unmount(devices);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = devices;
+        Err("not on this system yet".into())
+    }
+}
+
+/// Mounts them again, as a drive plugged in is; one that cannot be is left.
+pub fn mount(devices: &[String]) {
+    #[cfg(target_os = "linux")]
+    udisks::mount(devices);
+    #[cfg(not(target_os = "linux"))]
+    let _ = devices;
+}
+
 /// One plain name: letters, digits, `._-` and spaces; not `.` or `..`.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
