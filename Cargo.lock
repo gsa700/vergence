@@ -2639,6 +2639,7 @@ dependencies = [
  "vergence-edid",
  "vergence-look",
  "vergence-media",
+ "vergence-meter",
  "vergence-net",
  "vergence-power",
  "vergence-profile",

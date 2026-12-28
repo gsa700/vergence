@@ -309,7 +309,7 @@ mod tests {
         let mut lights = vergence_color::srgb_lights();
         lights[0][0] += 0.01;
         let line: Vec<f64> = (0..9).map(|i| f64::from(i) / 8.0).collect();
-        let panel = Panel { lights, curves: [line.clone(), line.clone(), line] };
+        let panel = Panel { lights, curves: [line.clone(), line.clone(), line], nits: None };
         let mut c = Colors { by: Some(Correction::of(&panel)), ..Default::default() };
         assert!(c.wanted(false) && !c.wanted(true));
         c.filled = true;

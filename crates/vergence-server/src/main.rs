@@ -85,6 +85,7 @@ mod meaning;
 mod measure;
 mod memory;
 mod menu;
+mod meter;
 mod monitors;
 mod native;
 mod network;
@@ -216,6 +217,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         crate::remote::listen(&mut state);
         // The drive list, for the bus topic `Drives` (drives.rs).
         state.drives_start();
+        // A colorimeter plugged in is offered to be used (meter.rs).
+        state.meter_start();
         // The D-Bus edge (dbus.rs); sets DBUS_SESSION_BUS_ADDRESS unless one is set.
         crate::dbus::listen(&mut state);
         // PipeWire for other programs' sound (soundserver.rs, Linux), on the
@@ -399,6 +402,17 @@ pub fn spawn_child(cmd: &mut std::process::Command) -> std::io::Result<std::proc
     with_child_env(cmd);
     no_terminal(cmd);
     cmd.stdin(std::process::Stdio::null()).spawn()
+}
+
+/// As [`spawn_child`], for a program of ours that stops once its input is
+/// closed: that is the caller's to hold.
+pub fn spawn_told(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    if greeter() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the login screen starts no program"));
+    }
+    with_child_env(cmd);
+    no_terminal(cmd);
+    cmd.stdin(std::process::Stdio::piped()).spawn()
 }
 
 /// The first app, once Xwayland is ready: `-c <command>` only, and never on the

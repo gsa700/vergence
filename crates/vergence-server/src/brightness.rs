@@ -261,7 +261,7 @@ impl Server {
 
     /// A screen's name for people: a laptop's panel is the built-in display
     /// (it often has no make and model), another its model, else its connector.
-    fn screen_label(&self, connector: &str) -> String {
+    pub(crate) fn screen_label(&self, connector: &str) -> String {
         if vergence_dm::brightness::is_internal(connector) {
             return "Built-in display".into();
         }

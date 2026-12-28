@@ -3196,6 +3196,7 @@ fn window_pixels(
 /// Energy (energy.rs): every monitor off. The CRTC is disabled (DPMS off) and its
 /// planes cleared; the monitor shows nothing and the GPU idles until screens_on.
 pub fn screens_off(state: &mut Server) {
+    state.meter.screens_off();
     let Some(b) = state.backend.as_mut() else { return };
     for s in b.surfaces.values_mut() {
         let name = s.connector.clone();
@@ -3210,6 +3211,7 @@ pub fn screens_off(state: &mut Server) {
 /// Energy (energy.rs): every monitor back on, each with a full frame (the first
 /// queued frame after a clear enables the CRTC again).
 pub fn screens_on(state: &mut Server) {
+    state.meter.screens_on();
     // The other GPUs' connectors, probed again: with the screens off such a GPU
     // has nothing to do and sleeps, and a sleeping GPU sees no cable come or go
     // (an NVIDIA card kept a monitor "connected" after it was unplugged with

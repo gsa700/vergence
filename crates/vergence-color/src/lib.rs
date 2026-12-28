@@ -15,12 +15,16 @@
 //! bounds checked, and one that makes no sense is an error, not a guess.
 
 mod correction;
+mod drift;
 mod facts;
 mod profile;
+mod warm;
 
 pub use correction::{Correction, Tables};
+pub use drift::Drift;
 pub use facts::{Facts, Off};
 pub use profile::Panel;
+pub use warm::warming;
 
 pub type Three = [f64; 3];
 /// Rows of three.

@@ -433,8 +433,8 @@ of its entry file saying what it is for and where to start.
 | vergence-shell | The shell's logic with no drawing: dock geometry, applications from desktop entries, icons, snapping, named actions, the app menu's lines (`appmenu.rs`, opened by the server's `appmenu.rs`); `vergence-open` | `src/lib.rs` |
 | vergence-dbus | Our own D-Bus wire protocol, for the session bus's edge and a small system-bus client | `src/lib.rs` |
 | vergence-edid | EDID parser: identity, physical size, native mode, primaries | `src/lib.rs` |
-| vergence-calibrate | Calibrating a screen with that meter: which screen it is on, the monitor's own brightness and white set, the screen measured into an ICC profile and a report, and what it shows corrected; Settings runs it (`--told`) from a screen's page (its `color.rs`) | `src/lib.rs` |
-| vergence-color | A screen's ICC profile read, what a calibration came to in a few numbers (`src/facts.rs`), and what the graphics chip is to do to every color so that sRGB comes out true; the server gives it to the chip (its `color.rs`) | `src/lib.rs` |
+| vergence-calibrate | Calibrating a screen with that meter: which screen it is on, the monitor's own brightness and white set, the screen measured into an ICC profile and a report, what it shows corrected, and in seconds whether it still holds (`src/drift.rs`); Settings runs it (`--told`) from a screen's page (its `color.rs`), the server when a meter is plugged in (its `meter.rs`) | `src/lib.rs` |
+| vergence-color | A screen's ICC profile read, what a calibration came to in a few numbers (`src/facts.rs`) and whether it has drifted (`src/drift.rs`), and what the graphics chip is to do to every color so that sRGB comes out true; the server gives it to the chip (its `color.rs`) | `src/lib.rs` |
 | vergence-meter | The colorimeter for calibrating screens (i1Display Pro family): found, asked, its readings made colors, suited to the kind of light a screen has (`src/lights.rs`) | `src/lib.rs` |
 | vergence-profile | Monitor-setup keys and scales calculated from EDIDs | `src/lib.rs` |
 | vergence-xsettings | The XSETTINGS wire format, for X11 apps | `src/lib.rs` |

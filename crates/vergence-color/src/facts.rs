@@ -4,6 +4,8 @@
 //! A line each, a name and what it is: `white 119.3`. A line that is not
 //! known, or makes no sense, is no line.
 
+use crate::Drift;
+
 /// How far colors are from what they should be (CIEDE2000).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Off {
@@ -28,6 +30,8 @@ pub struct Facts {
     pub after: Option<Off>,
     /// The monitor's own brightness it was measured at, in percent.
     pub brightness: Option<u32>,
+    /// The last quick look at whether it still holds.
+    pub drift: Option<Drift>,
 }
 
 impl Facts {
@@ -43,6 +47,9 @@ impl Facts {
             if let Some(o) = off {
                 s += &format!("{name} {} {}\n", o.mean, o.worst);
             }
+        }
+        if let Some(d) = &self.drift {
+            s += &format!("drift {}\n", d.line());
         }
         s
     }
@@ -64,6 +71,7 @@ impl Facts {
                 "brightness" => f.brightness = v.trim().parse().ok().filter(|b| *b <= 100),
                 "before" => f.before = off(v),
                 "after" => f.after = off(v),
+                "drift" => f.drift = Drift::read(v),
                 _ => {}
             }
         }
@@ -86,6 +94,13 @@ mod tests {
             before: Some(Off { mean: 1.19, worst: 2.92 }),
             after: Some(Off { mean: 0.27, worst: 1.31 }),
             brightness: Some(35),
+            drift: Some(Drift {
+                when: 1_798_480_000,
+                white: 124.7,
+                was: 119.3,
+                off: Off { mean: 0.3, worst: 0.7 },
+                level: Some(true),
+            }),
         };
         assert_eq!(Facts::read(&f.words()), f);
         assert_eq!(Facts::read(&Facts::default().words()), Facts::default());

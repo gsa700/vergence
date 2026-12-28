@@ -6,6 +6,7 @@
 //!   vergence-calibrate set                only its brightness and white set
 //!   vergence-calibrate profile            only measured, as it is
 //!   vergence-calibrate check              what it shows, corrected
+//!   vergence-calibrate drift              whether it still shows what it did when it was calibrated, in seconds
 //!   vergence-calibrate on|off SCREEN      corrected or as it is, to compare
 //!   vergence-calibrate remove SCREEN      its profile gone, its monitor as it was before the first time
 //!   vergence-calibrate find               which screen that is
@@ -23,6 +24,8 @@
 //! nothing is done. `--told` is for a program that runs this one (Settings):
 //! where it is comes as lines that begin with @ (`@measuring 60 119`, and
 //! `@done` or `@failed` and why at the end), and it stops once its input ends.
+//! `drift` says which screen it was (`@on DP-1`) and what it found: `@drift`,
+//! then `held`, `moved` or `none` (never calibrated), then a sentence.
 //!
 //! Escape, or Ctrl+C here, stops it at any time: the monitor is then put
 //! back as it was.
@@ -32,9 +35,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use vergence_calibrate::{
-    Desk, Rgb, Stop, WHITE, adjust, color, find, first, icc, patches, report, screen::Screen, screen::Seen,
+    Desk, Rgb, Stop, WHITE, adjust, color, drift, find, first, icc, patches, report, screen::Screen, screen::Seen,
 };
-use vergence_color::{Facts, Off};
+use vergence_color::{Drift, Facts, Off, Panel};
 use vergence_dm::brightness;
 use vergence_dm::monitor::{self, At, Knob};
 use vergence_edid::{Edid, MadeIn};
@@ -178,6 +181,19 @@ impl Screens {
             Ok(ServerMsg::Error { message, .. }) => Err(message),
             Ok(other) => Err(format!("an answer to something else: {other:?}")),
             Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Said where the screen may still be warming up; it is measured all the same.
+    fn warm(&mut self, screen: &str) {
+        if !self.bus.speaks(77) {
+            return;
+        }
+        let answer = self.bus.request(|serial| ClientMsg::LitFor { serial, screen: screen.into() });
+        if let Ok(ServerMsg::LitFor { seconds, .. }) = answer
+            && let Some(words) = vergence_color::warming(Duration::from_secs(seconds.into()))
+        {
+            say!("{words}");
         }
     }
 
@@ -530,6 +546,44 @@ fn check(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop>
     Ok(())
 }
 
+/// A few colors held against the screen's profile.
+fn drifted(screens: &mut Screens, eye: &mut Eye, screen: &str, said: Option<Option<Light>>) -> Result<(), Stop> {
+    let file = kept(screens, screen)?.1;
+    let wrong = |e: std::io::Error| format!("{}: {e}", file.display());
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            const NOT_YET: &str = "It has not been calibrated, so there is nothing to hold it against.";
+            say!("{NOT_YET}");
+            tell(format_args!("drift none {NOT_YET}"));
+            return Ok(());
+        }
+        Err(e) => return Err(wrong(e)),
+    };
+    let panel = Panel::read(&bytes).map_err(|why| format!("{}: {why}", file.display()))?;
+    let beside = file.with_extension("facts");
+    let mut facts = std::fs::read_to_string(&beside).map(|t| Facts::read(&t)).unwrap_or_default();
+    // Read as it was read then: another kind of light would look like a change.
+    let light = if facts.light.is_empty() { said } else { Some(Light::from_name(&facts.light)) };
+    eye.suit(screen, light);
+    let was = Some(facts.white).filter(|w| *w > 0.0).or(panel.nits);
+    let was = was.ok_or("its profile does not say how bright it was: calibrate it again")?;
+
+    let mut here = Here { screens, eye, screen: screen.into() };
+    let seen = drift::COLORS.iter().map(|c| Ok((*c, here.look(*c)?))).collect::<Result<Vec<Seen>, Stop>>()?;
+    // The desktop back at once: asking the monitor takes a moment more.
+    screens.give_back();
+    let (white, off) = drift::compare(&panel, was, facts.black, &seen).ok_or("the screen gave no light")?;
+    let level = facts.brightness.zip(brightness_now(screen)).map(|(then, now)| then == now);
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let found = Drift { when, white, was, off, level };
+    say!("{}", found.words());
+    facts.drift = Some(found);
+    vergence_config::write_private(&beside, facts.words().as_bytes()).map_err(wrong)?;
+    tell(format_args!("drift {} {}", if found.moved() { "moved" } else { "held" }, found.words()));
+    Ok(())
+}
+
 /// The screen measured as it is; its profile and report kept, by the
 /// monitor's identity, beside the person's other settings.
 fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Stop> {
@@ -555,6 +609,7 @@ fn measure(screens: &mut Screens, eye: &mut Eye, screen: &str) -> Result<(), Sto
         before: Some(Off { mean: report.now.mean, worst: report.now.worst }),
         after: None,
         brightness: brightness_now(screen),
+        drift: None,
     };
     keep(&file.with_extension("facts"), facts.words().as_bytes())?;
     tell_brightness(facts.brightness);
@@ -650,6 +705,7 @@ fn run() -> Result<(), Stop> {
             let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
             let screen = found(&mut screens, &mut eye, only)?;
             say!("The meter is on {screen}.");
+            screens.warm(&screen);
             eye.suit(&screen, said);
             let was = if args[..] == ["profile"] { Vec::new() } else { set(&mut screens, &mut eye, &screen)? };
             if args[..] == ["set"] {
@@ -673,6 +729,14 @@ fn run() -> Result<(), Stop> {
             say!("The meter is on {screen}.");
             eye.suit(&screen, said);
             check(&mut screens, &mut eye, &screen)
+        }
+        ["drift"] => {
+            let (mut screens, mut eye) = (Screens::open()?, Eye::open()?);
+            let screen = found(&mut screens, &mut eye, only)?;
+            say!("The meter is on {screen}.");
+            tell(format_args!("on {screen}"));
+            screens.warm(&screen);
+            drifted(&mut screens, &mut eye, &screen, said)
         }
         [how @ ("on" | "off"), screen] => Screens::open()?.correct(screen, how == "on", false),
         ["remove", screen] => remove(&mut Screens::open()?, screen),
@@ -719,7 +783,7 @@ fn run() -> Result<(), Stop> {
             Ok(())
         }
         _ => {
-            Err("vergence-calibrate [set | profile | check | on SCREEN | off SCREEN | remove SCREEN | find | measure RRGGBB... | corrected RRGGBB... | show SCREEN RRGGBB | controls SCREEN | turn SCREEN CONTROL VALUE] [light=...] [screen=...] [--told]"
+            Err("vergence-calibrate [set | profile | check | drift | on SCREEN | off SCREEN | remove SCREEN | find | measure RRGGBB... | corrected RRGGBB... | show SCREEN RRGGBB | controls SCREEN | turn SCREEN CONTROL VALUE] [light=...] [screen=...] [--told]"
                 .into())
         }
     }

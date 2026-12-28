@@ -457,6 +457,7 @@ impl Server {
             },
             // A screen filled for a meter to read (measure.rs; bus v75).
             ClientMsg::Measure { serial, screen, color } => self.measure_asked(id, serial, screen, color),
+            ClientMsg::LitFor { serial, screen } => self.lit_for_asked(id, serial, &screen),
             // Its colors corrected by its profile, or not (color.rs; bus v76).
             ClientMsg::Correct { serial, screen, on, filled } => {
                 self.correct_asked(id, serial, &screen, on, filled);
@@ -806,6 +807,11 @@ impl Server {
     }
 
     /// The application id a client gave in its Hello (recorded, not trusted, §7.4).
+    /// Whether a program that calls itself `app` is connected.
+    pub(crate) fn bus_has(&self, app: &str) -> bool {
+        self.bus.clients.values().any(|c| c.app_id.as_deref() == Some(app))
+    }
+
     pub(crate) fn bus_app_id(&self, id: u32) -> String {
         self.bus.clients.get(&id).and_then(|c| c.app_id.clone()).unwrap_or_default()
     }
@@ -938,6 +944,7 @@ impl Server {
     /// Call after monitors were added, removed, moved or rescaled: subscribers
     /// get the new list (once, and only if it changed).
     pub fn bus_outputs_changed(&mut self) {
+        self.meter_screens();
         // The shelf stands on one of the screens (shelf.rs).
         self.shelf_moved();
         let outputs = self.bus_outputs();

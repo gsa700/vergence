@@ -11,6 +11,8 @@ pub struct Panel {
     pub lights: [Three; 3],
     /// Each one's light at even steps of its number, 0 to 1, never falling.
     pub curves: [Vec<f64>; 3],
+    /// How bright its white was when it was measured, in nits, if it says.
+    pub nits: Option<f64>,
 }
 
 /// No honest profile of this kind is larger.
@@ -66,7 +68,8 @@ impl Panel {
         if parts(&lights, [1.0; 3]).is_none() {
             return Err("its red, green and blue are not three colors");
         }
-        Ok(Panel { lights, curves: [curve(tag(b"rTRC")?)?, curve(tag(b"gTRC")?)?, curve(tag(b"bTRC")?)?] })
+        let nits = xyz(b"lumi").ok().map(|v| v[1]).filter(|n| *n > 0.0);
+        Ok(Panel { lights, curves: [curve(tag(b"rTRC")?)?, curve(tag(b"gTRC")?)?, curve(tag(b"bTRC")?)?], nits })
     }
 
     /// The light, as shares of each one's most, of three numbers.

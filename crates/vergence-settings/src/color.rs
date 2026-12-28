@@ -44,6 +44,10 @@ const MONTHS: [&str; 12] = [
 pub enum ColorMsg {
     /// A meter plugged in, or out.
     Meter(bool),
+    /// What is kept of the calibrations changed: checked from elsewhere.
+    Kept,
+    /// A screen (its connector) has been on since then.
+    Lit(String, Instant),
     Calibrate,
     Check,
     Stop,
@@ -99,6 +103,8 @@ pub struct ColorState {
     /// The thread that looks for a meter ends once this is dropped.
     looking: Option<Sender<()>>,
     job: Option<Job>,
+    /// Since when a screen, by its connector, is on.
+    lit: Option<(String, Instant)>,
     /// A monitor's calibration, as last read: its identity, and None if it has none.
     kept: Option<(String, Option<Facts>)>,
     /// How the last work ended, and on which monitor.
@@ -230,6 +236,23 @@ fn start(args: &[String], mail: Mail) -> Result<ChildStdin, String> {
     Ok(input)
 }
 
+/// The server asked how long a screen has been on: its colors shift until it
+/// is warm.
+fn ask_lit(screen: String, mail: Mail) {
+    std::thread::spawn(move || {
+        let Ok(mut bus) = vergence_protocol::Client::connect("vergence-settings") else { return };
+        if !bus.speaks(77) {
+            return;
+        }
+        let answer = bus.request(|serial| ClientMsg::LitFor { serial, screen: screen.clone() });
+        if let Ok(ServerMsg::LitFor { seconds, .. }) = answer
+            && let Some(since) = Instant::now().checked_sub(Duration::from_secs(seconds.into()))
+        {
+            mail.send(Message::Color(ColorMsg::Lit(screen, since)));
+        }
+    });
+}
+
 /// The server told now, so that comparing shows at once; it reads the switch
 /// itself only a moment after it is written. Why not is said on the page.
 fn correct_now(screen: String, on: bool, mail: Mail) {
@@ -249,6 +272,9 @@ impl App {
     /// A screen's page is open and seen: its calibration read, a meter looked for.
     pub(crate) fn color_open(&mut self) {
         self.color_read();
+        if let Some(o) = self.current_output() {
+            ask_lit(o.name.clone(), self.mail.clone());
+        }
         if self.color.looking.is_some() {
             return;
         }
@@ -256,8 +282,18 @@ impl App {
         self.color.meter = there;
         let (tx, rx) = channel::<()>();
         let mail = self.mail.clone();
+        // Each file is written beside and moved into place, which the folder shows.
+        let changed = || std::fs::metadata(desktop_path().with_file_name("color")).and_then(|m| m.modified()).ok();
+        let mut kept = changed();
         let started = std::thread::Builder::new().name("meter".into()).spawn(move || {
             while rx.recv_timeout(LOOK_EVERY) == Err(RecvTimeoutError::Timeout) {
+                let at = changed();
+                if at != kept {
+                    kept = at;
+                    if !mail.send(Message::Color(ColorMsg::Kept)) {
+                        return;
+                    }
+                }
                 let now = !vergence_meter::hid::found().is_empty();
                 if now != there {
                     there = now;
@@ -304,7 +340,14 @@ impl App {
 
     pub(crate) fn color_message(&mut self, m: ColorMsg) {
         match m {
-            ColorMsg::Meter(there) => self.color.meter = there,
+            ColorMsg::Meter(there) => {
+                self.color.meter = there;
+                if let Some(o) = self.current_output().filter(|_| there) {
+                    ask_lit(o.name.clone(), self.mail.clone());
+                }
+            }
+            ColorMsg::Kept => self.color_read(),
+            ColorMsg::Lit(screen, since) => self.color.lit = Some((screen, since)),
             ColorMsg::Calibrate => self.color_start(Work::Calibrate),
             ColorMsg::Check => self.color_start(Work::Check),
             ColorMsg::Stop => {
@@ -408,6 +451,9 @@ impl App {
             ));
             let how = f.after.map_or("Not checked yet: the colorimeter tells.".into(), how_true);
             rows.push(setting("How true its colors are", &how, space()));
+            if let Some(d) = &f.drift {
+                rows.push(setting(&format!("Quick check, {}", date(d.when)), &d.words(), space()));
+            }
             let mut about = String::new();
             if f.white > 0.0 {
                 // What two whites side by side may differ by and look the same.
@@ -446,15 +492,18 @@ impl App {
                 buttons.push(small("Check", ColorMsg::Check));
             }
             buttons.push(small("Calibrate", ColorMsg::Calibrate));
-            rows.push(setting(
-                if facts.is_some() { "Colorimeter" } else { "Calibration" },
-                if facts.is_some() {
-                    "A colorimeter is plugged in. Hang it flat on this screen and leave it. Check sees how true the colors still are; Calibrate does all of it again, in 5 to 10 minutes. Escape stops either."
-                } else {
-                    "A colorimeter is plugged in. Hang it flat on this screen and leave it: the screen shows one color after another for 5 to 10 minutes, and the monitor's own brightness and colors are set too. Escape stops it and puts everything back."
-                },
-                row(buttons).spacing(8.0),
-            ));
+            let mut about = String::from(if facts.is_some() {
+                "A colorimeter is plugged in. Hang it flat on this screen and leave it. Check sees how true the colors still are; Calibrate does all of it again, in 5 to 10 minutes. Escape stops either."
+            } else {
+                "A colorimeter is plugged in. Hang it flat on this screen and leave it: the screen shows one color after another for 5 to 10 minutes, and the monitor's own brightness and colors are set too. Escape stops it and puts everything back."
+            });
+            let on = self.color.lit.as_ref().filter(|(screen, _)| *screen == o.name).map(|(_, since)| since.elapsed());
+            if let Some(words) = on.and_then(vergence_color::warming) {
+                about += " ";
+                about += &words;
+            }
+            let name = if facts.is_some() { "Colorimeter" } else { "Calibration" };
+            rows.push(setting(name, &about, row(buttons).spacing(8.0)));
         } else if facts.is_none() {
             rows.push(setting(
                 "Calibration",
