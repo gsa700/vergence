@@ -2,7 +2,7 @@
 
 use crate::color::{self, D65, Three, lab};
 use crate::screen::{Screen, Seen};
-use crate::{Rgb, WHITE};
+use crate::{BLACK, Rgb, WHITE};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Differences {
@@ -10,6 +10,13 @@ pub struct Differences {
     pub worst: f64,
     /// The color that is the worst.
     pub at: Rgb,
+}
+
+impl Differences {
+    fn words(&self) -> String {
+        let [r, g, b] = self.at.map(|v| v / 257);
+        format!("{:.2} on average, {:.2} at worst (#{r:02x}{g:02x}{b:02x})", self.mean, self.worst)
+    }
 }
 
 fn differences(all: impl Iterator<Item = (Rgb, Three, Three)>, white: Three) -> Differences {
@@ -63,10 +70,7 @@ impl Report {
     }
 
     pub fn words(&self) -> String {
-        let d = |d: &Differences| {
-            let [r, g, b] = d.at.map(|v| v / 257);
-            format!("{:.2} on average, {:.2} at worst (#{r:02x}{g:02x}{b:02x})", d.mean, d.worst)
-        };
+        let d = Differences::words;
         format!(
             "White: {:.1} nits, {:.4} from D65 in u'v'\n\
              Black: {:.3} nits ({:.0} to 1)\n\
@@ -90,6 +94,31 @@ impl Report {
     }
 }
 
+/// What a corrected screen shows, from readings that have white and black
+/// among them.
+pub fn check(seen: &[Seen]) -> Option<(Differences, String)> {
+    let find = |c: Rgb| seen.iter().find(|(s, _)| *s == c).map(|(_, x)| x);
+    let (white, black) = (find(WHITE)?, find(BLACK)?);
+    let ideal = color::of_one_nit(D65).map(|v| v * white.nits());
+    let off = |only_grays: bool| {
+        let seen = seen.iter().filter(move |(c, _)| !only_grays || (c[0] == c[1] && c[1] == c[2]));
+        differences(seen.map(|(c, x)| (*c, x.0, color::wanted(*c, white.nits(), black.0))), ideal)
+    };
+    let all = off(false);
+    let words = format!(
+        "Corrected, from {} colors\n\
+         White: {:.1} nits, {:.4} from D65 in u'v'\n\
+         Now it is off by:     {}\n\
+         Its grays alone:      {}\n",
+        seen.len(),
+        white.nits(),
+        color::apart(white, D65),
+        all.words(),
+        off(true).words(),
+    );
+    Some((all, words))
+}
+
 /// Every reading, a line each, for whoever wants the numbers.
 pub fn readings(seen: &[Seen]) -> String {
     let mut s = String::from("color    X         Y         Z\n");
@@ -106,6 +135,14 @@ mod tests {
     use super::*;
     use crate::patches;
     use vergence_meter::sensors::Xyz;
+
+    #[test]
+    fn a_check_needs_its_white_and_black() {
+        let seen: Vec<Seen> =
+            patches::some().into_iter().map(|c| (c, Xyz(color::wanted(c, 118.0, [0.1, 0.1, 0.12])))).collect();
+        assert!(check(&seen).unwrap().0.worst < 1e-6);
+        assert!(check(&seen[1..5]).is_none());
+    }
 
     #[test]
     fn a_perfect_screen_and_one_too_light() {

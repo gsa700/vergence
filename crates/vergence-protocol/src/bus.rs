@@ -247,11 +247,14 @@
 //! filled with an exact color ([`ClientMsg::Measure`]), answered once it is
 //! on the screen, and is told when that ends without its asking
 //! ([`ServerMsg::MeasureEnded`]).
+//!
+//! Version 76: a monitor's colors corrected by its profile, or not
+//! ([`ClientMsg::Correct`]): once a new profile is kept, and to compare.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 75;
+pub const VERSION: u32 = 76;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -752,6 +755,17 @@ pub enum ClientMsg {
         screen: String,
         color: Option<[u16; 3]>,
     },
+    /// Correct a monitor's colors by the profile kept for it (read again), or
+    /// show them as they are, until the session ends or this is asked again.
+    /// A monitor filled for a meter (`Measure`) is shown as it is unless
+    /// `filled`, which lasts until it is given back. Reply: Done, once the
+    /// screen shows it so, or an error saying why it cannot.
+    Correct {
+        serial: u32,
+        screen: String,
+        on: bool,
+        filled: bool,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinRequest),
     /// An agent's request (agent.rs; meaning milestone 1, step 3).
@@ -793,6 +807,7 @@ impl ClientMsg {
             | ClientMsg::Agent { .. } => 58,
             ClientMsg::LogOutDialog { .. } => 60,
             ClientMsg::Measure { .. } => 75,
+            ClientMsg::Correct { .. } => 76,
         }
     }
 }
@@ -1057,6 +1072,7 @@ mod op {
     pub const SERVER_GPU: u16 = 21;
     pub const LOG_OUT_DIALOG: u16 = 22;
     pub const MEASURE: u16 = 23;
+    pub const CORRECT: u16 = 24;
     // Server to client.
     pub const WELCOME: u16 = 1;
     pub const PONG: u16 = 2;
@@ -1206,6 +1222,11 @@ impl ClientMsg {
                 for v in color.iter().flatten() {
                     e.u16(*v);
                 }
+                e
+            }
+            ClientMsg::Correct { serial, screen, on, filled } => {
+                let mut e = Encoder::frame(op::CORRECT);
+                e.u32(*serial).str(screen).bool(*on).bool(*filled);
                 e
             }
             ClientMsg::ScreenshotBar { serial } => {
@@ -1362,6 +1383,13 @@ impl ClientMsg {
                     let screen = d.str()?;
                     let color = if d.bool()? { Some([d.u16()?, d.u16()?, d.u16()?]) } else { None };
                     Ok(ClientMsg::Measure { serial, screen, color })
+                })();
+                rest.map_err(|e| bad(serial, e))
+            }
+            op::CORRECT => {
+                let serial = d.u32().map_err(|e| bad(0, e))?;
+                let rest = (|| -> Result<ClientMsg, WireError> {
+                    Ok(ClientMsg::Correct { serial, screen: d.str()?, on: d.bool()?, filled: d.bool()? })
                 })();
                 rest.map_err(|e| bad(serial, e))
             }
@@ -2005,6 +2033,7 @@ mod tests {
             ClientMsg::LogOutDialog { serial: 31 },
             ClientMsg::Measure { serial: 32, screen: "DP-1".into(), color: Some([0, 32768, 65535]) },
             ClientMsg::Measure { serial: 33, screen: "DP-1".into(), color: None },
+            ClientMsg::Correct { serial: 34, screen: "DP-1".into(), on: true, filled: false },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
                 serial: 26,

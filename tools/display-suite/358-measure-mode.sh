@@ -66,4 +66,11 @@ print('%02x%02x%02x' % n.most_common(1)[0][0], len(n))"
 
     "$TARGET/vergence-calibrate" show NOPE-1 ffffff >"$OUT/said.txt" 2>&1
     check "$(yes_if "grep -q 'no such screen' '$OUT/said.txt'")" "a screen that is not there is refused"
+
+    # Correcting colors is a monitor's graphics chip's to do: asked of a screen
+    # in memory, or of none, it is refused and says so.
+    "$TARGET/vergence-calibrate" on MEM-1 >"$OUT/said.txt" 2>&1
+    check "$(yes_if "grep -q 'screen in memory' '$OUT/said.txt'")" "no colors to correct in memory ($(cat "$OUT/said.txt"))"
+    "$TARGET/vergence-calibrate" on NOPE-1 >"$OUT/said.txt" 2>&1
+    check "$(yes_if "grep -q 'no such screen' '$OUT/said.txt'")" "nor on a screen that is not there"
 }

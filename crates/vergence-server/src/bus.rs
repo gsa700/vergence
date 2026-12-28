@@ -457,6 +457,10 @@ impl Server {
             },
             // A screen filled for a meter to read (measure.rs; bus v75).
             ClientMsg::Measure { serial, screen, color } => self.measure_asked(id, serial, screen, color),
+            // Its colors corrected by its profile, or not (color.rs; bus v76).
+            ClientMsg::Correct { serial, screen, on, filled } => {
+                self.correct_asked(id, serial, &screen, on, filled);
+            }
             // An app opens the Log Out dialog (session_dialog.rs; bus v60):
             // Settings after a login shell change. The person answers it.
             ClientMsg::LogOutDialog { serial } => {

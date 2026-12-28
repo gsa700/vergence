@@ -5,10 +5,10 @@
 //! each. A profile's colors are told as under D50, print's white, so the
 //! screen's are brought there first (Bradford's way, as the format asks).
 
-use crate::color::{Three, parts};
+use vergence_color::{D50, Matrix, Three, parts, times};
+
 use crate::screen::Screen;
 
-const D50: Three = [0.9642, 1.0, 0.8249];
 /// Points of each curve.
 const POINTS: usize = 1024;
 
@@ -97,12 +97,6 @@ fn words(s: &str) -> Vec<u8> {
     t
 }
 
-type Matrix = [Three; 3];
-
-fn times(m: &Matrix, v: Three) -> Three {
-    m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum())
-}
-
 /// Bradford's: each white taken apart into what the eye's three kinds of
 /// cones (nearly) see, those made one white's from the other's, and back.
 fn adaptation(from: Three, to: Three) -> Matrix {
@@ -168,6 +162,27 @@ mod tests {
         let middle = u16::from_be_bytes(curve[12 + 1024..14 + 1024].try_into().unwrap());
         let is = (512.0f64 / 1023.0).powf(2.2);
         assert!((f64::from(middle) / 65535.0 - is).abs() < 0.001);
+    }
+
+    /// The server reads back what is written, and its correction makes the
+    /// screen true.
+    #[test]
+    fn read_back_it_corrects_the_screen() {
+        use vergence_color::{Correction, Panel};
+        let screen = Screen::from_seen(&pretend([2.05, 2.15, 2.3])).unwrap();
+        let panel = Panel::read(&profile(&screen, "A screen", 0)).unwrap();
+        let tables = Correction::of(&panel).tables(33, 262_145);
+        let light = |c: crate::Rgb| {
+            let sent = Correction::sent(&tables, c.map(|v| f64::from(v) / 65535.0));
+            screen.sum([0, 1, 2].map(|i| screen.share(i, sent[i])))
+        };
+        let white = light(crate::WHITE);
+        assert!(crate::color::apart(&vergence_meter::sensors::Xyz(white), vergence_color::D65) < 0.0003, "{white:?}");
+        for c in crate::patches::grays() {
+            let (is, want) = (light(c), crate::color::wanted(c, white[1], screen.black));
+            let off = crate::color::difference(crate::color::lab(is, white), crate::color::lab(want, white));
+            assert!(off < 0.12, "{c:?}: {off}");
+        }
     }
 
     #[test]

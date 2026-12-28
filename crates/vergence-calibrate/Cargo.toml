@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+vergence-color.workspace = true
 vergence-config.workspace = true
 vergence-edid.workspace = true
 vergence-dm.workspace = true
