@@ -34,6 +34,9 @@
 //!
 //! `--session-age`: the viewer is told when the session is older than the
 //! Vergence installed here now (age.rs), and may ask for its Log Out dialog.
+//!
+//! `--pointer`: the viewer is told the pointer's shape, for its own pointer to
+//! take in place of one drawn in the picture.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
@@ -357,6 +360,7 @@ fn main() -> ExitCode {
     let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     let clipboard = std::env::args().skip(1).any(|a| a == "--clipboard");
     let ages = std::env::args().skip(1).any(|a| a == "--session-age");
+    let pointer = std::env::args().skip(1).any(|a| a == "--pointer");
     // The viewer first: its Hello says the size and scale a session started
     // for it should have.
     let mut viewer_r = BufReader::new(std::io::stdin());
@@ -467,6 +471,7 @@ fn main() -> ExitCode {
         let welcome = matches!(m, ToViewer::Welcome { .. });
         let m = match m {
             ToViewer::Clip(_) if !clipboard => continue,
+            ToViewer::Shape { .. } if !pointer => continue,
             ToViewer::Frame(mut f) => {
                 f.rects = f.rects.into_iter().map(|r| Rect::new(r.x, r.y, r.w, r.h, &r.data)).collect();
                 ToViewer::Frame(f)

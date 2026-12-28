@@ -60,6 +60,7 @@ fields: shorter or longer is an error, as is an unknown type.
 | 13 | Clip | the shared clipboard; see below |
 | 14 | Files | ticket u64, gives u8: not a viewer's to send; see Files below |
 | 15 | LogOut | (none): the session's own Log Out dialog, please; only after Outdated said that it can be had |
+| 16 | OwnPointer | (none): the viewer's own pointer shows the shape; only after Shape. See below |
 
 Widths and heights are 1 to 16,384.
 
@@ -82,6 +83,22 @@ session with Desktop, before Hello, on their own socket.
 | 6 | Clip | the shared clipboard; see below. Only to a viewer that runs `vergence-remote --clipboard` |
 | 7 | Outdated | log_out u8: the session is older than the Vergence installed there, and whether LogOut can be asked for. Only to a viewer that runs `vergence-remote --session-age` |
 | 8 | LoggedOut | (none): the session ended after LogOut and is gone; a new connection gets a new one |
+| 9 | Shape | shape u16: the pointer's shape there. Only to a viewer that runs `vergence-remote --pointer` |
+
+## One pointer
+
+The person's own pointer is over the picture already, and is never late: one
+drawn in the picture as well would lie under it. A viewer that runs
+`vergence-remote --pointer` is told the shape with Shape after Welcome (an
+older host passes over the option, and an older session never says it), and
+answers OwnPointer if it shows the shape itself. Shape then comes at each
+change, and the picture leaves the pointer out for as long as it is where this
+viewer last put it. Moved by somebody else, there or in another viewer, it is
+drawn again, until this viewer next moves it.
+
+The numbers are the cursor-shape protocol's (wp_cursor_shape_device_v1). 0 is no
+pointer to show here: a program there hid it, or draws a picture of its own,
+which has no number and is drawn in the view.
 
 ## A session older than what is installed
 

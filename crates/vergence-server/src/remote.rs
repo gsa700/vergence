@@ -121,6 +121,8 @@ pub struct Conn {
     waiting: Option<ToHost>,
     /// The clipboard shared with it (remote_clip.rs).
     pub clip: crate::remote_clip::Clip,
+    /// The pointer's shape as last told, once its own pointer takes it.
+    shape: Option<u16>,
     /// Keys and mouse buttons this viewer holds down here: let go when it
     /// goes, so no key stays down on this machine (a Ctrl held across a
     /// disconnect turned Shift+F into Find).
@@ -456,6 +458,7 @@ impl Server {
                     stream,
                     window: ((1280, 720), 1.0),
                     waiting: None,
+                    shape: None,
                     keys_down: Vec::new(),
                     buttons_down: Vec::new(),
                 });
@@ -543,6 +546,8 @@ impl Server {
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
+                        let shape = crate::native::cursor_number(&self.pointer_image.status);
+                        send(&writer, &ToViewer::Shape { shape });
                         if let Some(c) = self.remote.conns.iter().find(|c| c.id == conn) {
                             c.clip.greet();
                         }
@@ -607,6 +612,13 @@ impl Server {
                 send(&writer, &ToViewer::Privacy { on: self.lock.on && self.lock.curtain });
             }
             ToHost::Clip(m) => self.remote_clip(c, m),
+            ToHost::OwnPointer => {
+                if let Some(view) = self.remote.conns[c].view {
+                    crate::drm::remote_own_pointer(self, view);
+                    // (0: told at the next look, whatever it is by then.)
+                    self.remote.conns[c].shape.get_or_insert(0);
+                }
+            }
             ToHost::Bye => self.remote_close(conn),
         }
     }
@@ -722,6 +734,7 @@ impl Server {
             ToHost::Pointer { x, y } => {
                 if let Some(p) = crate::drm::remote_to_logical(self, view, x, y) {
                     self.touch_mouse_back();
+                    crate::drm::remote_put(self, view, p);
                     self.pointer_to(p, now);
                 }
             }
@@ -916,6 +929,12 @@ impl Server {
                 self.remote_left(c);
             }
         }
+        // The pointer's shape, ahead of the pictures: a slow link has few of those.
+        let shape = crate::native::cursor_number(&self.pointer_image.status);
+        for c in self.remote.conns.iter_mut().filter(|c| c.shape.is_some_and(|s| s != shape)) {
+            c.shape = Some(shape);
+            send(&c.writer, &ToViewer::Shape { shape });
+        }
         let ready: Vec<(u32, u32)> =
             self.remote.conns.iter().filter(|c| c.flow.room()).filter_map(|c| c.view.map(|v| (c.id, v))).collect();
         for (conn, view) in ready {
@@ -994,6 +1013,7 @@ mod tests {
             id: 1,
             view,
             clip: crate::remote_clip::Clip::new(mpsc::channel().0, Default::default()),
+            shape: None,
             writer: mpsc::channel().0,
             flow: Default::default(),
             seq: 0,

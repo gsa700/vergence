@@ -233,7 +233,8 @@ struct State {
     /// The scene being drawn has had its frame already (native_frames).
     frame_early: bool,
     /// The pointer's shape over it, as it asked (step 4).
-    cursor: smithay::input::pointer::CursorIcon,
+    /// None: hidden over it.
+    cursor: Option<smithay::input::pointer::CursorIcon>,
     /// Its meaning as last sent (Contract 3): the focused widget, the caret, the tree.
     meaning: Option<crate::meaning::WindowMeaning>,
     /// The server's menu open over it, as meaning (bookmark menus milestone
@@ -313,7 +314,7 @@ impl State {
             picture_damage: std::collections::VecDeque::new(),
             frame_wanted: false,
             frame_early: false,
-            cursor: smithay::input::pointer::CursorIcon::Default,
+            cursor: Some(smithay::input::pointer::CursorIcon::Default),
             meaning: None,
             menu: None,
             bar: None,
@@ -720,7 +721,8 @@ impl NativeWindow {
         focus.and_then(|r| self.region_window(r)).unwrap_or_else(|| self.clone())
     }
 
-    pub fn cursor(&self) -> smithay::input::pointer::CursorIcon {
+    /// The pointer's shape over it; None: it is hidden there.
+    pub fn cursor(&self) -> Option<smithay::input::pointer::CursorIcon> {
         // Over a region: the shape its own program asked for.
         let over = {
             let s = self.state.lock().unwrap();
@@ -1408,7 +1410,8 @@ impl Server {
             }
             WinRequest::Cursor { window, shape } => {
                 if let Some(Win::Native(n)) = self.natives.get(&(client, window)).cloned() {
-                    n.state.lock().unwrap().cursor = cursor_icon(shape);
+                    let icon = (shape != vergence_protocol::window::shape::NONE).then(|| cursor_icon(shape));
+                    n.state.lock().unwrap().cursor = icon;
                     // Shown at once if the pointer is on it (an embedded window's:
                     // on its host, over its region).
                     let on = match n.embed_of {
@@ -1423,8 +1426,10 @@ impl Server {
                     if let Some(on) = on {
                         let id = self.win_id(&on);
                         if self.input.seat.pointer_focus() == Some(vergence_seat::Target::Native(id)) {
-                            self.pointer_image.status =
-                                smithay::input::pointer::CursorImageStatus::Named(cursor_icon(shape));
+                            self.pointer_image.status = icon.map_or(
+                                smithay::input::pointer::CursorImageStatus::Hidden,
+                                smithay::input::pointer::CursorImageStatus::Named,
+                            );
                         }
                     }
                 }
@@ -2371,6 +2376,13 @@ pub fn cursor_icon(shape: u16) -> smithay::input::pointer::CursorIcon {
     }
 }
 
+/// The number of the shape shown, for another computer to show it too; 0: none,
+/// or a picture of a program's own.
+pub fn cursor_number(shown: &smithay::input::pointer::CursorImageStatus) -> u16 {
+    let smithay::input::pointer::CursorImageStatus::Named(icon) = shown else { return 0 };
+    (1..=34).find(|n| cursor_icon(*n) == *icon).unwrap_or(1)
+}
+
 impl Server {
     /// The pointer came onto a native window (the seat's Enter, dispatch.rs).
     pub fn native_enter(&mut self, w: &Win, pos: Point<f64, Logical>) {
@@ -3220,6 +3232,12 @@ mod tests {
         assert_eq!(cursor_icon(34), C::ZoomOut);
         assert_eq!(cursor_icon(0), C::Default, "not a shape");
         assert_eq!(cursor_icon(35), C::Default, "past the protocol's last");
+        use smithay::input::pointer::CursorImageStatus as Shown;
+        for n in 1..=34 {
+            assert_eq!(super::cursor_number(&Shown::Named(cursor_icon(n))), n, "there and back");
+        }
+        assert_eq!(super::cursor_number(&Shown::Hidden), 0);
+        assert_eq!(super::cursor_number(&Shown::Named(C::AllResize)), 1, "not in the protocol: the arrow");
     }
 
     #[test]

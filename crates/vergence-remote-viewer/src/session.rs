@@ -29,7 +29,7 @@ use vergence_remote::ear::{self, Ear};
 use vergence_remote::proto::ToHost;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
-use vergence_ui::{App, Bar, BarButton, BarRow, Button, Frame, Input, Waker, Window};
+use vergence_ui::{App, Bar, BarButton, BarRow, Button, Cursor, Frame, Input, Waker, Window};
 use vergence_widgets::ask::{Ask, Front, Said};
 
 /// A tile's side in pixels.
@@ -134,6 +134,10 @@ pub struct Viewer {
     not_now: bool,
     /// The connection is made again, after that session was logged out of.
     again: bool,
+    /// The pointer is on the picture; and it shows the far one's shape itself,
+    /// as the far computer was told (which leaves its own out of the picture).
+    on_picture: bool,
+    own_pointer: bool,
     /// The question whether to close with files on their way, and its answer.
     closing: Option<Front>,
     said: Rc<Cell<Option<Said>>>,
@@ -188,6 +192,8 @@ impl Viewer {
             following: false,
             not_now: false,
             again: false,
+            on_picture: false,
+            own_pointer: false,
             closing: None,
             said: Rc::default(),
             ear: None,
@@ -314,6 +320,20 @@ impl Viewer {
         })
     }
 
+    /// The shape for the pointer here: the far one's while it is on the picture.
+    fn shape(&self) -> Cursor {
+        let far = self
+            .session
+            .as_ref()
+            .filter(|_| self.own_pointer && self.on_picture && self.over.is_none())
+            .and_then(|s| s.shared.lock().ok().filter(|sh| sh.state == State::Live).and_then(|sh| sh.shape));
+        match far {
+            None => Cursor::Default,
+            Some(0) => Cursor::Hidden,
+            Some(n) => Cursor::Shape(n),
+        }
+    }
+
     /// Logged out of, as asked: connected again, to a new session.
     fn connect_again(&mut self, window: &mut Window) {
         self.end(window);
@@ -326,6 +346,7 @@ impl Viewer {
         self.sound = None;
         self.word = None;
         self.not_now = false;
+        self.own_pointer = false;
         self.again = true;
     }
 
@@ -614,6 +635,12 @@ impl App for Viewer {
             self.end(window);
             return window.close();
         }
+        let told = |s: &Session| s.shared.lock().is_ok_and(|sh| sh.shape.is_some());
+        if !self.own_pointer && !self.view_only && self.session.as_ref().is_some_and(told) {
+            self.own_pointer = true;
+            self.send(ToHost::OwnPointer);
+        }
+        window.set_cursor(self.shape());
         window.redraw();
     }
 
@@ -704,7 +731,14 @@ impl App for Viewer {
             Input::Button { pressed: true, .. } if !self.captured => window.capture_keys(true),
             _ => {}
         }
-        if self.on_lines(input, window) {
+        match input {
+            Input::PointerMoved { x, y } => self.on_picture = self.to_view(*x, *y).is_some(),
+            Input::PointerLeft => self.on_picture = false,
+            _ => {}
+        }
+        let on_lines = self.on_lines(input, window);
+        window.set_cursor(self.shape());
+        if on_lines {
             return;
         }
         match input {
