@@ -385,7 +385,13 @@ impl Server {
                 self.bar_cursor(pos).unwrap_or(CursorIcon::Default)
             }
             Some(Target::Native(id)) if self.shapes_shown(id) => {
-                self.input.wins.get(&id).and_then(|w| w.native()).map(|n| n.cursor()).unwrap_or(CursorIcon::Default)
+                match self.input.wins.get(&id).and_then(|w| w.native()).map(|n| n.cursor()) {
+                    Some(None) => {
+                        self.pointer_image.status = CursorImageStatus::Hidden;
+                        return;
+                    }
+                    icon => icon.flatten().unwrap_or(CursorIcon::Default),
+                }
             }
             _ => CursorIcon::Default,
         };

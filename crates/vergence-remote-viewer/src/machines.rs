@@ -5,10 +5,12 @@
 //! Choosing one opens its window; each machine is a window of its own.
 //!
 //! Beside each, the size of the desktop there when that computer has no
-//! monitor in use: the window's, or a fixed one, which is less work for a
-//! small computer and for a slow connection. In a file of its own,
-//! `remote-desktops` ("HOST 1920x1080" a line), which older versions of this
-//! program do not read and so do not lose.
+//! monitor in use: the window's, or a fixed one (it "looks like" that size, in
+//! a window of any), and that one's picture: sharp, with the window's own
+//! pixels, or light, which is less work for a small computer and for a slow
+//! connection. In files of their own, `remote-desktops` ("HOST 1920x1080" a
+//! line) and `remote-light` ("HOST on"), which older versions of this program
+//! do not read and so do not lose.
 
 use std::path::PathBuf;
 
@@ -28,15 +30,22 @@ pub enum Msg {
     Offer(String),
     /// A computer's desktop size: its place in [`SIZES`], after "the window's".
     Desktop(String, usize),
+    /// Its picture: sharp or light, by its place in [`PICTURES`].
+    Picture(String, usize),
 }
 
 /// The fixed desktop sizes offered.
 const SIZES: &[(u32, u32)] = &[(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)];
 
+/// How a fixed size is drawn.
+const PICTURES: &[&str] = &["Sharp", "Light"];
+
 pub struct Machines {
     list: Vec<String>,
     /// The desktop sizes chosen, by computer.
     desktops: Vec<(String, (u32, u32))>,
+    /// Whether the picture is light, where that was chosen.
+    light: Vec<(String, bool)>,
     typed: String,
     /// Hosts from ~/.ssh/config not on the list yet.
     offered: Vec<String>,
@@ -67,6 +76,11 @@ pub fn desktop_of(host: &str) -> Option<(u32, u32)> {
     desktops().into_iter().find(|(h, _)| h == host).map(|(_, size)| size)
 }
 
+/// Whether the picture of a size chosen for `host` is to be light.
+pub fn light_of(host: &str) -> bool {
+    chosen(LIGHT, host).unwrap_or(false)
+}
+
 /// Whether `host`'s sound is to be heard here, as last chosen in its window.
 pub fn sound_of(host: &str) -> Option<bool> {
     chosen(SOUND, host)
@@ -90,10 +104,11 @@ pub fn keep_clipboard(host: &str, on: bool) {
     }
 }
 
-/// What was chosen in the computers' windows, a file for each switch:
+/// What was chosen in the list and in the computers' windows, a file for each switch:
 /// "HOST on" or "HOST off" a line.
 const SOUND: &str = "remote-sound";
 const CLIPBOARD: &str = "remote-clipboard";
+const LIGHT: &str = "remote-light";
 
 fn chosen(file: &str, host: &str) -> Option<bool> {
     choices(file).into_iter().find(|(h, _)| h == host).map(|(_, on)| on)
@@ -171,8 +186,14 @@ fn sane(host: &str) -> bool {
 
 impl Machines {
     pub fn new() -> Machines {
-        let mut m =
-            Machines { list: list(), desktops: desktops(), typed: String::new(), offered: Vec::new(), notice: None };
+        let mut m = Machines {
+            list: list(),
+            desktops: desktops(),
+            light: choices(LIGHT),
+            typed: String::new(),
+            offered: Vec::new(),
+            notice: None,
+        };
         m.offer();
         m
     }
@@ -252,13 +273,23 @@ impl Program for Machines {
             let mut rows: Vec<Element<Msg>> = Vec::new();
             for (i, h) in self.list.iter().enumerate() {
                 let (sizes, at) = self.sizes(h);
-                let names = std::iter::once("Fit the window".to_string())
-                    .chain(sizes.iter().map(|(w, t)| format!("{w} × {t}")))
+                let names = std::iter::once("Follow the window".to_string())
+                    .chain(sizes.iter().map(|(w, t)| format!("Looks like {w} × {t}")))
                     .collect();
-                let host = h.clone();
+                let light = self.light.iter().any(|(l, on)| l == h && *on);
+                let (host, of) = (h.clone(), h.clone());
+                // (The window's own size is always drawn with its pixels.)
+                let picture = (at > 0).then(|| {
+                    choice(PICTURES.iter().map(|p| p.to_string()).collect(), Some(light as usize), move |i| {
+                        Msg::Picture(of.clone(), i)
+                    })
+                    .width(Length::Fixed(80.0))
+                    .name(format!("Picture of {h}"))
+                });
                 if i > 0 {
                     rows.push(rule());
                 }
+                // The computer, and under it how its desktop is to be.
                 rows.push(
                     row(vec![
                         button(label(h.clone()).mono().width(Length::FILL))
@@ -267,9 +298,6 @@ impl Program for Machines {
                             .on_press(Msg::Open(h.clone()))
                             .width(Length::FILL)
                             .name(format!("Open {h}")),
-                        choice(names, Some(at), move |i| Msg::Desktop(host.clone(), i))
-                            .width(Length::Fixed(150.0))
-                            .name(format!("Desktop size on {h}")),
                         button(label("Remove").size(12.0))
                             .padding(Padding::hv(3.0, 10.0))
                             .on_press(Msg::Remove(h.clone()))
@@ -279,6 +307,17 @@ impl Program for Machines {
                     .align(Align::Center)
                     .width(Length::FILL),
                 );
+                let mut choices = vec![
+                    choice(names, Some(at), move |i| Msg::Desktop(host.clone(), i))
+                        .width(Length::Fixed(190.0))
+                        .name(format!("Desktop size on {h}")),
+                ];
+                choices.extend(picture);
+                rows.push(
+                    panel(row(choices).spacing(6.0).align(Align::Center))
+                        .padding(Padding { top: 0.0, bottom: 6.0, left: 10.0, right: 10.0 })
+                        .width(Length::FILL),
+                );
             }
             items.push(
                 panel(column(rows).width(Length::FILL)).color(t.card).radius(8.0).padding(4.0).width(Length::FILL),
@@ -287,8 +326,9 @@ impl Program for Machines {
         if !self.list.is_empty() {
             items.push(
                 label(
-                    "The size is for a computer with no monitor in use. A fixed size is easier on a small computer or \
-                     a slow connection, and a larger window enlarges it.",
+                    "The size is for a computer with no monitor in use. With a fixed one, a larger window makes \
+                     everything larger, not the desktop roomier. A light picture is softer, and easier on a small \
+                     computer or a slow connection.",
                 )
                 .size(11.0)
                 .dim()
@@ -350,13 +390,14 @@ impl Program for Machines {
                     self.desktops.retain(|(h, _)| *h != host);
                     self.save_desktops();
                 }
-                for file in [SOUND, CLIPBOARD] {
+                for file in [SOUND, CLIPBOARD, LIGHT] {
                     let mut kept = choices(file);
                     if kept.iter().any(|(h, _)| *h == host) {
                         kept.retain(|(h, _)| *h != host);
                         write_choices(file, &kept);
                     }
                 }
+                self.light = choices(LIGHT);
                 self.offer();
             }
             Msg::Typed(s) => self.typed = s,
@@ -373,6 +414,11 @@ impl Program for Machines {
                 self.desktops.extend(size.map(|s| (host.clone(), s)));
                 self.notice = Some(format!("The size applies the next time you open {host}."));
                 self.save_desktops();
+            }
+            Msg::Picture(host, i) => {
+                keep_choice(LIGHT, &host, i == 1);
+                self.light = choices(LIGHT);
+                self.notice = Some(format!("The picture changes the next time you open {host}."));
             }
         }
     }

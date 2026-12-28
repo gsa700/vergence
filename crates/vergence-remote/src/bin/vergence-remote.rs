@@ -20,6 +20,8 @@
 //! size, at scale 1, instead of following the viewer's window, and its picture
 //! is never drawn larger (the viewer enlarges it): less for a small graphics
 //! chip to draw and for the network to carry. A session on monitors is as it is.
+//! With `--sharp` beside it that size is the desktop's room, drawn with the
+//! pixels of the viewer's window: a larger window has everything larger in it.
 //!
 //! `--clipboard`: the viewer shares its clipboard (clip.rs), so what the session
 //! says about its own is passed on. A viewer that does not ask, an older one,
@@ -34,6 +36,9 @@
 //!
 //! `--session-age`: the viewer is told when the session is older than the
 //! Vergence installed here now (age.rs), and may ask for its Log Out dialog.
+//!
+//! `--pointer`: the viewer is told the pointer's shape, for its own pointer to
+//! take in place of one drawn in the picture.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
@@ -135,16 +140,19 @@ fn start_session(px: (u32, u32), scale: f32, chosen: bool) -> Result<std::path::
 type Local = (BufReader<UnixStream>, BufWriter<UnixStream>);
 
 /// The session's socket at `path`, greeted with the viewer's Hello, the
-/// desktop's size said before it if there is one.
-fn greet(path: &std::path::Path, hello: &ToHost, desktop: Option<(u32, u32)>) -> Result<Local, String> {
+/// desktop's size said before it if there is one, and whether it is sharp.
+fn greet(path: &std::path::Path, hello: &ToHost, desktop: Option<((u32, u32), bool)>) -> Result<Local, String> {
     let r = vergence_remote::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let w = r.try_clone().map_err(|e| format!("no second handle on the socket: {e}"))?;
     let (mut r, mut w) = (BufReader::with_capacity(1 << 20, r), BufWriter::new(w));
     let said = |e: proto::Error| format!("the session: {e}");
     proto::write_opening(&mut w).map_err(|e| said(e.into()))?;
     proto::read_opening(&mut r).map_err(said)?;
-    if let Some((width, height)) = desktop {
+    if let Some(((width, height), sharp)) = desktop {
         ToHost::Desktop { width, height }.write(&mut w).map_err(|e| said(e.into()))?;
+        if sharp {
+            ToHost::Sharp.write(&mut w).map_err(|e| said(e.into()))?;
+        }
     }
     hello.write(&mut w).and_then(|_| w.flush()).map_err(|e| said(e.into()))?;
     Ok((r, w))
@@ -356,7 +364,9 @@ fn main() -> ExitCode {
     }
     let desktop = std::env::args().skip(1).find_map(|a| vergence_remote::desktop_size(a.strip_prefix("--desktop=")?));
     let clipboard = std::env::args().skip(1).any(|a| a == "--clipboard");
+    let sharp = std::env::args().skip(1).any(|a| a == "--sharp");
     let ages = std::env::args().skip(1).any(|a| a == "--session-age");
+    let pointer = std::env::args().skip(1).any(|a| a == "--pointer");
     // The viewer first: its Hello says the size and scale a session started
     // for it should have.
     let mut viewer_r = BufReader::new(std::io::stdin());
@@ -379,6 +389,10 @@ fn main() -> ExitCode {
         0 => {
             let ToHost::Hello { width, height, scale, .. } = hello else { unreachable!() };
             match desktop {
+                Some(size) if sharp => {
+                    let (px, scale) = vergence_remote::looks_like(size, (width, height));
+                    start_session(px, scale as f32, true)
+                }
                 Some(px) => start_session(px, 1.0, true),
                 None => start_session((width, height), scale, false),
             }
@@ -390,14 +404,15 @@ fn main() -> ExitCode {
         Err(e) => return bye(&mut viewer_w, &e),
     };
     // Only a session with no monitors has a desktop to size. One started before
-    // the option was known hangs up at it: greeted again without. (Its first
+    // an option was known hangs up at it: greeted again without. (Its first
     // word is waited for here: such a session asks nobody, so it comes at once.)
     let desktop = desktop.filter(|_| path.starts_with(vergence_remote::monitorless_dir()));
-    let sized = desktop.and_then(|d| {
-        let (mut r, w) = greet(&path, &hello, Some(d)).ok()?;
+    let as_sized = |sharp: bool| {
+        let (mut r, w) = greet(&path, &hello, Some((desktop?, sharp))).ok()?;
         let first = ToViewer::read(&mut r).ok()?;
         Some((r, w, Some(first)))
-    });
+    };
+    let sized = sharp.then(|| as_sized(true)).flatten().or_else(|| as_sized(false));
     let greeted = match sized {
         Some(s) => Ok(s),
         None => greet(&path, &hello, None).map(|(r, w)| (r, w, None)),
@@ -467,6 +482,7 @@ fn main() -> ExitCode {
         let welcome = matches!(m, ToViewer::Welcome { .. });
         let m = match m {
             ToViewer::Clip(_) if !clipboard => continue,
+            ToViewer::Shape { .. } if !pointer => continue,
             ToViewer::Frame(mut f) => {
                 f.rects = f.rects.into_iter().map(|r| Rect::new(r.x, r.y, r.w, r.h, &r.data)).collect();
                 ToViewer::Frame(f)

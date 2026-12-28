@@ -692,6 +692,8 @@ pub fn key_name_ok(name: &str) -> bool {
 /// [`WinRequest::Cursor`]'s shapes: the numbers of the cursor-shape
 /// protocol (wp_cursor_shape_device_v1), so the server reads one list.
 pub mod shape {
+    /// No pointer at all over the window (an older server shows the arrow).
+    pub const NONE: u16 = 0;
     pub const DEFAULT: u16 = 1;
     pub const POINTER: u16 = 4;
     pub const CROSSHAIR: u16 = 8;

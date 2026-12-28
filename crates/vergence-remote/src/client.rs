@@ -50,6 +50,8 @@ pub struct Shared {
     pub outdated: Option<bool>,
     /// It ended after that, and a new connection gets a new session.
     pub logged_out: bool,
+    /// The pointer's shape there, once told ([`ToViewer::Shape`]).
+    pub shape: Option<u16>,
 }
 
 /// The most of those held for a shell that does not take them. (A host that
@@ -97,6 +99,7 @@ impl Session {
             clip: Vec::new(),
             outdated: None,
             logged_out: false,
+            shape: None,
         }));
         let (tx, rx) = mpsc::channel::<ToHost>();
         let child: Arc<Mutex<Option<Child>>> = Arc::default();
@@ -297,6 +300,12 @@ fn run(
                     s.logged_out = true;
                 }
             }
+            ToViewer::Shape { shape } => {
+                if let Ok(mut s) = shared.lock() {
+                    s.shape = Some(shape);
+                }
+                wake();
+            }
             ToViewer::Bye { reason } => return reason,
         }
     }
@@ -306,11 +315,13 @@ fn run(
 /// questions it could not answer here (a password prompt has no terminal),
 /// or this machine's own `vergence-remote` for "localhost". `desktop`: the
 /// size of the desktop in a session with no monitors there, if it is not to
-/// follow the window. The clipboard is asked for too (whether it is shared is
-/// said once connected), and word of a session older than what is installed
-/// there. (A host too old to know an option passes over it.)
-pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
+/// follow the window; `sharp`: that is its room, drawn with the window's pixels.
+/// The clipboard is asked for too (whether it is shared is
+/// said once connected), word of a session older than what is installed
+/// there, and the pointer's shape. (A host too old to know an option passes over it.)
+pub fn command_for(host: &str, desktop: Option<(u32, u32)>, sharp: bool) -> Vec<String> {
     let size = desktop.map(|(w, h)| format!("--desktop={w}x{h}"));
+    let size = size.into_iter().chain((desktop.is_some() && sharp).then(|| "--sharp".to_string()));
     if host == "localhost" || host.is_empty() {
         return std::iter::once("vergence-remote".into()).chain(size).collect();
     }
@@ -325,6 +336,7 @@ pub fn command_for(host: &str, desktop: Option<(u32, u32)>) -> Vec<String> {
         "vergence-remote".into(),
         "--clipboard".into(),
         "--session-age".into(),
+        "--pointer".into(),
     ];
     command.extend(size);
     command
@@ -350,6 +362,7 @@ mod tests {
             clip: Vec::new(),
             outdated: None,
             logged_out: false,
+            shape: None,
         };
         assert!(shared(&["MEM-1"]).no_monitors());
         assert!(!shared(&["DP-1"]).no_monitors());

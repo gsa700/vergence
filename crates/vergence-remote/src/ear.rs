@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_sound_is_asked_for_on_a_connection_of_its_own() {
-        let c = command_for(&crate::client::command_for("desk", Some((1920, 1080)))).unwrap();
+        let c = command_for(&crate::client::command_for("desk", Some((1920, 1080)), true)).unwrap();
         assert_eq!(c[..5], ["ssh", "-o", "ControlMaster=no", "-o", "ControlPath=none"].map(String::from));
         assert_eq!(c[c.len() - 4..], ["--", "desk", "vergence-remote", "--sound"].map(String::from));
         assert_eq!(command_for(&["/x/vergence-remote".into()]).unwrap(), ["/x/vergence-remote", "--sound"]);

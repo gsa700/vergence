@@ -48,6 +48,45 @@ pub fn desktop_size(s: &str) -> Option<(u32, u32)> {
     ((640..=8192).contains(&px.0) && (400..=8192).contains(&px.1)).then_some(px)
 }
 
+/// The screen, in pixels and its scale, on which a desktop with the room of
+/// `size` fills a viewer's window of `window` pixels. Never drawn smaller than
+/// at scale 1 (the view is, for a smaller window), nor with more pixels than a
+/// view may have. The scale is in 120ths, as every screen's is: one between
+/// would be rounded there, and the room with it. So the window may be up to a
+/// hundredth larger, which the viewer leaves empty.
+pub fn looks_like(size: (u32, u32), window: (u32, u32)) -> ((u32, u32), f64) {
+    const MOST: f64 = 25_000_000.0;
+    let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    let fits = (window.0 as f64 / w).min(window.1 as f64 / h);
+    let scale = fits.min((MOST / (w * h)).sqrt()).min(8192.0 / w.max(h)).clamp(1.0, 8.0);
+    let steps = (scale * 120.0 + 1e-6).floor();
+    let px = |side: f64| (side * steps / 120.0).ceil() as u32;
+    ((px(w), px(h)), steps / 120.0)
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn a_desktop_keeps_its_room_in_any_window() {
+        use super::looks_like;
+        assert_eq!(looks_like((1280, 720), (2560, 1440)), ((2560, 1440), 2.0));
+        let (px, scale) = looks_like((1920, 1080), (2870, 1945));
+        assert_eq!(px, (2864, 1611), "as wide as the window, but for a hundredth");
+        assert_eq!(scale, 179.0 / 120.0);
+        for w in 1280..4000 {
+            let (px, scale) = looks_like((1600, 900), (w, 3000));
+            assert!(px.0 <= w.max(1600), "{w}: {px:?}");
+            for (side, room) in [(px.0, 1600.0), (px.1, 900.0)] {
+                assert_eq!((side as f64 / scale + 1e-6).floor(), room, "in a window {w} wide");
+            }
+        }
+        assert_eq!(looks_like((1920, 1080), (960, 540)), ((1920, 1080), 1.0), "a smaller window");
+        let (px, _) = looks_like((1280, 720), (16384, 16384));
+        assert!(px.0 <= 8192 && px.0 as u64 * px.1 as u64 <= 25_010_000, "{px:?}");
+        assert_eq!(looks_like((8192, 8192), (8192, 8192)), ((8192, 8192), 1.0));
+    }
+}
+
 /// This account's user id.
 pub fn uid() -> u32 {
     unsafe extern "C" {

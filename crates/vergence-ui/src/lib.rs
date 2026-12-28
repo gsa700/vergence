@@ -496,6 +496,11 @@ pub enum Cursor {
     /// A new part of something is about to be marked out (a crop): the
     /// toolkit's part chooser gives it, never an app.
     Crosshair,
+    /// No pointer: the window shows one of its own, or none is wanted.
+    Hidden,
+    /// Any other, by the cursor-shape protocol's number: another computer's
+    /// pointer, say. One that is not in it is the arrow.
+    Shape(u16),
 }
 
 /// Sides of the window, for resizing.
@@ -519,6 +524,8 @@ impl Cursor {
             Cursor::Grabbing => shape::GRABBING,
             Cursor::ColResize => shape::COL_RESIZE,
             Cursor::Crosshair => shape::CROSSHAIR,
+            Cursor::Hidden => shape::NONE,
+            Cursor::Shape(n) => n,
             Cursor::Resize(e) => match (e.top, e.bottom, e.left, e.right) {
                 (true, _, true, _) => shape::NW_RESIZE,
                 (true, _, _, true) => shape::NE_RESIZE,

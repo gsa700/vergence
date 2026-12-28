@@ -238,8 +238,8 @@ fn main() -> ExitCode {
                     }
                 }
                 ToViewer::Notice { text } => println!("notice: {text}"),
-                // (Neither is sent to a viewer that did not ask.)
-                ToViewer::Clip(_) | ToViewer::Outdated { .. } | ToViewer::LoggedOut => {}
+                // (None is sent to a viewer that did not ask.)
+                ToViewer::Clip(_) | ToViewer::Outdated { .. } | ToViewer::LoggedOut | ToViewer::Shape { .. } => {}
                 ToViewer::Privacy { on } => println!("privacy: {}", if on { "on" } else { "off" }),
                 ToViewer::Bye { reason } => return Err(format!("bye: {reason}")),
             }

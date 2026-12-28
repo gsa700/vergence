@@ -109,6 +109,8 @@ pub struct Conn {
     /// The size it wants for the desktop of a session with no monitors, if
     /// not its window's.
     desktop: Option<(u32, u32)>,
+    /// That is its room, drawn with the window's pixels, not at scale 1.
+    sharp: bool,
     /// Its window's pixels and scale, as last said.
     window: ((u32, u32), f32),
     /// It listens to the session's sound, and sees nothing: no viewer, and
@@ -121,6 +123,8 @@ pub struct Conn {
     waiting: Option<ToHost>,
     /// The clipboard shared with it (remote_clip.rs).
     pub clip: crate::remote_clip::Clip,
+    /// The pointer's shape as last told, once its own pointer takes it.
+    shape: Option<u16>,
     /// Keys and mouse buttons this viewer holds down here: let go when it
     /// goes, so no key stays down on this machine (a Ctrl held across a
     /// disconnect turned Shift+F into Find).
@@ -451,11 +455,13 @@ impl Server {
                     allowed: ssh.is_some() || local_allowed(),
                     ssh,
                     desktop: None,
+                    sharp: false,
                     listens: false,
                     carries: None,
                     stream,
                     window: ((1280, 720), 1.0),
                     waiting: None,
+                    shape: None,
                     keys_down: Vec::new(),
                     buttons_down: Vec::new(),
                 });
@@ -473,6 +479,10 @@ impl Server {
         // Said before Hello, and only kept here: nothing comes of it until then.
         if let ToHost::Desktop { width, height } = msg {
             self.remote.conns[c].desktop = Some((width.clamp(640, 8192), height.clamp(400, 8192)));
+            return;
+        }
+        if msg == ToHost::Sharp {
+            self.remote.conns[c].sharp = true;
             return;
         }
         if msg == ToHost::Listen {
@@ -543,6 +553,8 @@ impl Server {
                         }
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
+                        let shape = crate::native::cursor_number(&self.pointer_image.status);
+                        send(&writer, &ToViewer::Shape { shape });
                         if let Some(c) = self.remote.conns.iter().find(|c| c.id == conn) {
                             c.clip.greet();
                         }
@@ -554,12 +566,17 @@ impl Server {
                     }
                 }
             }
-            ToHost::Hello { .. } | ToHost::Desktop { .. } | ToHost::Listen | ToHost::Files { .. } | ToHost::LogOut => {}
+            ToHost::Hello { .. }
+            | ToHost::Desktop { .. }
+            | ToHost::Listen
+            | ToHost::Files { .. }
+            | ToHost::LogOut
+            | ToHost::Sharp => {}
             ToHost::Resize { width, height } => {
                 self.remote.conns[c].window.0 = (width, height);
                 if let Some(v) = self.remote.conns[c].view {
                     crate::drm::remote_resize(self, v, (width, height));
-                    if crate::monitorless() && self.remote.conns[c].desktop.is_none() {
+                    if crate::monitorless() && (self.remote.conns[c].desktop.is_none() || self.remote.conns[c].sharp) {
                         self.remote.screen_want = Some(((width, height), std::time::Instant::now()));
                     }
                 }
@@ -607,6 +624,13 @@ impl Server {
                 send(&writer, &ToViewer::Privacy { on: self.lock.on && self.lock.curtain });
             }
             ToHost::Clip(m) => self.remote_clip(c, m),
+            ToHost::OwnPointer => {
+                if let Some(view) = self.remote.conns[c].view {
+                    crate::drm::remote_own_pointer(self, view);
+                    // (0: told at the next look, whatever it is by then.)
+                    self.remote.conns[c].shape.get_or_insert(0);
+                }
+            }
             ToHost::Bye => self.remote_close(conn),
         }
     }
@@ -722,6 +746,7 @@ impl Server {
             ToHost::Pointer { x, y } => {
                 if let Some(p) = crate::drm::remote_to_logical(self, view, x, y) {
                     self.touch_mouse_back();
+                    crate::drm::remote_put(self, view, p);
                     self.pointer_to(p, now);
                 }
             }
@@ -853,7 +878,7 @@ impl Server {
     }
 
     /// The desktop of a session with no monitors as its one viewer wants it: a
-    /// size it chose, at scale 1; or its window's again, if the size there now
+    /// size it chose, at scale 1 or drawn with its window's pixels; or its window's again, if the size there now
     /// was another's choice. A window's size already stays as it is until the
     /// window is resized. Decided when a viewer comes and when one goes; with
     /// two looking, neither changes it under the other.
@@ -864,6 +889,7 @@ impl Server {
         let live = crate::drm::remote_ids(self);
         let Some(c) = self.remote.conns.iter().find(|c| c.view.is_some_and(|v| live.contains(&v))) else { return };
         let (px, scale) = match c.desktop {
+            Some(size) if c.sharp => vergence_remote::looks_like(size, c.window.0),
             Some(px) => (px, 1.0),
             None if self.remote.chosen => {
                 let ((w, h), scale) = c.window;
@@ -894,6 +920,10 @@ impl Server {
         if crate::drm::remote_count(self) != 1 {
             return;
         }
+        // A desktop of a size chosen keeps its room: its scale follows instead.
+        if self.remote.conns.iter().any(|c| c.view.is_some() && c.sharp && c.desktop.is_some()) {
+            return self.remote_desktop();
+        }
         let px = (px.0.clamp(640, 8192), px.1.clamp(400, 8192));
         let Some(screen) = crate::drm::memory_screens(self).into_iter().next() else { return };
         if let Err(e) = crate::drm::resize_memory_screen(self, &screen, px) {
@@ -915,6 +945,12 @@ impl Server {
                 tracing::info!("remote: connection {} ended from the desk", c.id);
                 self.remote_left(c);
             }
+        }
+        // The pointer's shape, ahead of the pictures: a slow link has few of those.
+        let shape = crate::native::cursor_number(&self.pointer_image.status);
+        for c in self.remote.conns.iter_mut().filter(|c| c.shape.is_some_and(|s| s != shape)) {
+            c.shape = Some(shape);
+            send(&c.writer, &ToViewer::Shape { shape });
         }
         let ready: Vec<(u32, u32)> =
             self.remote.conns.iter().filter(|c| c.flow.room()).filter_map(|c| c.view.map(|v| (c.id, v))).collect();
@@ -987,6 +1023,7 @@ mod tests {
     fn conn(view: Option<u32>, ssh: Option<&str>) -> Conn {
         Conn {
             desktop: None,
+            sharp: false,
             listens: false,
             carries: None,
             stream: None,
@@ -994,6 +1031,7 @@ mod tests {
             id: 1,
             view,
             clip: crate::remote_clip::Clip::new(mpsc::channel().0, Default::default()),
+            shape: None,
             writer: mpsc::channel().0,
             flow: Default::default(),
             seq: 0,

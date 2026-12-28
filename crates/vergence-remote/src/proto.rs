@@ -237,6 +237,15 @@ pub enum ToHost {
     /// [`ToViewer::Outdated`] said that it can be had. Answered by
     /// `vergence-remote`; the session, an older one, would not know it.
     LogOut,
+    /// The viewer's own pointer takes the shape of the one there: that one is
+    /// left out of the picture while it is where this viewer put it. Only
+    /// after [`ToViewer::Shape`] said that the session can.
+    OwnPointer,
+    /// The size in [`ToHost::Desktop`] is the room on the desktop, drawn with
+    /// the pixels of the viewer's window ([`crate::looks_like`]). Said by
+    /// `vergence-remote` for its `--sharp`, between Desktop and Hello, never by
+    /// a viewer.
+    Sharp,
 }
 
 /// What the host sends.
@@ -272,6 +281,13 @@ pub enum ToViewer {
     /// The session ended after that dialog was asked for, and is wholly gone:
     /// the next connection gets a new one.
     LoggedOut,
+    /// The pointer's shape there (the cursor-shape protocol's numbers; 0: none
+    /// to show, or one drawn in the picture): once after Welcome, and at each
+    /// change after [`ToHost::OwnPointer`]. Only to a viewer that asked for it
+    /// (`vergence-remote --pointer`).
+    Shape {
+        shape: u16,
+    },
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -436,6 +452,8 @@ impl ToHost {
                 14
             }
             ToHost::LogOut => 15,
+            ToHost::OwnPointer => 16,
+            ToHost::Sharp => 17,
         };
         frame_out(w, kind, &b)
     }
@@ -484,6 +502,8 @@ impl ToHost {
                 ToHost::Files { ticket, gives: f.u8()? != 0 }
             }
             15 => ToHost::LogOut,
+            16 => ToHost::OwnPointer,
+            17 => ToHost::Sharp,
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -547,6 +567,10 @@ impl ToViewer {
                 7
             }
             ToViewer::LoggedOut => 8,
+            ToViewer::Shape { shape } => {
+                b.extend(shape.to_be_bytes());
+                9
+            }
         };
         frame_out(w, kind, &b)
     }
@@ -589,6 +613,7 @@ impl ToViewer {
             6 => ToViewer::Clip(clip::Msg::get(&mut f)?),
             7 => ToViewer::Outdated { log_out: f.u8()? != 0 },
             8 => ToViewer::LoggedOut,
+            9 => ToViewer::Shape { shape: f.u16()? },
             _ => return Err(Error::Bad("an unknown message")),
         };
         f.done()?;
@@ -643,6 +668,8 @@ mod tests {
             ToHost::Clip(clip::Msg::Ready { id: 3 }),
             ToHost::Files { ticket: 1 << 40 | 9, gives: true },
             ToHost::LogOut,
+            ToHost::OwnPointer,
+            ToHost::Sharp,
         ];
         let mut b = Vec::new();
         for m in &to_host {
@@ -675,6 +702,7 @@ mod tests {
             }),
             ToViewer::Outdated { log_out: true },
             ToViewer::LoggedOut,
+            ToViewer::Shape { shape: 9 },
         ];
         let mut b = Vec::new();
         for m in &to_viewer {

@@ -3332,6 +3332,11 @@ struct RemoteView {
     /// The pointer left out of it (a recording's choice; viewers' views
     /// draw it).
     no_pointer: bool,
+    /// Its viewer's own pointer shows the shape (remote_own_pointer): this one
+    /// is left out while it is where that viewer last put it (`put`), and
+    /// drawn once something else moves it.
+    own_pointer: bool,
+    put: Option<Point<f64, Logical>>,
     /// Whether its screen is there, and how long it has not been; `gone`: it
     /// was unplugged, and what shows it ends.
     away: Away,
@@ -3475,7 +3480,11 @@ fn remote_frames(
         let was_capturing = state.capturing;
         state.capturing = was_capturing || r.record;
         // Far away: no pointer drawn (as a screenshot leaves it out).
-        let p_at = if r.no_pointer { Point::from((-1.0e9, -1.0e9)) } else { pointer_at };
+        // One that is a program's own picture is drawn: it has no shape to tell.
+        let named = matches!(state.pointer_image.status, smithay::input::pointer::CursorImageStatus::Named(_));
+        let there = r.put.is_some_and(|p| (p.x - pointer_at.x).abs() < 1.0 && (p.y - pointer_at.y).abs() < 1.0);
+        let left_out = r.no_pointer || (r.own_pointer && named && there);
+        let p_at = if left_out { Point::from((-1.0e9, -1.0e9)) } else { pointer_at };
         let elements: Vec<OutputElements> =
             screen_elements(state, renderer, output, geo, scale, p_at).into_iter().map(to_output).collect();
         state.remote.drawing = false;
@@ -3643,6 +3652,8 @@ pub fn remote_start(
         sent: Vec::new(),
         record: false,
         no_pointer: false,
+        own_pointer: false,
+        put: None,
         away: Away::new(screen_px),
         gone: false,
         screen_px,
@@ -3699,6 +3710,8 @@ pub fn record_view_start(
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
+        own_pointer: false,
+        put: None,
         away: Away::new(screen_px),
         gone: false,
         screen_px,
@@ -4310,6 +4323,20 @@ pub fn remote_to_logical(state: &Server, id: u32, x: f32, y: f32) -> Option<Poin
     let lx = (x as f64 / r.scale).clamp(0.0, (geo.size.w - 1).max(0) as f64);
     let ly = (y as f64 / r.scale).clamp(0.0, (geo.size.h - 1).max(0) as f64);
     Some(Point::from((geo.loc.x as f64 + lx, geo.loc.y as f64 + ly)))
+}
+
+/// View `id`'s viewer shows the pointer's shape itself from now on.
+pub fn remote_own_pointer(state: &mut Server, id: u32) {
+    if let Some(r) = state.backend.as_mut().and_then(|b| b.remotes.iter_mut().find(|r| r.id == id)) {
+        r.own_pointer = true;
+    }
+}
+
+/// View `id`'s viewer put the pointer at `at`.
+pub fn remote_put(state: &mut Server, id: u32, at: Point<f64, Logical>) {
+    if let Some(r) = state.backend.as_mut().and_then(|b| b.remotes.iter_mut().find(|r| r.id == id)) {
+        r.put = Some(at);
+    }
 }
 
 /// The remote views' ids.

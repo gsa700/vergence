@@ -52,6 +52,7 @@ fn viewer_samples() -> Vec<Vec<u8>> {
         bytes_of_viewer(&ToViewer::Privacy { on: true }),
         bytes_of_viewer(&ToViewer::Outdated { log_out: true }),
         bytes_of_viewer(&ToViewer::LoggedOut),
+        bytes_of_viewer(&ToViewer::Shape { shape: 9 }),
     ];
     out.extend(clip_samples().into_iter().map(|m| bytes_of_viewer(&ToViewer::Clip(m))));
     for (w, h) in [(16u32, 8u32), (64, 32), (33, 17)] {
@@ -98,6 +99,8 @@ fn host_samples() -> Vec<Vec<u8>> {
         ToHost::Listen,
         ToHost::Files { ticket: 77, gives: true },
         ToHost::LogOut,
+        ToHost::OwnPointer,
+        ToHost::Sharp,
     ];
     plain.into_iter().chain(clip_samples().into_iter().map(ToHost::Clip)).map(|m| bytes_of_host(&m)).collect()
 }

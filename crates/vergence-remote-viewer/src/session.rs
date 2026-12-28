@@ -10,7 +10,8 @@
 //! window's pointer, buttons, keys and scrolling sent as the host's own, and
 //! the view resized with the window (the host draws at exactly the window's
 //! pixels, so the picture is sharp, one pixel to one; at most at the size
-//! chosen for the desktop in the list, if one is, and enlarged here).
+//! chosen for the desktop in the list, if one is and its picture is to be light,
+//! and enlarged here).
 //!
 //! Its sound comes beside the picture, on a connection of its own (sound.rs),
 //! and the bar's button mutes it.
@@ -29,7 +30,7 @@ use vergence_remote::ear::{self, Ear};
 use vergence_remote::proto::ToHost;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
-use vergence_ui::{App, Bar, BarButton, BarRow, Button, Frame, Input, Waker, Window};
+use vergence_ui::{App, Bar, BarButton, BarRow, Button, Cursor, Frame, Input, Waker, Window};
 use vergence_widgets::ask::{Ask, Front, Said};
 
 /// A tile's side in pixels.
@@ -134,6 +135,10 @@ pub struct Viewer {
     not_now: bool,
     /// The connection is made again, after that session was logged out of.
     again: bool,
+    /// The pointer is on the picture; and it shows the far one's shape itself,
+    /// as the far computer was told (which leaves its own out of the picture).
+    on_picture: bool,
+    own_pointer: bool,
     /// The question whether to close with files on their way, and its answer.
     closing: Option<Front>,
     said: Rc<Cell<Option<Said>>>,
@@ -169,7 +174,8 @@ fn this_host() -> String {
 impl Viewer {
     /// A window for a session with `host` (an SSH destination, or "localhost").
     pub fn new(host: &str) -> Viewer {
-        Viewer::with_command(host, vergence_remote::client::command_for(host, crate::machines::desktop_of(host)))
+        let (size, sharp) = (crate::machines::desktop_of(host), !crate::machines::light_of(host));
+        Viewer::with_command(host, vergence_remote::client::command_for(host, size, sharp))
     }
 
     /// A window for a session through `command` (tests: a stand-in host).
@@ -188,6 +194,8 @@ impl Viewer {
             following: false,
             not_now: false,
             again: false,
+            on_picture: false,
+            own_pointer: false,
             closing: None,
             said: Rc::default(),
             ear: None,
@@ -314,6 +322,20 @@ impl Viewer {
         })
     }
 
+    /// The shape for the pointer here: the far one's while it is on the picture.
+    fn shape(&self) -> Cursor {
+        let far = self
+            .session
+            .as_ref()
+            .filter(|_| self.own_pointer && self.on_picture && self.over.is_none())
+            .and_then(|s| s.shared.lock().ok().filter(|sh| sh.state == State::Live).and_then(|sh| sh.shape));
+        match far {
+            None => Cursor::Default,
+            Some(0) => Cursor::Hidden,
+            Some(n) => Cursor::Shape(n),
+        }
+    }
+
     /// Logged out of, as asked: connected again, to a new session.
     fn connect_again(&mut self, window: &mut Window) {
         self.end(window);
@@ -326,6 +348,7 @@ impl Viewer {
         self.sound = None;
         self.word = None;
         self.not_now = false;
+        self.own_pointer = false;
         self.again = true;
     }
 
@@ -391,6 +414,9 @@ impl Viewer {
         // pixel to one when the host drew it at the window's size.
         let (aw, ah) = (frame.width, frame.height - frame.top);
         let k = (aw / self.size.0 as f32).min(ah / self.size.1 as f32);
+        // Less than a hundredth short of the window: not enlarged, which would
+        // only blur it (vergence_remote::looks_like).
+        let k = if (1.0..1.01).contains(&(k * frame.scale)) { 1.0 / frame.scale } else { k };
         // On whole device pixels: a tile at a fraction of a pixel is blended
         // at its edges, and the seams show as a faint grid.
         let snap = |v: f32| snap(v, frame.scale);
@@ -614,6 +640,12 @@ impl App for Viewer {
             self.end(window);
             return window.close();
         }
+        let told = |s: &Session| s.shared.lock().is_ok_and(|sh| sh.shape.is_some());
+        if !self.own_pointer && !self.view_only && self.session.as_ref().is_some_and(told) {
+            self.own_pointer = true;
+            self.send(ToHost::OwnPointer);
+        }
+        window.set_cursor(self.shape());
         window.redraw();
     }
 
@@ -704,7 +736,14 @@ impl App for Viewer {
             Input::Button { pressed: true, .. } if !self.captured => window.capture_keys(true),
             _ => {}
         }
-        if self.on_lines(input, window) {
+        match input {
+            Input::PointerMoved { x, y } => self.on_picture = self.to_view(*x, *y).is_some(),
+            Input::PointerLeft => self.on_picture = false,
+            _ => {}
+        }
+        let on_lines = self.on_lines(input, window);
+        window.set_cursor(self.shape());
+        if on_lines {
             return;
         }
         match input {
