@@ -15,7 +15,9 @@ const ID: (u32, u32) = (0x0765, 0x5020);
 
 /// The meters plugged in, whether or not this user may open them.
 pub fn found() -> Vec<PathBuf> {
-    found_in(Path::new("/sys/class/hidraw"))
+    // Another folder of the same shape: a test's, with a meter that is not there.
+    let class = std::env::var_os("VERGENCE_HIDRAW").map_or("/sys/class/hidraw".into(), PathBuf::from);
+    found_in(&class)
 }
 
 fn found_in(class: &Path) -> Vec<PathBuf> {

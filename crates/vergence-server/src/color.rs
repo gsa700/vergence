@@ -49,6 +49,11 @@ impl Colors {
         Colors { by, ..Default::default() }
     }
 
+    /// Settings' switch for this screen, as it is remembered.
+    pub fn switched(&mut self, on: bool) {
+        self.off = !on;
+    }
+
     /// Another program had the screens, or they were set up again.
     pub fn unknown(&mut self) {
         self.on = None;
@@ -268,6 +273,9 @@ impl Colors {
         if on {
             self.by = Some(kept(id)?.ok_or("there is no profile for this screen: it has not been measured")?);
             self.on = None;
+        } else if matches!(kept(id), Ok(None)) {
+            // Removed: nothing to go back to, whatever the switch says later.
+            self.by = None;
         }
         (self.off, self.filled) = (!on, on && filled);
         Ok(())

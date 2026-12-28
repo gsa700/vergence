@@ -359,6 +359,7 @@ impl App {
                 ));
             }
             items.push(self.group(Some("Display"), rows));
+            items.extend(self.color_group(o));
         }
         // Its picture is chosen on the Wallpaper page (settings milestone 1).
         if let Page::Screen(i) = self.page {

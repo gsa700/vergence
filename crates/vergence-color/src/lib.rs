@@ -15,9 +15,11 @@
 //! bounds checked, and one that makes no sense is an error, not a guess.
 
 mod correction;
+mod facts;
 mod profile;
 
 pub use correction::{Correction, Tables};
+pub use facts::{Facts, Off};
 pub use profile::Panel;
 
 pub type Three = [f64; 3];

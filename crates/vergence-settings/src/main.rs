@@ -32,6 +32,8 @@
 
 mod battery;
 mod bluetooth;
+mod color;
+use color::ColorMsg;
 mod compose;
 mod datetime;
 mod disp;
@@ -205,6 +207,7 @@ enum Message {
     Wifi(wifi::WifiMsg),
     /// The Bluetooth page (bluetooth.rs).
     Bluetooth(bluetooth::BluetoothMsg),
+    Color(ColorMsg),
     /// The VPN page (vpn.rs).
     Vpn(vpn::VpnMsg),
     /// Time to read the battery again (battery.rs).
@@ -418,6 +421,8 @@ struct App {
     bluetooth: Option<vergence_dm::bluetooth::Radio>,
     /// The Bluetooth page's devices, while it is open (bluetooth.rs).
     bt: bluetooth::Devices,
+    /// Calibrating the screens (color.rs).
+    color: color::ColorState,
     /// The VPN page's tunnels (vpn.rs).
     vpn: vpn::Vpns,
     /// The Battery page's state (battery.rs).
@@ -612,6 +617,7 @@ impl App {
             wifi: Default::default(),
             bluetooth: vergence_dm::bluetooth::state(),
             bt: Default::default(),
+            color: Default::default(),
             vpn: Default::default(),
             battery: Default::default(),
             notify_apps: Vec::new(),
@@ -947,6 +953,11 @@ impl App {
         } else {
             self.bluetooth_close();
         }
+        if matches!(p, Page::Screen(_)) {
+            self.color_open();
+        } else {
+            self.color_close();
+        }
         if p == Page::Vpn {
             self.vpn_open();
         } else {
@@ -1007,6 +1018,7 @@ impl App {
             Message::Wifi(m) => self.wifi_handle(m),
             Message::Bluetooth(m) => self.bluetooth_handle(m),
             Message::Vpn(m) => self.vpn_handle(m),
+            Message::Color(m) => self.color_message(m),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
             Message::Shell(m) => self.shell_message(m),
@@ -1068,6 +1080,9 @@ impl App {
                 self.open_page_wanted();
                 if let Some(o) = self.current_output() {
                     self.scale = o.base_scale as f32;
+                }
+                if matches!(self.page, Page::Screen(_)) {
+                    self.color_open();
                 }
                 // The primary's own entry (from before there was one) folds into the default.
                 if let Some(p) = self.primary()
@@ -1424,6 +1439,7 @@ impl Program for App {
         }
         self.login_shell_dialog(window);
         self.places_dialog(window);
+        self.color_dialog(window);
         if self.sound_wanted.is_some() {
             window.wake_after(sound::SOUND_TIMER, sound::SOUND_SETTLE_EVERY);
         }
@@ -1495,6 +1511,7 @@ impl Program for App {
     fn seen(&mut self, seen: bool, _window: &mut Window) {
         if !seen {
             self.vpn_pause();
+            self.color_close();
             if self.bluetooth_idle() {
                 self.bluetooth_close();
             }
@@ -1505,6 +1522,7 @@ impl Program for App {
         match self.page {
             Page::Vpn => self.vpn_open(),
             Page::Bluetooth => self.bluetooth_open(),
+            Page::Screen(_) => self.color_open(),
             _ => {}
         }
     }
@@ -1527,6 +1545,7 @@ impl Program for App {
         self.login_shell_dialog(window);
         // The dock's question, once the list it waited for has come.
         self.places_dialog(window);
+        self.color_dialog(window);
         any
     }
 

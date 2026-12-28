@@ -64,11 +64,16 @@ impl App {
             "Screens".to_string(),
             screens_page,
             Icon::Screen,
-            "screen display monitor scale resolution arrangement",
+            "screen display monitor scale resolution arrangement color colors calibrate calibration colorimeter profile icc",
         )];
         if multi {
             for (i, o) in self.outputs.iter().enumerate() {
-                screens.push((screen_label(o), Page::Screen(i), Icon::Screen, "screen display monitor scale"));
+                screens.push((
+                    screen_label(o),
+                    Page::Screen(i),
+                    Icon::Screen,
+                    "screen display monitor scale color colors calibrate calibration colorimeter profile icc",
+                ));
             }
         }
         let mut groups = vec![

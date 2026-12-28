@@ -19,6 +19,8 @@
 //     distance = "desktop"    # optional: laptop | desktop | tv (else guessed)
 //     scale = 2.0             # optional: the screen's scale, chosen; else the default
 //     vrr = "fullscreen"      # optional: variable refresh, off | fullscreen | always
+//     correct-colors = false  # optional: not corrected by its calibration (color.rs)
+//     light = "fluoride"      # optional: its kind of light, for the next calibration (Settings')
 //
 //     [[displays.arrangement]]   # where the screens sit, per monitor setup
 //     setup = "<profile key>"    # (the set of connected EDIDs, as window memory)
@@ -67,6 +69,9 @@ pub struct ScreenConfig {
     /// Variable refresh (FreeSync, Adaptive-Sync), where the screen can:
     /// "off", "fullscreen" (the default) or "always".
     pub vrr: Option<String>,
+    /// Whether its colors are corrected, where it has been calibrated.
+    #[serde(rename = "correct-colors")]
+    pub correct_colors: Option<bool>,
 }
 
 /// When a screen that can change its refresh to meet the frames does so.
@@ -187,6 +192,11 @@ impl DisplaysConfig {
     /// A screen's variable refresh choice (the default when none is written).
     pub fn vrr_for(&self, id: &str) -> Vrr {
         self.screen(id).and_then(|s| s.vrr.as_deref()).map_or(Vrr::default(), Vrr::parse)
+    }
+
+    /// Whether a calibrated screen's colors are corrected (yes, unless switched off).
+    pub fn correct_for(&self, id: &str) -> bool {
+        self.screen(id).and_then(|s| s.correct_colors).unwrap_or(true)
     }
 
     pub fn size(&self) -> f64 {
@@ -455,6 +465,12 @@ mod tests {
         assert_eq!(c.vrr_for("c"), Vrr::Fullscreen);
         assert_eq!(c.vrr_for("unknown"), Vrr::Fullscreen);
         assert_eq!(Vrr::parse("nonsense"), Vrr::Fullscreen);
+    }
+
+    #[test]
+    fn colors_are_corrected_unless_switched_off() {
+        let c = cfg("[[displays.screen]]\nid = \"a\"\ncorrect-colors = false\n[[displays.screen]]\nid = \"b\"\n");
+        assert!(!c.correct_for("a") && c.correct_for("b") && c.correct_for("unknown"));
     }
 }
 
