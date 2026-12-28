@@ -11,8 +11,14 @@ pub(crate) const REPEAT_RATE: i64 = 30;
 
 /// What Caps Lock does, as the page names it and desktop.toml keeps it (the
 /// server turns it into an xkb option, settings.rs).
-const CAPS_LOCK: [(&str, &str); 5] =
-    [("Caps Lock", "caps"), ("Off", "off"), ("Ctrl", "ctrl"), ("Escape", "escape"), ("Backspace", "backspace")];
+const CAPS_LOCK: [(&str, &str); 6] = [
+    ("Caps Lock", "caps"),
+    ("Off", "off"),
+    ("Ctrl", "ctrl"),
+    ("Escape", "escape"),
+    ("Backspace", "backspace"),
+    ("Hand (hold)", "hand"),
+];
 /// The Compose key: pressed, then two keys, types a letter the keyboard has
 /// no key for (e then ' for é).
 const COMPOSE: [(&str, &str); 4] =
@@ -115,7 +121,7 @@ impl App {
         let special = vec![
             setting(
                 "Caps Lock",
-                "What the Caps Lock key does: its own job, nothing at all, or another key's.",
+                "What the Caps Lock key does: its own job, nothing at all, or another key's. Hand: while it is held, a drag moves the page in Navigate and Reader.",
                 choice(names(&CAPS_LOCK), Some(chosen(&CAPS_LOCK, &keyboard_text(d, "caps-lock"))), Message::CapsLock)
                     .width(Length::Fixed(180.0))
                     .name("Caps Lock"),

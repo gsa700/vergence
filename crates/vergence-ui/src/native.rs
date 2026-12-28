@@ -980,6 +980,7 @@ impl<'a> Native<'a> {
                 self.tell(window, Input::Pinch { x, y, scale: scale as f32, turn: turn as f32, phase })?;
             }
             WinEvent::Gesture { .. } => {}
+            WinEvent::Hand { window, held } => self.tell(window, Input::Hand { held })?,
             WinEvent::Touch { window, id, phase, x, y, .. } => {
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let (x, y) = (x as f32, y as f32 + self.windows[i].inset);

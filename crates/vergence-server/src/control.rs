@@ -263,8 +263,9 @@ impl Server {
                     Some("ctrl") | Some("control") => 29,
                     Some("shift") => 42,
                     Some("super") => 125,
+                    Some("caps") => 58,
                     Some(a) if letter(a).is_some() => letter(a).unwrap_or(0),
-                    _ => return "hold|let-go alt|ctrl|shift|super|<a-z>".into(),
+                    _ => return "hold|let-go alt|ctrl|shift|super|caps|<a-z>".into(),
                 };
                 use smithay::backend::input::{InputTime, KeyState};
                 let state = if cmd == "hold" { KeyState::Pressed } else { KeyState::Released };

@@ -238,11 +238,15 @@
 //! `WinEvent::ClipboardOffer`, the copy's mark
 //! ([`crate::window::COPY_MARK`]). An older program is not told it: it may
 //! know its own copy by the kinds alone.
+//!
+//! Version 74: the Hand key (Caps Lock, where the person chose so) held or let
+//! go is told to the native window under the pointer, whichever has the
+//! keyboard (`WinEvent::Hand`): a drag then moves what it shows.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 73;
+pub const VERSION: u32 = 74;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

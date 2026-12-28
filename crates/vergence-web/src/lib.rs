@@ -1189,6 +1189,11 @@ impl WebView {
         self.send(e);
     }
 
+    /// Where scrolling goes from now on, the page hearing of no motion.
+    pub fn scroll_from(&mut self, x: f64, y: f64) {
+        self.pointer = (x, y);
+    }
+
     /// Scrolling: a wheel by notches (`v120`), a touchpad by `dx`, `dy` points.
     pub fn scroll(&mut self, time: u32, source: u8, dx: f64, dy: f64, v120x: i32, v120y: i32) {
         let (x, y) = self.pointer;

@@ -266,6 +266,7 @@ pub struct Server {
     pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Server>,
     /// The pointer image: themed shapes at each output's scale, or a client's surface.
     pub pointer_image: crate::cursor::Pointer,
+    pub hand: crate::native::Hand,
     /// Drawing on change (wake.rs): an event-loop source ran since idle
     /// screens were last looked at.
     pub changed: bool,
@@ -480,6 +481,7 @@ impl Server {
             session: None,
             loop_handle: event_loop.handle(),
             pointer_image: crate::cursor::Pointer::load(),
+            hand: Default::default(),
             changed: false,
             full_redraws: 0,
             redraw_at: None,

@@ -2383,7 +2383,45 @@ pub fn cursor_number(shown: &smithay::input::pointer::CursorImageStatus) -> u16 
     (1..=34).find(|n| cursor_icon(*n) == *icon).unwrap_or(1)
 }
 
+/// The Hand key: whether it is held, and the window told so (its client and id).
+#[derive(Default)]
+pub struct Hand {
+    pub held: bool,
+    told: Option<(u32, u32)>,
+}
+
 impl Server {
+    /// The window under the pointer (the region's, in one that has regions; the
+    /// one a held button belongs to) told that the Hand key is held, and the
+    /// one before that it is not. After each move of the pointer, so it costs
+    /// nothing while the key is up.
+    pub fn hand_follow(&mut self) {
+        if !self.hand.held && self.hand.told.is_none() {
+            return;
+        }
+        let under = match self.input.seat.pointer_focus() {
+            Some(vergence_seat::Target::Native(id)) if self.hand.held && !self.lock.on => {
+                self.input.wins.get(&id).and_then(|w| w.native()).map(|n| {
+                    let region = {
+                        let s = n.state.lock().unwrap();
+                        s.grab_region.or(s.pointer_region)
+                    };
+                    region.and_then(|r| n.region_window(r)).map_or((n.client, n.id), |e| (e.client, e.id))
+                })
+            }
+            _ => None,
+        };
+        if under == self.hand.told {
+            return;
+        }
+        for (to, held) in [(self.hand.told, false), (under, true)] {
+            if let Some((client, window)) = to {
+                self.bus_send(client, ServerMsg::Window(WinEvent::Hand { window, held }));
+            }
+        }
+        self.hand.told = under;
+    }
+
     /// The pointer came onto a native window (the seat's Enter, dispatch.rs).
     pub fn native_enter(&mut self, w: &Win, pos: Point<f64, Logical>) {
         let Win::Native(n) = w else { return };

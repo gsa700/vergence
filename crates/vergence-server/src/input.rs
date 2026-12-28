@@ -42,6 +42,11 @@ impl Server {
         if key.mods_changed {
             self.update_lock_lights();
         }
+        // Caps Lock as the Hand key (evdev 58): whatever else takes the key.
+        if code.raw() == 58 + 8 {
+            self.hand.held = pressed && self.settings.hand;
+            self.hand_follow();
+        }
         // The elevation prompt takes every key while it shows (elevate.rs).
         if self.elevating() {
             if let Some(k) = self.seat.get_keyboard() {

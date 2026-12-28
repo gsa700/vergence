@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hand</title>
+<style>
+body { margin: 0; height: 6000px; width: 4000px; font: 20px sans-serif; }
+#box { position: absolute; left: 40px; top: 40px; width: 240px; height: 200px; overflow: auto; background: #dde; }
+#box div { height: 2000px; }
+#text { position: absolute; left: 340px; top: 40px; width: 1000px; }
+</style>
+<div id="box"><div>A box of its own</div></div>
+<p id="text">Words to select. Words to select. Words to select. Words to select. Words to select. Words to select.
+Words to select. Words to select. Words to select. Words to select. Words to select. Words to select.</p>
+<script>
+let downs = 0;
+const say = () => {
+  const chosen = String(getSelection()).length;
+  document.title = `hand ${Math.round(scrollX)} ${Math.round(scrollY)} ${Math.round(box.scrollTop)} ${downs} ${chosen}`;
+};
+addEventListener("mousedown", () => { downs++; say(); });
+addEventListener("scroll", say);
+box.addEventListener("scroll", say);
+document.addEventListener("selectionchange", say);
+say();
+</script>

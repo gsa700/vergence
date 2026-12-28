@@ -2555,6 +2555,7 @@ impl Service {
     /// server already has). Its program is told.
     fn close(&mut self, window: u32, ours: bool) {
         let Some(v) = self.views.remove(&window) else { return };
+        vergence_web::host::forget(window);
         let u = v.web.uri();
         if !u.is_empty() && u != "about:blank" {
             self.closed_at.push(std::time::Instant::now());
@@ -3443,6 +3444,7 @@ fn window_of_event(ev: &WinEvent) -> Option<u32> {
         | WinEvent::KeyboardEnter { window, .. }
         | WinEvent::KeyboardLeave { window, .. }
         | WinEvent::Key { window, .. }
+        | WinEvent::Hand { window, .. }
         | WinEvent::Gesture { window, .. } => *window,
         _ => return None,
     })
