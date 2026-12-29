@@ -189,6 +189,37 @@ pub fn parse(text: &str) -> List {
     parse_with(text, false)
 }
 
+/// The files a list names with `!#include` where a WebKit-based browser
+/// would read them: each one's line (from 0) and its name.
+pub fn includes(text: &str) -> Vec<(usize, String)> {
+    let mut kept: Vec<bool> = Vec::new();
+    let mut found = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let Some(rest) = line.trim().strip_prefix("!#") else { continue };
+        if let Some(name) = rest.strip_prefix("include") {
+            if kept.iter().all(|k| *k) {
+                found.push((n, name.trim().to_string()));
+            }
+        } else {
+            branch(&mut kept, rest);
+        }
+    }
+    found
+}
+
+/// Follows an `!#if`, `!#else` or `!#endif` (`rest`: the line after `!#`).
+fn branch(kept: &mut Vec<bool>, rest: &str) {
+    if let Some(cond) = rest.strip_prefix("if") {
+        kept.push(condition(cond.trim()));
+    } else if rest.starts_with("else") {
+        if let Some(k) = kept.last_mut() {
+            *k = !*k;
+        }
+    } else if rest.starts_with("endif") {
+        kept.pop();
+    }
+}
+
 /// Reads a list's text; `trusted`: its `trusted-*` scriptlets are taken
 /// (uBlock Origin's own lists), else counted and left out.
 pub fn parse_with(text: &str, trusted: bool) -> List {
@@ -201,15 +232,10 @@ pub fn parse_with(text: &str, trusted: bool) -> List {
             continue;
         }
         if let Some(rest) = line.strip_prefix("!#") {
-            if let Some(cond) = rest.strip_prefix("if") {
-                kept.push(condition(cond.trim()));
-            } else if rest.starts_with("else") {
-                if let Some(k) = kept.last_mut() {
-                    *k = !*k;
-                }
-            } else if rest.starts_with("endif") {
-                kept.pop();
-            } else if rest.starts_with("include") && kept.iter().all(|k| *k) {
+            if !rest.starts_with("include") {
+                branch(&mut kept, rest);
+            } else if kept.iter().all(|k| *k) {
+                // One nobody put in its place (vergence-web does, one deep).
                 list.filters += 1;
                 list.skip("included list");
             }
