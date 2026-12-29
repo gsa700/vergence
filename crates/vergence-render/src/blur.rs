@@ -18,7 +18,8 @@
 //! The bar is a strip, so one pass with no picture in between is cheap
 //! (3840 x 72 pixels at scale 2, a few dozen reads each). A dock, a menu or a
 //! whole frosted window is not: a screen's worth of pixels, every frame, so
-//! those keep to [`TAPS`] whatever the reach. [`FROST_SHADER`] is
+//! those keep to [`TAPS`] whatever the reach, and the server makes them
+//! small ([`shrink`]). [`FROST_SHADER`] is
 //! written for the GLES renderer the server composites with today (Smithay's
 //! texture-shader conventions: `tex`, `alpha`, `v_coords`, the `//_DEFINES_`
 //! line); it moves to vergence-render's own GPU renderer with Smithay's
@@ -223,6 +224,59 @@ void main() {
     }
     vec4 glass = vec4(mix(blurred.rgb, tint.rgb * blurred.a, tint.a), blurred.a);
     gl_FragColor = clear > 0.5 ? glass * (alpha * cover) : vec4(frosted, 1.0) * (alpha * cover);
+}
+"#;
+
+/// How much smaller, each way, a frost over a dock, a menu or a whole window is
+/// made: what is behind is shrunk, frosted there with the reach shrunk too, and
+/// stretched back ([`GLASS_SHADER`]). The blur leaves nothing finer than the
+/// small picture's pixels, and the many samples are taken for a sixteenth of
+/// them. A short reach is made at half the size, or whole (1).
+pub fn shrink(radius: f32) -> i32 {
+    match radius {
+        r if r >= 12.0 => 4,
+        r if r >= 6.0 => 2,
+        _ => 1,
+    }
+}
+
+/// A frost made small, stretched over its place, its corners rounded there:
+/// `texel`, `corner` and `bottom` as [`FROST_SHADER`]'s, in the place's pixels.
+pub const GLASS_SHADER: &str = r#"#version 100
+
+//_DEFINES_
+
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+
+uniform float alpha;
+varying vec2 v_coords;
+uniform vec2 texel;
+uniform float corner;
+uniform float bottom;
+
+void main() {
+    float cover = 1.0;
+    if (corner > 0.0) {
+        vec2 p = v_coords / texel;
+        float h = 1.0 / texel.y;
+        if (p.y < corner) {
+            vec2 c = vec2(clamp(p.x, corner, 1.0 / texel.x - corner), corner);
+            cover = clamp(corner - distance(p, c) + 0.5, 0.0, 1.0);
+        } else if (bottom > 0.5 && p.y > h - corner) {
+            vec2 c = vec2(clamp(p.x, corner, 1.0 / texel.x - corner), h - corner);
+            cover = clamp(corner - distance(p, c) + 0.5, 0.0, 1.0);
+        }
+    }
+    gl_FragColor = vec4(texture2D(tex, v_coords).rgb, 1.0) * (alpha * cover);
 }
 "#;
 
