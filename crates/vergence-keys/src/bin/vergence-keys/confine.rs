@@ -9,7 +9,7 @@ use std::path::Path;
 pub fn enter(folder: &Path) -> std::io::Result<()> {
     use std::ffi::{c_int, c_long};
     use std::io::Error;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     unsafe extern "C" {
         fn syscall(n: c_long, ...) -> c_long;
@@ -46,12 +46,15 @@ pub fn enter(folder: &Path) -> std::io::Result<()> {
         let place = std::fs::File::open(folder)?;
         let rule = Beneath { rights: handled & !(EXECUTE | MAKE_ODD), fd: place.as_raw_fd() };
         // SAFETY: a rule set of one 64-bit field, the size said; then one valid
-        // rule; every result is checked. The descriptor ends with the process.
+        // rule; every result is checked, and the set's descriptor closed.
         unsafe {
             let set = syscall(CREATE_RULESET, &raw const handled, 8usize, 0u32) as c_int;
-            if set < 0
-                || syscall(ADD_RULE, set, 1 as c_int, &raw const rule, 0u32) != 0
-                || syscall(RESTRICT_SELF, set, 0u32) != 0
+            if set < 0 {
+                return Err(Error::last_os_error());
+            }
+            let set = OwnedFd::from_raw_fd(set);
+            if syscall(ADD_RULE, set.as_raw_fd(), 1 as c_int, &raw const rule, 0u32) != 0
+                || syscall(RESTRICT_SELF, set.as_raw_fd(), 0u32) != 0
             {
                 return Err(Error::last_os_error());
             }

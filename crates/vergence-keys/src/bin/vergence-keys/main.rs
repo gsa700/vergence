@@ -267,7 +267,9 @@ impl Service {
             // Closed meanwhile: wiped as it is dropped.
             Some(Ok(_)) => {}
             Some(Err(e)) => {
-                eprintln!("vergence-keys: the store stays closed: {e}");
+                if !matches!(e, Error::Missing) {
+                    eprintln!("vergence-keys: the store stays closed: {e}");
+                }
                 self.failed = match e {
                     Error::Missing => None,
                     Error::WrongPassword => Some(State::OtherPassword),

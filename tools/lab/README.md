@@ -19,6 +19,10 @@ those machines.
   with the real vdm, as root in a virtual machine (in use, swapped, read-only,
   encrypted, failing, pulled out halfway, and asked for through the prompt).
   After any change to vdm's disks code.
+- `keys-vm/run.py VDM KEYS EXAMPLE`: the saved passwords' service with the real
+  vdm and PAM, as root in a virtual machine (logins, locks, sleep, vdm
+  restarted, the service stopped or killed). After any change to vdm's checks,
+  its sessions, or vergence-keys.
 - `fetch-gpu-reports.sh [host...]`: copy the boxes' GPU hang reports
   (`tools/gpu-report.sh`) off them.
 - `ups-tile`, `vtile-demo`, `autostart.desktop`: dock tiles fed by scripts

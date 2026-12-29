@@ -2570,9 +2570,10 @@ fn main() {
                         session_pids.insert(s.as_raw_fd(), p);
                     }
                     sessions.push((uid, s));
-                    // A session the login screen did not start has its service from here.
+                    // A session the login screen did not start has its service from here;
+                    // so has one whose login's yes is not read yet, with what was typed.
                     if let Some(person) = keys_person(uid) {
-                        let pair = logins.values_mut().find(|l| l.uid == uid && l.yes).and_then(|l| l.keys.take());
+                        let pair = logins.values_mut().find(|l| l.uid == uid).and_then(|l| l.keys.take());
                         services.start(person, pair);
                     }
                 }

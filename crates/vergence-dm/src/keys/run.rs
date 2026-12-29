@@ -204,6 +204,8 @@ impl Services {
                 r.person.name
             ));
         }
+        // Another that waited for this one to be gone, or nothing left of it.
+        self.tick();
         true
     }
 

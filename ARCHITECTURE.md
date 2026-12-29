@@ -388,6 +388,16 @@ limit.
   only the wallpaper and the lock while locked, keeps the typed password in
   locked, wiped memory (vergence-dm's `secret`), and asks vdm to check it.
   vdm locks every session before the machine sleeps.
+- **Saved passwords** open with the login and close with the lock. vdm runs
+  one service per person logged in at the machine, as that person
+  (`vergence-keys`, in libexec), and after PAM's yes hands it what was typed
+  and the machine's half of the key, down a private channel (vergence-dm's
+  `keys.rs`). The server tells it whether the desk is locked
+  (`passwords.rs`); `rules.rs` in vergence-keys says when the store may be
+  used. Two rules: a login or a lock never waits for it or fails because of
+  it, and whatever is not expected closes the store. When it is closed,
+  `keys.open` asks for the password at the elevation prompt. A session with no
+  monitors has none yet.
 - **Elevation:** vdm can carry out a short list of named actions for a
   program after the person approves them in a prompt the server draws
   (`elevate.rs` in both crates).
@@ -497,7 +507,7 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-diskfmt | GPT, MBR, FAT32 and exFAT writers: they write and seek, and never open a device or take a path | `src/lib.rs` |
-| vergence-keys | The store of saved passwords: its file format, the sealing (libsodium, called from here only), the recovery key, and saves that leave a whole store at every moment. No program uses it yet | `src/lib.rs`, `src/store.rs` |
+| vergence-keys | The store of saved passwords: its file format, the sealing (libsodium, called from here only), the recovery key, saves that leave a whole store at every moment, and the service that holds the open store. No window shows it yet | `src/lib.rs`, `src/store.rs`, `src/rules.rs`, `src/bin/vergence-keys/main.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
 | vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
 | vergence-markdown | Markdown read into a document tree (CommonMark and GitHub's tables, task lists, strikethrough, autolinks), each block with its source lines; draws nothing | `src/lib.rs` |
@@ -508,7 +518,7 @@ of its entry file saying what it is for and where to start.
 
 | Crate | What it is | Start at |
 |---|---|---|
-| vergence-dm | VDM: the root daemon `vdm`, PAM, the unlock protocol, the password buffer | `src/lib.rs`, `src/bin/vdm.rs` |
+| vergence-dm | VDM: the root daemon `vdm`, PAM, the unlock protocol, the password buffer, the saved passwords' service started and ended | `src/lib.rs`, `src/bin/vdm.rs`, `src/keys.rs` |
 | vergence-media | Removable drives and disk images: udisks2 on Linux, autofs on FreeBSD; the drive list (`drives::scan`), which the server's `drives.rs` watches and sends on the `Drives` topic | `src/lib.rs` |
 | vergence-sound | Sound outputs, volume, playback: OSS, ALSA, the PulseAudio protocol | `src/lib.rs` |
 | vergence-net | Network interfaces and a wpa_supplicant client | `src/lib.rs` |
