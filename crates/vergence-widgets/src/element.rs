@@ -1477,6 +1477,21 @@ pub fn drawing<M>(draw: impl Fn(&mut Scene, &mut Fonts, Rect, &Theme) + 'static)
     )
 }
 
+/// How far something is, 0 to 1; gray while nothing moves.
+pub fn progress<M>(part: f32, still: bool) -> Element<M> {
+    drawing(move |scene, _, r: Rect, t: &Theme| {
+        let r = Rect::new(r.x, r.y + (r.h - 6.0) / 2.0, r.w, 6.0);
+        scene.fill_rounded(r, 3.0, t.line);
+        scene.fill_rounded(
+            Rect::new(r.x, r.y, r.w * part.clamp(0.0, 1.0), r.h),
+            3.0,
+            if still { t.dim } else { t.accent },
+        );
+    })
+    .height(Length::Fixed(14.0))
+    .width(Length::FILL)
+}
+
 /// A web page, shown by vergence-web where this is laid out (as wide and
 /// tall as it may be): `view` is the program's handle on it (load, back,
 /// find, what the page said). The native road only; elsewhere a line says so.

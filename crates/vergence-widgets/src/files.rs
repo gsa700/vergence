@@ -1394,6 +1394,11 @@ pub fn ejectable(path: &Path) -> bool {
     drive_list().iter().any(|d| Path::new(&d.path) == path && d.ejectable)
 }
 
+/// Whether `path` is a drive plugged in, which Disks can erase.
+pub fn erasable(path: &Path) -> bool {
+    drive_list().iter().any(|d| Path::new(&d.path) == path && d.kind == DriveKind::Removable && d.mounted)
+}
+
 /// Whether what is mounted at `path` is a disk image (a FreeBSD md device or
 /// a Linux loop device), not a drive: nothing to pull out once let go of.
 pub fn is_image_mount(path: &Path) -> bool {

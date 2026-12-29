@@ -75,6 +75,32 @@ pub fn mount(devices: &[String]) {
     let _ = devices;
 }
 
+/// Has the automounter leave this drive alone until it is plugged in again: an
+/// image is written to it, and what is on it then is not for this computer. By
+/// the kernel's number for it (diskseq), which no other drive has until the
+/// computer is started anew. The server's automounter reads it.
+pub fn leave_alone(seq: u64) {
+    let Some(file) = left_alone_file() else { return };
+    let mut all = std::fs::read_to_string(&file).unwrap_or_default();
+    if !all.lines().any(|l| l == seq.to_string()) {
+        all.push_str(&format!("{seq}\n"));
+        let _ = std::fs::write(file, all);
+    }
+}
+
+/// Undoes [`leave_alone`]: nothing was written after all, or it is erased.
+pub fn mount_as_usual(seq: u64) {
+    let Some(file) = left_alone_file() else { return };
+    let all = std::fs::read_to_string(&file).unwrap_or_default();
+    let kept: String = all.lines().filter(|l| *l != seq.to_string()).map(|l| format!("{l}\n")).collect();
+    let _ = std::fs::write(file, kept);
+}
+
+fn left_alone_file() -> Option<std::path::PathBuf> {
+    // The session's own folder, gone when it ends.
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("vergence-drives-left-alone"))
+}
+
 /// Lets go of a whole drive ("sdb"), what is mounted of it or nothing: safe to
 /// unplug when this returns.
 pub fn eject_drive(disk: &str) -> Result<(), String> {

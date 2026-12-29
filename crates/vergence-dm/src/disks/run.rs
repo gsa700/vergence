@@ -48,6 +48,9 @@ const HAND_OVER: Duration = Duration::from_secs(10);
 /// A drive that takes nothing for this long is given up.
 const STALLED: Duration = Duration::from_secs(300);
 
+/// Said wherever the drive was changed and is not what was asked for.
+pub const LOST: &str = "What was on it is lost, and it has to be erased before it can be used.";
+
 /// How an erase ended, or the writing of an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -132,7 +135,6 @@ impl Ended {
 
     /// For the person who asked.
     pub fn told(self) -> Result<String, String> {
-        const AGAIN: &str = "What was on it is lost, and it has to be erased before it can be used.";
         let e = match self {
             Ended::Written => {
                 return Ok("the image is on the drive, and it was read back and compared; it is safe to remove".into());
@@ -148,9 +150,9 @@ impl Ended {
             Ended::CannotOpen => "The drive could not be opened. Nothing was changed on it.".into(),
             Ended::TooSmall => "The drive cannot hold a volume of that format. Nothing was changed on it.".into(),
             Ended::NotSafe => "It could not be started safely. Nothing was changed on the drive.".into(),
-            Ended::Removed => format!("The drive was unplugged before it was finished. {AGAIN}"),
-            Ended::WriteFailed => format!("The drive stopped taking what was written. {AGAIN}"),
-            Ended::ReadFailed => format!("The drive could not be read back. {AGAIN}"),
+            Ended::Removed => format!("The drive was unplugged before it was finished. {LOST}"),
+            Ended::WriteFailed => format!("The drive stopped taking what was written. {LOST}"),
+            Ended::ReadFailed => format!("The drive could not be read back. {LOST}"),
             Ended::Differs => "The drive did not keep what was written to it. It is failing, or smaller than it says. \
                  Do not trust it with anything."
                 .into(),
@@ -164,9 +166,9 @@ impl Ended {
                 .into(),
             Ended::ImageChanged => "The image changed while you were asked. Nothing was changed on the drive.".into(),
             Ended::NotBegun => "Writing was canceled. Nothing was changed on the drive.".into(),
-            Ended::Canceled => format!("Writing was canceled. {AGAIN}"),
-            Ended::ImageFailed => format!("The image could not be read to its end. {AGAIN}"),
-            Ended::Stalled => format!("The drive stopped answering. {AGAIN}"),
+            Ended::Canceled => format!("Writing was canceled. {LOST}"),
+            Ended::ImageFailed => format!("The image could not be read to its end. {LOST}"),
+            Ended::Stalled => format!("The drive stopped answering. {LOST}"),
         };
         Err(e)
     }

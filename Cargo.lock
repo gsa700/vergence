@@ -2793,7 +2793,6 @@ name = "vergence-transfers"
 version = "0.7.1"
 dependencies = [
  "vergence-protocol",
- "vergence-scene",
  "vergence-ui",
  "vergence-widgets",
 ]
