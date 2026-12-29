@@ -50,6 +50,8 @@ pub struct Elevate {
     echo: bool,
     message: Option<(String, bool)>,
     talk: Option<std::sync::mpsc::Sender<Option<Secret>>>,
+    /// How many conversations there were: the number of the one going on.
+    talks: u64,
     asked: bool,
     submit: bool,
     waiting: bool,
@@ -252,11 +254,13 @@ impl Server {
             let (Some(a), Some(heard)) = (self.elevate.ask.clone(), self.elevate.heard.clone()) else { return };
             let (tx, rx) = std::sync::mpsc::channel();
             self.elevate.talk = Some(tx);
+            self.elevate.talks += 1;
+            let number = self.elevate.talks;
             let first =
                 vec![ToVdm::Hello { version: proto::VERSION, service: Service::Elevate }, ToVdm::Answering(a.id)];
             if let Err(e) = std::thread::Builder::new()
                 .name("elevate".into())
-                .spawn(move || crate::lock::converse(heard, rx, vergence_dm::paths::ELEVATE_SOCKET, first))
+                .spawn(move || crate::lock::converse(number, heard, rx, vergence_dm::paths::ELEVATE_SOCKET, first))
             {
                 tracing::warn!("elevate: {e}");
                 self.elevate.talk = None;
@@ -283,10 +287,13 @@ impl Server {
     }
 
     fn elevate_heard(&mut self, h: Heard) {
-        if self.elevate.ask.is_none() {
+        // Of the conversation going on alone: an answer to one given up is not
+        // this prompt's.
+        let Heard::Said(number, h) = h else { return };
+        if self.elevate.ask.is_none() || self.elevate.talk.is_none() || number != self.elevate.talks {
             return;
         }
-        match h {
+        match *h {
             Heard::Prompt { echo, text } => {
                 let e = &mut self.elevate;
                 e.prompt = text.trim().trim_end_matches(':').to_string();

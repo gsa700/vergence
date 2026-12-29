@@ -106,6 +106,8 @@ pub struct Greeter {
     sessions: Vec<vergence_dm::sessions::Session>,
     session: usize,
     talk: Option<std::sync::mpsc::Sender<Option<Secret>>>,
+    /// How many conversations there were: the number of the one going on.
+    talks: u64,
     /// vdm or PAM said why during this conversation: a "no" keeps its words.
     told_why: bool,
     asked: bool,
@@ -351,12 +353,14 @@ impl Server {
         let session = self.greeter.session.min(u8::MAX as usize) as u8;
         let (tx, rx) = std::sync::mpsc::channel();
         self.greeter.talk = Some(tx);
+        self.greeter.talks += 1;
+        let number = self.greeter.talks;
         self.greeter.told_why = false;
         let first =
             vec![ToVdm::Hello { version: proto::VERSION, service: Service::Login }, ToVdm::Login { user, session }];
         if let Err(e) = std::thread::Builder::new()
             .name("greeter".into())
-            .spawn(move || crate::lock::converse(heard, rx, vergence_dm::paths::GREETER_SOCKET, first))
+            .spawn(move || crate::lock::converse(number, heard, rx, vergence_dm::paths::GREETER_SOCKET, first))
         {
             tracing::warn!("greeter: {e}");
             self.greeter.talk = None;
@@ -379,7 +383,12 @@ impl Server {
     }
 
     fn greeter_heard(&mut self, h: Heard) {
-        match h {
+        // Of the conversation going on alone (another person may be chosen by now).
+        let Heard::Said(number, h) = h else { return };
+        if self.greeter.talk.is_none() || number != self.greeter.talks {
+            return;
+        }
+        match *h {
             Heard::Prompt { echo, text } => {
                 let g = &mut self.greeter;
                 g.prompt = text.trim().trim_end_matches(':').to_string();
@@ -431,7 +440,7 @@ impl Server {
                 g.waiting = false;
                 g.asked = false;
             }
-            Heard::LockNow | Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::PowerKey => {}
+            Heard::LockNow | Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::PowerKey | Heard::Said(..) => {}
         }
         self.redraw_all();
     }
