@@ -31,7 +31,7 @@ own machines have them:
 
 - **Void:** `xbps-install git rust cargo pkg-config libinput-devel
   libxkbcommon-devel libseat-devel libgbm-devel libdrm-devel
-  eudev-libudev-devel wayland-devel wayland-protocols mesa-dri seatd
+  eudev-libudev-devel wayland-devel wayland-protocols libsodium-devel mesa-dri seatd
   fontconfig openbsd-netcat udisks2 dbus socklog-void pipewire wireplumber
   alsa-pipewire`, plus `xorg-server-xwayland` for X11 programs and Mesa's
   Vulkan driver for a second GPU (`mesa-vulkan-nouveau` for NVIDIA). The
@@ -46,7 +46,7 @@ own machines have them:
 - **Raspberry Pi OS (tested), Debian and Ubuntu (untested; the same
   packages should do):** rustup's stable Rust (the system's
   may be too old), then `apt install build-essential pkg-config libarchive-dev
-  libssl-dev libinput-dev libxkbcommon-dev libseat-dev libgbm-dev libdrm-dev
+  libsodium-dev libssl-dev libinput-dev libxkbcommon-dev libseat-dev libgbm-dev libdrm-dev
   libudev-dev libwayland-dev wayland-protocols libfontconfig-dev libpam0g-dev
   dbus udisks2 polkitd netcat-openbsd zsh nano pipewire wireplumber
   pipewire-alsa rtkit fonts-dejavu fonts-noto-core fonts-noto-cjk

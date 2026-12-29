@@ -497,6 +497,7 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-diskfmt | GPT, MBR, FAT32 and exFAT writers: they write and seek, and never open a device or take a path | `src/lib.rs` |
+| vergence-keys | The store of saved passwords: its file format, the sealing (libsodium, called from here only), the recovery key, and saves that leave a whole store at every moment. No program uses it yet | `src/lib.rs`, `src/store.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
 | vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
 | vergence-markdown | Markdown read into a document tree (CommonMark and GitHub's tables, task lists, strikethrough, autolinks), each block with its source lines; draws nothing | `src/lib.rs` |
