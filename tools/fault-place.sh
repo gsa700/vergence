@@ -11,7 +11,8 @@
 #   DIR/readonly  the folder as it was, read-only: writes fail with EROFS
 #   DIR/gone      a tmpfs with the folder's files copied in; `echo unplug >
 #                 DIR/control` unmounts it while the command runs (a drive
-#                 pulled: its folder empty, new opens fail)
+#                 pulled: its folder empty, new opens fail); `echo plug`
+#                 puts an empty one back
 #
 # Put the files the command needs in DIR/readonly and DIR/gone before. The
 # command runs as you (your uid inside), sees the rest of the machine as it
@@ -84,6 +85,8 @@ exec unshare -Urm --propagation private sh -c '
             # The drive gone: its folder left as an empty mount point
             # (an empty, read-only tmpfs over the files it came from).
             unplug) umount -l "$dir/gone" && mount -t tmpfs -o ro,size=4k fault-pulled "$dir/gone" ;;
+            # Back in, empty.
+            plug) umount -l "$dir/gone" && mount -t tmpfs fault-gone "$dir/gone" ;;
             stop) break ;;
             esac
         done

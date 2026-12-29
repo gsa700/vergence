@@ -175,6 +175,42 @@ pub struct Download {
     pub asked: Option<(String, u32)>,
 }
 
+/// A download we began ourselves, of no page's: WebKit asks where it goes
+/// once the site answered ([`Change::Download`], under this number).
+pub struct Fetch(GPointer);
+
+impl Fetch {
+    pub fn begin(uri: &str) -> Option<Fetch> {
+        let u = CString::new(uri).ok()?;
+        // SAFETY: the session every page has; WebKit copies the address; the
+        // download handed back is ours to let go of.
+        let d = unsafe {
+            let session = (lib().webkit_network_session_get_default)();
+            if session.is_null() {
+                return None;
+            }
+            (lib().webkit_network_session_download_uri)(session, u.as_ptr())
+        };
+        (!d.is_null()).then_some(Fetch(d))
+    }
+
+    pub fn id(&self) -> usize {
+        self.0 as usize
+    }
+
+    pub fn cancel(&self) {
+        // SAFETY: the download we hold.
+        unsafe { (lib().webkit_download_cancel)(self.0) }
+    }
+}
+
+impl Drop for Fetch {
+    fn drop(&mut self) {
+        // SAFETY: our reference, from the call that began it.
+        unsafe { (lib().g_object_unref)(self.0) }
+    }
+}
+
 impl Download {
     /// The number later changes name it by.
     pub fn id(&self) -> usize {

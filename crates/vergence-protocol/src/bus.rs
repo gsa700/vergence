@@ -262,11 +262,14 @@
 //! may have a second stage that writes elsewhere, and say which file it leaves,
 //! which the person opens from the list. [`ServerMsg::Transfers`] says at its
 //! end which jobs have one.
+//!
+//! Version 80: one that failed tried again ([`crate::transfers::AGAIN`]): its
+//! program offers it, and [`ServerMsg::Transfers`] says at its end for which.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 79;
+pub const VERSION: u32 = 80;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -1067,6 +1070,8 @@ pub enum ServerMsg {
         jobs: Vec<crate::transfers::Job>,
         /// Those of them that left a file (bus v79).
         files: Vec<crate::transfers::Leaves>,
+        /// Those that failed and can be tried again (version 80).
+        again: Vec<u32>,
     },
     /// Windows (window.rs).
     Window(crate::window::WinEvent),
@@ -1631,13 +1636,14 @@ impl ServerMsg {
                 crate::transfers::put_ask(&mut e, *ask);
                 e
             }
-            ServerMsg::Transfers { serial, jobs, files } => {
+            ServerMsg::Transfers { serial, jobs, files, again } => {
                 let mut e = Encoder::frame(op::TRANSFERS);
                 e.u32(*serial).count(jobs.len());
                 for j in jobs {
                     j.encode(&mut e);
                 }
                 crate::transfers::put_leaves(&mut e, files);
+                crate::transfers::put_ids(&mut e, again);
                 e
             }
             ServerMsg::Holds { serial, holds } => {
@@ -1842,7 +1848,8 @@ impl ServerMsg {
                 let serial = d.u32()?;
                 let n = d.count(crate::transfers::Job::LEAST)?;
                 let jobs = (0..n).map(|_| crate::transfers::Job::decode(&mut d)).collect::<Result<_, _>>()?;
-                ServerMsg::Transfers { serial, jobs, files: crate::transfers::get_leaves(&mut d)? }
+                let files = crate::transfers::get_leaves(&mut d)?;
+                ServerMsg::Transfers { serial, jobs, files, again: crate::transfers::get_ids(&mut d)? }
             }
             op::HOLDS => {
                 let serial = d.u32()?;
@@ -2207,6 +2214,8 @@ mod tests {
             },
             ClientMsg::TransferAct { serial: 43, id: 4, act: Act::Open },
             ClientMsg::TransferAct { serial: 44, id: 4, act: Act::Reveal },
+            ClientMsg::Transfer { serial: 45, job: 1, say: Say::Again },
+            ClientMsg::TransferAct { serial: 46, id: 4, act: Act::Again },
             ClientMsg::Subscribe { serial: 40, topic: Topic::Transfers },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
@@ -2247,6 +2256,8 @@ mod tests {
             ServerMsg::LitFor { serial: 35, seconds: 480 },
             ServerMsg::TransferAsk { job: 1, ask: Ask::Go },
             ServerMsg::TransferAsk { job: 1, ask: Ask::Other(99) },
+            ServerMsg::TransferAsk { job: 1, ask: Ask::Again },
+            ServerMsg::TransferAsk { job: 1, ask: Ask::Over },
             ServerMsg::Transfers {
                 serial: 0,
                 jobs: vec![Job {
@@ -2263,6 +2274,7 @@ mod tests {
                     ended: 0,
                 }],
                 files: vec![Leaves { id: 4, opens: false }],
+                again: vec![4],
             },
             ServerMsg::Holds {
                 serial: 0,

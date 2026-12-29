@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use vergence_media::drives;
 use vergence_protocol::Client;
 use vergence_protocol::bus::{ClientMsg, ServerMsg};
-use vergence_protocol::transfers::{Ask, At, Begin, Say, State, TRANSFERS};
+use vergence_protocol::transfers::{AGAIN, Ask, At, Begin, Say, State, TRANSFERS};
 
-use crate::ops::{Done, Progress};
+use crate::ops::{self, Done, Left, Progress};
 
 /// A job that needs no turn is not worth telling of before it has run this long.
 const WORTH: Duration = Duration::from_millis(400);
@@ -107,6 +107,106 @@ type Outcome = (Done, Option<String>);
 
 /// `work` done and told of. On a thread of its own, for it waits.
 pub(crate) fn told(about: About, p: &Arc<Progress>, work: impl FnOnce() -> Outcome) -> Outcome {
+    told_on(None, about, p, work, |_| false).0
+}
+
+/// A paste done and told of. Should it fail, the session's list can have what
+/// is left of it done again: that is waited for on a thread of its own, and
+/// the program stays for it when its windows are closed.
+pub(crate) fn paste(plan: Vec<(PathBuf, PathBuf)>, into: &Path, cut: bool, p: &Arc<Progress>) -> Outcome {
+    let (out, again) = paste_on(None, ops::all_left(plan), into, cut, p);
+    if let Some((mut bus, mut left)) = again {
+        let (into, on_drive) = (into.to_path_buf(), drive_of(into).is_some() || pulled(&out));
+        let working = Working::new();
+        std::thread::spawn(move || {
+            let _working = working;
+            while asked_again(&mut bus) {
+                // Nobody undoes it, nor sees what goes wrong, but in the list.
+                let p = Arc::new(Progress::default());
+                let there = into.is_dir() && (!on_drive || drive_of(&into).is_some());
+                p.alone.store(there, Relaxed);
+                let again = if there {
+                    paste_on(Some(bus), left, &into, cut, &p).1
+                } else {
+                    let what: Vec<PathBuf> = left.iter().map(|l| l.from.clone()).collect();
+                    let why = format!("“{}” is not there. Plug the drive in, then try again.", place(&into));
+                    let work = || (Done::nothing(), Some(why));
+                    told_on(Some(bus), about(&what, &into, cut), &p, work, |_| true).1.map(|bus| (bus, left))
+                };
+                let Some(again) = again else { return };
+                (bus, left) = again;
+            }
+        });
+    }
+    out
+}
+
+fn about(what: &[PathBuf], into: &Path, cut: bool) -> About {
+    About { pauses: true, ..About::of(if cut { "Moving" } else { "Copying" }, what, into) }
+}
+
+/// Whether the work ended by its drive being pulled out ([`told_on`]'s words).
+fn pulled(out: &Outcome) -> bool {
+    out.1.as_ref().is_some_and(|e| e.contains(PULLED))
+}
+
+const PULLED: &str = "was pulled out too early";
+
+/// What is `left` of a paste done; and, if that failed and may be tried again,
+/// what is left then, with the connection it is asked for on.
+fn paste_on(
+    bus: Option<Client>,
+    left: Vec<Left>,
+    into: &Path,
+    cut: bool,
+    p: &Arc<Progress>,
+) -> (Outcome, Option<(Client, Vec<Left>)>) {
+    let what: Vec<PathBuf> = left.iter().map(|l| l.from.clone()).collect();
+    let (first, now) = (bus.is_none(), std::cell::RefCell::new(left));
+    let work = || {
+        if !first {
+            let anew = ops::done_anew(&now.borrow(), p);
+            match anew {
+                Ok(l) => *now.borrow_mut() = l,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    return (Done::nothing(), Some("Stopped.".into()));
+                }
+                Err(e) => return (Done::nothing(), Some(vergence_widgets::files::plain(&e))),
+            }
+        }
+        let plan: Vec<(PathBuf, PathBuf)> = now.borrow().iter().map(|l| (l.from.clone(), l.to.clone())).collect();
+        ops::run_paste(&plan, cut, p)
+    };
+    let rest = |done: &Done| {
+        let left = ops::still_left(&now.borrow(), done, p);
+        *now.borrow_mut() = left;
+        !now.borrow().is_empty()
+    };
+    let (out, bus) = told_on(bus, about(&what, into, cut), p, work, rest);
+    (out, bus.map(|bus| (bus, now.into_inner())))
+}
+
+/// Waits until a job that failed is asked for again. False: nobody will.
+fn asked_again(bus: &mut Client) -> bool {
+    loop {
+        match bus.next_event() {
+            Ok(ServerMsg::TransferAsk { ask: Ask::Again, .. }) => return true,
+            Ok(ServerMsg::TransferAsk { ask: Ask::Over, .. }) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// `work` done and told of, as one more job on `bus` if one is given. If it
+/// failed and `rest` says that something is left to do, that is offered, and
+/// the connection on which it is asked for comes back.
+fn told_on(
+    bus: Option<Client>,
+    about: About,
+    p: &Arc<Progress>,
+    work: impl FnOnce() -> Outcome,
+    rest: impl FnOnce(&Done) -> bool,
+) -> (Outcome, Option<Client>) {
     let _working = Working::new();
     let drive = about.into.as_deref().and_then(drive_of);
     let (go, went) = channel();
@@ -114,10 +214,11 @@ pub(crate) fn told(about: About, p: &Arc<Progress>, work: impl FnOnce() -> Outco
     let teller = {
         let (p, drive) = (p.clone(), drive.clone());
         std::thread::spawn(move || {
-            tell(about, drive, &p, go, ends);
+            let bus = tell(bus, about, drive, &p, go, ends);
             // Whatever became of the list, the work is not to wait for it.
             p.listed.store(false, Relaxed);
             p.paused.store(false, Relaxed);
+            bus
         })
     };
     let turn = drive.is_none() || its_turn(&went, p);
@@ -134,14 +235,15 @@ pub(crate) fn told(about: About, p: &Arc<Progress>, work: impl FnOnce() -> Outco
     if let (State::Failed, Some((disk, called))) = (end.0, &drive)
         && goes(disk)
     {
-        let notice = format!("“{called}” was pulled out too early");
+        let notice = format!("“{called}” {PULLED}");
         let why = cut.unwrap_or_else(|| p.cut_short());
         error = Some(format!("{notice}. {why}"));
         end = (State::Failed, why, notice);
     }
-    let _ = over.send(end);
-    let _ = teller.join();
-    (done, error)
+    let again = end.0 == State::Failed && rest(&done);
+    let _ = over.send((end, again));
+    let bus = teller.join().ok().flatten();
+    ((done, error), bus)
 }
 
 /// Whether the drive is gone. Pulled out, its writes fail a moment before the
@@ -183,23 +285,25 @@ fn its_turn(went: &Receiver<()>, p: &Progress) -> bool {
 }
 
 /// Tells the server of the job until it is over. Returning lets the work begin.
+/// The connection comes back if the job can be asked for again on it.
 fn tell(
+    bus: Option<Client>,
     about: About,
     drive: Option<(String, String)>,
     p: &Progress,
     go: Sender<()>,
-    ends: Receiver<(State, String, String)>,
-) {
-    if drive.is_none() && !matches!(ends.recv_timeout(WORTH), Err(RecvTimeoutError::Timeout)) {
-        return;
-    }
-    if std::env::var_os(vergence_protocol::BUS_ENV).is_none() {
-        return;
-    }
-    let Ok(mut bus) = Client::connect("vergence-files-work") else { return };
-    if !bus.speaks(TRANSFERS) {
-        return;
-    }
+    ends: Receiver<((State, String, String), bool)>,
+) -> Option<Client> {
+    let mut bus = match bus {
+        Some(bus) => bus,
+        None => {
+            if drive.is_none() && !matches!(ends.recv_timeout(WORTH), Err(RecvTimeoutError::Timeout)) {
+                return None;
+            }
+            std::env::var_os(vergence_protocol::BUS_ENV)?;
+            Client::connect("vergence-files-work").ok().filter(|bus| bus.speaks(TRANSFERS))?
+        }
+    };
     let (disk, called) = drive.unzip();
     let begin = Begin {
         title: about.title,
@@ -214,24 +318,25 @@ fn tell(
         bus.send(&ClientMsg::Transfer { serial, job: 1, say }).is_ok()
     };
     if !say(&mut bus, Say::Begin(begin)) {
-        return;
+        return None;
     }
     p.listed.store(true, Relaxed);
     let (mut last, mut said_at) = (At::default(), Instant::now());
     loop {
         match ends.try_recv() {
-            Ok((how, why, notice)) => {
-                say(&mut bus, Say::End { how, why, notice });
-                return;
+            Ok(((how, why, notice), again)) => {
+                let again = again && bus.speaks(AGAIN) && say(&mut bus, Say::Again);
+                let said = say(&mut bus, Say::End { how, why, notice });
+                return (again && said).then_some(bus);
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
         // Soon enough that a short job's end does not wait.
         let ready = vergence_protocol::sock::poll_readable(&[Some(bus.raw_fd())], Some(Duration::from_millis(50)));
         match ready {
-            Ok(r) if r[0] && !bus.read_ready().unwrap_or(false) => return,
-            Err(_) => return,
+            Ok(r) if r[0] && !bus.read_ready().unwrap_or(false) => return None,
+            Err(_) => return None,
             Ok(_) => {}
         }
         loop {
@@ -245,10 +350,10 @@ fn tell(
                     Ask::Wait => p.waiting.store(true, Relaxed),
                     Ask::Pause => p.paused.store(true, Relaxed),
                     Ask::Cancel => p.stop.store(true, Relaxed),
-                    Ask::Other(_) => {}
+                    Ask::Again | Ask::Over | Ask::Other(_) => {}
                 },
                 // The list would not have it: the work goes on without.
-                Ok(Some(ServerMsg::Error { .. })) | Err(_) => return,
+                Ok(Some(ServerMsg::Error { .. })) | Err(_) => return None,
                 Ok(Some(_)) => {}
                 Ok(None) => break,
             }
@@ -269,7 +374,7 @@ fn tell(
             if at != last {
                 last = at.clone();
                 if !say(&mut bus, Say::At(at)) {
-                    return;
+                    return None;
                 }
             }
         }

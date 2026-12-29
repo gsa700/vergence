@@ -369,9 +369,9 @@ pub struct Progress {
     /// The item of a paste it is at, and how many come after it.
     item: Mutex<String>,
     pub items_left: AtomicU32,
-    /// Items in their place, by name, that a drive may not have all of yet,
-    /// and how many it is known to have.
-    placed: Mutex<Vec<String>>,
+    /// Items in their place that a drive may not have all of yet, and how
+    /// many it is known to have.
+    placed: Mutex<Vec<PathBuf>>,
     on_drive: AtomicU32,
 }
 
@@ -401,8 +401,11 @@ impl Progress {
 
     /// An item of a paste is in its place.
     fn placed(&self, at: &Path) {
-        let name = at.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.placed.lock().unwrap_or_else(|e| e.into_inner()).push(name);
+        self.placed.lock().unwrap_or_else(|e| e.into_inner()).push(at.to_path_buf());
+    }
+
+    fn unsure(&self) -> Vec<PathBuf> {
+        self.placed.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// What became of the items when their drive was pulled out: the one it was
@@ -414,7 +417,9 @@ impl Progress {
             at = self.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
         }
         let at = if self.finishing.load(Ordering::Relaxed) { String::new() } else { at };
-        cut_words(&at, &self.placed.lock().unwrap_or_else(|e| e.into_inner()), self.on_drive.load(Ordering::Relaxed))
+        let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let unsure: Vec<String> = self.unsure().iter().map(name).collect();
+        cut_words(&at, &unsure, self.on_drive.load(Ordering::Relaxed))
     }
 
     /// All that was copied is on its disk.
@@ -1038,7 +1043,10 @@ fn not_moved(from: &Path, e: &io::Error) -> String {
     if e.kind() == io::ErrorKind::Interrupted {
         return "Stopped.".into();
     }
-    format!("“{}”: {e}", from.file_name().unwrap_or_default().to_string_lossy())
+    let why = e.to_string();
+    // The number is nothing to a person.
+    let why = why.split(" (os error").next().unwrap_or(&why);
+    format!("“{}”: {why}", from.file_name().unwrap_or_default().to_string_lossy())
 }
 
 fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut Move>) -> io::Result<()> {
@@ -1379,6 +1387,65 @@ fn refused(plan: &[(PathBuf, PathBuf)]) -> Option<String> {
         }
     }
     None
+}
+
+/// An item of a paste that failed, still to be done.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// What is at `to` is replaced: that was the answer about what was there.
+    over: bool,
+    /// We put it there, on a drive that may not have all of it.
+    ours: bool,
+}
+
+/// A paste's plan as it begins, before anything of it is there.
+pub fn all_left(plan: Vec<(PathBuf, PathBuf)>) -> Vec<Left> {
+    let over = |to: &Path| to.symlink_metadata().is_ok();
+    plan.into_iter().map(|(from, to)| Left { over: over(&to), ours: false, from, to }).collect()
+}
+
+/// What is left of it once it failed, having `done` that much. What moved is
+/// on its disk before it is gone where it was ([`Group`]); of what was
+/// copied, a drive pulled out may lack some.
+pub fn still_left(all: &[Left], done: &Done, progress: &Progress) -> Vec<Left> {
+    let unsure = progress.unsure();
+    let done = if let Done::Replaced(d, _) = done { d } else { done };
+    let made = |to: &PathBuf| match done {
+        Done::Copied(v) => Some(unsure.contains(to)).filter(|_| v.contains(to)),
+        Done::Moved(v) => v.iter().any(|(_, at)| at == to).then_some(false),
+        _ => None,
+    };
+    let left = all.iter().filter_map(|l| match made(&l.to) {
+        Some(false) => None,
+        Some(true) => Some(Left { ours: true, ..l.clone() }),
+        None => Some(Left { ours: false, ..l.clone() }),
+    });
+    left.collect()
+}
+
+/// Those done anew: what is whole there already is left out, and what somebody
+/// put there meanwhile is not replaced. (What is ours and not whole goes to
+/// the Trash as anything replaced does: it may have been worked on since.)
+pub fn done_anew(left: &[Left], progress: &Progress) -> io::Result<Vec<Left>> {
+    let mut out: Vec<Left> = Vec::new();
+    for l in left {
+        let there = |p: &Path| p.symlink_metadata().is_ok();
+        let mut l = l.clone();
+        if l.ours && there(&l.to) {
+            let file = |p: &Path| p.symlink_metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
+            if file(&l.from).is_some() && file(&l.from) == file(&l.to) && same_bytes(&l.from, &l.to, progress)? {
+                continue;
+            }
+        } else if there(&l.to) && !l.over {
+            let taken = |p: &Path| there(p) || out.iter().any(|o| o.to == p);
+            let (dir, name) = (l.to.parent().unwrap_or(Path::new("/")), l.to.file_name().unwrap_or_default());
+            l.to = free_place(dir, name, taken);
+        }
+        out.push(l);
+    }
+    Ok(out)
 }
 
 /// Runs a paste's plan: each copied or moved, a replaced target first put
@@ -1917,6 +1984,40 @@ pub(crate) mod tests {
             }
         }
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_paste_tried_again_does_what_is_left_and_no_more() {
+        let d = tmp("tried-again");
+        let (a, b) = (d.join("a"), d.join("b"));
+        for dir in [&a, &b] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for n in ["1", "2", "3", "4", "5"] {
+            fs::write(a.join(n), format!("new {n}")).unwrap();
+        }
+        fs::write(b.join("5"), "old").unwrap();
+        let from: Vec<PathBuf> = ["1", "2", "3", "4", "5"].iter().map(|n| a.join(n)).collect();
+        let all = all_left(plan_paste(&from, &b, false, Clash::Replace));
+        // The drive was pulled out at 4: it has 1, and may lack some of 2 and 3.
+        let p = Progress::default();
+        p.placed(&b.join("1"));
+        p.all_written();
+        p.placed(&b.join("2"));
+        p.placed(&b.join("3"));
+        let left = still_left(&all, &Done::Copied(vec![b.join("1"), b.join("2"), b.join("3")]), &p);
+        assert_eq!(left.iter().map(|l| l.from.clone()).collect::<Vec<_>>(), from[1..]);
+        // Back in, 2 is whole and 3 is not; somebody put a 4 there.
+        fs::write(b.join("2"), "new 2").unwrap();
+        fs::write(b.join("3"), "new").unwrap();
+        fs::write(b.join("4"), "theirs").unwrap();
+        let anew = done_anew(&left, &p).unwrap();
+        let to: Vec<PathBuf> = anew.iter().map(|l| l.to.clone()).collect();
+        assert_eq!(to, [b.join("3"), b.join("4 2"), b.join("5")]);
+        // What moved is where it was to go before it is gone where it was.
+        let moved = Done::Moved(vec![(a.join("2"), b.join("2"))]);
+        assert_eq!(still_left(&all, &moved, &p).len(), 4);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

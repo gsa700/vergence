@@ -49,6 +49,12 @@ struct Entry {
     shown: bool,
     /// Asked to stop, and not over yet.
     stopping: bool,
+    /// Its program can do it again if it fails.
+    offers: bool,
+    /// It failed, and is begun again by that program, under that number, if
+    /// the person asks; and once they have.
+    again: Option<(u32, u32)>,
+    resumes: Option<(u32, u32)>,
     /// The file it leaves, and whether it can be opened from the list.
     file: Option<(String, bool)>,
     /// How much was done when, of late.
@@ -60,6 +66,11 @@ impl Entry {
     /// Whether it needs a drive the other writes to.
     fn meets(&self, other: &Entry) -> bool {
         self.begin.onto.iter().any(|d| other.begin.onto.contains(d))
+    }
+
+    /// It leaves the list: its program, which waits to be asked again, is told.
+    fn unwanted(&self) -> Option<Told> {
+        self.again.or(self.resumes).map(|(c, n)| (c, n, Ask::Over))
     }
 
     fn leaves_soon(&self) -> bool {
@@ -109,14 +120,20 @@ impl List {
         if b.onto.len() > MAX_ONTO {
             return Err("a job writes to four drives at most");
         }
+        let mut told = Vec::new();
+        // One tried again keeps its place in the list.
+        let before = self.jobs.iter().position(|j| j.resumes == Some((client, job))).map(|i| self.jobs.remove(i).id);
         if self.jobs.len() >= MAX_JOBS {
             // What is over makes room, the oldest first.
             let Some(i) = self.jobs.iter().position(|j| j.state.over()) else { return Err("there are too many jobs") };
-            self.jobs.remove(i);
+            told.extend(self.jobs.remove(i).unwanted());
         }
-        self.next = self.next.wrapping_add(1).max(1);
+        let id = before.unwrap_or_else(|| {
+            self.next = self.next.wrapping_add(1).max(1);
+            self.next
+        });
         self.jobs.push(Entry {
-            id: self.next,
+            id,
             from: Some((client, job)),
             app: clipped(app),
             begin: Begin {
@@ -130,13 +147,17 @@ impl List {
             at: At::default(),
             why: String::new(),
             began: now,
-            shown: false,
+            shown: before.is_some(),
             stopping: false,
+            offers: false,
+            again: None,
+            resumes: None,
             file: None,
             late: VecDeque::new(),
             ended: None,
         });
-        Ok(self.turn_of(client, job))
+        told.extend(self.turn_of(client, job));
+        Ok(told)
     }
 
     /// Whose turn it is now, one that just came in line among them: it is told
@@ -164,6 +185,12 @@ impl List {
     fn leaves(&mut self, client: u32, job: u32, path: String, opens: bool) {
         if let Some(j) = self.jobs.iter_mut().find(|j| j.from == Some((client, job))) {
             j.file = Some((path, opens));
+        }
+    }
+
+    fn offers(&mut self, client: u32, job: u32) {
+        if let Some(j) = self.jobs.iter_mut().find(|j| j.from == Some((client, job))) {
+            j.offers = true;
         }
     }
 
@@ -203,13 +230,20 @@ impl List {
     /// A job is over. One that never was shown leaves no trace, but a failure
     /// its program wants told, or a file.
     fn end(&mut self, client: u32, job: u32, how: State, why: &str, keep: bool, now: (Instant, u64)) -> Vec<Told> {
-        let Some(i) = self.jobs.iter().position(|j| j.from == Some((client, job))) else { return Vec::new() };
+        let Some(i) = self.jobs.iter().position(|j| j.from == Some((client, job))) else {
+            // Its program takes the offer to do it again back, and it with that.
+            self.jobs.retain(|j| how != State::Canceled || j.again != Some((client, job)));
+            return Vec::new();
+        };
         let j = &mut self.jobs[i];
+        if how == State::Failed && j.offers {
+            j.again = j.from;
+        }
         (j.from, j.state, j.why, j.ended) = (None, how, clipped(why), Some(now));
         if how == State::Done && j.at.total > 0 {
             j.at.done = j.at.total;
         }
-        j.shown |= keep || j.file.is_some();
+        j.shown |= keep || j.file.is_some() || j.again.is_some();
         // Stopped by the person, who knows.
         if !j.shown || how == State::Canceled {
             self.jobs.remove(i);
@@ -227,6 +261,10 @@ impl List {
             // However soon: nobody is left to say it.
             told.extend(self.end(client, job, State::Failed, &why, true, now));
         }
+        for j in &mut self.jobs {
+            j.again = j.again.filter(|a| a.0 != client);
+            j.resumes = j.resumes.filter(|a| a.0 != client);
+        }
         told.retain(|t| t.0 != client);
         told
     }
@@ -234,16 +272,20 @@ impl List {
     /// Something the person asks. False: there is no such job, or it cannot.
     fn act(&mut self, id: u32, act: Act) -> Option<Vec<Told>> {
         if act == Act::Clear && id == 0 {
-            self.jobs.retain(|j| !j.state.over());
-            return Some(Vec::new());
+            let (over, going) = std::mem::take(&mut self.jobs).into_iter().partition(|j| j.state.over());
+            self.jobs = going;
+            let over: Vec<Entry> = over;
+            return Some(over.iter().filter_map(Entry::unwanted).collect());
         }
         let i = self.jobs.iter().position(|j| j.id == id)?;
         let j = &mut self.jobs[i];
         let ask = |j: &Entry, ask| j.from.map(|(c, n)| (c, n, ask)).into_iter().collect::<Vec<Told>>();
         match act {
-            Act::Clear if j.state.over() => {
-                self.jobs.remove(i);
-                Some(Vec::new())
+            Act::Clear if j.state.over() => Some(self.jobs.remove(i).unwanted().into_iter().collect()),
+            // Asked once: its program begins it anew.
+            Act::Again if j.again.is_some() => {
+                j.resumes = j.again.take();
+                Some(j.resumes.map(|(c, n)| (c, n, Ask::Again)).into_iter().collect())
             }
             Act::Cancel if !j.state.over() => {
                 j.stopping = true;
@@ -296,6 +338,10 @@ impl List {
         over.filter_map(|j| j.file.as_ref().map(|f| Leaves { id: j.id, opens: f.1 })).collect()
     }
 
+    fn again(&self) -> Vec<u32> {
+        self.jobs.iter().filter(|j| j.shown && j.again.is_some()).map(|j| j.id).collect()
+    }
+
     /// Something is not over, shown or not.
     pub fn busy(&self) -> bool {
         self.jobs.iter().any(|j| !j.state.over())
@@ -318,7 +364,7 @@ impl List {
 pub struct Transfers {
     pub list: List,
     /// The list as last told.
-    told: (Vec<Job>, Vec<Leaves>),
+    told: (Vec<Job>, Vec<Leaves>, Vec<u32>),
     /// A look at it is due.
     looking: bool,
     /// The window that shows it was started from here, when, and whether the
@@ -358,6 +404,7 @@ impl Server {
                 }
                 return;
             }
+            Say::Again => return self.transfers.list.offers(client, job),
             Say::End { how, why, notice } => {
                 if !notice.is_empty() {
                     let req = crate::notify::Request {
@@ -436,8 +483,8 @@ impl Server {
 
     /// The topic's state for a new subscriber.
     pub fn bus_transfers(&self) -> ServerMsg {
-        let (jobs, files) = self.transfers.told.clone();
-        ServerMsg::Transfers { serial: 0, jobs, files }
+        let (jobs, files, again) = self.transfers.told.clone();
+        ServerMsg::Transfers { serial: 0, jobs, files, again }
     }
 
     fn transfers_moved(&mut self, told: Vec<Told>) {
@@ -484,7 +531,8 @@ impl Server {
             self.energy.holds.set(Holder::Transfers, hold);
             self.holds_changed();
         }
-        let now = (self.transfers.list.told(), self.transfers.list.files());
+        let list = &self.transfers.list;
+        let now = (list.told(), list.files(), list.again());
         if now == self.transfers.told {
             return;
         }
@@ -537,6 +585,40 @@ mod tests {
 
     fn id(l: &List, client: u32) -> u32 {
         l.jobs.iter().find(|j| j.from == Some((client, 1))).unwrap().id
+    }
+
+    #[test]
+    fn one_that_failed_is_tried_again_in_its_place() {
+        let (mut l, t) = (List::default(), Instant::now());
+        l.begin(1, 1, "a", onto(""), t).unwrap();
+        l.offers(1, 1);
+        l.end(1, 1, State::Failed, "no", false, (t, 0));
+        let [id] = l.again()[..] else { panic!("it is offered") };
+        assert_eq!(l.act(id, Act::Again), Some(vec![(1, 1, Ask::Again)]));
+        assert_eq!((l.act(id, Act::Again), l.again()), (None, vec![]), "asked once");
+        assert_eq!(l.begin(1, 1, "a", onto(""), t), Ok(vec![(1, 1, Ask::Go)]));
+        assert_eq!(l.told().iter().map(|j| (j.id, j.state)).collect::<Vec<_>>(), [(id, State::Running)]);
+        // Not offered this time, it is not to be had.
+        l.end(1, 1, State::Failed, "no", true, (t, 0));
+        assert_eq!((l.act(id, Act::Again), l.told().len()), (None, 1));
+        // One that went well has nothing to do again.
+        l.begin(1, 2, "a", onto(""), t).unwrap();
+        l.offers(1, 2);
+        l.end(1, 2, State::Done, "", true, (t, 0));
+        assert_eq!(l.again(), vec![]);
+        // Cleared, its program hears that nobody will ask; gone, it cannot be.
+        for job in [3, 4, 5] {
+            l.begin(2, job, "b", onto(""), t).unwrap();
+            l.offers(2, job);
+            l.end(2, job, State::Failed, "no", false, (t, 0));
+        }
+        let ids = l.again();
+        assert_eq!(l.act(ids[0], Act::Clear), Some(vec![(2, 3, Ask::Over)]));
+        l.end(2, 4, State::Canceled, "", false, (t, 0));
+        assert_eq!(l.again(), [ids[2]], "taken back by its program");
+        assert_eq!(l.gone(2, (t, 0)), vec![]);
+        assert_eq!((l.again(), l.told().iter().any(|j| j.id == ids[2])), (vec![], true));
+        assert_eq!(l.act(0, Act::Clear), Some(vec![]));
     }
 
     #[test]

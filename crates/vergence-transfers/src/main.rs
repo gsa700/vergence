@@ -48,12 +48,14 @@ enum Msg {
 }
 
 /// The list as it last came; None before that, and an error if it cannot.
-type Came = Arc<Mutex<Option<Result<(Vec<Job>, Vec<Leaves>), String>>>>;
+type Came = Arc<Mutex<Option<Result<(Vec<Job>, Vec<Leaves>, Vec<u32>), String>>>>;
 
 struct Transfers {
     jobs: Vec<Job>,
     /// Those that left a file to open, or to see where it is.
     files: Vec<Leaves>,
+    /// Those that failed and can be tried again.
+    again: Vec<u32>,
     failed: Option<String>,
     came: Came,
     waker: Option<Waker>,
@@ -78,6 +80,7 @@ impl Transfers {
         Transfers {
             jobs: Vec::new(),
             files: Vec::new(),
+            again: Vec::new(),
             failed: None,
             came: Arc::default(),
             waker: None,
@@ -140,7 +143,7 @@ impl Transfers {
     fn job(&self, j: &Job) -> Element<Msg> {
         let mut lines = vec![
             label(&j.title).weight(600).elide_middle().width(Length::FILL),
-            label(&j.way).dim().elide_middle().width(Length::FILL),
+            label(words::way(j)).dim().elide_middle().width(Length::FILL),
         ];
         let still = j.state != State::Running;
         lines.extend(words::full(j).map(|part| bar(part, still)));
@@ -160,6 +163,9 @@ impl Transfers {
         if !j.state.over() {
             does.push(press("Cancel", true, Act::Cancel));
         } else {
+            if self.again.contains(&j.id) {
+                does.push(press("Try Again", true, Act::Again));
+            }
             if let Some(f) = self.files.iter().find(|f| f.id == j.id) {
                 if f.opens && j.state == State::Done {
                     does.push(press("Open", true, Act::Open));
@@ -243,8 +249,8 @@ fn follow(came: Came, waker: Waker) {
             return tell(Err(format!("The desktop could not be asked: {e}")));
         }
         while let Ok(m) = bus.next_event() {
-            if let ServerMsg::Transfers { jobs, files, .. } = m {
-                tell(Ok((jobs, files)));
+            if let ServerMsg::Transfers { jobs, files, again, .. } = m {
+                tell(Ok((jobs, files, again)));
             }
         }
     });
@@ -283,9 +289,9 @@ impl Program for Transfers {
     fn woken(&mut self, window: &mut Window) -> bool {
         let came = self.came.lock().unwrap_or_else(|e| e.into_inner()).take();
         match came {
-            Some(Ok((jobs, files))) => {
+            Some(Ok((jobs, files, again))) => {
                 self.failed = None;
-                self.files = files;
+                (self.files, self.again) = (files, again);
                 self.took(jobs);
             }
             Some(Err(why)) => self.failed = Some(why),

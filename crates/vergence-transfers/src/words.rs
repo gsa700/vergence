@@ -38,6 +38,22 @@ fn speed(n: u64) -> String {
     }
 }
 
+/// What was done, from where to where: "Copied" once it is.
+pub fn way(j: &Job) -> String {
+    let words = [
+        ("Copying", "Copied"),
+        ("Moving", "Moved"),
+        ("Extracting", "Extracted"),
+        ("Compressing", "Compressed"),
+        ("Deleting", "Deleted"),
+    ];
+    if j.state != State::Done {
+        return j.way.clone();
+    }
+    let mut said = words.iter().filter_map(|(is, was)| Some(format!("{was}{}", j.way.strip_prefix(is)?)));
+    said.next().unwrap_or_else(|| j.way.clone())
+}
+
 /// The line under a job's bar. `clock` says a time of day.
 pub fn stands(j: &Job, clock: impl Fn(u64) -> String) -> String {
     let much = part(j.at.done, j.at.total);
@@ -120,7 +136,9 @@ mod tests {
         assert_eq!(full(&j).map(|f| (f * 100.0).round()), Some(46.0));
         j.at.finishing = true;
         assert_eq!(stands(&j, clock), "Finishing writing to USB");
+        assert_eq!(way(&j), "Copying from Downloads to USB");
         j.state = State::Done;
+        assert_eq!(way(&j), "Copied from Downloads to USB");
         assert_eq!((stands(&j, clock).as_str(), full(&j)), ("5.9 GB · 8:14 PM", None));
         (j.state, j.at) = (State::Waiting, At::default());
         assert_eq!(stands(&j, clock), "Waiting for USB");
