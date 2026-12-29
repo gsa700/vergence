@@ -126,6 +126,11 @@ impl Store {
         Ok(store)
     }
 
+    /// Whether there is a store, or an older version of one, whatever is in it.
+    pub fn exists(folder: &Path) -> bool {
+        Dir::any_in(folder)
+    }
+
     /// The versions there are, when no store is open: which, and when each was
     /// saved. The time is not checked before the version is opened.
     pub fn older_in(folder: &Path) -> Result<Vec<(u8, u64)>, Error> {

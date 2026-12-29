@@ -11,7 +11,8 @@
 //! unlock protocol between the user's server and `vdm` ([`proto`]), where its sockets are
 //! ([`paths`]), the system calls they share ([`sys`]), our own declarations of PAM ([`pam`]),
 //! the operating system's interface for logging in, and the actions an elevation prompt may
-//! approve ([`elevate`]). Also here, each with a line or two of vdm's power socket: screens'
+//! approve ([`elevate`]). The saved passwords' service, as vdm and the server see it, is
+//! [`keys`]. Also here, each with a line or two of vdm's power socket: screens'
 //! brightness and a monitor's color controls ([`monitor`]), the Bluetooth radio, and the VPNs the machine keeps ([`vpn`]).
 //!
 //! Start reading: [`proto`] (what crosses the socket), [`secret`] (how a password is held),
@@ -29,6 +30,7 @@ pub mod disks;
 pub mod elevate;
 pub mod encryption;
 pub mod keyboard;
+pub mod keys;
 pub mod monitor;
 pub mod pam;
 pub mod paths;
