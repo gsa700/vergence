@@ -75,6 +75,30 @@ pub fn mount(devices: &[String]) {
     let _ = devices;
 }
 
+/// Lets go of a whole drive ("sdb"), what is mounted of it or nothing: safe to
+/// unplug when this returns.
+pub fn eject_drive(disk: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return udisks::eject_drive(disk);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = disk;
+        Err("not on this system yet".into())
+    }
+}
+
+/// Mounts the volume just made on a drive ("sdb"), of this type ("vfat") and
+/// name; false if it could not be.
+pub fn mount_made(disk: &str, kind: &str, name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    return udisks::mount_made(disk, kind, name);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (disk, kind, name);
+        false
+    }
+}
+
 /// One plain name: letters, digits, `._-` and spaces; not `.` or `..`.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()

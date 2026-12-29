@@ -38,6 +38,10 @@ fn objects(c: &mut Client) -> Result<Vec<(String, Value)>, String> {
         .collect())
 }
 
+/// How long letting go of a drive may take: what was copied to it is written
+/// first, which on a slow stick is minutes.
+const WRITTEN: Duration = Duration::from_secs(15 * 60);
+
 /// Options that keep udisks from asking for a password (polkit says yes or no).
 fn quiet() -> Value {
     Value::Array("{sv}".into(), vec![opt("auth.no_user_interaction", Value::Bool(true))])
@@ -185,7 +189,7 @@ pub fn unmount(devices: &[String]) -> Result<Vec<String>, String> {
         let Some(device) = device(ifaces).filter(|d| devices.contains(d)) else { continue };
         // One for each place it is mounted at.
         for _ in mount_points(ifaces) {
-            if let Err(e) = c.call(Message::method_call(DEST, obj, FS, "Unmount", &[quiet()]), super::CALL) {
+            if let Err(e) = c.call(Message::method_call(DEST, obj, FS, "Unmount", &[quiet()]), WRITTEN) {
                 mount(&done);
                 return Err(plain(&e.to_string()));
             }
@@ -204,6 +208,70 @@ pub fn mount(devices: &[String]) {
     for (obj, _) in all.iter().filter(|(_, i)| device(i).is_some_and(|d| devices.contains(&d))) {
         let _ = c.call(Message::method_call(DEST, obj, FS, "Mount", &[mount_options()]), super::CALL);
     }
+}
+
+/// Lets go of a whole drive ("sdb"): everything of it unmounted, then powered
+/// off where it can be, mounted or not to begin with.
+pub fn eject_drive(disk: &str) -> Result<(), String> {
+    let mut c = Client::system().map_err(|e| e.to_string())?;
+    let all = objects(&mut c)?;
+    let devices: Vec<String> = all.iter().filter_map(|(_, i)| device(i)).filter(|d| is_of(d, disk)).collect();
+    unmount(&devices)?;
+    let whole = format!("/dev/{disk}");
+    let drive = all.iter().find(|(_, i)| device(i).as_ref() == Some(&whole)).and_then(|(_, i)| {
+        match lookup(i, BLOCK).and_then(|b| lookup(b, "Drive")) {
+            Some(Value::Path(p)) => Some(p),
+            _ => None,
+        }
+    });
+    if let Some(drive) = drive
+        && let Some((_, d)) = all.iter().find(|(p, _)| p == drive)
+        && lookup(d, DRIVE).is_some_and(|d| flag(d, "CanPowerOff"))
+    {
+        c.call(Message::method_call(DEST, drive, DRIVE, "PowerOff", &[quiet()]), WRITTEN)
+            .map_err(|e| plain(&e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Mounts the volume just made on a drive, of this type ("vfat") and name. The
+/// automounter does not: to it this is the volume that was there before, let
+/// go of on purpose. udisks may still tell of that one, and would mount the
+/// new one under its name, so the new one is waited for, up to ten seconds.
+pub fn mount_made(disk: &str, kind: &str, name: &str) -> bool {
+    let Ok(mut c) = Client::system() else { return false };
+    for _ in 0..40 {
+        for (obj, ifaces) in &objects(&mut c).unwrap_or_default() {
+            if !is_made(ifaces, disk, kind, name) {
+                continue;
+            }
+            if !mount_points(ifaces).is_empty()
+                || c.call(Message::method_call(DEST, obj, FS, "Mount", &[mount_options()]), super::CALL).is_ok()
+            {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+fn is_made(ifaces: &Value, disk: &str, kind: &str, name: &str) -> bool {
+    let is = |key: &str, want: &str| {
+        lookup(ifaces, BLOCK).and_then(|b| lookup(b, key)).and_then(|v| v.as_str()).unwrap_or_default() == want
+    };
+    lookup(ifaces, FS).is_some()
+        && device(ifaces).is_some_and(|d| is_of(&d, disk))
+        && is("IdType", kind)
+        && is("IdLabel", name)
+}
+
+/// Whether a device ("/dev/sdb1", "/dev/mmcblk0p1") is the disk or a part of it.
+fn is_of(device: &str, disk: &str) -> bool {
+    device.strip_prefix("/dev/").and_then(|d| d.strip_prefix(disk)).is_some_and(|rest| {
+        let number = if disk.ends_with(|c: char| c.is_ascii_digit()) { rest.strip_prefix('p') } else { Some(rest) };
+        rest.is_empty() || number.is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    })
 }
 
 fn device(ifaces: &Value) -> Option<String> {
@@ -308,6 +376,8 @@ mod tests {
                         ("HintAuto", Value::Bool(auto)),
                         ("HintSystem", Value::Bool(system)),
                         ("HintIgnore", Value::Bool(false)),
+                        ("Device", Value::Array("y".into(), b"/dev/sdb1\0".iter().copied().map(Value::Byte).collect())),
+                        ("IdType", Value::Str("vfat".into())),
                         ("IdLabel", Value::Str("STICK".into())),
                     ])),
                 ),
@@ -324,6 +394,27 @@ mod tests {
         assert!(!wants_mount(&ifaces(true, false, Some("/run/media/u/STICK"))), "mounted already");
         assert_eq!(mount_points(&ifaces(true, false, Some("/run/media/u/STICK"))), vec!["/run/media/u/STICK"]);
         assert_eq!(label(&ifaces(true, false, None)), "STICK");
+    }
+
+    #[test]
+    fn the_volume_that_was_there_is_not_the_one_just_made() {
+        let now = ifaces(true, false, None);
+        assert!(is_made(&now, "sdb", "vfat", "STICK"));
+        assert!(!is_made(&now, "sdb", "vfat", "PHOTOS"));
+        assert!(!is_made(&now, "sdb", "exfat", "STICK"));
+        assert!(!is_made(&now, "sdc", "vfat", "STICK"));
+    }
+
+    #[test]
+    fn a_part_belongs_to_its_own_disk() {
+        for (device, disk) in [("/dev/sdb", "sdb"), ("/dev/sdb1", "sdb"), ("/dev/mmcblk0p12", "mmcblk0")] {
+            assert!(is_of(device, disk), "{device}");
+        }
+        for (device, disk) in
+            [("/dev/sdba", "sdb"), ("/dev/sdba1", "sdb"), ("/dev/mmcblk01", "mmcblk0"), ("/dev/mmcblk0p", "mmcblk0")]
+        {
+            assert!(!is_of(device, disk), "{device}");
+        }
     }
 
     #[test]
