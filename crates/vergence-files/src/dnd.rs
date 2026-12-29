@@ -68,7 +68,7 @@ impl Viewer {
                 sidebar::Drop::Nothing => Landing::to(Dest::Nothing),
             };
         }
-        if !kinds.iter().any(|k| k == "text/uri-list") || self.job.is_some() {
+        if !kinds.iter().any(|k| k == "text/uri-list") || self.occupied() {
             return Landing::to(Dest::Nothing);
         }
         // On a folder's row: into that folder (Finder's, Explorer's).

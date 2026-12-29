@@ -77,6 +77,13 @@ pub fn listen(name: &str, inbox: Arc<Mutex<Vec<Vec<PathBuf>>>>, wake: impl Fn() 
         .is_ok()
 }
 
+/// Hands over no more: this one has no window left to open folders in.
+pub fn stop(name: &str) {
+    if let Some(path) = socket_path(name) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

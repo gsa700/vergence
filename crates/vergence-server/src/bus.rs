@@ -508,6 +508,18 @@ impl Server {
                 let settings = crate::settings::all(&self.settings.current);
                 self.bus_send(id, ServerMsg::Settings { serial, complete: true, settings });
             }
+            // Copies and downloads (transfers.rs; bus v78). Not for agents, who
+            // see the window that shows them where they are let to.
+            ClientMsg::Subscribe { serial, topic: Topic::Transfers }
+            | ClientMsg::Transfer { serial, .. }
+            | ClientMsg::TransferAct { serial, .. }
+                if c.agent.is_some() =>
+            {
+                let message = "agents do not see or change the list of transfers".into();
+                self.bus_send(id, ServerMsg::Error { serial, code: ErrorCode::Denied, message });
+            }
+            ClientMsg::Transfer { serial, job, say } => self.transfer_said(id, serial, job, say),
+            ClientMsg::TransferAct { serial, id: job, act } => self.transfer_act(id, serial, job, act),
             ClientMsg::Subscribe { serial, topic } => {
                 c.topics.insert(topic);
                 self.bus_send(id, ServerMsg::Done { serial });
@@ -531,6 +543,10 @@ impl Server {
                     }
                     Topic::Holds => {
                         let m = self.bus_holds();
+                        self.bus_send(id, m);
+                    }
+                    Topic::Transfers => {
+                        let m = self.bus_transfers();
                         self.bus_send(id, m);
                     }
                 }
@@ -876,6 +892,7 @@ impl Server {
         self.latency.client_gone(id);
         self.tiles_forget(id);
         self.agents_forget(id);
+        self.transfers_forget(id);
     }
 
     /// The monitors as the bus describes them, left to right.

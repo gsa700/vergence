@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -307,7 +307,7 @@ pub fn empty_trash(progress: &Progress) -> Option<String> {
     let known = trashed_in(&dir);
     let mut stay = Vec::new();
     for e in fs::read_dir(dir.join("files")).into_iter().flatten().flatten() {
-        if progress.stop.load(Ordering::Relaxed) {
+        if progress.stops() {
             break;
         }
         let there = e.file_name().to_string_lossy().into_owned();
@@ -355,6 +355,24 @@ pub struct Progress {
     unwritten: AtomicU64,
     /// When the drive last had everything.
     written_at: Mutex<Option<Instant>>,
+    /// Held between two pieces until this is false again.
+    pub paused: AtomicBool,
+    /// Not begun: another job writes to the same drive.
+    pub waiting: AtomicBool,
+    /// All is copied, and the drive is still writing.
+    pub finishing: AtomicBool,
+    /// It is in the session's list ([`crate::report`]), whose window has it
+    /// when the one it began in is closed.
+    pub listed: AtomicBool,
+    /// That window is closed: nobody else says what goes wrong.
+    pub alone: AtomicBool,
+    /// The item of a paste it is at, and how many come after it.
+    item: Mutex<String>,
+    pub items_left: AtomicU32,
+    /// Items in their place, by name, that a drive may not have all of yet,
+    /// and how many it is known to have.
+    placed: Mutex<Vec<String>>,
+    on_drive: AtomicU32,
 }
 
 impl Progress {
@@ -373,8 +391,36 @@ impl Progress {
         *drives.entry(m.dev()).or_insert_with(|| vergence_media::drives::removable_number(m.dev()))
     }
 
+    /// Whether it is to stop. Paused, it is held here until it goes on or stops.
+    pub fn stops(&self) -> bool {
+        while self.paused.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// An item of a paste is in its place.
+    fn placed(&self, at: &Path) {
+        let name = at.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.placed.lock().unwrap_or_else(|e| e.into_inner()).push(name);
+    }
+
+    /// What became of the items when their drive was pulled out: the one it was
+    /// at, those the drive may not have all of, and those it has.
+    pub fn cut_short(&self) -> String {
+        // A folder is under its own name only when all of it is there.
+        let mut at = self.item.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if at.is_empty() {
+            at = self.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        }
+        let at = if self.finishing.load(Ordering::Relaxed) { String::new() } else { at };
+        cut_words(&at, &self.placed.lock().unwrap_or_else(|e| e.into_inner()), self.on_drive.load(Ordering::Relaxed))
+    }
+
     /// All that was copied is on its disk.
     fn all_written(&self) {
+        let placed = std::mem::take(&mut *self.placed.lock().unwrap_or_else(|e| e.into_inner()));
+        self.on_drive.fetch_add(placed.len() as u32, Ordering::Relaxed);
         self.done.fetch_add(self.unwritten.swap(0, Ordering::Relaxed), Ordering::Relaxed);
         *self.written_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     }
@@ -383,6 +429,24 @@ impl Progress {
     fn copied(&self) -> u64 {
         self.done.load(Ordering::Relaxed) + self.unwritten.load(Ordering::Relaxed)
     }
+}
+
+fn cut_words(at: &str, unsure: &[String], whole: u32) -> String {
+    let mut out = Vec::new();
+    if !at.is_empty() {
+        out.push(format!("“{at}” was not finished."));
+    }
+    match unsure {
+        [] => {}
+        [one] => out.push(format!("The drive may not have all of “{one}”.")),
+        [first, more @ ..] => out.push(format!("The drive may not have all of “{first}” and {} more.", more.len())),
+    }
+    match whole {
+        0 => {}
+        1 => out.push("The item before is whole.".into()),
+        n => out.push(format!("The {n} items before are whole.")),
+    }
+    out.join(" ")
 }
 
 /// A file being copied to a drive people pull out. The system takes writes
@@ -479,6 +543,7 @@ pub fn settle(done: &Done, progress: &Progress) -> Option<String> {
     if !progress.is_drive(&dir) {
         return None;
     }
+    progress.finishing.store(true, Ordering::Relaxed);
     *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = "Finishing writing to the drive".into();
     match sync_disk(&dir) {
         Ok(()) => {
@@ -792,7 +857,7 @@ fn same_bytes(a: &Path, b: &Path, progress: &Progress) -> io::Result<bool> {
     let (mut a, mut b) = (vergence_types::open_regular(a)?, vergence_types::open_regular(b)?);
     let (mut x, mut y) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
     loop {
-        if progress.stop.load(Ordering::Relaxed) {
+        if progress.stops() {
             return Err(stopped());
         }
         let n = a.read(&mut x)?;
@@ -964,7 +1029,7 @@ impl Group {
     /// Told to stop, nothing of it stays. Returns the first thing that went
     /// wrong, in words.
     fn finish(self, moved: &mut Vec<(PathBuf, PathBuf)>, progress: &Progress) -> Option<String> {
-        if progress.stop.load(Ordering::Relaxed) {
+        if progress.stops() {
             return Some("Stopped.".into());
         }
         let mut wrong = Vec::new();
@@ -972,6 +1037,7 @@ impl Group {
             let e = match r {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => return Some("Stopped.".into()),
                 Ok(()) => {
+                    progress.on_drive.fetch_add(1, Ordering::Relaxed);
                     moved.push((h.from.clone(), h.to.clone()));
                     let_go(&h.from, &h.to, &h.moved, progress)
                 }
@@ -993,7 +1059,7 @@ fn not_moved(from: &Path, e: &io::Error) -> String {
 }
 
 fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut Move>) -> io::Result<()> {
-    if progress.stop.load(Ordering::Relaxed) {
+    if progress.stops() {
         return Err(stopped());
     }
     let m = from.symlink_metadata()?;
@@ -1029,7 +1095,7 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
     let mut copied = 0;
     let mut drive = progress.is_drive(&dst).then(|| Flushed::new(&dst));
     loop {
-        if progress.stop.load(Ordering::Relaxed) {
+        if progress.stops() {
             return Err(stopped());
         }
         let n = src.read(&mut buf)?;
@@ -1345,7 +1411,10 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
     let (mut copied, mut moved, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
     let mut error = None;
     let mut group: Option<Group> = None;
-    for (from, to) in plan {
+    for (n, (from, to)) in plan.iter().enumerate() {
+        progress.items_left.store((plan.len() - n - 1) as u32, Ordering::Relaxed);
+        *progress.item.lock().unwrap_or_else(|e| e.into_inner()) =
+            from.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut old = None;
         let mut at_once = None;
         if cut && to.symlink_metadata().is_err() {
@@ -1408,6 +1477,7 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
         };
         let failed = r.is_err();
         if !failed {
+            progress.placed(to);
             if cut { moved.push((from.clone(), to.clone())) } else { copied.push(to.clone()) }
         }
         if let Ok(Some(e)) | Err(e) = r {
@@ -1447,7 +1517,7 @@ fn undo_each<T: Clone>(
 ) -> (Vec<T>, Option<String>) {
     let (mut rest, mut stay) = (Vec::new(), Vec::new());
     for i in items {
-        if progress.stop.load(Ordering::Relaxed) {
+        if progress.stops() {
             rest.push(i.clone());
             continue;
         }
@@ -1535,6 +1605,20 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn what_a_pulled_drive_has() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(cut_words("reel", &[], 0), "“reel” was not finished.");
+        assert_eq!(
+            cut_words("c", &v(&["b"]), 1),
+            "“c” was not finished. The drive may not have all of “b”. The item before is whole."
+        );
+        assert_eq!(
+            cut_words("", &v(&["a", "b", "c"]), 7),
+            "The drive may not have all of “a” and 2 more. The 7 items before are whole."
+        );
     }
 
     #[test]

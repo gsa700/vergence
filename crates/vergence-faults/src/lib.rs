@@ -28,11 +28,14 @@
 //!   MS milliseconds first;
 //! - `deny`: opening fails with EACCES;
 //! - `syncfail`: fsync, fdatasync and syncfs fail with EIO;
+//! - `stick:DIR`: the file system there is on a USB drive: asked where its
+//!   disk is in /sys, by number or by name, the answer is the folder DIR
+//!   (…/usb/sdz: the disk sdz), and once DIR is gone, that there is none;
 //! - `diskfail`: syncfs alone does, as where only a file's bytes were lost.
 //!
 //! Calls taken: open, open64, openat, openat64, opendir, read, pread64,
 //! write, pwrite64, fsync, fdatasync, syncfs, close, statfs, statfs64, statvfs,
-//! statvfs64. A file is known by its path when it is opened (absolute, or
+//! statvfs64, realpath. A file is known by its path when it is opened (absolute, or
 //! relative to the working folder); later calls follow its descriptor. A
 //! descriptor the process was given open (a helper's) is looked up in
 //! /proc/self/fd the first time it is used.
@@ -58,6 +61,7 @@ pub struct Effects {
     pub full_at: Option<u64>,
     pub eio_at: Option<u64>,
     pub gone_when: Option<String>,
+    pub stick: Option<String>,
     pub hang: bool,
     pub slow_ms: u64,
     pub deny: bool,
@@ -99,6 +103,7 @@ pub fn parse(text: &str) -> Vec<Rule> {
                 _ if effect.starts_with("slow=") => {
                     e.slow_ms = num(&effect[5..]).or_else(|| bad(effect, &mut ok)).unwrap_or(0)
                 }
+                _ if effect.starts_with("stick:/") => e.stick = Some(effect[6..].to_string()),
                 _ if effect.starts_with("gone:") && effect.len() > 5 => e.gone_when = Some(effect[5..].to_string()),
                 _ => {
                     bad::<u64>(effect, &mut ok);
@@ -552,6 +557,36 @@ pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int {
 }
 
 /// The free-space calls: a hung mount never answers them.
+/// The folder a question about /sys is about instead (`stick:`).
+fn stick_of(asked: &str) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    let asked = asked.strip_prefix("/sys/")?;
+    rules().iter().find_map(|r| {
+        let dir = r.effects.stick.as_deref()?;
+        let name = dir.rsplit('/').next()?;
+        let named = ["block/", "class/block/"].iter().any(|p| asked.strip_prefix(p) == Some(name));
+        let numbered = || {
+            let dev = std::fs::metadata(&r.prefix).ok()?.dev();
+            let (major, minor) = (dev >> 8 & 0xfff, (dev & 0xff) | (dev >> 12 & 0xfff00));
+            (asked.strip_prefix("dev/block/")? == format!("{major}:{minor}")).then_some(())
+        };
+        (named || numbered().is_some()).then_some(dir)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn realpath(path: *const c_char, out: *mut c_char) -> *mut c_char {
+    let f = next!("realpath", unsafe extern "C" fn(*const c_char, *mut c_char) -> *mut c_char);
+    // SAFETY: a path from the caller, as the C library takes it.
+    let asked = if path.is_null() { None } else { unsafe { CStr::from_ptr(path) }.to_str().ok() };
+    match asked.and_then(stick_of).and_then(|d| std::ffi::CString::new(d).ok()) {
+        // SAFETY: the C library's own call, with a path of ours.
+        Some(dir) => unsafe { f(dir.as_ptr(), out) },
+        // SAFETY: the C library's own call, with the caller's arguments.
+        None => unsafe { f(path, out) },
+    }
+}
+
 fn before_space(path: *const c_char) -> Option<c_int> {
     let r = rule_of_path(path)?;
     if rules()[r].effects.hang {

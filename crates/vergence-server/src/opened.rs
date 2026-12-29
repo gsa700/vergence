@@ -29,6 +29,11 @@ impl Server {
         self.snap_recalled(w);
         // A dialog opens over its parent (dialogs.rs).
         self.place_dialog(w);
+        match self.transfers_window_opened(w) {
+            Some(true) => return self.focus_window(w, smithay::utils::SERIAL_COUNTER.next_serial()),
+            Some(false) => return,
+            None => {}
+        }
         let typed_at = self.input.typed_at;
         let focused = self.keyboard_window();
         // A dialog has no identity of its own (memory.rs leaves dialogs

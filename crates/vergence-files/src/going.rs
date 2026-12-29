@@ -23,9 +23,13 @@ pub(crate) const SHOW_AFTER: Duration = Duration::from_millis(700);
 /// words alone.
 pub(crate) fn said(words: &str, p: &Progress) -> String {
     let (done, total) = (p.done.load(Relaxed), p.total.load(Relaxed));
+    if p.waiting.load(Relaxed) {
+        return format!("{words} · waiting for the drive");
+    }
     if total == 0 {
         return words.to_string();
     }
+    let words = if p.paused.load(Relaxed) { format!("{words} · paused") } else { words.to_string() };
     format!("{words} · {:.0}% · {} of {}", part(p) * 100.0, files::size_words(done), files::size_words(total))
 }
 

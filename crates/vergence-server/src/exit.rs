@@ -37,7 +37,8 @@ impl Server {
     /// Every app asked to close; the session ends when none is left.
     pub fn begin_exit(&mut self) {
         let windows = self.exit_waits_for();
-        if windows.is_empty() {
+        let busy = self.transfers.list.busy();
+        if windows.is_empty() && !busy {
             return self.leave();
         }
         tracing::info!("exit: asking {} window(s) to close", windows.len());
@@ -45,6 +46,10 @@ impl Server {
         self.session_tick();
         self.resume.exiting = true;
         crate::desktop::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Work that needs no window (transfers.rs) would end with the session.
+        if busy {
+            self.transfers_ask();
+        }
         for w in &windows {
             // Our own windows are told the close is the session's (bus v33):
             // what they keep stays for the next session.
@@ -62,7 +67,8 @@ impl Server {
         let timer = smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_millis(300));
         let inserted = self.loop_handle.insert_marked(timer, move |_, _, state| {
             let left = state.exit_waits_for();
-            if left.is_empty() {
+            let busy = state.transfers.list.busy();
+            if left.is_empty() && !busy {
                 tracing::info!("exit: every app closed; the session ends");
                 state.leave();
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;
@@ -73,11 +79,14 @@ impl Server {
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;
             }
             if started.elapsed() >= GRACE {
-                let names: Vec<String> = left
+                let mut names: Vec<String> = left
                     .iter()
                     .map(|w| format!("“{}”", state.window_title(w).trim_end_matches(" •")))
                     .take(3)
                     .collect();
+                if names.is_empty() {
+                    names.push("A copy or download".into());
+                }
                 tracing::info!("exit: stopped; still open: {names:?}");
                 state.resume.exiting = false;
                 crate::desktop::STOPPING.store(false, std::sync::atomic::Ordering::Relaxed);

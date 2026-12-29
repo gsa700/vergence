@@ -29,6 +29,7 @@ pub mod record;
 pub mod shm;
 pub mod sock;
 pub mod tile;
+pub mod transfers;
 pub mod web;
 pub mod window;
 pub mod wire;
@@ -289,6 +290,7 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         | ServerMsg::ActionInvoked { .. }
         | ServerMsg::DesktopChanged
         | ServerMsg::MeasureEnded { .. }
+        | ServerMsg::TransferAsk { .. }
         | ServerMsg::Alive { .. } => return None,
         ServerMsg::CardOpened { .. }
         | ServerMsg::CardClosed { .. }
@@ -303,6 +305,7 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         | ServerMsg::Apps { serial, .. }
         | ServerMsg::ServerGpu { serial, .. }
         | ServerMsg::Grants { serial, .. }
+        | ServerMsg::Transfers { serial, .. }
         | ServerMsg::LitFor { serial, .. } => *serial,
         ServerMsg::Drives { serial, .. } | ServerMsg::DriveDone { serial, .. } | ServerMsg::Holds { serial, .. } => {
             *serial

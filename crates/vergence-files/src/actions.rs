@@ -13,7 +13,7 @@ use vergence_widgets::{Program, Window};
 /// A paste of files after something else was copied.
 const NOT_FILES: &str = "Something else was copied since: there are no files to paste.";
 
-use crate::{Ask, DOUBLE, Job, JobResult, Naming, Viewer, clip, cmd, ops};
+use crate::{Ask, DOUBLE, Job, JobResult, Naming, Viewer, clip, cmd, ops, report};
 
 impl Viewer {
     /// A double click's longest gap: the desktop's (Settings > Mouse), as
@@ -179,7 +179,7 @@ impl Viewer {
 
     /// A paste (or Duplicate) on a worker, its progress in the strip.
     pub(crate) fn start_paste(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool, clash: ops::Clash) {
-        if self.job.is_some() {
+        if self.occupied() {
             self.notice = Some("A copy is still going on.".into());
             return;
         }
@@ -191,14 +191,40 @@ impl Viewer {
         if cut && clip::get().is_some_and(|(p, was_cut)| was_cut && p == sources) {
             clip::set(None);
         }
-        self.landing = plan.iter().map(|(_, to)| to.clone()).collect();
+        self.lands(plan.iter().map(|(_, to)| to.clone()).collect());
         let words = format!(
             "{} {} item{}",
             if cut { "Moving" } else { "Copying" },
             plan.len(),
             if plan.len() == 1 { "" } else { "s" }
         );
-        self.start_job(words, move |p| ops::run_paste(&plan, cut, p));
+        let from: Vec<PathBuf> = plan.iter().map(|(from, _)| from.clone()).collect();
+        let verb = if cut { "Moving" } else { "Copying" };
+        let about = report::About { pauses: true, ..report::About::of(verb, &from, &dir) };
+        self.start_job(words, about, move |p| ops::run_paste(&plan, cut, p));
+    }
+
+    /// Whether nothing more can begin here: a job goes on that the session's
+    /// list does not have. One in the list goes on beside what comes next.
+    pub(crate) fn occupied(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.progress.listed.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// What goes on here, the oldest first.
+    pub(crate) fn jobs(&self) -> impl Iterator<Item = &Job> {
+        self.aside.iter().chain(&self.job)
+    }
+
+    /// Where a paste's items will be, for the desktop to give them cells.
+    pub(crate) fn lands(&mut self, at: Vec<PathBuf>) {
+        if !self.on_desktop {
+            self.landing.clear();
+        }
+        self.landing.extend(at);
+    }
+
+    pub(crate) fn has_begun(&mut self, job: Job) {
+        self.aside.extend(self.job.replace(job));
     }
 
     /// Work on a thread of its own, told of in the strip until it ends
@@ -206,6 +232,7 @@ impl Viewer {
     pub(crate) fn start_job(
         &mut self,
         words: String,
+        about: report::About,
         work: impl FnOnce(&Arc<ops::Progress>) -> (ops::Done, Option<String>) + Send + 'static,
     ) {
         let progress = Arc::new(ops::Progress::default());
@@ -223,16 +250,14 @@ impl Viewer {
                     }
                 }
             });
-            let (done, error) = work(&p);
-            let late = ops::settle(&done, &p);
-            let out = (done, error.or(late));
+            let out = report::told(about, &p, || work(&p));
             *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
             ticking.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(w) = waker {
                 w.wake();
             }
         });
-        self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
+        self.has_begun(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
     }
 
     /// Whether the window may close now. A job ends with the window's process
@@ -240,7 +265,11 @@ impl Viewer {
     /// is asked first; told to stop, the window closes once the job has ended
     /// (`close_when_stopped`).
     pub(crate) fn may_close(&mut self, window: &mut Window) -> bool {
-        let Some(words) = self.job.as_ref().map(|j| j.words.clone()) else { return true };
+        // In the session's list, it goes on there without this window.
+        let Some(job) = self.jobs().find(|j| !j.progress.listed.load(std::sync::atomic::Ordering::Relaxed)) else {
+            return true;
+        };
+        let words = job.words.clone();
         self.closing.may(&vergence_widgets::Program::app_id(self), &words, &self.waker, window)
     }
 
@@ -296,20 +325,23 @@ impl Viewer {
     /// What the question window's answer agreed to, on a worker: a large
     /// folder takes a while to delete, and the window goes on meanwhile.
     pub(crate) fn delete_agreed(&mut self, what: Ask) {
-        if self.job.is_some() {
+        if self.occupied() {
             self.notice = Some("Something is still going on here. Try again when it is done.".into());
             return;
         }
         // Nothing to undo afterwards.
         let none = ops::Done::nothing;
         match what {
-            Ask::EmptyTrash => self.start_job("Emptying the Trash".into(), move |p| (none(), ops::empty_trash(p))),
+            Ask::EmptyTrash => {
+                let words = "Emptying the Trash";
+                self.start_job(words.into(), report::About::words(words), move |p| (none(), ops::empty_trash(p)))
+            }
             Ask::Forever(paths) => {
                 let all: Vec<(PathBuf, String)> = paths.into_iter().map(|p| (p.clone(), self.shown_name(&p))).collect();
                 let words = format!("Deleting {} item{}", all.len(), if all.len() == 1 { "" } else { "s" });
-                self.start_job(words, move |progress| {
+                self.start_job(words.clone(), report::About::words(&words), move |progress| {
                     for (p, name) in &all {
-                        if progress.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        if progress.stops() {
                             break;
                         }
                         *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
@@ -324,10 +356,19 @@ impl Viewer {
         }
     }
 
+    /// Looks whether what goes on here is over.
+    pub(crate) fn job_ended(&mut self) {
+        let over = |j: &mut Job| j.result.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let mut ended: Vec<Job> = self.aside.extract_if(.., over).collect();
+        ended.extend(self.job.take_if(over));
+        for job in ended {
+            self.one_ended(job);
+        }
+    }
+
     /// A finished job: what it did goes on the undo stack; its error is said.
-    pub(crate) fn job_ended(&mut self) -> bool {
-        let Some(job) = &self.job else { return false };
-        let Some((done, error)) = job.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return true };
+    fn one_ended(&mut self, job: Job) {
+        let Some((done, error)) = job.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         // What an extract or Compress made is chosen, if it is here.
         let new = match &done {
             ops::Done::Extracted(v) => v.first().cloned(),
@@ -343,7 +384,6 @@ impl Viewer {
         if let Some(a) = job.ask.lock().unwrap_or_else(|e| e.into_inner()).take() {
             self.ask = Some(a);
         }
-        self.job = None;
         self.read_all();
         if let Some(p) = new.filter(|p| p.parent().is_some_and(|d| Some(d.to_path_buf()) == self.here()))
             && let Some(t) = self.front_mut()
@@ -352,7 +392,6 @@ impl Viewer {
             t.cursor = Some(p);
             t.turn += 1;
         }
-        true
     }
 
     pub(crate) fn trash_chosen(&mut self) {
@@ -387,13 +426,14 @@ impl Viewer {
                 }
             }
         }
-        if !far.is_empty() && self.job.is_some() {
+        if !far.is_empty() && self.occupied() {
             self.notice = Some("A copy is still going on.".into());
             far.clear();
         }
         if !far.is_empty() {
             let words = format!("Moving {} item{} to the Trash", far.len(), if far.len() == 1 { "" } else { "s" });
-            self.start_job(words, move |p| ops::trash_all(&far, done, p));
+            let about = report::About { pauses: true, ..report::About::words(&words) };
+            self.start_job(words, about, move |p| ops::trash_all(&far, done, p));
         } else if !done.is_empty() {
             // No notice of it: the user knows what they did, it shows in the Trash, and Ctrl+Z puts it back.
             self.shared.borrow_mut().undo.push(ops::Done::Trashed(done));
@@ -412,11 +452,11 @@ impl Viewer {
             self.notice = Some(not(why));
         }
         if !rest.is_nothing() {
-            if self.job.is_some() {
+            if self.occupied() {
                 self.shared.borrow_mut().undo.push(rest);
                 self.notice = Some("A copy is still going on.".into());
             } else {
-                self.start_job("Undoing".into(), move |p| {
+                self.start_job("Undoing".into(), report::About::words("Undoing"), move |p| {
                     let (rest, why) = ops::undo(&rest, p);
                     let stopped = (!rest.is_nothing()).then(|| "Stopped.".to_string());
                     (rest, why.map(not).or(stopped))
@@ -442,11 +482,12 @@ impl Viewer {
                 Err(e) => self.notice = Some(not(&shown, &e)),
             }
         }
-        if !far.is_empty() && self.job.is_some() {
+        if !far.is_empty() && self.occupied() {
             self.notice = Some("A copy is still going on.".into());
         } else if !far.is_empty() {
             let words = format!("Putting back {} item{}", far.len(), if far.len() == 1 { "" } else { "s" });
-            self.start_job(words, move |p| {
+            let about = report::About { pauses: true, ..report::About::words(&words) };
+            self.start_job(words, about, move |p| {
                 let mut error = None;
                 for (n, shown) in &far {
                     if let Err(e) = ops::restore(n, p) {
@@ -470,7 +511,7 @@ impl Viewer {
     pub(crate) fn new_folder_with_chosen(&mut self) {
         let chosen = self.chosen_paths();
         let Some(dir) = chosen.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
-        if self.job.is_some() {
+        if self.occupied() {
             self.notice = Some("A copy is still going on.".into());
             return;
         }

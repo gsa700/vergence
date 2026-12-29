@@ -116,15 +116,15 @@ scenario() {
     shot MEM-1 copied-since >/dev/null
     check "$(yes_if "[ -e '$src/alpha.txt' ] && [ ! -e '$HEADLESS_HOME/other/alpha.txt' ] && asked 'there are no files to paste'")" "text copied since the cut: the file stays, and a word says why"
 
-    # Long work: a window with Stop, the desktop answering meanwhile.
+    # Long work: in Transfers, with Cancel, the desktop answering meanwhile.
     rm -f "$desk"/*.txt; head -c 800000000 /dev/urandom > "$desk/big.bin"; sleep 1.5
     to 2; menu 10 1.5
-    check "$(yes_if "asked 'Compressing into' && asked 'button \"Stop\"'")" "a long job has a window with Stop"
+    check "$(yes_if "wait_for 4 asked 'Compressing in Desktop' && asked 'button \"Cancel\"'")" "a long job is in Transfers, with Cancel"
     shot MEM-1 going >/dev/null
     to 3; click
     vctl press right >/dev/null; vctl release right >/dev/null; sleep 0.6; shot MEM-1 meanwhile >/dev/null; key Escape 0.3
-    press_button Stop; sleep 2
-    check "$(yes_if "[ $(dialogs) = 0 ] && ! has big.bin.zip && has big.bin")" "Stop ends it, nothing left behind ($(dialogs) windows; $(list))"
+    press_button Cancel; sleep 2
+    check "$(yes_if "[ $(dialogs) = 0 ] && ! has big.bin.zip && has big.bin")" "Cancel ends it, nothing left behind ($(dialogs) windows; $(list))"
     printf '%s\n' "$kept" > "$cfg"
     rm -rf "$desk" "$trash" "$src" "$HEADLESS_HOME/other"
 }

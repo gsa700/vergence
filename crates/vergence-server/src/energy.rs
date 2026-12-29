@@ -180,9 +180,19 @@ pub struct Energy {
 /// measuring a screen (measure.rs, which ends it).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Holder {
-    Window { client: u32, window: u32 },
-    Dbus { connection: String, cookie: u32 },
-    Measure { client: u32 },
+    Window {
+        client: u32,
+        window: u32,
+    },
+    Dbus {
+        connection: String,
+        cookie: u32,
+    },
+    Measure {
+        client: u32,
+    },
+    /// Copies and downloads (transfers.rs, which ends it).
+    Transfers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -433,7 +443,7 @@ impl Server {
         let natives = &self.natives;
         self.energy.holds.retain(|h| match h {
             Holder::Window { client, window } => natives.contains_key(&(*client, *window)),
-            Holder::Dbus { .. } | Holder::Measure { .. } => true,
+            Holder::Dbus { .. } | Holder::Measure { .. } | Holder::Transfers => true,
         });
         if !std::mem::take(&mut self.energy.holds.dirty) {
             return;

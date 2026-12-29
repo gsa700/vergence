@@ -1,8 +1,8 @@
 # FileView between two disks (the fault place's full/ is a file system of its
 # own, and a small one): a folder deleted there goes to the Trash whole and
 # comes back with undo; a copy that does not fit leaves nothing behind; one
-# still going on is asked about when its window closes, and has no name of
-# its own until it is whole; and Empty Trash goes on past what it cannot delete.
+# still going on goes on when its window closes (Transfers has it), and has no
+# name of its own until it is whole; and Empty Trash goes on past what it cannot delete.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     trash=$HEADLESS_HOME/.local/share/Trash
@@ -18,7 +18,7 @@ scenario() {
     printf '#!/bin/sh\nLD_PRELOAD=%s VERGENCE_FAULTS="%s=slow=300;%s=deny" exec %s "$@"\n' "$FAULTLIB" \
         "$src/film/film.bin" "$trash/files/stuck" "$TARGET/vergence-files" > "$OUT/files.sh"
     chmod +x "$OUT/files.sh"
-    show() { vctl spawn "$TARGET/vergence-files $1" >/dev/null; sleep 1.5; vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4; }
+    show() { vctl spawn "$OUT/files.sh $1" >/dev/null; sleep 1.5; vctl focus "$(app_index vergence-files)" >/dev/null; sleep 0.4; }
     key() { vctl key "$1" >/dev/null; sleep "${2:-0.6}"; }
     all() { ls -A "$1" 2>/dev/null | tr '\n' ' '; }
     press_button() { # press_button <name>: in the window in front
@@ -49,12 +49,12 @@ scenario() {
     # Closed in the middle of a copy.
     show "$src/film"; key ctrl+a; key ctrl+c
     show "$src/to"; key ctrl+v 1
+    n=$(windows)
     key alt+F4 1
-    shot MEM-1 asked >/dev/null
-    check "$(yes_if "[ $(windows) = 2 ] && says vergence-files 'Stop and close'")" "closing asks while a copy goes on"
+    shot MEM-1 closed >/dev/null
+    check "$(yes_if "[ $(windows) -lt $n ] && ! says vergence-files 'Stop and close' && says vergence-transfers film.bin")" "closed, its copy goes on in Transfers"
     check "$(yes_if "[ ! -e '$src/to/film.bin' ] && [ -n \"$(all "$src/to")\" ]")" "the unfinished copy does not have the name ($(all "$src/to"))"
-    press_button "Keep Going"; sleep 0.5
-    check "$(yes_if "[ $(windows) = 1 ] && wait_for 20 cmp -s '$src/film/film.bin' '$src/to/film.bin'")" "kept going, it is whole ($(all "$src/to"))"
+    check "$(yes_if "wait_for 20 cmp -s '$src/film/film.bin' '$src/to/film.bin'")" "and is whole ($(all "$src/to"))"
     rm -f "$src/to/film.bin"; sleep 1.5
 
     # Emptied: two that go, one that cannot.
@@ -68,9 +68,9 @@ scenario() {
 
     show "$src/film"; key ctrl+a; key ctrl+c
     show "$src/to"; key ctrl+v 1
-    key alt+F4 1
-    press_button "Stop and Close"
-    check "$(yes_if "wait_for 5 not win_up vergence-files")" "Stop and Close closes it"
+    wait_for 5 win_up vergence-transfers; sleep 0.5
+    press_button Cancel
+    check "$(yes_if "wait_for 5 not says vergence-transfers film.bin")" "canceled in Transfers, it is over"
     check "$(yes_if "[ -z \"$(all "$src/to")\" ]")" "and nothing of the copy is left ($(all "$src/to"))"
     chmod -R u+rwx "$usb/deck"; rm -rf "$src" "$trash"
 }

@@ -56,6 +56,7 @@ mod ops;
 mod pane;
 mod preview;
 mod props;
+mod report;
 mod search;
 mod settings;
 mod sidebar;
@@ -304,6 +305,8 @@ struct Viewer {
     ejecting: Vec<drives::Ejecting>,
     ejected: Vec<PathBuf>,
     job: Option<Job>,
+    /// Those begun before it that go on, all in the session's list.
+    aside: Vec<Job>,
     /// Closing the window while a job runs.
     closing: asking::Closing,
     /// Where the paste last started puts each item, for the desktop, which
@@ -368,7 +371,9 @@ enum Msg {
     NameTyped(String),
     NameDone,
     NameCancel,
-    StopJob,
+    StopJob(usize),
+    /// The window with every copy and download, in front.
+    ShowJobs,
     Run(u32),
     /// The path row clicked: a field to type a path in; its text; Enter.
     PathEdit,
@@ -563,6 +568,7 @@ impl Viewer {
             on_desktop: false,
             extract_to: Arc::default(),
             job: None,
+            aside: Vec::new(),
             closing: asking::Closing::default(),
             thumbs,
             folder_span: None,
@@ -796,6 +802,9 @@ impl Program for Viewer {
 
     fn closed(&mut self) {
         self.close_peek();
+        for j in self.jobs() {
+            j.progress.alone.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut s = self.shared.borrow_mut();
         s.windows.retain(|(id, _)| Some(*id) != self.me);
         if s.last_used == self.me {
@@ -1021,8 +1030,9 @@ impl Program for Viewer {
             }
             Msg::NameDone => self.name_done(),
             Msg::NameCancel => self.naming = None,
-            Msg::StopJob => {
-                if let Some(j) = &self.job {
+            Msg::ShowJobs => report::show(),
+            Msg::StopJob(i) => {
+                if let Some(j) = self.jobs().nth(i) {
                     j.progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
@@ -1236,7 +1246,10 @@ fn main() {
             eprintln!("vergence-files: no Trash (no home folder)");
             std::process::exit(1);
         };
-        if let Err(e) = vergence_widgets::run(v, (720, 460)) {
+        let ran = vergence_widgets::run(v, (720, 460));
+        hand::stop(TRASH_ID);
+        report::wait_for_work();
+        if let Err(e) = ran {
             eprintln!("vergence-files: {e}");
             std::process::exit(1);
         }
@@ -1271,7 +1284,11 @@ fn main() {
     if !paths.is_empty() || v.tabs.is_empty() {
         v.open_paths(&paths);
     }
-    if let Err(e) = vergence_widgets::run(v, (1040, 680)) {
+    let ran = vergence_widgets::run(v, (1040, 680));
+    // A start from now on is a FileView of its own.
+    hand::stop(APP_ID);
+    report::wait_for_work();
+    if let Err(e) = ran {
         eprintln!("vergence-files: {e}");
         std::process::exit(1);
     }

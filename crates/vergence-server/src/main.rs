@@ -121,6 +121,7 @@ mod thumbs;
 mod tiles;
 mod tint;
 mod touch;
+mod transfers;
 mod wake;
 mod wallpaper;
 mod win;

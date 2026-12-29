@@ -1,0 +1,580 @@
+//! The session's long jobs on files (bus v78): copies, moves, archives and
+//! downloads, each done by its own program and listed here, so that one window
+//! shows them all. And for each drive people pull out, whose turn it is: two
+//! files written to a stick at once are laid down in small pieces by turns,
+//! which takes many times as long.
+//!
+//! [`List`] decides, with no server and no clock of its own; the rest passes on
+//! what it says. The list is told a few times a second at most, and only when
+//! it changed.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use vergence_protocol::bus::{ErrorCode, ServerMsg, Topic};
+use vergence_protocol::transfers::{Act, Ask, At, Begin, Job, MAX_JOBS, MAX_ONTO, Say, State, clipped};
+
+use crate::Server;
+use crate::energy::{Hold, Holder};
+use crate::wake::InsertMarked;
+
+/// The program that shows the list, as it names itself on the bus.
+pub const SHOWS: &str = "vergence-transfers";
+
+/// How long a job runs before it is shown: most are done sooner.
+const SHOWN_AFTER: Duration = Duration::from_secs(1);
+/// How long one that went well stays in the list.
+const KEPT: Duration = Duration::from_secs(60);
+/// The speed is that of the last few seconds; before the first of these there
+/// is not enough to go by.
+const SPAN: Duration = Duration::from_secs(8);
+const ENOUGH: Duration = Duration::from_secs(3);
+/// How often the list is looked at while something runs.
+const TICK: Duration = Duration::from_millis(250);
+
+struct Entry {
+    id: u32,
+    /// Its program's connection and number; None once it is over.
+    from: Option<(u32, u32)>,
+    app: String,
+    begin: Begin,
+    state: State,
+    at: At,
+    why: String,
+    began: Instant,
+    shown: bool,
+    /// Asked to stop, and not over yet.
+    stopping: bool,
+    /// How much was done when, of late.
+    late: VecDeque<(Instant, u64)>,
+    ended: Option<(Instant, u64)>,
+}
+
+impl Entry {
+    /// Whether it needs a drive the other writes to.
+    fn meets(&self, other: &Entry) -> bool {
+        self.begin.onto.iter().any(|d| other.begin.onto.contains(d))
+    }
+
+    fn speed(&self) -> u64 {
+        let (Some(a), Some(b)) = (self.late.front(), self.late.back()) else { return 0 };
+        let span = b.0.duration_since(a.0);
+        if span < ENOUGH { 0 } else { (b.1.saturating_sub(a.1) as f64 / span.as_secs_f64()) as u64 }
+    }
+
+    fn told(&self) -> Job {
+        let speed = if self.state == State::Running { self.speed() } else { 0 };
+        let rest = self.at.total.saturating_sub(self.at.done);
+        Job {
+            id: self.id,
+            title: self.begin.title.clone(),
+            way: self.begin.way.clone(),
+            drive: self.begin.drive.clone(),
+            pauses: self.begin.pauses && !self.stopping && !self.at.finishing,
+            state: self.state,
+            at: self.at.clone(),
+            speed,
+            left: rest.checked_div(speed).map_or(0, |s| s.clamp(1, u32::MAX as u64) as u32),
+            why: self.why.clone(),
+            ended: self.ended.map_or(0, |e| e.1),
+        }
+    }
+}
+
+/// What a program is told of its job: its connection, its number, and what.
+type Told = (u32, u32, Ask);
+
+#[derive(Default)]
+pub struct List {
+    /// In the order of their turns.
+    jobs: Vec<Entry>,
+    next: u32,
+}
+
+impl List {
+    fn begin(&mut self, client: u32, job: u32, app: &str, b: Begin, now: Instant) -> Result<Vec<Told>, &'static str> {
+        if self.jobs.iter().any(|j| j.from == Some((client, job))) {
+            return Err("that job has begun already");
+        }
+        if b.onto.len() > MAX_ONTO {
+            return Err("a job writes to four drives at most");
+        }
+        if self.jobs.len() >= MAX_JOBS {
+            // What is over makes room, the oldest first.
+            let Some(i) = self.jobs.iter().position(|j| j.state.over()) else { return Err("there are too many jobs") };
+            self.jobs.remove(i);
+        }
+        self.next = self.next.wrapping_add(1).max(1);
+        self.jobs.push(Entry {
+            id: self.next,
+            from: Some((client, job)),
+            app: clipped(app),
+            begin: Begin {
+                title: clipped(&b.title),
+                way: clipped(&b.way),
+                onto: b.onto.iter().map(|d| clipped(d)).collect(),
+                drive: clipped(&b.drive),
+                ..b
+            },
+            state: State::Waiting,
+            at: At::default(),
+            why: String::new(),
+            began: now,
+            shown: false,
+            stopping: false,
+            late: VecDeque::new(),
+            ended: None,
+        });
+        let mut told = self.turns();
+        if !told.iter().any(|t| (t.0, t.1) == (client, job)) {
+            told.push((client, job, Ask::Wait));
+        }
+        Ok(told)
+    }
+
+    /// Whoever waits and may write now does: nobody writes to its drives, and
+    /// nobody before it waits for one of them.
+    fn turns(&mut self) -> Vec<Told> {
+        let mut told = Vec::new();
+        for i in 0..self.jobs.len() {
+            let j = &self.jobs[i];
+            let blocked = |(k, o): (usize, &Entry)| {
+                k != i && o.meets(j) && (o.state == State::Running || (o.state == State::Waiting && k < i))
+            };
+            if j.state != State::Waiting || self.jobs.iter().enumerate().any(blocked) {
+                continue;
+            }
+            let j = &mut self.jobs[i];
+            j.state = State::Running;
+            j.late.clear();
+            told.extend(j.from.map(|(c, n)| (c, n, Ask::Go)));
+        }
+        told
+    }
+
+    fn at(&mut self, client: u32, job: u32, at: At) {
+        if let Some(j) = self.jobs.iter_mut().find(|j| j.from == Some((client, job))) {
+            j.at = At { now: clipped(&at.now), ..at };
+        }
+    }
+
+    /// A job is over. One that never was shown leaves no trace, but a failure
+    /// its program wants told.
+    fn end(&mut self, client: u32, job: u32, how: State, why: &str, keep: bool, now: (Instant, u64)) -> Vec<Told> {
+        let Some(i) = self.jobs.iter().position(|j| j.from == Some((client, job))) else { return Vec::new() };
+        let j = &mut self.jobs[i];
+        (j.from, j.state, j.why, j.ended) = (None, how, clipped(why), Some(now));
+        if how == State::Done && j.at.total > 0 {
+            j.at.done = j.at.total;
+        }
+        j.shown |= keep;
+        // Stopped by the person, who knows.
+        if !j.shown || how == State::Canceled {
+            self.jobs.remove(i);
+        }
+        self.turns()
+    }
+
+    /// A program is gone, and its jobs with it.
+    fn gone(&mut self, client: u32, now: (Instant, u64)) -> Vec<Told> {
+        let mine: Vec<(u32, String)> =
+            self.jobs.iter().filter_map(|j| j.from.filter(|f| f.0 == client).map(|f| (f.1, j.app.clone()))).collect();
+        let mut told = Vec::new();
+        for (job, app) in mine {
+            let why = format!("{app} ended before it was done.");
+            told.extend(self.end(client, job, State::Failed, &why, false, now));
+        }
+        told.retain(|t| t.0 != client);
+        told
+    }
+
+    /// Something the person asks. False: there is no such job, or it cannot.
+    fn act(&mut self, id: u32, act: Act) -> Option<Vec<Told>> {
+        if act == Act::Clear && id == 0 {
+            self.jobs.retain(|j| !j.state.over());
+            return Some(Vec::new());
+        }
+        let i = self.jobs.iter().position(|j| j.id == id)?;
+        let j = &mut self.jobs[i];
+        let ask = |j: &Entry, ask| j.from.map(|(c, n)| (c, n, ask)).into_iter().collect::<Vec<Told>>();
+        match act {
+            Act::Clear if j.state.over() => {
+                self.jobs.remove(i);
+                Some(Vec::new())
+            }
+            Act::Cancel if !j.state.over() => {
+                j.stopping = true;
+                Some(ask(j, Ask::Cancel))
+            }
+            Act::Pause if j.told().pauses && j.state == State::Running => {
+                j.state = State::Paused;
+                let mut told = ask(j, Ask::Pause);
+                told.extend(self.turns());
+                Some(told)
+            }
+            // Behind whoever waits already.
+            Act::GoOn if j.state == State::Paused => {
+                let mut j = self.jobs.remove(i);
+                j.state = State::Waiting;
+                self.jobs.push(j);
+                Some(self.turns())
+            }
+            _ => None,
+        }
+    }
+
+    /// Time went by. True if a job is shown now that asks for the window.
+    fn tick(&mut self, now: Instant) -> bool {
+        let mut open = false;
+        self.jobs.retain(|j| j.state != State::Done || j.ended.is_none_or(|e| now.duration_since(e.0) < KEPT));
+        for j in self.jobs.iter_mut().filter(|j| !j.state.over()) {
+            if !j.shown && now.duration_since(j.began) >= SHOWN_AFTER {
+                j.shown = true;
+                open |= j.begin.opens;
+            }
+            if j.state == State::Running {
+                j.late.push_back((now, j.at.done));
+                while j.late.len() > 2 && now.duration_since(j.late[1].0) >= SPAN {
+                    j.late.pop_front();
+                }
+            }
+        }
+        open
+    }
+
+    fn told(&self) -> Vec<Job> {
+        let mut jobs: Vec<Job> = self.jobs.iter().filter(|j| j.shown).map(Entry::told).collect();
+        jobs.sort_by_key(|j| j.id);
+        jobs
+    }
+
+    /// Something is not over, shown or not.
+    pub fn busy(&self) -> bool {
+        self.jobs.iter().any(|j| !j.state.over())
+    }
+
+    fn working(&self) -> Option<&Entry> {
+        self.jobs.iter().find(|j| j.shown && j.state == State::Running)
+    }
+
+    /// When it is to be looked at again.
+    fn next_look(&self) -> Option<Duration> {
+        if self.jobs.iter().any(|j| matches!(j.state, State::Running | State::Waiting)) {
+            return Some(TICK);
+        }
+        self.jobs.iter().any(|j| j.state == State::Done).then_some(Duration::from_secs(5))
+    }
+}
+
+#[derive(Default)]
+pub struct Transfers {
+    pub list: List,
+    /// The list as last told.
+    told: Vec<Job>,
+    /// A look at it is due.
+    looking: bool,
+    /// The window that shows it was started from here, when, and whether the
+    /// person asked for it.
+    started: Option<(Instant, bool)>,
+}
+
+/// How long that window has to open.
+const STARTS: Duration = Duration::from_secs(10);
+
+impl Server {
+    pub fn transfer_said(&mut self, client: u32, serial: u32, job: u32, say: Say) {
+        let now = (Instant::now(), vergence_types::origin::now());
+        let told = match say {
+            Say::Begin(b) => {
+                let app = self.transfer_app(client);
+                match self.transfers.list.begin(client, job, &app, b, now.0) {
+                    Ok(told) => told,
+                    Err(why) => {
+                        let m = ServerMsg::Error { serial, code: ErrorCode::Failed, message: why.into() };
+                        return self.bus_send(client, m);
+                    }
+                }
+            }
+            // The next look tells it.
+            Say::At(at) => return self.transfers.list.at(client, job, at),
+            Say::End { how, why, notice } => {
+                if !notice.is_empty() {
+                    let req = crate::notify::Request {
+                        app: String::new(),
+                        replaces: 0,
+                        summary: clipped(&notice),
+                        body: clipped(&why),
+                        urgency: 1,
+                        timeout_ms: 0,
+                        actions: Vec::new(),
+                    };
+                    self.notify(crate::notify::Origin::Server, req);
+                }
+                let words = if notice.is_empty() { why } else { format!("{notice}. {why}") };
+                self.transfers.list.end(client, job, how, &words, !notice.is_empty(), now)
+            }
+        };
+        self.transfers_moved(told);
+    }
+
+    /// The program's name for people.
+    fn transfer_app(&self, client: u32) -> String {
+        match self.bus_app_id(client).as_str() {
+            "vergence-files" | "vergence-files-work" | "vergence-desktop" => "FileView".into(),
+            "vergence-browser" | "vergence-web" => "Navigate".into(),
+            other => other.to_string(),
+        }
+    }
+
+    pub fn transfer_act(&mut self, client: u32, serial: u32, id: u32, act: Act) {
+        let refused = |message: &str| ServerMsg::Error { serial, code: ErrorCode::Failed, message: message.into() };
+        if act == Act::Show {
+            let window = self.natives.values().find(|w| w.native().is_some_and(|n| n.app_id == SHOWS)).cloned();
+            match window {
+                // From the window being worked in, it is what the person wants next.
+                Some(w)
+                    if self
+                        .keyboard_window()
+                        .and_then(|k| k.native().map(|n| n.client))
+                        .is_some_and(|k| self.bus_pid(k).is_some() && self.bus_pid(k) == self.bus_pid(client)) =>
+                {
+                    self.shelf_to_window(&w)
+                }
+                Some(w) => self.window_activate(&w),
+                None => {
+                    if let Err(e) = self.transfers_window(true, "--list") {
+                        return self.bus_send(client, refused(&e.to_string()));
+                    }
+                }
+            }
+            return self.bus_send(client, ServerMsg::Done { serial });
+        }
+        match self.transfers.list.act(id, act) {
+            Some(told) => {
+                self.bus_send(client, ServerMsg::Done { serial });
+                self.transfers_moved(told);
+            }
+            None => self.bus_send(client, refused("that cannot be done with it now")),
+        }
+    }
+
+    pub fn transfers_forget(&mut self, client: u32) {
+        let told = self.transfers.list.gone(client, (Instant::now(), vergence_types::origin::now()));
+        self.transfers_moved(told);
+    }
+
+    /// The topic's state for a new subscriber.
+    pub fn bus_transfers(&self) -> ServerMsg {
+        ServerMsg::Transfers { serial: 0, jobs: self.transfers.told.clone() }
+    }
+
+    fn transfers_moved(&mut self, told: Vec<Told>) {
+        for (client, job, ask) in told {
+            self.bus_send(client, ServerMsg::TransferAsk { job, ask });
+        }
+        self.transfers_look();
+    }
+
+    /// Looks at the list now, tells it if it changed, and again when due.
+    fn transfers_look(&mut self) {
+        let open = self.transfers.list.tick(Instant::now());
+        self.transfers_tell();
+        if open
+            && !self.session_locked()
+            && let Err(e) = self.transfers_window(false, "--by-itself")
+        {
+            tracing::warn!("transfers: {SHOWS} could not be started: {e}");
+        }
+        let Some(after) = self.transfers.list.next_look().filter(|_| !self.transfers.looking) else { return };
+        self.transfers.looking = true;
+        let res = self.loop_handle.insert_marked(Timer::from_duration(after), |_, _, state| {
+            state.transfers.looking = false;
+            state.transfers_look();
+            TimeoutAction::Drop
+        });
+        if let Err(e) = res {
+            self.transfers.looking = false;
+            tracing::warn!("transfers: {e}");
+        }
+    }
+
+    fn transfers_tell(&mut self) {
+        // Work keeps the machine awake while it has power to spare; the
+        // screens may go off.
+        let battery = self.energy.on_battery.load(std::sync::atomic::Ordering::Relaxed);
+        let hold = self.transfers.list.working().filter(|_| !battery).map(|j| Hold {
+            screens: false,
+            app: j.app.clone(),
+            why: "copying or downloading".into(),
+            app_pids: Vec::new(),
+        });
+        if hold.is_some() || self.energy.holds.now.contains_key(&Holder::Transfers) {
+            self.energy.holds.set(Holder::Transfers, hold);
+            self.holds_changed();
+        }
+        let jobs = self.transfers.list.told();
+        if jobs == self.transfers.told {
+            return;
+        }
+        self.transfers.told = jobs;
+        let m = self.bus_transfers();
+        for id in self.bus_subscribers(Topic::Transfers) {
+            self.bus_send(id, m.clone());
+        }
+    }
+
+    /// The session is ending with work going on: the window that shows it asks
+    /// about it, opened for that if it is not there.
+    pub fn transfers_ask(&mut self) {
+        if let Err(e) = self.transfers_window(true, "--leaving") {
+            tracing::warn!("transfers: {SHOWS} could not be started: {e}");
+        }
+    }
+
+    /// The window that shows the list started, unless there is one.
+    fn transfers_window(&mut self, asked: bool, how: &str) -> std::io::Result<()> {
+        if self.bus_has(SHOWS) || self.transfers.started.is_some_and(|s| s.0.elapsed() < STARTS) {
+            return Ok(());
+        }
+        crate::spawn(std::process::Command::new(SHOWS).arg(how))?;
+        self.transfers.started = Some((Instant::now(), asked));
+        Ok(())
+    }
+
+    /// Whether a window just put on the screen is that one, started from here:
+    /// Some(true) if the person asked for it, and it takes the keyboard; one
+    /// that opened by itself is in front, and leaves the keyboard where it is.
+    pub fn transfers_window_opened(&mut self, w: &crate::win::Win) -> Option<bool> {
+        w.native().filter(|n| n.app_id == SHOWS)?;
+        self.transfers.started.take().filter(|s| s.0.elapsed() < STARTS).map(|s| s.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn onto(drive: &str) -> Begin {
+        let onto = if drive.is_empty() { Vec::new() } else { vec![drive.to_string()] };
+        Begin { title: "a".into(), onto, pauses: true, opens: true, ..Default::default() }
+    }
+
+    fn state(l: &List, client: u32) -> Option<State> {
+        l.jobs.iter().find(|j| j.from == Some((client, 1))).map(|j| j.state)
+    }
+
+    fn id(l: &List, client: u32) -> u32 {
+        l.jobs.iter().find(|j| j.from == Some((client, 1))).unwrap().id
+    }
+
+    #[test]
+    fn one_writes_to_a_drive_at_a_time_in_the_order_they_came() {
+        let (mut l, t) = (List::default(), Instant::now());
+        assert_eq!(l.begin(1, 1, "a", onto("sdb"), t), Ok(vec![(1, 1, Ask::Go)]));
+        assert_eq!(l.begin(2, 1, "b", onto("sdb"), t), Ok(vec![(2, 1, Ask::Wait)]));
+        assert_eq!(l.begin(3, 1, "c", onto("sdb"), t), Ok(vec![(3, 1, Ask::Wait)]));
+        assert_eq!(l.begin(4, 1, "d", onto("sdc"), t), Ok(vec![(4, 1, Ask::Go)]), "another drive is free");
+        assert_eq!(l.begin(5, 1, "e", onto(""), t), Ok(vec![(5, 1, Ask::Go)]), "and a disk inside is no one's");
+        assert!(l.begin(5, 1, "e", onto(""), t).is_err(), "begun once");
+        // One that needs both waits, and keeps those after it waiting for either.
+        let both = Begin { onto: vec!["sdb".into(), "sdc".into()], ..onto("") };
+        assert_eq!(l.begin(6, 1, "f", both, t), Ok(vec![(6, 1, Ask::Wait)]));
+        assert_eq!(l.end(4, 1, State::Done, "", false, (t, 0)), vec![]);
+        assert_eq!(l.end(1, 1, State::Done, "", false, (t, 0)), vec![(2, 1, Ask::Go)]);
+        // The program of the next in line is gone: its turn goes on.
+        assert_eq!(l.gone(3, (t, 0)), vec![]);
+        assert_eq!(l.gone(2, (t, 0)), vec![(6, 1, Ask::Go)]);
+    }
+
+    #[test]
+    fn a_paused_job_lets_others_write() {
+        let (mut l, t) = (List::default(), Instant::now());
+        l.begin(1, 1, "a", onto("sdb"), t).unwrap();
+        l.begin(2, 1, "b", onto("sdb"), t).unwrap();
+        let (a, b) = (id(&l, 1), id(&l, 2));
+        assert_eq!(l.act(b, Act::Pause), None, "it only waits");
+        assert_eq!(l.act(a, Act::Pause), Some(vec![(1, 1, Ask::Pause), (2, 1, Ask::Go)]));
+        assert_eq!(l.act(a, Act::GoOn), Some(vec![]), "the other writes now");
+        assert_eq!(state(&l, 1), Some(State::Waiting));
+        assert_eq!(l.end(2, 1, State::Done, "", false, (t, 0)), vec![(1, 1, Ask::Go)]);
+        // Paused with nobody waiting, it goes on at once.
+        assert_eq!(l.act(a, Act::Pause), Some(vec![(1, 1, Ask::Pause)]));
+        assert_eq!(l.act(a, Act::GoOn), Some(vec![(1, 1, Ask::Go)]));
+        l.at(1, 1, At { finishing: true, ..Default::default() });
+        assert_eq!(l.act(a, Act::Pause), None, "the drive is only finishing");
+        assert_eq!(l.act(a, Act::Cancel), Some(vec![(1, 1, Ask::Cancel)]));
+        assert_eq!(l.act(a, Act::Clear), None, "not over yet");
+        assert_eq!(l.act(99, Act::Cancel), None);
+    }
+
+    #[test]
+    fn what_is_soon_over_is_never_shown() {
+        let (mut l, t) = (List::default(), Instant::now());
+        let after = |ms| t + Duration::from_millis(ms);
+        l.begin(1, 1, "a", onto(""), t).unwrap();
+        assert!(!l.tick(after(500)) && l.told().is_empty());
+        l.end(1, 1, State::Done, "", false, (after(600), 0));
+        assert!(l.jobs.is_empty());
+        // One that asks for no window opens none, and a failure to be told is kept.
+        l.begin(2, 1, "b", Begin { opens: false, ..onto("") }, t).unwrap();
+        l.begin(3, 1, "c", onto(""), t).unwrap();
+        l.end(3, 1, State::Failed, "it was pulled out", true, (t, 7));
+        assert!(!l.tick(after(1000)));
+        assert_eq!(l.told().iter().map(|j| j.state).collect::<Vec<_>>(), [State::Running, State::Failed]);
+        l.begin(4, 1, "d", onto(""), t).unwrap();
+        assert!(l.tick(after(1000)) && !l.tick(after(1100)), "asked for once");
+        // Gone with its program, it failed; one that went well goes after a minute.
+        l.gone(2, (after(2000), 9));
+        l.end(4, 1, State::Done, "", false, (after(2000), 9));
+        l.tick(after(61_000));
+        assert_eq!(l.told().len(), 3);
+        l.tick(after(62_000));
+        let left = l.told();
+        assert_eq!(
+            left.iter().map(|j| (j.state, j.ended)).collect::<Vec<_>>(),
+            [(State::Failed, 9), (State::Failed, 7)]
+        );
+        assert_eq!(left[0].why, "b ended before it was done.");
+        assert!(l.next_look().is_none() && !l.busy());
+        assert_eq!(l.act(0, Act::Clear), Some(vec![]));
+        assert!(l.told().is_empty());
+    }
+
+    #[test]
+    fn the_speed_is_that_of_late() {
+        let (mut l, t) = (List::default(), Instant::now());
+        l.begin(1, 1, "a", onto(""), t).unwrap();
+        // 60 MB/s for ten seconds, then 10: a stick's memory filled up.
+        let mut done = 0;
+        for i in 0..=120u64 {
+            done += if i <= 40 { 15_000_000 } else { 2_500_000 };
+            l.at(1, 1, At { done, total: 2_000_000_000, ..Default::default() });
+            l.tick(t + TICK * i as u32);
+            let j = l.told();
+            match i {
+                8 => assert_eq!((j[0].speed, j[0].left), (0, 0), "too soon to say"),
+                40 => assert_eq!((j[0].speed, j[0].left), (60_000_000, 23)),
+                120 => assert_eq!((j[0].speed, j[0].left), (10_000_000, 118)),
+                _ => {}
+            }
+        }
+        // Nothing moves: no speed, and no time left to promise.
+        for i in 121..=160 {
+            l.tick(t + TICK * i);
+        }
+        assert_eq!((l.told()[0].speed, l.told()[0].left), (0, 0));
+    }
+
+    #[test]
+    fn a_full_list_makes_room_by_what_is_over() {
+        let (mut l, t) = (List::default(), Instant::now());
+        for c in 1..=MAX_JOBS as u32 {
+            l.begin(c, 1, "a", onto(""), t).unwrap();
+        }
+        assert!(l.begin(99, 1, "a", onto(""), t).is_err());
+        l.end(5, 1, State::Failed, "no", true, (t, 0));
+        assert!(l.begin(99, 1, "a", onto(""), t).is_ok());
+        assert_eq!(l.jobs.len(), MAX_JOBS);
+    }
+}

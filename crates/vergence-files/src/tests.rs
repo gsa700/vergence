@@ -329,7 +329,8 @@ fn icons_to_a_row_from_the_folder_s_width() {
 /// A job of the window's, waited for.
 fn job_done(v: &mut Viewer) {
     for _ in 0..1000 {
-        if !v.job_ended() {
+        v.job_ended();
+        if v.jobs().next().is_none() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -377,7 +378,7 @@ fn a_window_with_work_going_on_asks_before_it_closes() {
     let mut w = Window::default();
     assert!(v.close_asked(&mut w), "nothing going on: it closes");
     let going = |v: &mut Viewer| {
-        v.start_job("Copying 1 item".into(), |p| {
+        v.start_job("Copying 1 item".into(), report::About::words("1 item"), |p| {
             while !p.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -406,6 +407,57 @@ fn a_window_with_work_going_on_asks_before_it_closes() {
     v.job.as_ref().unwrap().progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     job_done(&mut v);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn work_in_the_sessions_list_goes_on_beside_the_next_and_without_the_window() {
+    let mut v = Viewer::new(shared());
+    let mut w = Window::default();
+    let going = |v: &mut Viewer, words: &str| {
+        v.start_job(words.into(), report::About::words(words), |p| {
+            while !p.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            (ops::Done::nothing(), Some("Stopped.".into()))
+        })
+    };
+    let set = |v: &Viewer, i: usize, of: fn(&ops::Progress) -> &std::sync::atomic::AtomicBool| {
+        of(&v.jobs().nth(i).unwrap().progress).store(true, std::sync::atomic::Ordering::Relaxed)
+    };
+    going(&mut v, "one");
+    assert!(v.occupied() && !v.close_asked(&mut w), "in no list, it is this window's");
+    v.closing = Default::default();
+    set(&v, 0, |p| &p.listed);
+    assert!(!v.occupied() && v.close_asked(&mut w), "in the list, it needs no window");
+    going(&mut v, "two");
+    assert_eq!(v.jobs().map(|j| j.words.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    assert!(v.occupied(), "the second is in no list yet");
+    // The first over, the second goes on.
+    set(&v, 0, |p| &p.stop);
+    while v.jobs().count() == 2 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        v.job_ended();
+    }
+    assert_eq!(v.jobs().map(|j| j.words.as_str()).collect::<Vec<_>>(), ["two"]);
+    set(&v, 0, |p| &p.stop);
+    job_done(&mut v);
+}
+
+#[test]
+fn a_drive_stays_in_the_sidebar_until_it_can_be_pulled_out() {
+    let mut v = Viewer::new(shared());
+    let stick = PathBuf::from("/run/media/nobody/STICK");
+    let there = |v: &Viewer| v.side_lines().iter().any(|l| matches!(l, sidebar::Line::Item(_, i) if i.name == "STICK"));
+    assert!(!there(&v));
+    v.eject(stick.clone(), "STICK".into());
+    assert!(v.finishing(&stick) && there(&v), "in no list, and still being written");
+    for _ in 0..1000 {
+        if v.ejects_answered() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!v.finishing(&stick) && !there(&v));
 }
 
 /// The desktop's own window is never asked to close, so the progress window
