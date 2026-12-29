@@ -145,6 +145,57 @@ pub fn close_fds(fds: &[c_int], keep: &[c_int]) {
     }
 }
 
+/// In a forked child before exec: become `uid`/`gid` with `groups` (read
+/// before the fork: no name lookups after it, finding 10), and make sure
+/// root cannot be had back.
+pub fn drop_to(uid: u32, gid: u32, groups: &[u32]) -> std::io::Result<()> {
+    unsafe extern "C" {
+        #[cfg(target_os = "linux")]
+        fn setgroups(n: usize, list: *const u32) -> c_int;
+        #[cfg(not(target_os = "linux"))]
+        fn setgroups(n: c_int, list: *const u32) -> c_int;
+        fn setuid(uid: u32) -> c_int;
+        fn setgid(gid: u32) -> c_int;
+    }
+    // SAFETY: a list and its length, ours.
+    let r = unsafe { setgroups(groups.len() as _, groups.as_ptr()) };
+    // SAFETY: plain id changes.
+    if r != 0 || unsafe { setgid(gid) } != 0 || unsafe { setuid(uid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above; must fail now.
+    if unsafe { setuid(0) } == 0 {
+        return Err(std::io::Error::other("could still become root"));
+    }
+    Ok(())
+}
+
+/// In a forked child: killed when its parent, whose process this was, ends.
+/// False where that cannot be had, or the parent has gone already.
+pub fn end_with_parent(parent: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    let set = {
+        unsafe extern "C" {
+            fn prctl(
+                option: c_int,
+                a: std::ffi::c_long,
+                b: std::ffi::c_long,
+                c: std::ffi::c_long,
+                d: std::ffi::c_long,
+            ) -> c_int;
+        }
+        // SAFETY: plain numbers. PR_SET_PDEATHSIG 1, SIGKILL 9.
+        unsafe { prctl(1, 9, 0, 0, 0) == 0 }
+    };
+    #[cfg(target_os = "freebsd")]
+    let set = {
+        let mut signal: c_int = 9;
+        // SAFETY: this process (P_PID 0, 0), PROC_PDEATHSIG_CTL 11, and an int we own.
+        unsafe { procctl(0, 0, 11, (&mut signal as *mut c_int).cast()) == 0 }
+    };
+    set && std::os::unix::process::parent_id() == parent
+}
+
 /// Whether the other end of a connection has gone (or sent something,
 /// which a connection that should only listen counts the same): POLLIN 1,
 /// POLLHUP 0x10, at once.

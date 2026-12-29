@@ -9,6 +9,8 @@ description = "The store of saved passwords: its file format and its cryptograph
 # Borrowed: the system's libsodium, called through FFI in src/crypto.rs, by
 # this crate only (docs/borrowed-review.md).
 [dependencies]
+# The channel from vdm and the socket's words (keys.rs), and the system calls they share.
+vergence-dm.workspace = true
 
 [dev-dependencies]
 vergence-fuzz.workspace = true

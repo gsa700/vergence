@@ -1,0 +1,183 @@
+#!/bin/bash
+# The virtual machine's first program (run.py): the saved passwords' service
+# with the real vdm and PAM, a stand-in login screen and display server.
+export PATH=/usr/bin
+[ $$ = 1 ] || { echo "only in run.py's virtual machine" >&2; exit 1; }
+mount -t proc proc /proc
+grep -qw vergence.keys-vm /proc/cmdline || exit 1
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+chmod 1777 /tmp
+mkdir -m 777 /ctl
+for f in greeter desk-1000 desk-1001; do mkfifo -m 666 /ctl/$f /ctl/$f-said; chmod 666 /ctl/$f /ctl/$f-said; done
+for n in $(seq 0 12); do [ -e /dev/tty$n ] || mknod /dev/tty$n c 4 $n; done
+chown 1000:1000 /home/tester; chown 1001:1001 /home/other
+exec 9>/dev/ttyS1
+# Held open here: what a stand-in says just before it goes would be lost otherwise.
+exec 10<>/ctl/greeter-said 11<>/ctl/desk-1000-said 12<>/ctl/desk-1001-said
+: >/tmp/vdm.log
+
+LOOK=/usr/bin/vergence-server
+PW=correct-horse-1; WP=1-esroh-tcerroc
+say() { echo "$*" >&9; echo "== $*"; }
+check() {
+    local name=$1; shift
+    if "$@"; then say "PASS $name"; else say "FAIL $name (last: $SAID) $(tail -n 4 /tmp/vdm.log | tr '\n' '|')"; fi
+}
+as() { local u=$1; shift; setpriv --reuid $u --regid $u --init-groups "$@"; }
+# WHO LINE: what the stand-in answers.
+tell() { SAID=; echo "$2" >/ctl/$1; read -r -t 30 SAID </ctl/$1-said; }
+says() { local want=$1; shift; tell "$@"; [[ $SAID = $want* ]]; }
+state() { SAID=$(as $1 $LOOK state $1); }
+is() { local i; for i in $(seq 100); do state $1; [ "$SAID" = "$2" ] && return; sleep 0.1; done; return 1; }
+# Closed and stays so for as long as a password takes to be tried.
+stays_closed() { local i; for i in $(seq 25); do state $1; [ "$SAID" = "Some(Open)" ] && return 1; sleep 0.1; done; is $1 "Some(Closed)"; }
+service() { local p; S=; for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = /usr/libexec/vergence/vergence-keys ] \
+    && [ "$(stat -c %u $p/task 2>/dev/null)" ] && grep -q "^Uid:.$1" $p/status && S=${p#/proc/} && return; done; return 1; }
+appears() { local i; for i in $(seq 100); do service $1 && return; sleep 0.1; done; return 1; }
+gone() { local i; for i in $(seq 60); do [ -e /proc/$1 ] || return 0; sleep 0.1; done; return 1; }
+# The login worker: the vdm below vdm that is there while a session runs.
+worker() { local p; for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = /usr/bin/vdm ] && [ ${p#/proc/} != $DAEMON ] && W=${p#/proc/} && return; done; return 1; }
+starts() { grep -c "^checking unlocks" /tmp/vdm.log; }
+start_vdm() {
+    local i before=$(starts)
+    vdm >>/tmp/vdm.log 2>&1 9>&- 10>&- 11>&- 12>&- & DAEMON=$!
+    # A killed one's sockets are still there: its own word counts, which comes after they are made.
+    for i in $(seq 100); do [ "$(starts)" -gt "$before" ] && return; sleep 0.1; done
+    return 1
+}
+search() { SAID=$($LOOK search $1 $WP); [ "$SAID" = "not found" ]; }
+seconds() { local a=$(date +%s%N); "$@"; T=$((($(date +%s%N) - a) / 1000000)); }
+
+start_vdm
+vdm greeter
+check "the login screen is there" says here greeter hello
+check "a wrong password is refused" says no greeter "login tester wrong"
+check "and starts nothing" eval '! service 1000'
+check "the right one logs in" says yes greeter "login tester $PW"
+check "the service starts" appears 1000
+check "no store yet" is 1000 "Some(None)"
+KEY=/var/lib/vdm/keys/1000
+check "the machine's key is root's alone" test "$(stat -c '%u %a %s' $KEY 2>/dev/null)" = "0 600 32"
+check "its socket is the person's alone" test "$(stat -c '%u %a' /run/vdm/keys/1000)" = "1000 600"
+service 1000; cat /proc/$S/status >/tmp/st; cat /proc/$S/limits >/tmp/li; ls -l /proc/$S/fd; ls /proc/$S/fd >/tmp/fd
+check "it runs as the person, filtered" eval 'grep -q "^Uid:.1000.1000.1000.1000" /tmp/st && grep -q "^Seccomp:.2" /tmp/st && grep -q "^CapEff:.0*$" /tmp/st'
+check "its memory is locked" eval '[ $(sed -n "s/^VmLck:[^0-9]*\([0-9]*\).*/\1/p" /tmp/st) -gt 100 ] && grep -q "Max locked memory *2147483648" /tmp/li'
+check "it is the first to go when memory runs out" test "$(cat /proc/$S/oom_score_adj)" = 800
+check "it has its two sockets and nothing else of vdm's" test "$(tr '\n' ' ' </tmp/fd)" = "0 1 2 3 4 "
+check "the person cannot read it" eval '! as 1000 cat /proc/$S/environ >/dev/null 2>&1 && ! as 1000 cat /usr/libexec/vergence/vergence-keys >/dev/null 2>&1'
+check "a password in a process's memory is found" eval '! search 1 && [ "$SAID" = found ]'
+worker
+check "the login's process forgot the password" search $W
+check "vdm never had it" search $DAEMON
+
+check "a store is made" eval 'SAID=$($LOOK create /home/tester $PW 2>&1); [ "$SAID" = made ]'
+check "it is closed" is 1000 "Some(Closed)"
+check "the desk says unlocked" says "Some(true)" desk-1000 unlocked
+check "that alone opens nothing" stays_closed 1000
+check "an unlock with the password" says yes desk-1000 "unlock $PW"
+check "opens it" is 1000 "Some(Open)"
+service 1000; check "the service forgot the password" search $S
+tell desk-1000 locked
+check "a lock closes it" is 1000 "Some(Closed)"
+check "a wrong password is refused" says no desk-1000 "unlock wrong"
+tell desk-1000 unlocked
+check "and opens nothing" stays_closed 1000
+
+check "keys.open asks, and is answered" says 'Ok("your saved' desk-1000 "ask $PW keys.open"
+check "it opens" is 1000 "Some(Open)"
+tell desk-1000 locked; tell desk-1000 unlocked
+check "(closed for the next)" is 1000 "Some(Closed)"
+tell desk-1000 "ask $PW login-screen.off"; echo "another prompt: $SAID"
+check "another prompt's yes" eval '[[ $SAID = Ok* ]]'
+check "opens nothing" stays_closed 1000
+
+tell desk-1000 "ask $PW keys.open"
+check "(open for the next)" is 1000 "Some(Open)"
+seconds vdm before-sleep; state 1000
+check "before sleep it closes" test "$SAID" = "Some(Closed)"
+tell desk-1000 "ask $PW keys.open"
+check "(open for the next)" is 1000 "Some(Open)"
+service 1000; OLD=$S; kill -STOP $OLD
+seconds vdm before-sleep
+check "one that does not answer is ended before sleep" eval '[ ! -e /proc/$OLD ] || grep -q "^State:.Z" /proc/$OLD/status'
+check "within three seconds (it took $T ms)" test $T -lt 3000
+gone $OLD
+check "another takes its place, closed" eval 'appears 1000 && is 1000 "Some(Closed)"'
+
+service 1000; OLD=$S; kill -STOP $OLD
+seconds tell desk-1000 "unlock $PW"
+check "an unlock does not wait for a stopped service (it took $T ms)" eval '[[ $SAID = yes* ]] && [ $T -lt 3000 ]'
+kill -CONT $OLD
+kill -9 $OLD
+check "a killed one is started again" eval 'gone $OLD && appears 1000 && is 1000 "Some(Closed)"'
+tell desk-1000 unlocked; tell desk-1000 "unlock $PW"
+check "and opens with the next unlock" is 1000 "Some(Open)"
+tell desk-1000 gone
+check "the display server gone closes it" is 1000 "Some(Closed)"
+tell desk-1000 unlocked; tell desk-1000 "unlock $PW"
+check "(open for the next)" is 1000 "Some(Open)"
+
+# Someone else, on a console of their own, not an administrator.
+setsid -c setpriv --reuid 1001 --regid 1001 --init-groups $LOOK session </dev/tty9 >/dev/null 2>&1 &
+check "a second person has their own" eval 'appears 1001 && is 1001 "Some(None)"'
+check "and not the first's" eval 'SAID=$(as 1001 $LOOK state 1000); [ "$SAID" = None ]'
+check "the first's is still open" is 1000 "Some(Open)"
+check "one who is no administrator may open their own" says 'Ok("your saved' desk-1001 "ask other-pass-2 keys.open"
+service 1001; OLD=$S
+tell desk-1001 quit
+check "it goes with them" eval 'gone $OLD && [ ! -e /run/vdm/keys/1001 ]'
+
+# One that cannot start is tried again after a growing pause, and said.
+rm -rf /home/other/.local; as 1001 mkdir -p /home/other/.local/share/vergence; as 1001 mkfifo /home/other/.local/share/vergence/keys
+N=$(grep -c "for other: the service ended" /tmp/vdm.log)
+setsid -c setpriv --reuid 1001 --regid 1001 --init-groups $LOOK session </dev/tty9 >/dev/null 2>&1 &
+sleep 12; N=$(($(grep -c "for other: the service ended" /tmp/vdm.log) - N)); SAID=$N
+check "one that cannot start is not started over and over ($N times in 12 s)" eval '[ $N -ge 2 ] && [ $N -le 4 ]'
+tell desk-1001 quit
+
+check "an unlock waits for its password" says "held true" desk-1000 hold
+service 1000; OLD=$S
+kill -9 $DAEMON; wait $DAEMON 2>/dev/null
+check "vdm killed: its service ends, the session does not" eval 'gone $OLD && says "None" desk-1000 unlocked'
+start_vdm; tell desk-1000 register
+check "the next vdm starts one, closed" eval 'appears 1000 && is 1000 "Some(Closed)"'
+tell desk-1000 unlocked; tell desk-1000 "unlock $PW"
+check "which opens" is 1000 "Some(Open)"
+service 1000; OLD=$S
+kill $DAEMON; wait $DAEMON 2>/dev/null
+check "vdm restarted the ordinary way: the same" eval 'gone $OLD && start_vdm && says registered desk-1000 register && appears 1000 && is 1000 "Some(Closed)"'
+
+# Out, and in again at once.
+service 1000; OLD=$S
+tell desk-1000 quit
+gone $OLD; check "logged out: no service, no socket" eval '! service 1000 && [ ! -e /run/vdm/keys/1000 ]'
+vdm greeter; says here greeter hello
+login() { tell greeter "login tester $1 $2"; }
+login $PW; check "logged in again" eval '[[ $SAID = yes* ]]'
+appears 1000; tell desk-1000 unlocked
+check "the login opened it" is 1000 "Some(Open)"
+service 1000; OLD=$S
+tell desk-1000 quit
+for i in $(seq 100); do echo hello >/ctl/greeter; read -r -t 1 SAID </ctl/greeter-said && break; done
+login $PW; appears 1000; tell desk-1000 unlocked
+check "and once more, the moment the login screen is back" eval '[[ $SAID = "Some(true)" ]] && is 1000 "Some(Open)" && [ $S != $OLD ]'
+
+# A password that has to be changed at the login: the old one opens the store.
+tell desk-1000 quit
+sed -i 's/^\(tester:[^:]*\):[0-9]*:/\1:0:/' /etc/shadow
+for i in $(seq 100); do echo hello >/ctl/greeter; read -r -t 1 SAID </ctl/greeter-said && break; done
+login $PW new-horse-battery-3; echo "change: $SAID"
+check "an expired password is changed at the login" eval '[[ $SAID = yes* ]]'
+appears 1000; tell desk-1000 unlocked
+check "and the store opens with the old one" is 1000 "Some(Open)"
+worker; check "nothing of it is left in the login's process" search $W
+tell desk-1000 locked; tell desk-1000 "unlock new-horse-battery-3"; tell desk-1000 unlocked
+check "the new one does not open it, and that is said" is 1000 "Some(OtherPassword)"
+
+cat /tmp/vdm.log
+check "no password in the log" eval '! grep -q "horse\|other-pass" /tmp/vdm.log'
+say over
+sleep 1000

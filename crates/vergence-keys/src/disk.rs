@@ -108,6 +108,13 @@ impl Dir {
         Ok(Some(bytes))
     }
 
+    /// Whether any version is in a folder that is not opened.
+    pub fn any_in(path: &Path) -> bool {
+        ["store", "store.1", "store.2", "store.3", "store.4", "store.refused"]
+            .iter()
+            .any(|n| fs::symlink_metadata(path.join(n)).is_ok())
+    }
+
     /// Whether the store is there, and whether an older version is.
     pub fn any(&self) -> (bool, bool) {
         (self.there(0), (1..=REFUSED).any(|v| self.there(v)))

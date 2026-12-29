@@ -94,6 +94,7 @@ mod nowplaying;
 mod opened;
 mod orb;
 mod overview;
+mod passwords;
 mod picker;
 mod place;
 mod pointer;
@@ -170,6 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.start_brightness();
         state.nowplaying_start();
         state.start_lock();
+        state.start_passwords();
         state.start_battery_history();
     }
     state.start_settings();

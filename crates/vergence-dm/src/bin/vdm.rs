@@ -35,6 +35,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use vergence_dm::keys::{self, Yes};
 use vergence_dm::pam::{self, Conversation, Outcome};
 use vergence_dm::proto::SLEEP_LIMIT;
 use vergence_dm::proto::{self, FromVdm, ProtoError, ToVdm};
@@ -399,7 +400,13 @@ struct Relay {
     /// pause cannot be skipped by answering the password and cancelling at
     /// a second prompt (finding 10).
     answered: bool,
+    /// The hidden answers, for the person's saved passwords (keys.rs), where
+    /// a yes to this check may open them.
+    typed: Option<Typed>,
 }
+
+/// Shared by the conversation and what follows a yes.
+type Typed = std::rc::Rc<std::cell::RefCell<Option<Yes>>>;
 
 impl Conversation for Relay {
     fn prompt(&mut self, echo: bool, text: &str) -> Option<Secret> {
@@ -407,6 +414,15 @@ impl Conversation for Relay {
         match proto::read_to_vdm(&mut self.stream) {
             Ok(ToVdm::Answer(s)) => {
                 self.answered = true;
+                if let Some(typed) = self.typed.as_ref().filter(|_| !echo) {
+                    let mut typed = typed.borrow_mut();
+                    if typed.is_none() {
+                        *typed = Yes::new(keys::now());
+                    }
+                    if let Some(y) = typed.as_mut() {
+                        y.push(s.as_bytes());
+                    }
+                }
                 Some(s)
             }
             _ => None,
@@ -426,7 +442,15 @@ impl Conversation for Relay {
 /// the answer to the client (with the pause that follows a "no") is the
 /// parent's to send, which alone keeps the pauses. An unlock's Hello is read
 /// here; a login's was read by the parent (it had to know the account).
-fn check(mut stream: UnixStream, name: &str, service: &str, hello_read: bool) -> c_int {
+/// `keys`: the person's saved passwords, to be opened by a yes; UNOPENED is a
+/// yes that did not reach them.
+fn check(
+    mut stream: UnixStream,
+    name: &str,
+    service: &str,
+    hello_read: bool,
+    keys: Option<(&keys::Channel, u32)>,
+) -> c_int {
     if !hello_read {
         match proto::read_to_vdm(&mut stream) {
             Ok(ToVdm::Hello { version: proto::VERSION, service: proto::Service::Unlock }) => {}
@@ -434,15 +458,31 @@ fn check(mut stream: UnixStream, name: &str, service: &str, hello_read: bool) ->
             Ok(_) | Err(ProtoError::Bad(_)) | Err(ProtoError::Io(_)) => return 3,
         }
     }
-    let mut relay = Relay { stream, answered: false };
+    let typed = keys.map(|_| Typed::default());
+    let mut relay = Relay { stream, answered: false, typed: typed.clone() };
     let outcome = pam::authenticate(service, name, &mut relay);
     match outcome {
-        Outcome::Yes => 0,
+        Outcome::Yes => match keys {
+            Some((channel, uid)) if !hand_over(channel, uid, typed, false) => UNOPENED,
+            _ => 0,
+        },
         Outcome::No => 1,
         Outcome::GivenUp if relay.answered => 1,
         Outcome::GivenUp => 2,
         Outcome::Broken => 3,
     }
+}
+
+/// check()'s answer for a yes that opened no saved passwords.
+const UNOPENED: c_int = 5;
+
+/// What was typed, to the person's saved passwords, after PAM's yes. Whether
+/// it went; that it did not is never the check's failure.
+fn hand_over(channel: &keys::Channel, uid: u32, typed: Option<Typed>, changed: bool) -> bool {
+    keys::run::deliver(channel, uid, typed.and_then(|t| t.borrow_mut().take()), changed).unwrap_or_else(|e| {
+        log(&format!("saved passwords for uid {uid}: they stay closed: {e}"));
+        false
+    })
 }
 
 /// What a login starts, decided by the parent before the worker forks.
@@ -455,22 +495,36 @@ struct LoginPlan {
 
 /// In the login worker (step 5): the check, and on a yes the whole session.
 /// It tells the parent "Y" on `said` the moment PAM says yes (the parent
-/// answers the login screen and stops it), then opens the PAM session,
+/// answers the login screen and stops it), then opens the PAM session ("S":
+/// the home folder is there now),
 /// starts the session on its VT and waits for it, ends whatever it left
 /// (the reaper, review C6), and closes the PAM session. Its exit status:
 /// 0 a session ran; 1 no; 2 given up; 3 PAM broken; 4 the session could not start.
-fn login(stream: UnixStream, plan: &LoginPlan, service: &str, said: UnixStream) -> c_int {
-    let mut relay = Relay { stream, answered: false };
+fn login(
+    stream: UnixStream,
+    plan: &LoginPlan,
+    service: &str,
+    said: UnixStream,
+    mut keys: Option<keys::run::Pair>,
+) -> c_int {
+    let mut typed = keys.as_ref().map(|_| Typed::default());
+    let mut relay = Relay { stream, answered: false, typed: typed.clone() };
     let mut code = 0;
     // The session's terminal before the check; an expired password changed
     // before the yes (findings 6, 10).
-    let opts = pam::Options { tty: Some(vergence_dm::vt::tty_path(plan.vt)), change_expired: true };
+    let opts =
+        pam::Options { tty: Some(vergence_dm::vt::tty_path(plan.vt)), change_expired: true, ..Default::default() };
     let outcome = pam::authenticate_then(service, &plan.account.name, &mut relay, &opts, &mut |h| {
         // The check's limit does not apply to the session.
         // SAFETY: cancels this process's alarm.
         unsafe { alarm(0) };
         let _ = (&said).write_all(b"Y");
-        code = run_session(h, plan);
+        // The channel's ends are closed here: held through the session, they
+        // would keep its service alive after vdm.
+        if let Some((ours, _theirs)) = keys.take() {
+            hand_over(&ours, plan.account.uid, typed.take(), opts.changed.get());
+        }
+        code = run_session(h, plan, Some(&said));
     });
     match outcome {
         Outcome::Yes => code,
@@ -510,7 +564,7 @@ fn runtime_dir(a: &Account) -> std::io::Result<std::path::PathBuf> {
 }
 
 /// The session, from the PAM session's opening to its closing.
-fn run_session(h: &pam::Handle, plan: &LoginPlan) -> c_int {
+fn run_session(h: &pam::Handle, plan: &LoginPlan, said: Option<&UnixStream>) -> c_int {
     use std::os::unix::process::CommandExt;
     let a = &plan.account;
     let tty = vergence_dm::vt::tty_path(plan.vt);
@@ -534,6 +588,9 @@ fn run_session(h: &pam::Handle, plan: &LoginPlan) -> c_int {
         log(&format!("session for {}: PAM would not open the session: {}", a.name, pam::describe(r)));
         h.setcred(pam::DELETE_CRED);
         return 4;
+    }
+    if let Some(mut s) = said {
+        let _ = s.write_all(b"S");
     }
     if !sys::become_reaper() {
         log("session: could not become the reaper; leftovers may survive the session");
@@ -620,7 +677,7 @@ fn run_session(h: &pam::Handle, plan: &LoginPlan) -> c_int {
                             }
                             vergence_dm::vt::make_controlling(0)?;
                             vergence_dm::vt::activate(0, vt)?;
-                            drop_to(uid, gid, &groups)
+                            sys::drop_to(uid, gid, &groups)
                         })
                     };
                     match cmd.spawn() {
@@ -960,29 +1017,6 @@ fn start_greeter(uid: u32, gid: u32, close: &[c_int]) -> std::io::Result<c_int> 
     unsafe { _exit(code) }
 }
 
-/// In a forked child before exec: become `uid`/`gid` with `groups` (read
-/// before the fork: no name lookups after it, finding 10), and make sure
-/// root cannot be had back.
-fn drop_to(uid: u32, gid: u32, groups: &[u32]) -> std::io::Result<()> {
-    unsafe extern "C" {
-        #[cfg(target_os = "linux")]
-        fn setgroups(n: usize, list: *const u32) -> c_int;
-        #[cfg(not(target_os = "linux"))]
-        fn setgroups(n: c_int, list: *const u32) -> c_int;
-    }
-    // SAFETY: a list and its length, ours.
-    let r = unsafe { setgroups(groups.len() as _, groups.as_ptr()) };
-    // SAFETY: plain id changes.
-    if r != 0 || unsafe { setgid(gid) } != 0 || unsafe { setuid(uid) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: as above; must fail now.
-    if unsafe { setuid(0) } == 0 {
-        return Err(std::io::Error::other("could still become root"));
-    }
-    Ok(())
-}
-
 /// In a forked child: files it writes at most `bytes`; SIGXFSZ ignored, so a
 /// write past it fails (EFBIG) instead of ending the program. RLIMIT_FSIZE 1
 /// and SIGXFSZ 25 on both.
@@ -1244,7 +1278,7 @@ fn spawn_greeter_server(
             // that failing rather than ending it (finding 10: the log grew
             // unbounded in root's state directory).
             limit_file_size(16 << 20);
-            drop_to(uid, gid, &groups)
+            sys::drop_to(uid, gid, &groups)
         })
     };
     // The screen to start on: the last session's main screen.
@@ -1360,6 +1394,8 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
         Action::WallpapersInstall(n) => wallpapers_job(*n, true),
+        // Its check sent them the password.
+        Action::KeysOpen => Ok("your saved passwords are opening".into()),
         Action::LoginShell(sh) => {
             let a = asker.ok_or("no such account")?;
             let path = vergence_dm::elevate::login_shell_path(sh).ok_or_else(|| format!("{sh} is not installed"))?;
@@ -1544,7 +1580,7 @@ fn read_as(uid: u32, gid: u32, groups: &[u32], path: &str) -> Result<Vec<u8>, St
         let all: Vec<c_int> = (3..1024).collect();
         sys::close_fds(&all, &[theirs.as_raw_fd()]);
         let code = (|| -> Result<(), ()> {
-            drop_to(uid, gid, groups).map_err(|_| ())?;
+            sys::drop_to(uid, gid, groups).map_err(|_| ())?;
             let mut f = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).map_err(|_| ())?;
             if !f.metadata().map_err(|_| ())?.is_file() {
                 return Err(());
@@ -1688,6 +1724,21 @@ struct LoginRun {
     said: UnixStream,
     vt: u32,
     yes: bool,
+    /// The channel its worker writes what was typed to, for the saved
+    /// passwords' service that starts when the session is open.
+    keys: Option<keys::run::Pair>,
+}
+
+impl LoginRun {
+    fn keys_fds(&self) -> Vec<c_int> {
+        self.keys.iter().flat_map(|(a, b)| [a.as_raw_fd(), b.as_raw_fd()]).collect()
+    }
+}
+
+/// Whose saved passwords' service it is to be.
+fn keys_person(uid: u32) -> Option<keys::run::Person> {
+    let a = account(&user_name(uid)?).filter(|a| a.uid == uid)?;
+    Some(keys::run::Person { uid, gid: a.gid, name: a.name, home: a.home })
 }
 
 /// At most this many sessions at once (each on a VT of its own).
@@ -2042,7 +2093,7 @@ fn main() {
                             reset_sigterm();
                             let mut code = 4;
                             let started = pam::session_only(paths::AUTOLOGIN_SERVICE, &user, true, &mut |h| {
-                                code = run_session(h, &plan)
+                                code = run_session(h, &plan, None)
                             });
                             if let Err(e) = &started {
                                 log(&format!("automatic login for {user}: {e}"));
@@ -2052,7 +2103,10 @@ fn main() {
                         }
                         if pid > 0 {
                             log(&format!("automatic login for {user} on VT {vt}"));
-                            logins.insert(pid, LoginRun { uid, name: user.clone(), client: None, said, vt, yes: true });
+                            logins.insert(
+                                pid,
+                                LoginRun { uid, name: user.clone(), client: None, said, vt, yes: true, keys: None },
+                            );
                         }
                     }
                     _ => log(&format!("automatic login for {user}: no account or no session to start")),
@@ -2090,6 +2144,8 @@ fn main() {
     // same way; it waits on its socket and does nothing until someone opens
     // the settings app's Bluetooth page.
     let mut bluetooth_run = KeptChild::new("vdm-bluetooth");
+    // Everyone's saved passwords (keys/run.rs): a service per person logged in here.
+    let mut services = keys::run::Services::new(KeptChild::new(keys::run::PROGRAM).program(), log);
     let mut greeter_run = Greeter {
         on: at_boot,
         pid: 0,
@@ -2138,13 +2194,25 @@ fn main() {
             ] {
                 let _ = std::fs::remove_file(p);
             }
+            services.stop();
             log("stopping (asked to); the login screen stopped, sessions run on");
             std::process::exit(0);
         }
         // The login screen, when wanted and not running, once its pause is over.
         // A yes: answer the login screen, which then gives way to the session.
-        for l in logins.values_mut().filter(|l| !l.yes) {
+        for l in logins.values_mut() {
             let mut b = [0u8; 1];
+            // Its session is open, the home folder there.
+            if l.yes {
+                if l.keys.is_some() && matches!((&l.said).read(&mut b), Ok(1)) && b[0] == b'S' {
+                    // Said once: without a person to start it for, what was typed goes.
+                    let pair = l.keys.take();
+                    if let Some(person) = keys_person(l.uid) {
+                        services.start(person, pair);
+                    }
+                }
+                continue;
+            }
             if matches!((&l.said).read(&mut b), Ok(1)) && b[0] == b'Y' {
                 l.yes = true;
                 pauses.succeeded(l.uid);
@@ -2204,6 +2272,8 @@ fn main() {
                     .flat_map(|e| [Some(e.program.as_raw_fd()), e.checking.as_ref().map(|(_, s)| s.as_raw_fd())])
                     .flatten(),
             );
+            ours.extend(services.fds());
+            ours.extend(logins.values().flat_map(LoginRun::keys_fds));
             match greeter_account.as_ref().map(|a| start_greeter(a.uid, a.gid, &ours)) {
                 Some(Ok(pid)) => {
                     greeter_run.pid = pid;
@@ -2231,6 +2301,9 @@ fn main() {
             }
             if pid == wifi_run.pid {
                 wifi_run.ended(status);
+                continue;
+            }
+            if services.ended(pid, status) {
                 continue;
             }
             if let Some(words) = wallpapers_ended(pid, status).or_else(|| erase_ended(pid, status)) {
@@ -2262,7 +2335,7 @@ fn main() {
                 let (_, mut server) = elevations[i].checking.take().expect("checking");
                 let _ = server.set_write_timeout(Some(Duration::from_secs(1)));
                 let uid = elevations[i].uid;
-                if code == 0 {
+                if code == 0 || code == UNOPENED {
                     pauses.succeeded(uid);
                     declined.remove(&uid);
                     let e = elevations.remove(i);
@@ -2273,7 +2346,12 @@ fn main() {
                         continue;
                     }
                     let asker = account(&e.name).filter(|a| a.uid == e.uid);
-                    let outcome = carry_out(&e.action, asker.as_ref());
+                    let outcome = match &e.action {
+                        vergence_dm::elevate::Action::KeysOpen if code == UNOPENED => {
+                            Err("they stay closed: no password reached them".into())
+                        }
+                        action => carry_out(action, asker.as_ref()),
+                    };
                     log(&format!(
                         "elevation: {} by {} through {}: {}",
                         e.action.logged(),
@@ -2341,6 +2419,8 @@ fn main() {
             let Some((uid, mut client, login)) = running.remove(&pid) else { continue };
             let what = if login { "login" } else { "unlock" };
             let code = if status & 0x7f == 0 { (status >> 8) & 0xff } else { -1 };
+            // Saved passwords that stay closed are not the unlock's failure.
+            let code = if code == UNOPENED { 0 } else { code };
             let who = user_name(uid).unwrap_or_else(|| uid.to_string());
             match code {
                 0 => {
@@ -2404,7 +2484,8 @@ fn main() {
         let wait = if running.is_empty()
             && greeter_run.next.is_none()
             && greeter_run.back_to.is_none()
-            && logins.values().all(|l| l.yes)
+            && logins.values().all(|l| l.yes && l.keys.is_none())
+            && !services.busy()
         {
             1000
         } else {
@@ -2481,7 +2562,14 @@ fn main() {
                 }
                 Some(uid) if uid != 0 && uid >= paths::MIN_UID => {
                     if sessions.iter().filter(|(u, _)| *u == uid).count() >= SESSIONS_PER_UID
-                        && let Some(oldest) = sessions.iter().position(|(u, _)| *u == uid)
+                        && let Some(oldest) = sessions
+                            .iter()
+                            // Not a display server first: it must not push one out.
+                            .position(|(u, st)| {
+                                let p = session_pids.get(&st.as_raw_fd());
+                                *u == uid && !p.is_some_and(|p| vergence_dm::elevate::is_server(*p))
+                            })
+                            .or_else(|| sessions.iter().position(|(u, _)| *u == uid))
                     {
                         sessions.remove(oldest);
                     }
@@ -2489,10 +2577,26 @@ fn main() {
                         session_pids.insert(s.as_raw_fd(), p);
                     }
                     sessions.push((uid, s));
+                    // A session the login screen did not start has its service from here;
+                    // so has one whose login's yes is not read yet, with what was typed.
+                    if let Some(person) = keys_person(uid) {
+                        let pair = logins.values_mut().find(|l| l.uid == uid).and_then(|l| l.keys.take());
+                        services.start(person, pair);
+                    }
                 }
                 _ => {}
             }
         }
+        // The saved passwords' services: whose sessions there are, and which
+        // display servers say whether they are locked.
+        let mut desks: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (uid, s) in &sessions {
+            desks.entry(*uid).or_default().extend(session_pids.get(&s.as_raw_fd()));
+        }
+        let here: Vec<u32> = desks.keys().copied().chain(logins.values().filter(|l| l.yes).map(|l| l.uid)).collect();
+        services.keep(&here);
+        services.tick();
+        services.desks(&desks, vergence_dm::elevate::is_server);
         // Root's: lock every session before sleeping.
         if let Ok((mut s, _)) = control.accept() {
             let _ = s.set_nonblocking(false);
@@ -2504,7 +2608,13 @@ fn main() {
                 let answer = match line.trim() {
                     "before-sleep" => {
                         wake_counts = vergence_dm::wakers::counts(usb);
-                        lock_all(&mut sessions)
+                        logins.values_mut().for_each(|l| l.keys = None);
+                        services.close();
+                        let said = lock_all(&mut sessions);
+                        // Again, for a password typed while the screens locked.
+                        services.close();
+                        services.closed();
+                        said
                     }
                     "greeter" if greeter_account.is_none() => format!("no {} account (tools/install.sh makes it)", paths::GREETER_USER),
                     // Not over someone's session: the login screen would take the screen
@@ -2904,6 +3014,9 @@ fn main() {
                         (Some(_), Ok(action)) if action.refused_now().is_some() => {
                             refuse_with(c, &action.refused_now().unwrap_or_default())
                         }
+                        (Some(_), Ok(vergence_dm::elevate::Action::KeysOpen)) if services.hand(uid).is_none() => {
+                            refuse_with(c, "the saved passwords' service is not running")
+                        }
                         // A VPN's settings file is read now, as the person who asks, and
                         // checked whole: the prompt says what the tunnel is, and a file
                         // that is not one never reaches a prompt.
@@ -2985,14 +3098,31 @@ fn main() {
                                 ours.extend(&elevation_fds);
                                 ours.extend(erase_waits());
                                 ours.push(c.as_raw_fd());
+                                ours.extend(services.fds());
+                                ours.extend(logins.values().flat_map(LoginRun::keys_fds));
+                                // This prompt alone opens the saved passwords; another's yes must not.
+                                let opens = matches!(e.action, vergence_dm::elevate::Action::KeysOpen);
+                                let vdm = std::process::id();
                                 // SAFETY: vdm is single-threaded; the child runs check() and exits.
                                 let pid = unsafe { fork() };
                                 if pid == 0 {
-                                    sys::close_fds(&ours, &[theirs.as_raw_fd()]);
+                                    let channel = services.hand(uid).filter(|_| opens);
+                                    let keep = [theirs.as_raw_fd(), channel.map_or(-1, |c| c.as_raw_fd())];
+                                    sys::close_fds(&ours, &keep);
                                     reset_sigterm();
                                     // SAFETY: the check's own limit.
                                     unsafe { alarm(TIME_LIMIT) };
-                                    let code = check(theirs, &name, paths::ELEVATE_SERVICE, true);
+                                    // It holds a service's channel: not longer than vdm does.
+                                    if channel.is_some() && !sys::end_with_parent(vdm) {
+                                        // SAFETY: as below.
+                                        unsafe { _exit(3) };
+                                    }
+                                    let mut code =
+                                        check(theirs, &name, paths::ELEVATE_SERVICE, true, channel.map(|c| (c, uid)));
+                                    // The service went while the prompt was up.
+                                    if code == 0 && opens && channel.is_none() {
+                                        code = UNOPENED;
+                                    }
                                     // SAFETY: leave without running the parent's exit handlers.
                                     unsafe { _exit(code) };
                                 }
@@ -3103,6 +3233,7 @@ fn main() {
                             let plan = LoginPlan { account: acct, exec, vt };
                             match UnixStream::pair() {
                                 Ok((said_parent, said_child)) => {
+                                    let mut login_keys = services.for_login(uid);
                                     // SAFETY: vdm is single-threaded; the child runs login() and exits.
                                     let pid = unsafe { fork() };
                                     if pid == 0 {
@@ -3117,11 +3248,12 @@ fn main() {
                                         drop(logins);
                                         drop(elevations);
                                         drop(said_parent);
+                                        sys::close_fds(&services.fds(), &[]);
                                         // The greeter listener, borrowed here, by its number (finding 10).
                                         sys::close_fds(&[greeter_fd], &[]);
                                         // SAFETY: the check's limit (login() cancels it on a yes).
                                         unsafe { alarm(TIME_LIMIT) };
-                                        let code = login(g, &plan, &login_service, said_child);
+                                        let code = login(g, &plan, &login_service, said_child, login_keys.take());
                                         // SAFETY: leave without running the parent's exit handlers.
                                         unsafe { _exit(code) };
                                     }
@@ -3136,6 +3268,7 @@ fn main() {
                                                 said: said_parent,
                                                 vt,
                                                 yes: false,
+                                                keys: login_keys,
                                             },
                                         );
                                     }
@@ -3189,6 +3322,7 @@ fn main() {
             refuse(stream, wait);
             continue;
         }
+        let vdm = std::process::id();
         // SAFETY: vdm is single-threaded; the child only runs check() and exits.
         let pid = unsafe { fork() };
         if pid == 0 {
@@ -3205,7 +3339,14 @@ fn main() {
             drop(elevations);
             // SAFETY: the child's own limit: SIGALRM ends it if PAM blocks.
             unsafe { alarm(TIME_LIMIT) };
-            let code = check(stream, &name, &service, false);
+            let channel = services.hand(uid);
+            sys::close_fds(&services.fds(), &[channel.map_or(-1, |c| c.as_raw_fd())]);
+            // It holds a service's channel: not longer than vdm does.
+            if channel.is_some() && !sys::end_with_parent(vdm) {
+                // SAFETY: as below.
+                unsafe { _exit(3) };
+            }
+            let code = check(stream, &name, &service, false, channel.map(|c| (c, uid)));
             // SAFETY: leave without running the parent's exit handlers.
             unsafe { _exit(code) };
         }

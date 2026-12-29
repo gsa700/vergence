@@ -392,6 +392,11 @@ if [ "$(uname -s)" = Linux ]; then
     [ -x "$release/vdm-bluetooth" ] || { echo "install.sh: $release/vdm-bluetooth is missing; run cargo build --release first" >&2; exit 1; }
     install -m 755 "$release/vdm-bluetooth" "$libexec/vdm-bluetooth"
 fi
+# Everyone's saved passwords: vdm runs one as each person logged in. Nobody but
+# root may read the file: the kernel then lets no program of the person's
+# attach to it or look into its memory.
+[ -x "$release/vergence-keys" ] || { echo "install.sh: $release/vergence-keys is missing; run cargo build --release first" >&2; exit 1; }
+install -m 711 "$release/vergence-keys" "$libexec/vergence-keys"
 # The web service (web milestone 2): started by the first program that shows a page.
 [ -x "$release/vergence-web" ] || { echo "install.sh: $release/vergence-web is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-web" "$libexec/vergence-web"

@@ -318,6 +318,9 @@ pub struct Options {
     /// the yes (a login: finding 6). Without it an expired password is let
     /// through (an unlock: review I9, never shut out of a running session).
     pub change_expired: bool,
+    /// Set before `then` runs: the password was changed, so the answers hold
+    /// the old one and the new.
+    pub changed: std::cell::Cell<bool>,
 }
 
 /// As [`authenticate`]; on a yes, `then` runs with the transaction still
@@ -362,8 +365,12 @@ pub fn authenticate_then(
         // SAFETY: as above.
         let a = unsafe { pam_acct_mgmt(h, 0) };
         r = match a {
-            // SAFETY: as above; its prompts go through the conversation.
-            NEW_AUTHTOK_REQD if opts.change_expired => unsafe { pam_chauthtok(h, CHANGE_EXPIRED_AUTHTOK) },
+            NEW_AUTHTOK_REQD if opts.change_expired => {
+                // SAFETY: as above; its prompts go through the conversation.
+                let r = unsafe { pam_chauthtok(h, CHANGE_EXPIRED_AUTHTOK) };
+                opts.changed.set(r == SUCCESS);
+                r
+            }
             NEW_AUTHTOK_REQD => SUCCESS,
             other => other,
         };

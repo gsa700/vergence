@@ -139,6 +139,8 @@ pub struct Lock {
     heard: Option<channel::Sender<Heard>>,
     /// Idle could not lock and has said so once this session.
     told_idle: bool,
+    /// What the person's saved passwords are told (passwords.rs).
+    pub passwords: crate::passwords::Desk,
     /// The answer to vdm's LockNow, sent by the session thread.
     replies: Option<std::sync::mpsc::Sender<Reply>>,
     /// vdm waits to hear the lock is on every screen.
@@ -492,6 +494,8 @@ impl Server {
             if !std::mem::replace(&mut self.lock.told_idle, true) {
                 self.lock_request(why);
             }
+            self.lock.passwords.away = true;
+            self.passwords_tell();
             return;
         }
         self.lock_request(why);
@@ -649,6 +653,7 @@ impl Server {
 
     fn lock_now(&mut self) {
         self.lock_now_keeping(false);
+        self.passwords_tell();
         // Nothing of the session can be seen now (bus v42).
         self.tell_seen();
     }
@@ -658,6 +663,7 @@ impl Server {
     /// own cursor is left to be drawn over it.
     pub fn curtain_to_lock(&mut self) {
         self.lock.curtain = false;
+        self.passwords_tell();
         self.session_ui_close();
         self.pointer_image.status = CursorImageStatus::default_named();
         self.tell_seen();
@@ -749,6 +755,7 @@ impl Server {
         if let Some(w) = self.lock.before.take().filter(smithay::utils::IsAlive::alive) {
             self.focus_window(&w, SERIAL_COUNTER.next_serial());
         }
+        self.passwords_tell();
         // The session's windows can be seen again (bus v42).
         self.tell_seen();
         self.redraw_all();

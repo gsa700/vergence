@@ -798,6 +798,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     event_loop.handle().insert_marked(notifier, move |event, _, state| match event {
         SessionEvent::PauseSession => {
             tracing::info!("session paused");
+            state.passwords_tell();
             libinput.suspend();
             if let Some(b) = state.backend.as_mut() {
                 b.paused = true;
@@ -810,6 +811,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
             tracing::info!("session active");
             // Away past the idle time: locked before anything is drawn (lock.rs).
             state.lock_if_idle();
+            state.passwords_tell();
             let _ = libinput.resume();
             let crtcs: Vec<Key> = state
                 .backend

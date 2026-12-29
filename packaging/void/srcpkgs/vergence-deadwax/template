@@ -8,7 +8,7 @@ _commit=61b9ce82b2e70ec6ba60c17163f850e378a1f468
 build_style=cargo
 make_build_args="-p vergence-deadwax"
 hostmakedepends="pkg-config"
-makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
+makedepends="libarchive-devel openssl-devel libsodium-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
  libdrm-devel eudev-libudev-devel wayland-devel wayland-protocols
  fontconfig-devel pam-devel"
 # A core whose bus takes it (the bus's window of versions).
