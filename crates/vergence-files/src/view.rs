@@ -221,13 +221,18 @@ impl Viewer {
                 b(if n.rename.is_some() { "Rename" } else { "Make" }, Msg::NameDone, true),
             ]));
         }
-        if let Some(job) = &self.job {
+        for (i, job) in self.jobs().enumerate() {
             let now = job.progress.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
             out.push(strip(vec![
                 label(crate::going::said(&job.words, &job.progress)).size(12.0),
                 crate::going::bar(&job.progress).width(Length::Fixed(160.0)),
                 label(now).size(11.0).dim().elide().width(Length::FILL),
-                b("Stop", Msg::StopJob, false),
+                if job.progress.listed.load(std::sync::atomic::Ordering::Relaxed) {
+                    b("Show", Msg::ShowJobs, false)
+                } else {
+                    space()
+                },
+                b("Stop", Msg::StopJob(i), false),
             ]));
         }
         out

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use vergence_archive::{make, unpack};
 use vergence_widgets::{Program, Window};
 
-use crate::{APP_ID, Ask, Job, JobResult, Viewer, ops};
+use crate::{APP_ID, Ask, Job, JobResult, Viewer, ops, report};
 
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -64,6 +64,7 @@ fn on_worker(
     waker: Option<vergence_widgets::Waker>,
     result: JobResult,
     progress: Arc<ops::Progress>,
+    about: report::About,
     work: impl FnOnce() -> (ops::Done, Option<String>) + Send + 'static,
 ) {
     std::thread::spawn(move || {
@@ -77,11 +78,11 @@ fn on_worker(
                 }
             }
         });
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
-            (ops::Done::Extracted(Vec::new()), Some("It stopped on an error inside FileView.".into()))
+        let out = report::told(about, &progress, || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+                (ops::Done::Extracted(Vec::new()), Some("It stopped on an error inside FileView.".into()))
+            })
         });
-        let late = ops::settle(&out.0, &progress);
-        let out = (out.0, out.1.or(late));
         *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
         ticking.store(false, Ordering::Relaxed);
         if let Some(w) = waker {
@@ -107,7 +108,7 @@ impl Viewer {
         if archives.is_empty() {
             return;
         }
-        if self.job.is_some() {
+        if self.occupied() {
             self.notice = Some("A copy is still going on.".into());
             return;
         }
@@ -120,13 +121,15 @@ impl Viewer {
         let result: JobResult = Arc::default();
         let ask: Arc<Mutex<Option<Ask>>> = Arc::default();
         let (p, q) = (progress.clone(), ask.clone());
-        on_worker(self.waker.clone(), result.clone(), p.clone(), move || {
+        let beside = into.clone().or_else(|| archives[0].parent().map(Path::to_path_buf)).unwrap_or_default();
+        let about = report::About::of("Extracting", &archives, &beside);
+        on_worker(self.waker.clone(), result.clone(), p.clone(), about, move || {
             let work = Arc::new(unpack::Progress::default());
             let running = Ends(Arc::new(AtomicBool::new(true)));
             mirror(p.clone(), work.clone(), running.0.clone());
             extract_all(&archives, into.as_deref(), agreed, &p, &work, &q)
         });
-        self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask });
+        self.has_begun(Job { words, started: std::time::Instant::now(), progress, result, ask });
     }
 
     /// Extract To…: a folder chosen in the file dialog, then the chosen
@@ -180,7 +183,7 @@ impl Viewer {
             self.notice = Some("Items from different folders cannot be compressed together.".into());
             return;
         }
-        if self.job.is_some() {
+        if self.occupied() {
             self.notice = Some("A copy is still going on.".into());
             return;
         }
@@ -195,7 +198,8 @@ impl Viewer {
         let progress = Arc::new(ops::Progress::default());
         let result: JobResult = Arc::default();
         let p = progress.clone();
-        on_worker(self.waker.clone(), result.clone(), p.clone(), move || {
+        let about = report::About { title: name.clone(), ..report::About::of("Compressing", &chosen, &dir) };
+        on_worker(self.waker.clone(), result.clone(), p.clone(), about, move || {
             p.total.store(make::size_of(&chosen).max(1), Ordering::Relaxed);
             let work = Arc::new(unpack::Progress::default());
             let running = Ends(Arc::new(AtomicBool::new(true)));
@@ -208,7 +212,7 @@ impl Viewer {
                 Err(e) => (ops::Done::Extracted(Vec::new()), Some(format!("“{name}” could not be made: {e}."))),
             }
         });
-        self.job = Some(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
+        self.has_begun(Job { words, started: std::time::Instant::now(), progress, result, ask: Arc::default() });
     }
 }
 

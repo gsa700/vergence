@@ -253,11 +253,15 @@
 //!
 //! Version 77: how long a monitor has been on ([`ClientMsg::LitFor`]): its
 //! colors shift until it is warm, and whoever measures it should know.
+//!
+//! Version 78: long jobs on files ([`crate::transfers`]): programs report
+//! theirs ([`ClientMsg::Transfer`]) and are told whose turn it is at a drive
+//! ([`ServerMsg::TransferAsk`]); [`Topic::Transfers`] is the list.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 77;
+pub const VERSION: u32 = 78;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -293,6 +297,9 @@ pub enum Topic {
     /// What keeps the screens on or the machine awake now (bus v71, screen
     /// hold milestone 1): on subscribe and whenever it changes.
     Holds,
+    /// The session's copies, downloads and the like (bus v78): on subscribe
+    /// and as they get on, a few times a second at most.
+    Transfers,
 }
 
 impl Topic {
@@ -303,6 +310,7 @@ impl Topic {
             Topic::Inputs => 3,
             Topic::Drives => 4,
             Topic::Holds => 5,
+            Topic::Transfers => 6,
         }
     }
 
@@ -313,6 +321,7 @@ impl Topic {
             3 => Some(Topic::Inputs),
             4 => Some(Topic::Drives),
             5 => Some(Topic::Holds),
+            6 => Some(Topic::Transfers),
             _ => None,
         }
     }
@@ -324,6 +333,7 @@ impl Topic {
             Topic::Inputs => "inputs",
             Topic::Drives => "drives",
             Topic::Holds => "holds",
+            Topic::Transfers => "transfers",
         }
     }
 
@@ -334,6 +344,7 @@ impl Topic {
             "inputs" => Some(Topic::Inputs),
             "drives" => Some(Topic::Drives),
             "holds" => Some(Topic::Holds),
+            "transfers" => Some(Topic::Transfers),
             _ => None,
         }
     }
@@ -775,6 +786,21 @@ pub enum ClientMsg {
         serial: u32,
         screen: String,
     },
+    /// A long job of this program's (bus v78), by a number it chose. No reply
+    /// but an error; what it is to do comes as TransferAsk. Its jobs that are
+    /// not over when its connection ends have failed.
+    Transfer {
+        serial: u32,
+        job: u32,
+        say: crate::transfers::Say,
+    },
+    /// Something asked of a job in the list (its number there; 0: none).
+    /// Reply: Done, or an error.
+    TransferAct {
+        serial: u32,
+        id: u32,
+        act: crate::transfers::Act,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinRequest),
     /// An agent's request (agent.rs; meaning milestone 1, step 3).
@@ -792,6 +818,10 @@ impl ClientMsg {
             ClientMsg::Subscribe { topic: Topic::Holds, .. } | ClientMsg::Unsubscribe { topic: Topic::Holds, .. } => {
                 crate::window::HOLDS
             }
+            ClientMsg::Subscribe { topic: Topic::Transfers, .. }
+            | ClientMsg::Unsubscribe { topic: Topic::Transfers, .. }
+            | ClientMsg::Transfer { .. }
+            | ClientMsg::TransferAct { .. } => crate::transfers::TRANSFERS,
             ClientMsg::Hello { .. }
             | ClientMsg::Ping { .. }
             | ClientMsg::Subscribe { .. }
@@ -1020,6 +1050,17 @@ pub enum ServerMsg {
         serial: u32,
         seconds: u32,
     },
+    /// What a job of this program's is to do now (bus v78).
+    TransferAsk {
+        job: u32,
+        ask: crate::transfers::Ask,
+    },
+    /// The session's jobs (bus v78), in the order they began: an event
+    /// (serial 0).
+    Transfers {
+        serial: u32,
+        jobs: Vec<crate::transfers::Job>,
+    },
     /// Windows (window.rs).
     Window(crate::window::WinEvent),
     /// A reply to an agent (agent.rs; meaning milestone 1, step 3).
@@ -1060,6 +1101,7 @@ impl ServerMsg {
             ServerMsg::MeasureEnded { .. } => 75,
             ServerMsg::LitFor { .. } => 77,
             ServerMsg::Holds { .. } => crate::window::HOLDS,
+            ServerMsg::TransferAsk { .. } | ServerMsg::Transfers { .. } => crate::transfers::TRANSFERS,
         }
     }
 }
@@ -1091,6 +1133,8 @@ mod op {
     pub const MEASURE: u16 = 23;
     pub const CORRECT: u16 = 24;
     pub const LIT_FOR: u16 = 25;
+    pub const TRANSFER: u16 = 26;
+    pub const TRANSFER_ACT: u16 = 27;
     // Server to client.
     pub const WELCOME: u16 = 1;
     pub const PONG: u16 = 2;
@@ -1117,6 +1161,8 @@ mod op {
     pub const HOLDS: u16 = 23;
     pub const MEASURE_ENDED: u16 = 24;
     pub const LIT: u16 = 25;
+    pub const TRANSFER_ASK: u16 = 26;
+    pub const TRANSFERS: u16 = 27;
 }
 
 fn put_setting_value(e: &mut Encoder, v: &SettingValue) {
@@ -1246,6 +1292,18 @@ impl ClientMsg {
             ClientMsg::Correct { serial, screen, on, filled } => {
                 let mut e = Encoder::frame(op::CORRECT);
                 e.u32(*serial).str(screen).bool(*on).bool(*filled);
+                e
+            }
+            ClientMsg::Transfer { serial, job, say } => {
+                let mut e = Encoder::frame(op::TRANSFER);
+                e.u32(*serial).u32(*job);
+                say.encode(&mut e);
+                e
+            }
+            ClientMsg::TransferAct { serial, id, act } => {
+                let mut e = Encoder::frame(op::TRANSFER_ACT);
+                e.u32(*serial).u32(*id);
+                crate::transfers::put_act(&mut e, *act);
                 e
             }
             ClientMsg::LitFor { serial, screen } => {
@@ -1410,6 +1468,20 @@ impl ClientMsg {
                 })();
                 rest.map_err(|e| bad(serial, e))
             }
+            op::TRANSFER => {
+                let serial = d.u32().map_err(|e| bad(0, e))?;
+                let rest = (|| -> Result<ClientMsg, WireError> {
+                    Ok(ClientMsg::Transfer { serial, job: d.u32()?, say: crate::transfers::Say::decode(&mut d)? })
+                })();
+                rest.map_err(|e| bad(serial, e))
+            }
+            op::TRANSFER_ACT => {
+                let serial = d.u32().map_err(|e| bad(0, e))?;
+                let rest = (|| -> Result<ClientMsg, WireError> {
+                    Ok(ClientMsg::TransferAct { serial, id: d.u32()?, act: crate::transfers::get_act(&mut d)? })
+                })();
+                rest.map_err(|e| bad(serial, e))
+            }
             op::LIT_FOR => {
                 let serial = d.u32().map_err(|e| bad(0, e))?;
                 let screen = d.str().map_err(|e| bad(serial, e))?;
@@ -1544,6 +1616,20 @@ impl ServerMsg {
             ServerMsg::LitFor { serial, seconds } => {
                 let mut e = Encoder::frame(op::LIT);
                 e.u32(*serial).u32(*seconds);
+                e
+            }
+            ServerMsg::TransferAsk { job, ask } => {
+                let mut e = Encoder::frame(op::TRANSFER_ASK);
+                e.u32(*job);
+                crate::transfers::put_ask(&mut e, *ask);
+                e
+            }
+            ServerMsg::Transfers { serial, jobs } => {
+                let mut e = Encoder::frame(op::TRANSFERS);
+                e.u32(*serial).count(jobs.len());
+                for j in jobs {
+                    j.encode(&mut e);
+                }
                 e
             }
             ServerMsg::Holds { serial, holds } => {
@@ -1743,6 +1829,13 @@ impl ServerMsg {
             op::DESKTOP_CHANGED => ServerMsg::DesktopChanged,
             op::MEASURE_ENDED => ServerMsg::MeasureEnded { screen: d.str()?, why: d.str()? },
             op::LIT => ServerMsg::LitFor { serial: d.u32()?, seconds: d.u32()? },
+            op::TRANSFER_ASK => ServerMsg::TransferAsk { job: d.u32()?, ask: crate::transfers::get_ask(&mut d)? },
+            op::TRANSFERS => {
+                let serial = d.u32()?;
+                let n = d.count(crate::transfers::Job::LEAST)?;
+                let jobs = (0..n).map(|_| crate::transfers::Job::decode(&mut d)).collect::<Result<_, _>>()?;
+                ServerMsg::Transfers { serial, jobs }
+            }
             op::HOLDS => {
                 let serial = d.u32()?;
                 let n = d.count(3)?;
@@ -1907,6 +2000,7 @@ mod window_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transfers::{Act, Ask, At, Begin, Job, Say, State};
     use crate::wire::FrameReader;
 
     fn frame(bytes: &[u8]) -> Frame {
@@ -1959,6 +2053,10 @@ mod tests {
                 vrr: false,
             },
         ]
+    }
+
+    fn job_at() -> At {
+        At { done: 2_700_000_000, total: 5_900_000_000, now: "a.iso".into(), left: 6, finishing: false }
     }
 
     fn sample_tile() -> crate::tile::Tile {
@@ -2070,6 +2168,26 @@ mod tests {
             ClientMsg::Measure { serial: 33, screen: "DP-1".into(), color: None },
             ClientMsg::Correct { serial: 34, screen: "DP-1".into(), on: true, filled: false },
             ClientMsg::LitFor { serial: 35, screen: "DP-1".into() },
+            ClientMsg::Transfer {
+                serial: 36,
+                job: 1,
+                say: Say::Begin(Begin {
+                    title: "11 items".into(),
+                    way: "Copying from Downloads to USB".into(),
+                    onto: vec!["sdb".into()],
+                    drive: "USB".into(),
+                    pauses: true,
+                    opens: true,
+                }),
+            },
+            ClientMsg::Transfer { serial: 37, job: 1, say: Say::At(job_at()) },
+            ClientMsg::Transfer {
+                serial: 38,
+                job: 1,
+                say: Say::End { how: State::Failed, why: "it is full".into(), notice: String::new() },
+            },
+            ClientMsg::TransferAct { serial: 39, id: 4, act: Act::Pause },
+            ClientMsg::Subscribe { serial: 40, topic: Topic::Transfers },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
                 serial: 26,
@@ -2107,6 +2225,24 @@ mod tests {
             ServerMsg::DesktopChanged,
             ServerMsg::MeasureEnded { screen: "DP-1".into(), why: "the screen was locked".into() },
             ServerMsg::LitFor { serial: 35, seconds: 480 },
+            ServerMsg::TransferAsk { job: 1, ask: Ask::Go },
+            ServerMsg::TransferAsk { job: 1, ask: Ask::Other(99) },
+            ServerMsg::Transfers {
+                serial: 0,
+                jobs: vec![Job {
+                    id: 4,
+                    title: "11 items".into(),
+                    way: "Copying from Downloads to USB".into(),
+                    drive: "USB".into(),
+                    pauses: true,
+                    state: State::Running,
+                    at: job_at(),
+                    speed: 34_000_000,
+                    left: 94,
+                    why: String::new(),
+                    ended: 0,
+                }],
+            },
             ServerMsg::Holds {
                 serial: 0,
                 holds: vec![HoldInfo { screens: true, app: "Navigate".into(), why: "playing a video".into() }],

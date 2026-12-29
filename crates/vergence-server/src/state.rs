@@ -245,6 +245,8 @@ pub struct Server {
     pub inputs: crate::inputs::Inputs,
     /// The drive list (drives.rs; drives milestone 1).
     pub drives: crate::drives::Drives,
+    /// Copies and downloads, and whose turn it is at a drive (transfers.rs).
+    pub transfers: crate::transfers::Transfers,
     /// The "no network cable" notification while it is shown (network.rs).
     pub network_note: Option<u32>,
     /// The "Wayland applications are off" notification while it is shown
@@ -472,6 +474,7 @@ impl Server {
             touch_panels: Vec::new(),
             inputs: Default::default(),
             drives: Default::default(),
+            transfers: Default::default(),
             network_note: None,
             wayland_off_note: None,
             gpus: Vec::new(),

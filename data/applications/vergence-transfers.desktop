@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Transfers
+Comment=Every copy and download going on, in one window
+Exec=vergence-transfers
+Icon=vergence-transfers
+Terminal=false
+Categories=System;Utility;
+Keywords=copy;copies;move;download;downloads;progress;transfer;usb;
+StartupWMClass=vergence-transfers

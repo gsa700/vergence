@@ -201,9 +201,9 @@ impl Viewer {
             changed = true;
         }
         // A copy or move running (its ticks) or ended.
-        if self.job.is_some() {
+        if self.jobs().next().is_some() {
             self.job_ended();
-            if self.job.is_some() {
+            if self.jobs().next().is_some() {
                 self.free_while_working()
             } else {
                 self.free_again()

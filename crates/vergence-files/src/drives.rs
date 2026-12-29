@@ -123,6 +123,21 @@ impl Viewer {
         self.ejecting.push(Ejecting { path: p, name, image, answer });
     }
 
+    /// Whether this drive is being let go of: the system has it no more, and
+    /// what was copied to it is still being written.
+    pub(crate) fn finishing(&self, p: &Path) -> bool {
+        self.ejecting.iter().any(|e| e.path == p)
+    }
+
+    /// Those of the drives being let go of that are in no list by now. They
+    /// stay where they were until they can be pulled out: gone from the
+    /// sidebar, they would seem ready for that.
+    pub(crate) fn still_finishing(&self, listed: &[files::Place]) -> Vec<files::Place> {
+        let here = |p: &Path| listed.iter().any(|x| x.path.as_deref() == Some(p));
+        let left = self.ejecting.iter().filter(|e| !here(&e.path));
+        left.map(|e| files::Place { name: e.name.clone(), path: Some(e.path.clone()), network: false }).collect()
+    }
+
     /// The ejects that have ended: those done go into `ejected`, for the
     /// desktop; one that could not be is said. True if any ended.
     pub(crate) fn ejects_answered(&mut self) -> bool {

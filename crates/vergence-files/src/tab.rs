@@ -569,7 +569,7 @@ impl Viewer {
                 }
             }
             // The last tab takes the window with it, and a job would go too.
-            TabEvent::Join { .. } if self.tabs.len() == 1 && self.job.is_some() => {
+            TabEvent::Join { .. } if self.tabs.len() == 1 && self.jobs().next().is_some() => {
                 self.notice = Some("A copy is still going on.".into());
             }
             TabEvent::Join { tab, into, to } => {

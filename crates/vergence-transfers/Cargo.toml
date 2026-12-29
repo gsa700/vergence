@@ -1,0 +1,15 @@
+[package]
+name = "vergence-transfers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Transfers: every copy and download of the session in one window"
+
+# The project's own: a window on the toolkit. The list is the server's
+# (transfers.rs), the work each program's own.
+[dependencies]
+vergence-protocol.workspace = true
+vergence-scene.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true

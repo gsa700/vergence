@@ -53,6 +53,7 @@ impl Viewer {
     pub(crate) fn side_go(&mut self, i: usize) {
         let Some(sidebar::Line::Item(_, item)) = self.side_lines().get(i).cloned() else { return };
         match item.path {
+            Some(p) if self.finishing(&p) => {}
             None => self.go(Showing::Recent),
             Some(p) if item.file => self.open_file(&p),
             Some(p) => self.go(Showing::Folder(p)),
@@ -66,6 +67,7 @@ impl Viewer {
         match line {
             Line::Head(Section::Recent) => vec![MenuLine::item(cmd::SIDE_HIDE_RECENT, "Hide Recent", "")],
             Line::Head(_) => Vec::new(),
+            Line::Item(_, item) if item.path.as_deref().is_some_and(|p| self.finishing(p)) => Vec::new(),
             Line::Item(sec, item) => {
                 let mut v = Vec::new();
                 if !item.file {
@@ -152,9 +154,15 @@ impl Viewer {
                     })
                     .width(Length::Fixed(18.0))
                     .height(Length::Fixed(18.0));
-                    let mut cells = vec![mark, label(item.name.clone()).size(13.0).elide().width(Length::FILL)];
+                    let finishing = item.path.as_deref().is_some_and(|p| self.finishing(p));
+                    let name = label(item.name.clone()).size(13.0).elide().width(Length::FILL);
+                    let mut cells = vec![mark, if finishing { name.dim() } else { name }];
+                    if finishing {
+                        cells.push(label("Finishing…").size(11.0).dim());
+                    }
                     // A drive or a disk image: its eject button at the row's end, as Finder's.
                     if sec == Section::Locations
+                        && !finishing
                         && item.path.as_deref().is_some_and(|p| ejectable.contains(&p.to_path_buf()))
                     {
                         cells.push(
@@ -202,6 +210,8 @@ impl Viewer {
 
     fn places(&self) -> Vec<Place> {
         let mut p = files::places();
+        let at = p.iter().position(|x| x.network).unwrap_or(p.len());
+        p.splice(at..at, self.still_finishing(&p));
         if let Some(trash) = ops::trash_dir().map(|d| d.join("files")) {
             // After the computer and its disks, before the network's places.
             let at = p.iter().position(|x| x.network).unwrap_or(p.len());

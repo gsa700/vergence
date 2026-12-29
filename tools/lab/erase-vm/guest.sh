@@ -285,5 +285,23 @@ drives made "$S" exfat SLOW
 check "and all of it is there" test "$(cksum <"$SLOW/late")" = "$SUM"
 check "and it is sound" eval 'umount "$SLOW"; fsck.exfat -n "/dev/$V" >/tmp/said 2>&1'
 unplug m
+
+# Pulled out in the middle of a copy: what is said to be whole is.
+plug n; erase "$S" exfat PULLED; unplug n; plug n again slow
+drives made "$S" exfat PULLED
+AT=$(at "$V"); mkdir -p /tmp/from
+for i in $(seq 101 130); do head -c 3000000 /dev/urandom >"/tmp/from/$i"; done
+VERGENCE_SLOW_DRIVE=$AT VERGENCE_SLOW_FROM=/tmp/from files-tests --ignored --nocapture --exact report::tests::a_pulled_drive_is_told_of >/tmp/said 2>&1 & RUN=$!
+sleep 50; unplug n; wait $RUN; LAST=$?
+grep said: /tmp/said
+check "a stick pulled out too early is said" said '“PULLED” was pulled out too early. “1'
+WHOLE=$(sed -n 's/.*The \([0-9]*\) items before are whole.*/\1/p' /tmp/said)
+check "some of it was on the stick by then" test "${WHOLE:-0}" -gt 2
+umount -l "$AT" 2>/dev/null
+plug n again; mount -t exfat "/dev/$V" /mnt
+BAD=0; for i in $(seq 101 $((100 + ${WHOLE:-0}))); do cmp "/tmp/from/$i" "/mnt/$i" || BAD=$((BAD + 1)); done
+check "what is said to be whole is ($WHOLE, bad $BAD)" test "$BAD" = 0
+umount /mnt
+unplug n
 echo over >&9
 sleep 100

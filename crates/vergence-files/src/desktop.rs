@@ -821,6 +821,8 @@ impl Desktop {
         if let Some((began, words, progress)) = job
             && self.going.is_none()
             && began.elapsed() >= going::SHOW_AFTER
+            // In the session's list, its window has it.
+            && !progress.listed.load(std::sync::atomic::Ordering::Relaxed)
         {
             let w = going::Going::new(APP_ID, &words, progress);
             self.going = Some((began, w.shown()));
@@ -1748,7 +1750,7 @@ impl Program for Desktop {
     fn woken(&mut self, window: &mut Window) -> bool {
         // A copy going on wakes this several times a second: the desktop, a
         // screen's worth, is drawn again only when something here changed.
-        let mut changed = self.viewer.job.is_none();
+        let mut changed = self.viewer.jobs().next().is_none();
         // The preview's keys (the arrows, Enter) as if pressed here; closed, let go of.
         if let Some(l) = self.peek.clone() {
             let keys = std::mem::take(&mut l.borrow_mut().keys);
@@ -1781,16 +1783,16 @@ impl Program for Desktop {
             changed = true;
         }
         changed |= self.viewer.far_goes_on(window);
-        let working = self.viewer.job.is_some();
+        let working = self.viewer.jobs().count();
         // What is chosen by now, which may not be what was when it began.
-        let before = if working { self.lend() } else { self.viewer.chosen_paths() };
+        let before = if working > 0 { self.lend() } else { self.viewer.chosen_paths() };
         self.viewer.work_woken();
         if !self.viewer.ejected.is_empty() {
             self.ejected.extend(self.viewer.ejected.drain(..));
             self.read();
             changed = true;
         }
-        if self.viewer.job.is_some() != working || self.viewer.notice.is_some() {
+        if self.viewer.jobs().count() != working || self.viewer.notice.is_some() {
             self.take_back(&before);
             changed = true;
         }

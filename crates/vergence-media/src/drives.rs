@@ -379,16 +379,33 @@ pub fn removable(device: &str) -> bool {
 /// The same of a file system by its number (`st_dev`); an encrypted volume
 /// by the drive below it. False where a number does not lead to a device.
 pub fn removable_number(dev: u64) -> bool {
-    fn at(p: &Path) -> bool {
-        let Ok(real) = fs::canonicalize(p) else { return false };
-        let name = real.file_name().unwrap_or_default().to_string_lossy();
-        removable(&format!("/dev/{name}"))
-            || fs::read_dir(real.join("slaves")).is_ok_and(|below| below.flatten().any(|b| at(&b.path())))
+    removable_disk(dev).is_some()
+}
+
+/// The drive people pull out that a file system is on, by its number: the
+/// whole disk, as the system names it ("sdb").
+pub fn removable_disk(dev: u64) -> Option<String> {
+    fn at(p: &Path) -> Option<String> {
+        let real = fs::canonicalize(p).ok()?;
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        if removable(&format!("/dev/{}", name(&real)?)) {
+            let part = real.join("partition").exists();
+            return if part { name(real.parent()?) } else { name(&real) };
+        }
+        fs::read_dir(real.join("slaves")).ok()?.flatten().find_map(|below| at(&below.path()))
+    }
+    if !cfg!(target_os = "linux") {
+        return None;
     }
     // As Linux splits it (gnu_dev_major, gnu_dev_minor).
     let major = (dev >> 8 & 0xfff) | (dev >> 32 & !0xfff);
     let minor = (dev & 0xff) | (dev >> 12 & !0xff);
-    cfg!(target_os = "linux") && at(Path::new(&format!("/sys/dev/block/{major}:{minor}")))
+    at(Path::new(&format!("/sys/dev/block/{major}:{minor}")))
+}
+
+/// Whether the whole disk of this name is still plugged in.
+pub fn is_there(disk: &str) -> bool {
+    fs::canonicalize(Path::new("/sys/block").join(disk)).is_ok()
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use vergence_archive::{receive, send, unpack};
 use vergence_protocol::window::{COPY_FILES, COPY_FILES_CUT, COPY_FILES_LIST};
 use vergence_widgets::{Window, files};
 
-use crate::{Ask, Viewer, archive, clip, ops};
+use crate::{Ask, Viewer, archive, clip, ops, report};
 
 /// The items of a copy made elsewhere, and the size of all in each.
 pub(crate) type List = Vec<(OsString, u64)>;
@@ -256,7 +256,7 @@ impl Viewer {
     pub(crate) fn far_paste(&mut self, dir: PathBuf, window: &mut Window) {
         if !self.clip_kinds.iter().any(|k| k == COPY_FILES_LIST) {
             self.notice = Some(clip::ELSEWHERE.into());
-        } else if self.job.is_some() {
+        } else if self.occupied() {
             self.notice = Some("A copy is still going on.".into());
         } else {
             self.notice = None;
@@ -311,14 +311,20 @@ impl Viewer {
                 self.far = Some(Far::Listing { dir, at, answer });
             }
             Some(Far::Coming { dir, list, clash }) if kind == COPY_FILES => {
-                if self.job.is_some() {
+                if self.occupied() {
                     self.notice = Some("A copy is still going on.".into());
                     return;
                 }
                 let cut = self.clip_kinds.iter().any(|k| k == COPY_FILES_CUT);
-                self.landing = list.iter().map(|(n, _)| dir.join(n)).collect();
+                self.lands(list.iter().map(|(n, _)| dir.join(n)).collect());
                 let words = format!("Copying {} item{}", list.len(), if list.len() == 1 { "" } else { "s" });
-                self.start_job(words, move |p| run(pipe, &dir, &list, clash, cut, p));
+                let about = report::About {
+                    title: if let [(one, _)] = &list[..] { shown(one) } else { format!("{} items", list.len()) },
+                    way: format!("Copying from another computer to {}", dir.file_name().unwrap_or_default().display()),
+                    into: Some(dir.clone()),
+                    pauses: false,
+                };
+                self.start_job(words, about, move |p| run(pipe, &dir, &list, clash, cut, p));
             }
             other => self.far = other,
         }
