@@ -22,6 +22,7 @@ pub mod downloads;
 mod ffi;
 pub mod filters;
 pub mod host;
+pub mod landing;
 mod loads;
 pub mod memory;
 pub mod nowplaying;

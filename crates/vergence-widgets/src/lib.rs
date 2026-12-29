@@ -54,6 +54,7 @@ pub mod shortcuts;
 pub mod textarea;
 mod theme;
 pub mod toolbar;
+pub mod transfers;
 pub mod transport;
 mod ui;
 pub mod waveform;

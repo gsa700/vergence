@@ -20,6 +20,13 @@ pub fn name(d: &DownloadInfo) -> String {
 /// `clock` gives a time of day for seconds since 1970.
 pub fn words(d: &DownloadInfo, now: u64, clock: impl Fn(u64) -> String) -> String {
     match d.state {
+        // What is done with it now that it has come: "Copying to USB".
+        DownloadState::Running if !d.why.is_empty() => {
+            if d.received > 0 && d.received < d.total {
+                return format!("{} · {} of {}", d.why, size_words(d.received), size_words(d.total));
+            }
+            d.why.clone()
+        }
         DownloadState::Running => {
             let mut w = match (d.received, d.total) {
                 (r, t) if t > 0 => format!("{} of {}", size_words(r), size_words(t)),
@@ -124,20 +131,6 @@ pub fn middle_cut(name: &str, most: usize) -> String {
     )
 }
 
-/// Whether a file by this name is a program: shown in FileView from the
-/// panel, never run from it (there is no warning before running one yet).
-pub fn is_program(name: &str) -> bool {
-    const PROGRAMS: [&str; 20] = [
-        "sh", "bash", "zsh", "run", "bin", "appimage", "exe", "msi", "bat", "cmd", "com", "desktop", "jar", "py", "pl",
-        "rb", "xbps", "deb", "rpm", "ps1",
-    ];
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => PROGRAMS.contains(&ext.to_ascii_lowercase().as_str()),
-        // No ending at all: could be anything; a program is the careful guess.
-        _ => true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +181,12 @@ mod tests {
         assert_eq!(words(&d, 1010, clock), "20.0 MB of 80.0 MB · about 30 s left");
         assert_eq!(words(&d, 1001, clock), "20.0 MB of 80.0 MB", "too soon to say how long");
         assert_eq!(words(&coming(1, 0.0, 5_000, 0), 1010, clock), "5.0 KB", "the site did not say how much");
+        // Come, and on its way to a stick.
+        let mut d = coming(1, 0.0, 0, 0);
+        d.why = "Waiting for USB".into();
+        assert_eq!(words(&d, 1010, clock), "Waiting for USB");
+        (d.why, d.received, d.total) = ("Copying to USB".into(), 20_000_000, 80_000_000);
+        assert_eq!(words(&d, 1010, clock), "Copying to USB · 20.0 MB of 80.0 MB");
         assert_eq!(words(&ended(1, DownloadState::Done, false), 2000, clock), "80.0 MB · at 1040");
         assert_eq!(words(&ended(1, DownloadState::Canceled, true), 2000, clock), "Canceled");
         let mut f = ended(1, DownloadState::Failed, false);
@@ -219,15 +218,5 @@ mod tests {
         assert_eq!(middle_cut("void-live-x86_64-20250202-xfce.iso", 21), "void-live-…2-xfce.iso");
         // Counted in characters, not bytes; a space at the cut is not kept.
         assert_eq!(middle_cut("naïve résumé of everything.pdf", 12), "naïve…g.pdf");
-    }
-
-    #[test]
-    fn programs_are_shown_not_run() {
-        for p in ["setup.exe", "install.sh", "Tool.AppImage", "thing.desktop", "noending", "x.deb"] {
-            assert!(is_program(p), "{p}");
-        }
-        for f in ["photo.jpg", "paper.pdf", "music.flac", "archive.tar.gz", "notes.txt"] {
-            assert!(!is_program(f), "{f}");
-        }
     }
 }

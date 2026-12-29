@@ -1110,8 +1110,10 @@ pub enum WebEvent {
     /// The downloads' list, newest first (version 28): to a program that
     /// asked, and to every program when it changes (a download began or
     /// ended, one was removed, and a few times a second while any comes).
-    /// `others`: another process of this program's app is connected too
-    /// (another window of it: this one closing would not end the downloads).
+    /// `others`: they go on if this program closes: another process of its
+    /// app is connected too, or the desktop lists them itself. One still
+    /// coming says in `why` what is done with it, where that is not merely
+    /// coming ("Waiting for USB").
     Downloads { downloads: Vec<DownloadInfo>, others: bool },
     /// A download ended: saved at `path`, or not (`error` says why; empty
     /// error, empty path: canceled).

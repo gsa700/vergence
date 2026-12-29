@@ -4,12 +4,20 @@
 //! pull out, whose turn it is to write to it (two at once make a stick many
 //! times slower). Programs that show the list pass on what the person asks.
 //!
-//! A job here is words and numbers: nothing in it is a path to act on.
+//! A job here is words and numbers: nothing in it is a path to act on. The
+//! server alone keeps where a job's file is, to open it for the person.
 
 use crate::wire::{Decoder, Encoder, WireError};
 
 /// The bus version that brought them.
 pub const TRANSFERS: u32 = 78;
+
+/// The bus version that brought what a download needs: a second stage
+/// ([`Say::Stage`]), and the file it leaves ([`Say::File`]).
+pub const DOWNLOADS: u32 = 79;
+
+/// The most bytes of the path of a file a job leaves.
+pub const MAX_PATH: usize = 4096;
 
 /// The most jobs one list has, and the most bytes of each of a job's words:
 /// what is longer is cut, so that a list fits in a frame.
@@ -82,6 +90,14 @@ pub enum Say {
     At(At),
     /// It is over (Done, Failed or Canceled), and why if it failed.
     End { how: State, why: String, notice: String },
+    /// Its first stage is over, and from now on it writes to these drives:
+    /// answered as Begin is, and nothing is written to them before the Go
+    /// (version 79). What was said of how far it is counts for the first.
+    Stage { way: String, onto: Vec<String>, drive: String },
+    /// The file it leaves, said before its end: the person can open it from
+    /// the list, or only see where it is (version 79). The job then stays in
+    /// the list until it is cleared.
+    File { path: String, opens: bool },
 }
 
 /// A job as its program announces it.
@@ -159,6 +175,9 @@ pub enum Act {
     Clear,
     /// The window that shows the list brought forward, if one is open.
     Show,
+    /// The file a job left opened, or shown in FileView (version 79).
+    Open,
+    Reveal,
 }
 
 impl Act {
@@ -169,6 +188,8 @@ impl Act {
             Act::Cancel => 3,
             Act::Clear => 4,
             Act::Show => 5,
+            Act::Open => 6,
+            Act::Reveal => 7,
         }
     }
 
@@ -179,9 +200,19 @@ impl Act {
             3 => Act::Cancel,
             4 => Act::Clear,
             5 => Act::Show,
+            6 => Act::Open,
+            7 => Act::Reveal,
             _ => return Err(WireError::BadValue("job action")),
         })
     }
+}
+
+/// That a job left a file, and whether it can be opened from the list (a
+/// program is only shown where it is).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leaves {
+    pub id: u32,
+    pub opens: bool,
 }
 
 /// A job in the server's list.
@@ -203,14 +234,37 @@ pub struct Job {
     pub ended: u64,
 }
 
+impl Act {
+    pub(crate) fn since(self) -> u32 {
+        if matches!(self, Act::Open | Act::Reveal) { DOWNLOADS } else { TRANSFERS }
+    }
+}
+
+fn put_onto(e: &mut Encoder, onto: &[String]) {
+    e.count(onto.len());
+    for d in onto {
+        e.str(d);
+    }
+}
+
+fn get_onto(d: &mut Decoder) -> Result<Vec<String>, WireError> {
+    let n = d.count(4)?;
+    if n > MAX_ONTO {
+        return Err(WireError::BadValue("a job's drives"));
+    }
+    (0..n).map(|_| d.str()).collect()
+}
+
 impl Say {
+    pub(crate) fn since(&self) -> u32 {
+        if matches!(self, Say::Stage { .. } | Say::File { .. }) { DOWNLOADS } else { TRANSFERS }
+    }
+
     pub(crate) fn encode(&self, e: &mut Encoder) {
         match self {
             Say::Begin(b) => {
-                e.u8(1).str(&b.title).str(&b.way).count(b.onto.len());
-                for d in &b.onto {
-                    e.str(d);
-                }
+                e.u8(1).str(&b.title).str(&b.way);
+                put_onto(e, &b.onto);
                 e.str(&b.drive).bool(b.pauses).bool(b.opens);
             }
             Say::At(at) => {
@@ -220,17 +274,21 @@ impl Say {
             Say::End { how, why, notice } => {
                 e.u8(3).u8(how.to_wire()).str(why).str(notice);
             }
+            Say::Stage { way, onto, drive } => {
+                e.u8(4).str(way);
+                put_onto(e, onto);
+                e.str(drive);
+            }
+            Say::File { path, opens } => {
+                e.u8(5).str(path).bool(*opens);
+            }
         }
     }
 
     pub(crate) fn decode(d: &mut Decoder) -> Result<Say, WireError> {
         Ok(match d.u8()? {
             1 => {
-                let (title, way, n) = (d.str()?, d.str()?, d.count(4)?);
-                if n > MAX_ONTO {
-                    return Err(WireError::BadValue("a job's drives"));
-                }
-                let onto = (0..n).map(|_| d.str()).collect::<Result<_, _>>()?;
+                let (title, way, onto) = (d.str()?, d.str()?, get_onto(d)?);
                 Say::Begin(Begin { title, way, onto, drive: d.str()?, pauses: d.bool()?, opens: d.bool()? })
             }
             2 => Say::At(At::decode(d)?),
@@ -241,6 +299,8 @@ impl Say {
                 }
                 Say::End { how, why: d.str()?, notice: d.str()? }
             }
+            4 => Say::Stage { way: d.str()?, onto: get_onto(d)?, drive: d.str()? },
+            5 => Say::File { path: d.str()?, opens: d.bool()? },
             _ => return Err(WireError::BadValue("what a job says")),
         })
     }
@@ -283,6 +343,22 @@ impl Job {
     }
 }
 
+pub(crate) fn put_leaves(e: &mut Encoder, files: &[Leaves]) {
+    e.count(files.len());
+    for f in files {
+        e.u32(f.id).bool(f.opens);
+    }
+}
+
+/// None from a server older than they are.
+pub(crate) fn get_leaves(d: &mut Decoder) -> Result<Vec<Leaves>, WireError> {
+    if d.at_end() {
+        return Ok(Vec::new());
+    }
+    let n = d.count(5)?;
+    (0..n).map(|_| Ok(Leaves { id: d.u32()?, opens: d.bool()? })).collect()
+}
+
 pub(crate) fn put_ask(e: &mut Encoder, a: Ask) {
     e.u8(a.to_wire());
 }
@@ -323,7 +399,11 @@ mod tests {
             why: long,
             ended: u64::MAX,
         };
-        let m = ServerMsg::Transfers { serial: 0, jobs: vec![job; MAX_JOBS] };
+        let m = ServerMsg::Transfers {
+            serial: 0,
+            jobs: vec![job; MAX_JOBS],
+            files: vec![Leaves { id: 1, opens: true }; MAX_JOBS],
+        };
         assert!(m.encode().is_ok());
     }
 }

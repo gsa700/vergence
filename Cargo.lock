@@ -2218,6 +2218,7 @@ dependencies = [
  "vergence-look",
  "vergence-protocol",
  "vergence-scene",
+ "vergence-types",
  "vergence-ui",
  "vergence-widgets",
 ]
@@ -2822,6 +2823,7 @@ dependencies = [
  "vergence-filter",
  "vergence-http",
  "vergence-look",
+ "vergence-media",
  "vergence-protocol",
  "vergence-render",
  "vergence-sysinfo",

@@ -171,6 +171,8 @@ pub struct Paths {
     pub certificates: PathBuf,
     /// The downloads' list (downloads.rs).
     pub downloads: PathBuf,
+    /// Downloads for a drive people pull out, on their way (landing.rs).
+    pub coming: PathBuf,
 }
 
 impl Paths {
@@ -195,6 +197,7 @@ impl Paths {
             downloads: std::env::var_os("VERGENCE_WEB_DOWNLOADS")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data.join("downloads")),
+            coming: data.join("coming"),
             cookies: data.join("cookies.sqlite"),
         })
     }
@@ -1014,6 +1017,7 @@ mod tests {
             bookmarks: d.join("bookmarks"),
             certificates: d.join("certificates"),
             downloads: d.join("downloads"),
+            coming: d.join("coming"),
             cookies: d.join("cookies.sqlite"),
         }
     }

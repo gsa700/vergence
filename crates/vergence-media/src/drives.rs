@@ -5,6 +5,7 @@
 //! Vergence session (vergence-widgets files.rs).
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use vergence_protocol::bus::{DriveInfo, DriveKind};
@@ -408,9 +409,82 @@ pub fn is_there(disk: &str) -> bool {
     fs::canonicalize(Path::new("/sys/block").join(disk)).is_ok()
 }
 
+/// Bytes free to an ordinary user on the disk holding `dir`.
+pub fn room(dir: &Path) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    struct StatVfs {
+        bsize: u64,
+        frsize: u64,
+        blocks: u64,
+        bfree: u64,
+        bavail: u64,
+        files: u64,
+        ffree: u64,
+        favail: u64,
+        fsid: u64,
+        flag: u64,
+        namemax: u64,
+        spare: [i32; 6],
+    }
+    #[cfg(target_os = "freebsd")]
+    #[repr(C)]
+    struct StatVfs {
+        bavail: u64,
+        bfree: u64,
+        blocks: u64,
+        favail: u64,
+        ffree: u64,
+        files: u64,
+        bsize: u64,
+        flag: u64,
+        frsize: u64,
+        fsid: u64,
+        namemax: u64,
+    }
+    unsafe extern "C" {
+        fn statvfs(path: *const std::ffi::c_char, buf: *mut StatVfs) -> i32;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<StatVfs>::zeroed();
+    // SAFETY: a NUL-ended path and a buffer of the platform's struct statvfs.
+    if unsafe { statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs filled it.
+    let st = unsafe { st.assume_init() };
+    Some(st.bavail.saturating_mul(st.frsize.max(1)))
+}
+
+/// A piece of a file sent on its way to the disk, and with `wait` there.
+#[cfg(target_os = "linux")]
+pub fn write_out(f: &fs::File, at: u64, len: u64, wait: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32;
+    }
+    // WRITE; with WAIT_BEFORE and WAIT_AFTER.
+    let how = if wait { 7 } else { 2 };
+    // SAFETY: a descriptor held open here; no memory passed.
+    let r = unsafe { sync_file_range(f.as_raw_fd(), at as i64, len as i64, how) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn write_out(f: &fs::File, _: u64, _: u64, wait: bool) -> io::Result<()> {
+    if wait { f.sync_data() } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_is_read() {
+        assert!(room(&std::env::temp_dir()).is_some_and(|r| r > 0));
+        assert_eq!(room(Path::new("/nowhere/at/all")), None);
+    }
 
     #[test]
     fn freebsd_devices_by_their_driver() {

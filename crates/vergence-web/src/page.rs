@@ -197,6 +197,21 @@ impl Download {
         }
     }
 
+    /// How long the site says it is (0: it does not, or this WebKit has no way
+    /// to ask).
+    pub fn length(&self) -> u64 {
+        let o = &lib().optional;
+        let (Some(response), Some(length)) = (o.webkit_download_get_response, o.webkit_uri_response_get_content_length)
+        else {
+            return 0;
+        };
+        // SAFETY: the download we hold; its response is WebKit's, or null.
+        unsafe {
+            let r = response(self.download);
+            if r.is_null() { 0 } else { length(r) }
+        }
+    }
+
     /// Saved at `path` (a full path): the download goes on.
     pub fn save(&self, path: &str) {
         let Ok(p) = CString::new(path) else { return self.cancel() };

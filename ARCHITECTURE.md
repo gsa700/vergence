@@ -481,7 +481,7 @@ of its entry file saying what it is for and where to start.
 | vergence-browser | Navigate, the web browser: tabs of web views shown by vergence-web, Protection's shield and settings, the start page (What changed, Trails, the Privacy Report) drawn with the toolkit | `src/main.rs`, `src/start.rs`, `src/settings.rs` |
 | vergence-calc | Calculator with exact decimal arithmetic | `src/main.rs`, `src/lib.rs` |
 | vergence-quit | Force Quit | `src/main.rs` |
-| vergence-transfers | Transfers: every copy and download of the session in one window, with Pause and Cancel; the list and each drive's turns are the server's (its `transfers.rs`), the work each program's own (FileView's `report.rs`) | `src/main.rs` |
+| vergence-transfers | Transfers: every copy and download of the session in one window, with Pause and Cancel; the list and each drive's turns are the server's (its `transfers.rs`), the work each program's own (FileView's `report.rs`, the web service's `landing.rs`) | `src/main.rs` |
 | vergence-hw | System Monitor: the machine and what runs on it (graphs, processes) | `src/main.rs` |
 
 **Helpers and file formats**

@@ -148,6 +148,8 @@ enum Msg {
     /// The panel's foot: the Downloads folder in FileView; the list emptied.
     DownloadsFolder,
     DownloadsClear,
+    /// The window with the whole session's downloads and copies.
+    DownloadsAll,
     /// Settings, at Protection, from the shield's panel.
     ProtectionSettings,
     /// The site icon (the address field's left end): its panel opened or
@@ -1238,9 +1240,9 @@ impl Navigate {
         }
     }
 
-    /// This window closing would end downloads (some still come, and no
-    /// other Navigate window is open to keep them coming): the person is
-    /// asked first. True: asked, and the window stays for the answer
+    /// This window closing would end downloads (some still come, with no
+    /// other Navigate window open to keep them coming, on a desktop that does
+    /// not list them itself): the person is asked first. True: asked, and the window stays for the answer
     /// (woken() takes it). A session that is ending does not ask.
     fn ask_to_stop(&mut self, window: &mut Window) -> bool {
         let coming = self.downloads.iter().filter(|d| d.state == DownloadState::Running).count();
@@ -1317,7 +1319,7 @@ impl Navigate {
             return;
         }
         self.downloads_panel = false;
-        if downloads::is_program(&downloads::name(&e)) {
+        if vergence_types::origin::is_program(&downloads::name(&e)) {
             self.start_program("vergence-files", "FileView", &e.path);
         } else {
             self.start_program("vergence-open", "The app for this file", &e.path);
@@ -1336,7 +1338,7 @@ impl Navigate {
         let name = downloads::name(&e);
         match e.state {
             DownloadState::Done => {
-                notify::send("Download finished", &name, &e.path, !downloads::is_program(&name));
+                notify::send("Download finished", &name, &e.path, !vergence_types::origin::is_program(&name));
             }
             DownloadState::Failed if e.why.is_empty() => notify::send("Download failed", &name, "", false),
             DownloadState::Failed => notify::send("Download failed", &format!("{name}: {}", e.why), "", false),
@@ -2457,6 +2459,10 @@ fn downloads_panel(list: &[DownloadInfo], t: &Theme) -> Element<Msg> {
         .spacing(10.0)
         .width(Length::FILL),
     );
+    if vergence_widgets::transfers::listed(APP_ID) {
+        let all = vergence_widgets::button(label("Show All Transfers")).name("Show All Transfers");
+        lines.push(all.on_press(Msg::DownloadsAll));
+    }
     panel(column(lines).spacing(10.0).width(Length::FILL))
         .color(t.card)
         .edge(t.line, 1.0)
@@ -4135,7 +4141,7 @@ impl Navigate {
             Msg::DownloadMenu(id) => {
                 let Some(e) = self.download(id) else { return };
                 let there = e.state == DownloadState::Done && std::path::Path::new(&e.path).exists();
-                let program = downloads::is_program(&downloads::name(&e));
+                let program = vergence_types::origin::is_program(&downloads::name(&e));
                 let lines = vec![
                     MenuLine::item(cmd::DL_OPEN, "Open", "").enabled(there && !program),
                     MenuLine::item(cmd::DL_SHOW, "Show in FileView", "").enabled(there),
@@ -4152,6 +4158,10 @@ impl Navigate {
                 if let Some(d) = downloads_dir().filter(|d| std::fs::create_dir_all(d).is_ok()) {
                     self.start_program("vergence-files", "FileView", &d.to_string_lossy());
                 }
+            }
+            Msg::DownloadsAll => {
+                self.downloads_panel = false;
+                vergence_widgets::transfers::show(APP_ID);
             }
             Msg::DownloadsClear => {
                 if let Some(t) = self.front_tab() {

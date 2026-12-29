@@ -257,11 +257,16 @@
 //! Version 78: long jobs on files ([`crate::transfers`]): programs report
 //! theirs ([`ClientMsg::Transfer`]) and are told whose turn it is at a drive
 //! ([`ServerMsg::TransferAsk`]); [`Topic::Transfers`] is the list.
+//!
+//! Version 79: downloads among them ([`crate::transfers::DOWNLOADS`]): a job
+//! may have a second stage that writes elsewhere, and say which file it leaves,
+//! which the person opens from the list. [`ServerMsg::Transfers`] says at its
+//! end which jobs have one.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 78;
+pub const VERSION: u32 = 79;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -819,9 +824,9 @@ impl ClientMsg {
                 crate::window::HOLDS
             }
             ClientMsg::Subscribe { topic: Topic::Transfers, .. }
-            | ClientMsg::Unsubscribe { topic: Topic::Transfers, .. }
-            | ClientMsg::Transfer { .. }
-            | ClientMsg::TransferAct { .. } => crate::transfers::TRANSFERS,
+            | ClientMsg::Unsubscribe { topic: Topic::Transfers, .. } => crate::transfers::TRANSFERS,
+            ClientMsg::Transfer { say, .. } => say.since(),
+            ClientMsg::TransferAct { act, .. } => act.since(),
             ClientMsg::Hello { .. }
             | ClientMsg::Ping { .. }
             | ClientMsg::Subscribe { .. }
@@ -1060,6 +1065,8 @@ pub enum ServerMsg {
     Transfers {
         serial: u32,
         jobs: Vec<crate::transfers::Job>,
+        /// Those of them that left a file (bus v79).
+        files: Vec<crate::transfers::Leaves>,
     },
     /// Windows (window.rs).
     Window(crate::window::WinEvent),
@@ -1624,12 +1631,13 @@ impl ServerMsg {
                 crate::transfers::put_ask(&mut e, *ask);
                 e
             }
-            ServerMsg::Transfers { serial, jobs } => {
+            ServerMsg::Transfers { serial, jobs, files } => {
                 let mut e = Encoder::frame(op::TRANSFERS);
                 e.u32(*serial).count(jobs.len());
                 for j in jobs {
                     j.encode(&mut e);
                 }
+                crate::transfers::put_leaves(&mut e, files);
                 e
             }
             ServerMsg::Holds { serial, holds } => {
@@ -1834,7 +1842,7 @@ impl ServerMsg {
                 let serial = d.u32()?;
                 let n = d.count(crate::transfers::Job::LEAST)?;
                 let jobs = (0..n).map(|_| crate::transfers::Job::decode(&mut d)).collect::<Result<_, _>>()?;
-                ServerMsg::Transfers { serial, jobs }
+                ServerMsg::Transfers { serial, jobs, files: crate::transfers::get_leaves(&mut d)? }
             }
             op::HOLDS => {
                 let serial = d.u32()?;
@@ -2000,7 +2008,7 @@ mod window_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transfers::{Act, Ask, At, Begin, Job, Say, State};
+    use crate::transfers::{Act, Ask, At, Begin, Job, Leaves, Say, State};
     use crate::wire::FrameReader;
 
     fn frame(bytes: &[u8]) -> Frame {
@@ -2187,6 +2195,18 @@ mod tests {
                 say: Say::End { how: State::Failed, why: "it is full".into(), notice: String::new() },
             },
             ClientMsg::TransferAct { serial: 39, id: 4, act: Act::Pause },
+            ClientMsg::Transfer {
+                serial: 41,
+                job: 1,
+                say: Say::Stage { way: "Copying to USB".into(), onto: vec!["sdb".into()], drive: "USB".into() },
+            },
+            ClientMsg::Transfer {
+                serial: 42,
+                job: 1,
+                say: Say::File { path: "/home/me/Downloads/a.iso".into(), opens: true },
+            },
+            ClientMsg::TransferAct { serial: 43, id: 4, act: Act::Open },
+            ClientMsg::TransferAct { serial: 44, id: 4, act: Act::Reveal },
             ClientMsg::Subscribe { serial: 40, topic: Topic::Transfers },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
@@ -2242,6 +2262,7 @@ mod tests {
                     why: String::new(),
                     ended: 0,
                 }],
+                files: vec![Leaves { id: 4, opens: false }],
             },
             ServerMsg::Holds {
                 serial: 0,

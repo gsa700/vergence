@@ -545,54 +545,6 @@ pub fn copy_owed(slot: &mut [u8], now: &[u8], pw: u32, owed: &[Part]) {
     }
 }
 
-/// Bytes free to an ordinary user on the disk holding `dir`.
-fn room_at(dir: &Path) -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    #[repr(C)]
-    struct StatVfs {
-        bsize: u64,
-        frsize: u64,
-        blocks: u64,
-        bfree: u64,
-        bavail: u64,
-        files: u64,
-        ffree: u64,
-        favail: u64,
-        fsid: u64,
-        flag: u64,
-        namemax: u64,
-        spare: [i32; 6],
-    }
-    #[cfg(target_os = "freebsd")]
-    #[repr(C)]
-    struct StatVfs {
-        bavail: u64,
-        bfree: u64,
-        blocks: u64,
-        favail: u64,
-        ffree: u64,
-        files: u64,
-        bsize: u64,
-        flag: u64,
-        frsize: u64,
-        fsid: u64,
-        namemax: u64,
-    }
-    unsafe extern "C" {
-        fn statvfs(path: *const std::ffi::c_char, buf: *mut StatVfs) -> i32;
-    }
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut st = std::mem::MaybeUninit::<StatVfs>::zeroed();
-    // SAFETY: a NUL-ended path and a buffer of the platform's struct statvfs.
-    if unsafe { statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: statvfs filled it.
-    let st = unsafe { st.assume_init() };
-    Some(st.bavail.saturating_mul(st.frsize.max(1)))
-}
-
 unsafe extern "C" {
     fn dup2(from: i32, to: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
@@ -1261,7 +1213,7 @@ impl Server {
             return;
         }
         if let Some(dir) = rec.file.parent()
-            && room_at(dir).is_some_and(|r| r < ROOM)
+            && vergence_media::drives::room(dir).is_some_and(|r| r < ROOM)
         {
             self.record_stop(Some("the disk is nearly full"));
             return;
@@ -1562,10 +1514,5 @@ mod tests {
     fn the_last_picture_is_turned_round_for_the_thumbnail() {
         assert_eq!(xrgb_to_rgba(&[1, 2, 3, 0, 10, 20, 30, 99]), [3, 2, 1, 255, 30, 20, 10, 255]);
         assert!(xrgb_to_rgba(&[]).is_empty());
-    }
-
-    #[test]
-    fn room_is_read() {
-        assert!(room_at(&std::env::temp_dir()).is_some_and(|r| r > 0));
     }
 }
