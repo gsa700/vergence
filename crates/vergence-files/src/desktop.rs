@@ -215,6 +215,8 @@ pub struct Desktop {
     stamp: Option<SystemTime>,
     /// This setup's placed cells, by name.
     placed: HashMap<String, (i32, i32)>,
+    /// Those of them on their way here, their copying not done.
+    coming: HashSet<String>,
     size: (f32, f32),
     chosen: Vec<PathBuf>,
     press: Option<(f32, f32, Option<usize>)>,
@@ -285,6 +287,7 @@ impl Desktop {
             fixed: HashMap::new(),
             stamp: None,
             placed: HashMap::new(),
+            coming: HashSet::new(),
             size: (0.0, 0.0),
             chosen: Vec::new(),
             press: None,
@@ -374,6 +377,9 @@ impl Desktop {
             .collect();
         all.extend(e);
         self.entries = all;
+        for e in &self.entries {
+            self.coming.remove(&e.name);
+        }
         let here: HashSet<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
         self.chosen.retain(|p| here.contains(p));
         if self.naming().is_some_and(|(p, _)| !here.contains(&p.to_path_buf())) {
@@ -389,7 +395,7 @@ impl Desktop {
     fn save_places(&self) {
         let setup = self.setup();
         let mut all: Vec<(String, i32, i32, String)> =
-            read_places().into_iter().filter(|(s, ..)| *s != setup).collect();
+            read_places().into_iter().filter(|(s, _, _, n)| *s != setup && self.may_return(n)).collect();
         all.extend(self.placed.iter().map(|(n, (c, r))| (setup.clone(), *c, *r, n.clone())));
         write_places(&all);
     }
@@ -830,23 +836,48 @@ impl Desktop {
         }
     }
 
+    /// Whether an icon of this name is on the desktop now.
+    fn is_here(&self, name: &str) -> bool {
+        if name.starts_with("::") { self.fixed.contains_key(name) } else { self.may_return(name) }
+    }
+
+    /// Whether its place is worth keeping: a disk may be plugged in again, a
+    /// file is there or on its way; one that is gone is gone.
+    fn may_return(&self, name: &str) -> bool {
+        name.starts_with("::")
+            || self.coming.contains(name)
+            || !self.dir.join(name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+
     /// These names to a cell or the next free ones down from it (none: they
     /// take free cells as new icons do), then the folder read again.
     fn place_at(&mut self, names: Vec<String>, at: Option<(i32, i32)>) {
         if let Some(mut cell) = at {
             let (cols, rows) = self.grid();
             let next = |c: (i32, i32)| if c.1 + 1 >= rows { ((c.0 + 1) % cols.max(1), 0) } else { (c.0, c.1 + 1) };
+            // What is moved leaves its cells first: two side by side may move by one.
+            for n in &names {
+                self.placed.remove(n);
+                if !self.is_here(n) {
+                    self.coming.insert(n.clone());
+                }
+            }
             for n in names {
-                self.placed.remove(&n);
-                let taken: HashSet<(i32, i32)> = self.placed.values().copied().collect();
+                // The cell of a file that is gone is free.
+                let taken: HashSet<(i32, i32)> =
+                    self.placed.iter().filter(|(n, _)| self.is_here(n)).map(|(_, at)| *at).collect();
                 let mut guard = 0;
                 while taken.contains(&cell) && guard < cols * rows {
                     cell = next(cell);
                     guard += 1;
                 }
+                // One that comes back takes another then.
+                self.placed.retain(|_, at| *at != cell);
                 self.placed.insert(n, cell);
                 cell = next(cell);
             }
+            let kept: HashSet<String> = self.placed.keys().filter(|n| self.may_return(n)).cloned().collect();
+            self.placed.retain(|n, _| kept.contains(n));
             self.save_places();
         }
         self.read();
@@ -2394,6 +2425,34 @@ mod tests {
             vec![(0, 1), (1, 0), (1, 1), (2, 0), (0, 0)],
             "e keeps its cell; c's is off the grid, so it is free"
         );
+    }
+
+    #[test]
+    fn the_cell_of_a_file_that_is_gone_takes_another() {
+        let mut d = desk("freed", &["a", "b", "c", "d"]);
+        for (n, r) in [("a", 0), ("b", 1), ("c", 2), ("d", 3), ("::volume:/mnt/x", 5), ("::volume:/mnt/y", 6)] {
+            d.placed.insert(n.into(), (0, r));
+        }
+        std::fs::remove_file(d.dir.join("a")).unwrap();
+        std::fs::remove_file(d.dir.join("b")).unwrap();
+        d.read();
+        assert_eq!(d.placed.get("a"), Some(&(0, 0)), "put back before anything is moved, it has its cell again");
+        d.place_at(vec!["c".into(), "d".into()], Some((0, 0)));
+        assert_eq!((d.placed.get("c"), d.placed.get("d")), (Some(&(0, 0)), Some(&(0, 1))));
+        assert!(!d.placed.contains_key("a") && !d.placed.contains_key("b"), "forgotten");
+        d.place_at(vec!["d".into()], Some((0, 0)));
+        assert_eq!(d.placed.get("d"), Some(&(0, 1)), "one that is there keeps its cell");
+        d.place_at(vec!["c".into(), "d".into()], Some((0, 1)));
+        assert_eq!((d.placed.get("c"), d.placed.get("d")), (Some(&(0, 1)), Some(&(0, 2))), "moved by one, together");
+        // One being copied here holds its cell before it is there.
+        d.place_at(vec!["new".into()], Some((2, 0)));
+        d.place_at(vec!["d".into()], Some((2, 0)));
+        assert_eq!((d.placed.get("new"), d.placed.get("d")), (Some(&(2, 0)), Some(&(2, 1))));
+        // A disk that is away has its place kept, unless an icon is put there.
+        d.place_at(vec!["c".into()], Some((0, 5)));
+        assert_eq!(d.placed.get("c"), Some(&(0, 5)));
+        assert!(!d.placed.contains_key("::volume:/mnt/x") && d.placed.contains_key("::volume:/mnt/y"));
+        std::fs::remove_dir_all(&d.dir).unwrap();
     }
 
     #[test]
