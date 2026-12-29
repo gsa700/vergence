@@ -33,6 +33,10 @@ const TO_END: Duration = Duration::from_secs(2);
 /// Before sleep, for all of them together.
 const TO_CLOSE: Duration = Duration::from_secs(1);
 
+/// The most messages heard from one at a time: it has little to say, and one
+/// that never stops talking must not keep vdm listening.
+const TO_HEAR: usize = 8;
+
 pub const PROGRAM: &str = "vergence-keys";
 
 pub struct Person {
@@ -51,6 +55,10 @@ struct Alive {
     channel: Option<Channel>,
     started: Instant,
     kill_at: Option<Instant>,
+    /// vdm wanted it to end. Otherwise it failed, and the next start waits.
+    asked: bool,
+    /// How many times it was told to close and has not said it did.
+    owed: u32,
     /// The display servers it was told of.
     desks: Vec<u32>,
 }
@@ -78,6 +86,26 @@ impl Alive {
     fn end(&mut self) {
         self.channel = None;
         self.kill_at.get_or_insert(Instant::now() + TO_END);
+    }
+
+    fn end_asked(&mut self) {
+        self.asked = true;
+        self.end();
+    }
+
+    /// What it said since, without waiting.
+    fn hear(&mut self) {
+        for _ in 0..TO_HEAR {
+            let Some(c) = &self.channel else { return };
+            match c.receive() {
+                Ok(Some(Message::Closed)) => self.owed = self.owed.saturating_sub(1),
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(_) => return self.end(),
+            }
+        }
+        self.end();
+        self.kill();
     }
 
     fn kill(&self) {
@@ -120,7 +148,7 @@ impl Services {
         if let Some(r) = self.runs.get_mut(&uid) {
             // Another login: a service of its own, once the last one is gone.
             if pair.is_some() || !r.wanted {
-                r.alive.iter_mut().for_each(Alive::end);
+                r.alive.iter_mut().for_each(Alive::end_asked);
                 (r.pair, r.quick, r.next) = (pair, 0, Instant::now());
             }
             r.wanted = true;
@@ -141,7 +169,7 @@ impl Services {
         for (_, r) in self.runs.iter_mut().filter(|(u, r)| r.wanted && !uids.contains(u)) {
             r.wanted = false;
             r.pair = None;
-            r.alive.iter_mut().for_each(Alive::end);
+            r.alive.iter_mut().for_each(Alive::end_asked);
         }
     }
 
@@ -155,14 +183,7 @@ impl Services {
                     if a.kill_at.is_some_and(|t| now >= t) {
                         a.kill();
                     }
-                    // Its word that it is ready, or closed; nothing waits for either here.
-                    while let Some(c) = &a.channel {
-                        match c.receive() {
-                            Ok(Some(_)) => {}
-                            Ok(None) => break,
-                            Err(_) => a.end(),
-                        }
-                    }
+                    a.hear();
                 }
                 None if r.wanted && now >= r.next => {
                     let started = program.as_deref().map(|p| launch(p, r));
@@ -195,7 +216,7 @@ impl Services {
             return false;
         };
         let Some(a) = r.alive.take() else { return false };
-        if r.wanted && a.kill_at.is_none() {
+        if r.wanted && !a.asked {
             r.quick = if a.started.elapsed() < Duration::from_secs(30) { r.quick + 1 } else { 0 };
             let pause = 1u64 << r.quick.min(8);
             r.next = Instant::now() + Duration::from_secs(pause);
@@ -240,15 +261,19 @@ impl Services {
         self.runs.get(&uid)?.alive.as_ref()?.channel.as_ref()
     }
 
-    /// Before sleep, first: every store is told to close.
+    /// Before sleep, first: every store is told to close. What a login typed
+    /// and no service has read yet goes too.
     pub fn close(&mut self) {
-        for a in self.runs.values_mut().filter_map(|r| r.alive.as_mut()) {
-            let Some(c) = &a.channel else { continue };
-            // What it said before is not the answer.
-            while let Ok(Some(_)) = c.receive() {}
-            if c.send(&Message::Close).is_err() {
-                a.end();
-                a.kill();
+        for r in self.runs.values_mut() {
+            r.pair = None;
+            let Some(a) = &mut r.alive else { continue };
+            match &a.channel {
+                Some(c) if c.send(&Message::Close).is_ok() => a.owed += 1,
+                // Ending already, or not reading: not left to do it in its own time.
+                _ => {
+                    a.end();
+                    a.kill();
+                }
             }
         }
     }
@@ -260,16 +285,21 @@ impl Services {
         for r in self.runs.values_mut() {
             let Some(a) = &mut r.alive else { continue };
             loop {
-                match a.channel.as_ref().map(Channel::receive) {
-                    None | Some(Ok(Some(Message::Closed))) => break,
-                    Some(Ok(_)) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
-                    Some(_) => {
-                        (self.log)(&format!("saved passwords for {}: did not close; ended", r.person.name));
-                        a.end();
-                        a.kill();
-                        break;
-                    }
+                a.hear();
+                if a.channel.is_none() {
+                    a.kill();
+                    break;
                 }
+                if a.owed == 0 {
+                    break;
+                }
+                if Instant::now() >= until {
+                    (self.log)(&format!("saved passwords for {}: did not close; ended", r.person.name));
+                    a.end();
+                    a.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -287,9 +317,10 @@ impl Services {
             .collect()
     }
 
-    /// vdm stops: the services end as it does, their sockets here.
+    /// vdm stops: the services and their sockets go before it.
     pub fn stop(&self) {
-        for uid in self.runs.keys() {
+        for (uid, r) in &self.runs {
+            r.alive.iter().for_each(Alive::kill);
             let _ = std::fs::remove_file(socket(*uid));
         }
     }
@@ -354,6 +385,8 @@ fn launch(program: &Path, r: &mut Run) -> io::Result<Alive> {
         channel: Some(ours),
         started: Instant::now(),
         kill_at: None,
+        asked: false,
+        owed: 0,
         desks: Vec::new(),
     })
 }
@@ -386,7 +419,9 @@ fn make_account_key(dir: &Path, uid: u32) -> io::Result<()> {
     let made = std::fs::hard_link(&beside, &path);
     let _ = std::fs::remove_file(&beside);
     made?;
-    std::fs::File::open(dir)?.sync_all()
+    std::fs::File::open(dir)?.sync_all()?;
+    // The folder itself may be new.
+    dir.parent().map_or(Ok(()), |p| std::fs::File::open(p)?.sync_all())
 }
 
 fn read_account_key(dir: &Path, uid: u32, to: &mut [u8]) -> io::Result<()> {
@@ -413,6 +448,37 @@ pub fn deliver(channel: &Channel, uid: u32, typed: Option<Yes>, changed: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn alive(channel: Channel) -> (Alive, std::process::Child) {
+        let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let a = Alive {
+            pid: child.id() as c_int,
+            channel: Some(channel),
+            started: Instant::now(),
+            kill_at: None,
+            asked: false,
+            owed: 2,
+            desks: Vec::new(),
+        };
+        (a, child)
+    }
+
+    #[test]
+    fn one_that_never_stops_talking_is_ended() {
+        use std::os::unix::process::ExitStatusExt;
+        let (ours, theirs) = channel().unwrap();
+        let (mut a, mut child) = alive(ours);
+        // What it has to say is heard, and it lives.
+        for m in [Message::Ready, Message::Closed] {
+            theirs.send(&m).unwrap();
+        }
+        a.hear();
+        assert!(a.owed == 1 && a.channel.is_some() && child.try_wait().unwrap().is_none());
+        while theirs.send(&Message::Ready).is_ok() {}
+        a.hear();
+        assert!(a.channel.is_none() && !a.asked);
+        assert_eq!(child.wait().unwrap().signal(), Some(9));
+    }
 
     #[test]
     fn the_machine_s_key_is_made_once() {

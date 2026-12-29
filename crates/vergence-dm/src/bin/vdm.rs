@@ -2204,12 +2204,12 @@ fn main() {
             let mut b = [0u8; 1];
             // Its session is open, the home folder there.
             if l.yes {
-                if l.keys.is_some()
-                    && matches!((&l.said).read(&mut b), Ok(1))
-                    && b[0] == b'S'
-                    && let Some(person) = keys_person(l.uid)
-                {
-                    services.start(person, l.keys.take());
+                if l.keys.is_some() && matches!((&l.said).read(&mut b), Ok(1)) && b[0] == b'S' {
+                    // Said once: without a person to start it for, what was typed goes.
+                    let pair = l.keys.take();
+                    if let Some(person) = keys_person(l.uid) {
+                        services.start(person, pair);
+                    }
                 }
                 continue;
             }
@@ -2562,7 +2562,14 @@ fn main() {
                 }
                 Some(uid) if uid != 0 && uid >= paths::MIN_UID => {
                     if sessions.iter().filter(|(u, _)| *u == uid).count() >= SESSIONS_PER_UID
-                        && let Some(oldest) = sessions.iter().position(|(u, _)| *u == uid)
+                        && let Some(oldest) = sessions
+                            .iter()
+                            // Not a display server first: it must not push one out.
+                            .position(|(u, st)| {
+                                let p = session_pids.get(&st.as_raw_fd());
+                                *u == uid && !p.is_some_and(|p| vergence_dm::elevate::is_server(*p))
+                            })
+                            .or_else(|| sessions.iter().position(|(u, _)| *u == uid))
                     {
                         sessions.remove(oldest);
                     }
@@ -2601,8 +2608,11 @@ fn main() {
                 let answer = match line.trim() {
                     "before-sleep" => {
                         wake_counts = vergence_dm::wakers::counts(usb);
+                        logins.values_mut().for_each(|l| l.keys = None);
                         services.close();
                         let said = lock_all(&mut sessions);
+                        // Again, for a password typed while the screens locked.
+                        services.close();
                         services.closed();
                         said
                     }
@@ -3092,6 +3102,7 @@ fn main() {
                                 ours.extend(logins.values().flat_map(LoginRun::keys_fds));
                                 // This prompt alone opens the saved passwords; another's yes must not.
                                 let opens = matches!(e.action, vergence_dm::elevate::Action::KeysOpen);
+                                let vdm = std::process::id();
                                 // SAFETY: vdm is single-threaded; the child runs check() and exits.
                                 let pid = unsafe { fork() };
                                 if pid == 0 {
@@ -3101,8 +3112,17 @@ fn main() {
                                     reset_sigterm();
                                     // SAFETY: the check's own limit.
                                     unsafe { alarm(TIME_LIMIT) };
-                                    let code =
+                                    // It holds a service's channel: not longer than vdm does.
+                                    if channel.is_some() && !sys::end_with_parent(vdm) {
+                                        // SAFETY: as below.
+                                        unsafe { _exit(3) };
+                                    }
+                                    let mut code =
                                         check(theirs, &name, paths::ELEVATE_SERVICE, true, channel.map(|c| (c, uid)));
+                                    // The service went while the prompt was up.
+                                    if code == 0 && opens && channel.is_none() {
+                                        code = UNOPENED;
+                                    }
                                     // SAFETY: leave without running the parent's exit handlers.
                                     unsafe { _exit(code) };
                                 }
@@ -3302,6 +3322,7 @@ fn main() {
             refuse(stream, wait);
             continue;
         }
+        let vdm = std::process::id();
         // SAFETY: vdm is single-threaded; the child only runs check() and exits.
         let pid = unsafe { fork() };
         if pid == 0 {
@@ -3320,6 +3341,11 @@ fn main() {
             unsafe { alarm(TIME_LIMIT) };
             let channel = services.hand(uid);
             sys::close_fds(&services.fds(), &[channel.map_or(-1, |c| c.as_raw_fd())]);
+            // It holds a service's channel: not longer than vdm does.
+            if channel.is_some() && !sys::end_with_parent(vdm) {
+                // SAFETY: as below.
+                unsafe { _exit(3) };
+            }
             let code = check(stream, &name, &service, false, channel.map(|c| (c, uid)));
             // SAFETY: leave without running the parent's exit handlers.
             unsafe { _exit(code) };

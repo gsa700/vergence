@@ -96,11 +96,13 @@ impl Rules {
         d.named && !unlocked
     }
 
-    /// A server's connection ended, or vdm let it go. True: close now.
+    /// vdm let a server go. What it said is kept while it is connected: it may
+    /// register again, and says nothing twice. True: close now.
     #[must_use]
     pub fn desk_gone(&mut self, process: u32) -> bool {
-        let named = self.desks.iter().any(|d| d.process == process && d.named);
-        self.desks.retain(|d| d.process != process);
+        let Some(d) = self.desks.iter_mut().find(|d| d.process == process) else { return false };
+        let named = std::mem::take(&mut d.named);
+        self.desks.retain(|d| d.named || d.unlocked.is_some());
         named
     }
 
@@ -216,12 +218,14 @@ mod tests {
                 assert!(close || !w.named[p as usize], "a named desk's lock closes");
             }
             Event::Silent(p) => {
-                w.unlocked[p as usize] = false;
+                let was = std::mem::take(&mut w.unlocked[p as usize]);
                 close = rules.desk_silent(p);
+                assert!(close || !was || !w.named[p as usize], "a desk that stops speaking closes");
             }
             Event::Gone(p) => {
-                (w.named[p as usize], w.unlocked[p as usize]) = (false, false);
+                let named = std::mem::take(&mut w.named[p as usize]);
                 close = rules.desk_gone(p);
+                assert_eq!(close, named, "a desk that vdm lets go closes");
             }
             Event::Close => close = true,
             Event::Wait => {
@@ -292,6 +296,16 @@ mod tests {
         let mut r = Rules::default();
         assert!(r.yes(10) && !r.tried(10, false, 11) && !r.open());
         assert!(r.yes(12) && r.tried(12, true, 13) && r.open());
+    }
+
+    #[test]
+    fn a_desk_registered_again_need_not_repeat_itself() {
+        let mut r = Rules::default();
+        r.desk_named(1);
+        assert!(!r.desk_said(1, true) && r.desk_gone(1));
+        r.close(5);
+        r.desk_named(1);
+        assert!(r.yes(10) && r.tried(10, true, 20) && r.usable());
     }
 
     #[test]

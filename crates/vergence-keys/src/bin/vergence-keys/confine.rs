@@ -29,7 +29,7 @@ pub fn enter(folder: &Path) -> std::io::Result<()> {
     let version = unsafe { syscall(CREATE_RULESET, std::ptr::null::<u8>(), 0usize, 1u32) };
     // A kernel without Landlock: the filter below still holds.
     if version >= 1 {
-        // Every right of the version there is; the folder gets them back but
+        // Every right over files up to version 3; the folder gets them back but
         // for running programs and making devices, sockets, pipes and links.
         let handled: u64 = match version {
             1 => (1 << 13) - 1,

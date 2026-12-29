@@ -64,6 +64,7 @@ fn run() -> Result<(), String> {
         next: None,
         failed: None,
         clients: HashMap::new(),
+        owed: 0,
     };
     let _ = vdm.send(&Message::Ready);
     service.serve(&listener, &vdm);
@@ -142,6 +143,8 @@ struct Service {
     /// Why the last try failed.
     failed: Option<State>,
     clients: HashMap<RawFd, Client>,
+    /// How many times vdm asked to close and was not told yet.
+    owed: u32,
 }
 
 #[repr(C)]
@@ -175,12 +178,15 @@ impl Service {
                     Err(_) => return self.close(),
                 }
             }
-            for fd in fds.iter().filter(|f| f.revents != 0).map(|f| f.fd) {
+            // Desks next: a lock before anything a program asks.
+            let mut ready: Vec<RawFd> = fds.iter().filter(|f| f.revents != 0).map(|f| f.fd).collect();
+            ready.sort_by_key(|fd| !self.clients.get(fd).is_some_and(|c| c.desk));
+            for fd in ready {
                 if self.clients.contains_key(&fd) {
                     self.client_said(fd);
                 }
             }
-            self.end_try();
+            self.end_try(vdm);
             if self.rules.late(now()) {
                 self.close();
             }
@@ -219,9 +225,20 @@ impl Service {
             }
             Message::Close => {
                 self.close();
-                let _ = vdm.send(&Message::Closed);
+                self.owed += 1;
+                self.say_closed(vdm);
             }
             Message::Ready | Message::Closed => {}
+        }
+    }
+
+    /// Not while a try is going on: it holds what was typed, and the machine
+    /// may sleep on this word.
+    fn say_closed(&mut self, vdm: &Channel) {
+        if self.trying.is_none() {
+            for _ in 0..std::mem::take(&mut self.owed) {
+                let _ = vdm.send(&Message::Closed);
+            }
         }
     }
 
@@ -251,7 +268,7 @@ impl Service {
         }
     }
 
-    fn end_try(&mut self) {
+    fn end_try(&mut self, vdm: &Channel) {
         use std::sync::mpsc::TryRecvError;
         let Some(t) = &self.trying else { return };
         let (began, result) = match t.result.try_recv() {
@@ -281,6 +298,7 @@ impl Service {
             }
             None => self.failed = Some(State::Trouble),
         }
+        self.say_closed(vdm);
         self.start_try();
     }
 

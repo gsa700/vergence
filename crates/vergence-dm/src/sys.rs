@@ -170,6 +170,32 @@ pub fn drop_to(uid: u32, gid: u32, groups: &[u32]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// In a forked child: killed when its parent, whose process this was, ends.
+/// False where that cannot be had, or the parent has gone already.
+pub fn end_with_parent(parent: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    let set = {
+        unsafe extern "C" {
+            fn prctl(
+                option: c_int,
+                a: std::ffi::c_long,
+                b: std::ffi::c_long,
+                c: std::ffi::c_long,
+                d: std::ffi::c_long,
+            ) -> c_int;
+        }
+        // SAFETY: plain numbers. PR_SET_PDEATHSIG 1, SIGKILL 9.
+        unsafe { prctl(1, 9, 0, 0, 0) == 0 }
+    };
+    #[cfg(target_os = "freebsd")]
+    let set = {
+        let mut signal: c_int = 9;
+        // SAFETY: this process (P_PID 0, 0), PROC_PDEATHSIG_CTL 11, and an int we own.
+        unsafe { procctl(0, 0, 11, (&mut signal as *mut c_int).cast()) == 0 }
+    };
+    set && std::os::unix::process::parent_id() == parent
+}
+
 /// Whether the other end of a connection has gone (or sent something,
 /// which a connection that should only listen counts the same): POLLIN 1,
 /// POLLHUP 0x10, at once.

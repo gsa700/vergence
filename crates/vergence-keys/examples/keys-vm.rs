@@ -78,6 +78,7 @@ fn desk() {
     let uid = sys::euid();
     let answer = Arc::new(Mutex::new(String::new()));
     let mut service: Option<UnixStream> = None;
+    let mut held: Option<UnixStream> = None;
     register(answer.clone());
     told(&format!("desk-{uid}"), |w| match w {
         ["register"] => register(answer.clone()),
@@ -91,6 +92,14 @@ fn desk() {
         ["gone"] => {
             service = None;
             "gone".into()
+        }
+        // A prompt nobody answers: its check waits.
+        ["hold"] => {
+            let mut s = UnixStream::connect(paths::UNLOCK_SOCKET).unwrap();
+            proto::send_to_vdm(&mut s, &hello(Service::Unlock)).unwrap();
+            let asked = matches!(proto::read_from_vdm(&mut s), Ok(FromVdm::Prompt { .. }));
+            held = Some(s);
+            format!("held {asked} {}", held.is_some())
         }
         ["unlock", password] => converse(paths::UNLOCK_SOCKET, &[hello(Service::Unlock)], &[password]),
         ["ask", password, words @ ..] => {

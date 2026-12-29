@@ -223,9 +223,12 @@ fn a_lock_in_the_middle() {
     std::thread::sleep(whole / 4);
     let start = Instant::now();
     s.vdm().send(&Message::Close).unwrap();
+    assert_eq!(s.state(), State::Closed);
+    assert!(start.elapsed() < whole / 4, "answered after {:?} of {whole:?}", start.elapsed());
+    // It holds what was typed until the try ends, and says closed only then.
+    assert!(s.vdm().receive().unwrap().is_none(), "said closed with the password in memory");
     assert!(matches!(s.hear(), Message::Closed));
-    assert!(start.elapsed() < whole / 4, "heard after {:?} of {whole:?}", start.elapsed());
-    std::thread::sleep(whole * 2);
+    std::thread::sleep(whole);
     assert_eq!(s.state(), State::Closed);
     // One that comes while an older one is still at work gets its turn.
     s.yes(&[PASSWORD]);

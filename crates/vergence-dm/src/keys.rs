@@ -143,7 +143,7 @@ impl std::fmt::Debug for Yes {
 }
 
 // Where things are in it: version, kind, whether the password was changed, how
-// many answers, when the check began, the account's key, the answers.
+// many answers, when the first answer came, the account's key, the answers.
 const CHANGED: usize = 2;
 const COUNT: usize = 3;
 const BEGAN: usize = 4;
