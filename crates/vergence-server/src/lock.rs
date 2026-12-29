@@ -82,6 +82,9 @@ pub(crate) enum Heard {
     /// vdm, on the session socket: the power button was pressed where it is
     /// no key of ours (FreeBSD's ACPI): the session dialog.
     PowerKey,
+    /// What a conversation said, with the conversation's number: one given up
+    /// may still be answered, and its yes must not open a lock made since.
+    Said(u64, Box<Heard>),
 }
 
 /// The writing half of the session's connection to vdm, while there is one.
@@ -124,6 +127,8 @@ pub struct Lock {
     /// The last message: PAM's, or ours, and whether it is an error.
     message: Option<(String, bool)>,
     talk: Option<Talk>,
+    /// How many conversations there were: the number of the one going on.
+    talks: u64,
     /// Enter was pressed before vdm asked: the answer goes when it does.
     submit: bool,
     /// An answer is with vdm.
@@ -264,8 +269,9 @@ fn session(heard: channel::Sender<Heard>, replies: std::sync::mpsc::Receiver<Rep
 /// vdm.rs), so the server, not vdm, ends a conversation nobody is in.
 const ANSWER_LIMIT: Duration = Duration::from_secs(75);
 
-fn talk(heard: channel::Sender<Heard>, answers: std::sync::mpsc::Receiver<Option<Secret>>) {
+fn talk(number: u64, heard: channel::Sender<Heard>, answers: std::sync::mpsc::Receiver<Option<Secret>>) {
     converse(
+        number,
         heard,
         answers,
         vergence_dm::paths::UNLOCK_SOCKET,
@@ -275,17 +281,20 @@ fn talk(heard: channel::Sender<Heard>, answers: std::sync::mpsc::Receiver<Option
 
 /// One PAM conversation with vdm on `socket`, opened with `first` (the lock's
 /// Hello; the login screen's Hello and Login): PAM's prompts and messages go
-/// to the main loop through `heard`, the answers come back through `answers`.
+/// to the main loop through `heard`, each with the conversation's `number`;
+/// the answers come back through `answers`.
 pub(crate) fn converse(
+    number: u64,
     heard: channel::Sender<Heard>,
     answers: std::sync::mpsc::Receiver<Option<Secret>>,
     socket: &str,
     first: Vec<ToVdm>,
 ) {
+    let say = |h| heard.send(Heard::Said(number, Box::new(h)));
     let mut s = match UnixStream::connect(socket) {
         Ok(s) => s,
         Err(e) => {
-            let _ = heard.send(Heard::Gone(format!("vdm: {e}")));
+            let _ = say(Heard::Gone(format!("vdm: {e}")));
             return;
         }
     };
@@ -293,20 +302,20 @@ pub(crate) fn converse(
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
     for m in &first {
         if proto::send_to_vdm(&mut s, m).is_err() {
-            let _ = heard.send(Heard::Gone("vdm closed the connection".into()));
+            let _ = say(Heard::Gone("vdm closed the connection".into()));
             return;
         }
     }
     loop {
         match proto::read_from_vdm(&mut s) {
             Ok(FromVdm::Prompt { echo, text }) => {
-                if heard.send(Heard::Prompt { echo, text }).is_err() {
+                if say(Heard::Prompt { echo, text }).is_err() {
                     return;
                 }
                 match answers.recv_timeout(ANSWER_LIMIT) {
                     Ok(Some(secret)) => {
                         if proto::send_to_vdm(&mut s, &ToVdm::Answer(secret)).is_err() {
-                            let _ = heard.send(Heard::Gone("vdm closed the connection".into()));
+                            let _ = say(Heard::Gone("vdm closed the connection".into()));
                             return;
                         }
                     }
@@ -315,7 +324,7 @@ pub(crate) fn converse(
                     // Enter meets a dead connection.
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         let _ = proto::send_to_vdm(&mut s, &ToVdm::Cancel);
-                        let _ = heard.send(Heard::Idle);
+                        let _ = say(Heard::Idle);
                         return;
                     }
                     _ => {
@@ -325,13 +334,13 @@ pub(crate) fn converse(
                 }
             }
             Ok(FromVdm::Info(t)) => {
-                let _ = heard.send(Heard::Info(t));
+                let _ = say(Heard::Info(t));
             }
             Ok(FromVdm::Error(t)) => {
-                let _ = heard.send(Heard::Error(t));
+                let _ = say(Heard::Error(t));
             }
             Ok(FromVdm::Done { ok, wait }) => {
-                let _ = heard.send(Heard::Done { ok, wait });
+                let _ = say(Heard::Done { ok, wait });
                 return;
             }
             // Only on the session socket; here it breaks the protocol.
@@ -344,11 +353,11 @@ pub(crate) fn converse(
                 | FromVdm::HandOver
                 | FromVdm::Progress { .. },
             ) => {
-                let _ = heard.send(Heard::Gone("vdm: a session's message on the unlock socket".into()));
+                let _ = say(Heard::Gone("vdm: a session's message on the unlock socket".into()));
                 return;
             }
             Err(e) => {
-                let _ = heard.send(Heard::Gone(format!("vdm: {e}")));
+                let _ = say(Heard::Gone(format!("vdm: {e}")));
                 return;
             }
         }
@@ -815,7 +824,9 @@ impl Server {
         let Some(heard) = self.lock.heard.clone() else { return };
         let (tx, rx) = std::sync::mpsc::channel();
         self.lock.talk = Some(Talk { answers: tx, asked: false });
-        if let Err(e) = std::thread::Builder::new().name("lock".into()).spawn(move || talk(heard, rx)) {
+        self.lock.talks += 1;
+        let number = self.lock.talks;
+        if let Err(e) = std::thread::Builder::new().name("lock".into()).spawn(move || talk(number, heard, rx)) {
             tracing::warn!("lock: {e}");
             self.lock.talk = None;
         }
@@ -862,10 +873,11 @@ impl Server {
         if matches!(h, Heard::Ask { .. } | Heard::Withdrawn(_)) {
             return self.elevate_from_vdm(h);
         }
-        if !self.lock.on {
+        let Heard::Said(number, h) = h else { return };
+        if !self.lock.on || self.lock.talk.is_none() || number != self.lock.talks {
             return;
         }
-        match h {
+        match *h {
             Heard::Prompt { echo, text } => {
                 self.lock.prompt = text.trim().trim_end_matches(':').to_string();
                 self.lock.echo = echo;
@@ -877,7 +889,7 @@ impl Server {
             }
             Heard::Info(t) => self.lock.message = Some((t, false)),
             Heard::Error(t) => self.lock.message = Some((t, true)),
-            Heard::LockNow | Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::PowerKey => {}
+            Heard::LockNow | Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::PowerKey | Heard::Said(..) => {}
             Heard::Done { ok: true, .. } => return self.unlock_now(),
             Heard::Done { ok: false, wait } => {
                 self.lock.talk = None;
@@ -1111,6 +1123,51 @@ fn full_name_in(passwd: &str, uid: u32) -> Option<String> {
         let gecos = f[4].split(',').next().unwrap_or("").trim();
         Some(if gecos.is_empty() { f[0].to_string() } else { gecos.to_string() })
     })
+}
+
+#[cfg(test)]
+mod talk_tests {
+    use super::*;
+
+    /// A yes that comes after its conversation was given up still carries that
+    /// conversation's number, not the next one's.
+    #[test]
+    fn a_late_yes_is_known_by_its_number() {
+        let path = std::env::temp_dir().join(format!("vergence-late-yes-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let vdm = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (tx, rx) = channel::channel::<Heard>();
+        let start = |number| {
+            let (answers, from) = std::sync::mpsc::channel();
+            let (tx, socket) = (tx.clone(), path.display().to_string());
+            let thread = std::thread::spawn(move || {
+                converse(
+                    number,
+                    tx,
+                    from,
+                    &socket,
+                    vec![ToVdm::Hello { version: proto::VERSION, service: Service::Unlock }],
+                )
+            });
+            let mut s = vdm.accept().unwrap().0;
+            assert!(matches!(proto::read_to_vdm(&mut s), Ok(ToVdm::Hello { .. })));
+            proto::send_from_vdm(&mut s, &FromVdm::Prompt { echo: false, text: "Password".into() }).unwrap();
+            assert!(
+                matches!(rx.recv().unwrap(), Heard::Said(n, h) if n == number && matches!(*h, Heard::Prompt { .. }))
+            );
+            (answers, s, thread)
+        };
+        let (answers, mut old, thread) = start(1);
+        answers.send(Secret::new()).unwrap();
+        assert!(matches!(proto::read_to_vdm(&mut old), Ok(ToVdm::Answer(_))));
+        // The lock lifted some other way: the first is given up while vdm checks.
+        drop(answers);
+        let (_answers, _new, _) = start(2);
+        proto::send_from_vdm(&mut old, &FromVdm::Done { ok: true, wait: 0 }).unwrap();
+        assert!(matches!(rx.recv().unwrap(), Heard::Said(1, h) if matches!(*h, Heard::Done { ok: true, .. })));
+        thread.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[cfg(test)]
