@@ -614,6 +614,10 @@ impl Server {
     }
 
     fn energy_tick(&mut self) {
+        if self.energy.last_input.elapsed() < Duration::from_secs(2) {
+            self.lock.passwords.away = false;
+        }
+        self.passwords_tell();
         if self.backend.is_none() || self.session.as_ref().is_some_and(|s| !s.is_active()) {
             return;
         }

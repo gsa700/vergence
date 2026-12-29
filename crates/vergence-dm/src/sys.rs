@@ -145,6 +145,31 @@ pub fn close_fds(fds: &[c_int], keep: &[c_int]) {
     }
 }
 
+/// In a forked child before exec: become `uid`/`gid` with `groups` (read
+/// before the fork: no name lookups after it, finding 10), and make sure
+/// root cannot be had back.
+pub fn drop_to(uid: u32, gid: u32, groups: &[u32]) -> std::io::Result<()> {
+    unsafe extern "C" {
+        #[cfg(target_os = "linux")]
+        fn setgroups(n: usize, list: *const u32) -> c_int;
+        #[cfg(not(target_os = "linux"))]
+        fn setgroups(n: c_int, list: *const u32) -> c_int;
+        fn setuid(uid: u32) -> c_int;
+        fn setgid(gid: u32) -> c_int;
+    }
+    // SAFETY: a list and its length, ours.
+    let r = unsafe { setgroups(groups.len() as _, groups.as_ptr()) };
+    // SAFETY: plain id changes.
+    if r != 0 || unsafe { setgid(gid) } != 0 || unsafe { setuid(uid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above; must fail now.
+    if unsafe { setuid(0) } == 0 {
+        return Err(std::io::Error::other("could still become root"));
+    }
+    Ok(())
+}
+
 /// Whether the other end of a connection has gone (or sent something,
 /// which a connection that should only listen counts the same): POLLIN 1,
 /// POLLHUP 0x10, at once.

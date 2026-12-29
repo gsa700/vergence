@@ -18,6 +18,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
+pub mod run;
+
 pub const VERSION: u8 = 1;
 
 /// Where each person's socket is, by uid: root's folder, so nobody can put
@@ -149,8 +151,8 @@ const ACCOUNT: usize = 12;
 const FIRST: usize = ACCOUNT + ACCOUNT_KEY;
 
 impl Yes {
-    /// For a check that began then ([now] when it did, not at the yes: one that
-    /// comes after the store was closed must not open it).
+    /// For what was typed then ([now] at the first answer, not at the yes: a yes
+    /// that comes after the store was closed must not open it).
     pub fn new(began: u64) -> Option<Yes> {
         let mut page = LockedPage::new()?;
         let b = page.bytes_mut();

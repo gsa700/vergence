@@ -44,6 +44,9 @@ pub enum Action {
     /// The asker's own login shell, by its name (LOGIN_SHELLS): the path
     /// is the one /etc/shells lists, never one the program sends.
     LoginShell(String),
+    /// The asker's saved passwords opened with the password typed at the
+    /// prompt (keys.rs), when they are closed and something needs one.
+    KeysOpen,
     /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
     /// as the person who asks and checked whole before the prompt
     /// ([`Action::with_file`] fills `read`), so the prompt says where the
@@ -210,6 +213,7 @@ impl Action {
             }
             ["wallpapers.remove", n] => Ok(Action::WallpapersRemove(collection_arg(n)?)),
             ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
+            ["keys.open"] => Ok(Action::KeysOpen),
             ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
             ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
             [action @ (crate::disks::ERASE | crate::disks::WRITE), rest @ ..] => {
@@ -312,6 +316,7 @@ impl Action {
             Action::LoginShell(sh) => {
                 format!("Make {sh} your login shell, from your next login")
             }
+            Action::KeysOpen => "Open your saved passwords".into(),
             // What the tunnel is comes from the file as vdm read it, never
             // from the asking program; the path as the login picture's.
             Action::VpnAdd { path, read } => {
@@ -362,6 +367,7 @@ impl Action {
             Action::WallpapersInstall(_) => "wallpapers.install",
             Action::WallpapersRemove(_) => "wallpapers.remove",
             Action::LoginShell(_) => "login-shell.set",
+            Action::KeysOpen => "keys.open",
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
             Action::Disk { job, .. } => job.action(),
@@ -369,10 +375,10 @@ impl Action {
     }
 
     /// Whether anyone logged in at the machine may ask, not administrators
-    /// alone: it changes only the asker's own account, as chsh lets anyone
-    /// with their own password.
+    /// alone: it changes or opens only what is the asker's own, as chsh lets
+    /// anyone with their own password.
     pub fn own_account_only(&self) -> bool {
-        matches!(self, Action::LoginShell(_))
+        matches!(self, Action::LoginShell(_) | Action::KeysOpen)
     }
 }
 
@@ -624,6 +630,14 @@ mod tests {
         assert_eq!(shell_in(list, "bash", |_| true).as_deref(), Some("/bin/bash"));
         assert_eq!(shell_in(list, "fish", |_| true), None);
         assert_eq!(shell_in("zsh\n", "zsh", |_| true), None, "a relative line");
+    }
+
+    #[test]
+    fn anyone_opens_their_own_saved_passwords() {
+        let a = Action::parse(&w(&["keys.open"])).unwrap();
+        assert!(a.own_account_only() && a.refused_now().is_none());
+        assert_eq!((a.name(), a.logged().as_str()), ("keys.open", "keys.open"));
+        assert!(Action::parse(&w(&["keys.open", "of someone else"])).is_err());
     }
 
     #[test]
