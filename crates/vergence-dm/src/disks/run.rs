@@ -85,7 +85,7 @@ pub enum Ended {
 }
 
 impl Ended {
-    const ALL: [Ended; 22] = [
+    pub const ALL: [Ended; 22] = [
         Ended::Erased,
         Ended::ErasedUnseen,
         Ended::Refused,
@@ -123,7 +123,8 @@ impl Ended {
         Ended::ALL.into_iter().find(|e| Some(e.code()) == code).unwrap_or(Ended::Crashed)
     }
 
-    fn begun(self) -> bool {
+    /// Whether the drive may not be as it was.
+    pub fn begun(self) -> bool {
         use Ended::*;
         match self {
             Refused | InUse | Another | ReadOnly | CannotOpen | TooSmall | NotSafe => false,

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub use vergence_dm::disks::Step;
 use vergence_dm::disks::WriteImage;
-pub use vergence_dm::disks::{Step, run::LOST};
 use vergence_dm::elevate::Cancel;
 
 use crate::erase::{Outcome, heard, parts, sentence};
@@ -155,8 +155,8 @@ pub fn run(d: &Disk, image: &Image, ask: &WriteImage, working: &Shared, moved: i
     }
     let started = |c| lock().cancel = Some(c);
     let outcome = heard(vergence_dm::elevate::write_image(ask, &image.file, started, on), "write to");
-    let touched = matches!(&outcome, Outcome::Done(_)) || matches!(&outcome, Outcome::Failed(e) if !unchanged(e));
-    if !touched {
+    let begun = lock().cancel.is_some();
+    if !touched(begun, &outcome) {
         if let Some(seq) = d.seq {
             vergence_media::mount_as_usual(seq);
         }
@@ -165,10 +165,14 @@ pub fn run(d: &Disk, image: &Image, ask: &WriteImage, working: &Shared, moved: i
     outcome
 }
 
-/// Whether a failure left the drive as it was: refused, or said so. One that is
-/// not known of may have changed it.
-fn unchanged(said: &str) -> bool {
-    !said.contains(LOST) && !said.contains("may be lost") && !said.starts_with("Vdm: ")
+/// Whether the drive may not be as it was. Before vdm has begun, nothing can have
+/// been written; after that, only what says so has changed nothing.
+fn touched(begun: bool, outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Done(_) => true,
+        Outcome::Declined => false,
+        Outcome::Failed(said) => begun && !said.contains("Nothing was changed"),
+    }
 }
 
 /// As an erase's: what is asked is written beside the made-up disks. How far it is comes from
@@ -252,9 +256,14 @@ mod tests {
     }
 
     #[test]
-    fn a_drive_that_was_not_touched_is_mounted_again() {
-        assert!(unchanged("The drive is still in use. Nothing was changed on it."));
-        assert!(!unchanged(&format!("Writing was canceled. {LOST}")));
-        assert!(!unchanged("It stopped unexpectedly. What was on the drive may be lost: erase it before you use it."));
+    fn a_drive_is_mounted_again_only_when_it_was_not_touched() {
+        for e in vergence_dm::disks::run::Ended::ALL {
+            let outcome = heard(e.told(), "write to");
+            assert_eq!(touched(true, &outcome), e.begun(), "{e:?}: {outcome:?}");
+        }
+        let failed = |s: &str| Outcome::Failed(s.into());
+        assert!(touched(true, &failed("Vdm answered out of turn.")), "not known of: it may have");
+        assert!(!touched(false, &failed("Vdm is not running.")));
+        assert!(!touched(false, &Outcome::Declined));
     }
 }

@@ -119,6 +119,26 @@ EOF
     check "$(yes_if "has 'Unpack it first'")" "one that is packed"
     press Close; wait_for 5 gone
 
+    # Two of them: the person chooses, and again when the chosen one is gone.
+    cp "$fixture/disks.txt" "$fixture/one"
+    { cat "$fixture/one"; sed -n '/^disk=sdx/,$p' "$fixture/one" | sed 's/sdx/sdy/; s/^seq=41/seq=42/; s/PHOTOS/MUSIC/'; } >"$fixture/two"
+    cp "$fixture/two" "$fixture/disks.txt"
+    opened example-live-x86_64.iso
+    wait_for 5 has 'Choose the drive.'
+    check "$(yes_if "has 'Choose the drive.'")" "of two, none is chosen by itself"
+    sleep 0.6; shot MEM-1 two >/dev/null
+    press Write; sleep 0.5
+    check "$(yes_if "[ ! -e '$fixture/asked' ]")" "and nothing is asked for"
+    w=$(sheet); n=$(vctl tree "$w" | grep -F 'choice "Drive"' | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
+    vctl act "$w" "$n" choose 'Example Stick, 32.0 GB (sdy)' >/dev/null
+    wait_for 5 has 'will be lost: MUSIC'
+    check "$(yes_if "has 'will be lost: MUSIC'")" "one is chosen"
+    cp "$fixture/one" "$fixture/disks.txt"
+    wait_for 8 has 'Choose the drive.'
+    sleep 3
+    check "$(yes_if "has 'Choose the drive.'")" "gone: the other does not take its place"
+    press Cancel; wait_for 5 gone
+
     opened example-live-x86_64.iso
     press Write; wait_for 5 has 'Your password'
     far 'writing 100000000'; wait_for 5 has 'Writing: 100'

@@ -61,10 +61,6 @@ pub fn run(d: &Disk, ask: &Erase) -> Outcome {
         Ok(m) => m,
         Err(e) => return e,
     };
-    // An image may have been written to it before.
-    if let Some(seq) = d.seq {
-        vergence_media::mount_as_usual(seq);
-    }
     let words = ask.words();
     let mut all = vec!["disks.erase"];
     all.extend(words.iter().map(String::as_str));
@@ -73,6 +69,10 @@ pub fn run(d: &Disk, ask: &Erase) -> Outcome {
         Format::ExFat => "exfat",
         Format::Fat32 => "vfat",
     };
+    // An image may have been written to it before; it is gone only now.
+    if let (Outcome::Done(_), Some(seq)) = (&outcome, d.seq) {
+        vergence_media::mount_as_usual(seq);
+    }
     match outcome {
         Outcome::Done(said) if said == DONE && !vergence_media::mount_made(&d.name, kind, &ask.name) => {
             Outcome::Done("It could not be mounted: unplug it and plug it in again to use it.".into())

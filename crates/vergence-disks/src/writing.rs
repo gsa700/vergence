@@ -111,10 +111,12 @@ impl Writing {
         w
     }
 
+    /// The only drive there is chosen by itself. Of several the person chooses, and
+    /// also when the chosen one is gone: another in its place could go unseen.
     fn take(&mut self, drives: Vec<Disk>) {
         self.drives = image::drives(drives);
-        if self.drive().is_none() {
-            self.chosen = self.drives.first().and_then(|d| d.seq);
+        if let ([one], None) = (self.drives.as_slice(), self.chosen) {
+            self.chosen = one.seq;
         }
     }
 
@@ -163,9 +165,11 @@ impl Writing {
         }));
         v.push(space().height(Length::Fixed(4.0)));
         let plan = self.drive().map(|d| image::plan(d, image));
-        if let Some(d) = self.drive() {
+        if self.drives.is_empty() {
+            v.push(words("Plug in a USB drive or a memory card.".into()));
+        } else {
             let names = self.drives.iter().map(|d| format!("{}, {} ({})", called(d), size_text(d.size), d.name));
-            let at = self.drives.iter().position(|x| x.seq == d.seq);
+            let at = self.drives.iter().position(|d| d.seq == self.chosen);
             v.push(
                 row(vec![
                     label("Drive").width(Length::Fixed(70.0)),
@@ -175,13 +179,12 @@ impl Writing {
                 .align(Align::Center)
                 .width(Length::FILL),
             );
-            v.push(words(match (&plan, erase::holds(d).as_slice()) {
+            v.push(words(match (&plan, self.drive().map(erase::holds).unwrap_or_default().as_slice()) {
+                (None, _) => "Choose the drive. Everything on it will be lost.".into(),
                 (Some(Err(e)), _) => e.clone(),
                 (_, []) => "It seems to be empty. Anything on it will be lost.".into(),
                 (_, h) => format!("Everything on it will be lost: {}.", h.join(", ")),
             }));
-        } else {
-            v.push(words("Plug in a USB drive or a memory card.".into()));
         }
         v.push(space().height(Length::Fixed(4.0)));
         v.push(words("To use the drive for files again later, erase it.".into()).size(12.0).dim());
