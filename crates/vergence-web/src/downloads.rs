@@ -11,9 +11,13 @@ use vergence_protocol::web::{DownloadInfo, DownloadState};
 /// Ended downloads kept in the list at most: past it, the oldest go.
 pub const KEPT: usize = 50;
 
-/// Why a download did not come when the last program that could show it
-/// went: nothing is fetched that nobody can see or stop.
+/// Why a download did not come when the last program that could show it went,
+/// where the desktop has no list of its own that shows it: nothing is fetched
+/// that nobody can see or stop.
 pub const CLOSED: &str = "Navigate was closed before it finished";
+
+/// Why one that was coming when the service ended did not.
+pub const CUT_OFF: &str = "It was cut off before it finished";
 
 /// The downloads, newest first.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -75,12 +79,23 @@ impl List {
         changed
     }
 
+    /// Download `id` has come, and goes on to its drive: `words` say what is
+    /// done with it now, in the place of why it failed.
+    pub fn stage(&mut self, id: u32, words: &str) {
+        if let Some(e) = self.running_mut(id)
+            && e.why != words
+        {
+            e.why = words.into();
+        }
+    }
+
     /// Download `id` ended: saved at `path` (`size` bytes), or not
     /// (`error` says why; neither: canceled). False if it was not in
     /// the list, or had ended already.
     pub fn ended(&mut self, id: u32, path: &str, error: &str, size: u64, now: u64) -> bool {
         let Some(e) = self.running_mut(id) else { return false };
         e.ended = now;
+        e.why.clear();
         if !path.is_empty() {
             e.path = path.into();
             e.state = DownloadState::Done;
@@ -153,7 +168,7 @@ impl List {
                 DownloadState::Done => ("done", String::new()),
                 DownloadState::Canceled => ("canceled", String::new()),
                 DownloadState::Failed => ("failed", e.why.clone()),
-                DownloadState::Running => ("failed", CLOSED.to_string()),
+                DownloadState::Running => ("failed", CUT_OFF.to_string()),
             };
             let size = if e.state == DownloadState::Done { e.total } else { 0 };
             out.push_str(&format!(
@@ -251,6 +266,18 @@ mod tests {
     }
 
     #[test]
+    fn one_for_a_drive_says_what_is_done_with_it() {
+        let mut l = List::default();
+        l.begin(1, "/usb/a.iso", "https://e/a.iso", 10);
+        l.stage(1, "Waiting for USB");
+        assert_eq!((l.entries[0].state, l.entries[0].why.as_str()), (DownloadState::Running, "Waiting for USB"));
+        assert!(l.ended(1, "/usb/a.iso", "", 5, 20));
+        assert_eq!(l.entries[0].why, "", "it did not fail");
+        l.stage(1, "late");
+        assert_eq!(l.entries[0].why, "");
+    }
+
+    #[test]
     fn canceled_and_failed() {
         let mut l = List::default();
         l.begin(1, "/d/a", "https://e/a", 10);
@@ -299,7 +326,7 @@ mod tests {
         l.entries[2].state = DownloadState::Canceled;
         let back = List::parse(&l.text());
         assert_eq!(back.entries.len(), KEPT);
-        assert_eq!((back.entries[0].state, back.entries[0].why.as_str()), (DownloadState::Failed, CLOSED));
+        assert_eq!((back.entries[0].state, back.entries[0].why.as_str()), (DownloadState::Failed, CUT_OFF));
         assert_eq!(back.entries[0].path, "/d/cut off.zip");
         assert_eq!((back.entries[1].why.as_str(), back.entries[1].seen), ("The disk is full", false));
         assert_eq!(back.entries[2].state, DownloadState::Canceled);

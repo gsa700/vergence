@@ -7,9 +7,9 @@
 # front is told by a notification. The list is the web service's, one for
 # every Navigate window: a download begun in a second window shows in the
 # first, goes on when the second closes, and is canceled from the first.
-# With the last window closed nobody could see one or stop it: it ends, and
-# the list says why. The list is history: kept for the next start, and gone
-# with Clear History (never the files).
+# With the last window closed it goes on in Transfers, where it is canceled or
+# its file found once it is there. The list is history: kept for the next
+# start, and gone with Clear History (never the files).
 scenario() {
     site=$OUT/site
     rm -rf "$site"; mkdir -p "$site"
@@ -212,35 +212,57 @@ EOF
     shot MEM-1 kept > /dev/null
     vctl key Escape > /dev/null; sleep 0.3
 
-    # The last window closing with one coming: nobody could see it or stop
-    # it after, so it would end; the person is asked first. (The download is
-    # an address handed to the running Navigate: a tab of its own, closed
-    # again, which does not stop it.)
-    main=$(nav)
+    # The panel leads to the window with the whole session's.
+    vctl key ctrl+j > /dev/null
+    wait_for 5 has 'button "Show All Transfers"'
+    press 'button "Show All Transfers"'
+    check "$(yes_if "wait_for 8 win_up vergence-transfers")" "the panel's Show All Transfers opens Transfers"
+    lists() { app_tree vergence-transfers | grep -q "$1"; }
+    does() { # does <button>: the last of that name in Transfers
+        set -- "$1" "$(app_index vergence-transfers)"
+        vctl act "$2" "$(vctl tree "$2" | grep -E "button \"$1\"" | tail -1 | grep -oE '#[0-9]+' | head -1 | tr -d '#')" press > /dev/null
+    }
+    check "$(yes_if "wait_for 5 lists 'vg-slow.bin' && lists 'From 127.0.0.1 to Downloads'")" "what was downloaded is there, and where from"
+    shot MEM-1 transfers > /dev/null
+
+    # The last window closed with one coming: it goes on, and nothing is
+    # asked. (The download is an address handed to the running Navigate: a tab
+    # of its own, closed again, which does not stop it.)
     vctl spawn "$TARGET/vergence-browser http://127.0.0.1:$port/vg-long.bin" > /dev/null
     wait_for 10 says 'downloading'
-    vctl focus "$main" > /dev/null; sleep 0.3
+    vctl focus "$(nav)" > /dev/null; sleep 0.3
     vctl key ctrl+w > /dev/null; sleep 0.6
-    check "$(yes_if "[ \"\$(vctl bar '$main' | grep -c '^tab ')\" = 1 ] && says downloading")" "its tab closed: the download goes on"
-    asked() { vctl windows | grep '"1 download is still coming"' | head -1 | cut -d' ' -f1; }
-    answer() { vctl act "$(asked)" "$(vctl tree "$(asked)" | grep -E "button \"$1\"" | grep -oE '#[0-9]+' | head -1 | tr -d '#')" press > /dev/null; }
+    check "$(yes_if "[ \"\$(vctl bar \"\$(nav)\" | grep -c '^tab ')\" = 1 ] && says downloading")" "its tab closed: the download goes on"
+    vctl focus "$(nav)" > /dev/null; sleep 0.3
     vctl key ctrl+w > /dev/null
-    wait_for 5 eval '[ -n "$(asked)" ]'
-    check "$(yes_if "[ -n \"\$(asked)\" ] && vctl tree \"\$(asked)\" | grep -q 'Closing Navigate stops it'")" "closing the last window with a download coming asks first, and says what closing does"
-    sleep 0.4
-    shot MEM-1 ask > /dev/null
-    answer "Keep Navigate Open"
-    wait_for 5 eval '[ -z "$(asked)" ]'
-    sleep 0.4
-    check "$(yes_if "titled 'Downloads Page' && says downloading")" "Keep Navigate Open: the window stays, and the download goes on"
-    vctl focus "$main" > /dev/null; sleep 0.3
-    vctl key ctrl+w > /dev/null
-    wait_for 5 eval '[ -n "$(asked)" ]'
-    answer "Stop and Close"
-    wait_for 10 not win_up vergence-browser
+    check "$(yes_if "wait_for 5 not win_up vergence-browser")" "the last window closes with a download coming, and asks nothing"
+    far() { app_tree vergence-transfers | grep -oE '[0-9.]+ (KB |MB )?of 3.0 MB' | tail -1; }
+    one=$(far); sleep 3; two=$(far)
+    check "$(yes_if "[ -n '$two' ] && [ '$one' != '$two' ]")" "it goes on in Transfers ($one, then $two)"
+    shot MEM-1 alone > /dev/null
+    does Cancel
     wait_for 20 not spgrep -x vergence-web
-    sleep 0.5
-    check "$(yes_if "not win_up vergence-browser && head -1 '$kept' | grep -q '^failed .*Navigate was closed before it finished'")" "Stop and Close: the window closes, the download is stopped, and the list says why"
+    check "$(yes_if "head -1 '$kept' | grep -q '^canceled ' && ! ls '$dl'/vg-long* >/dev/null 2>&1")" "canceled there: it is stopped, and nothing of it is left ($(ls "$dl" | tr '\n' ' '))"
+
+    # One left to end by itself, with no Navigate to say so.
+    start "http://127.0.0.1:$port/vg-slow.bin"
+    wait_for 10 says 'downloading'
+    vctl focus "$(nav)" > /dev/null; sleep 0.3
+    vctl key ctrl+w > /dev/null
+    wait_for 5 not win_up vergence-browser
+    before=$(vctl notes | grep -c 'Download finished')
+    check "$(yes_if "wait_for 20 eval '[ \"\$(vctl notes | grep -c \"Download finished\")\" -gt $before ]'")" "one that ends with Navigate closed is told by a notification"
+    wait_for 20 not spgrep -x vergence-web
+    check "$(yes_if "head -1 '$kept' | grep -q '^done ' && lists 'button \"Show in FileView\"' && ! lists 'button \"Open\".*vg-slow'")" "its file is found from Transfers, with the web service gone"
+
+    # The service ended in the middle of one: the list says so.
+    start "http://127.0.0.1:$port/vg-long.bin"
+    wait_for 10 says 'downloading'
+    for p in $(spgrep -x vergence-web); do kill -9 "$p"; done
+    end
+    check "$(yes_if "head -1 '$kept' | grep -q '^failed .*It was cut off before it finished'")" "the web service ended in the middle of one: the list says it was cut off"
+    check "$(yes_if "wait_for 5 lists 'Navigate ended before it was done'")" "and so does Transfers"
+    vctl close "$(app_index vergence-transfers)" > /dev/null 2>&1
     start "http://127.0.0.1:$port/"
     wait_for 15 titled "Downloads Page"
     vctl focus "$(app_index vergence-browser)" > /dev/null; sleep 0.3

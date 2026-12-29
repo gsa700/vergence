@@ -23,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use vergence_protocol::Client;
 use vergence_protocol::bus::{ClientMsg, ServerMsg, Topic};
-use vergence_protocol::transfers::{Act, Job, State, TRANSFERS};
+use vergence_protocol::transfers::{Act, Job, Leaves, State, TRANSFERS};
 use vergence_scene::Rect;
 use vergence_widgets::ask::{Ask, Front, Said};
 use vergence_widgets::chart::chart;
@@ -48,10 +48,12 @@ enum Msg {
 }
 
 /// The list as it last came; None before that, and an error if it cannot.
-type Came = Arc<Mutex<Option<Result<Vec<Job>, String>>>>;
+type Came = Arc<Mutex<Option<Result<(Vec<Job>, Vec<Leaves>), String>>>>;
 
 struct Transfers {
     jobs: Vec<Job>,
+    /// Those that left a file to open, or to see where it is.
+    files: Vec<Leaves>,
     failed: Option<String>,
     came: Came,
     waker: Option<Waker>,
@@ -75,6 +77,7 @@ impl Transfers {
         let (acts, start) = channel();
         Transfers {
             jobs: Vec::new(),
+            files: Vec::new(),
             failed: None,
             came: Arc::default(),
             waker: None,
@@ -157,6 +160,12 @@ impl Transfers {
         if !j.state.over() {
             does.push(press("Cancel", true, Act::Cancel));
         } else {
+            if let Some(f) = self.files.iter().find(|f| f.id == j.id) {
+                if f.opens && j.state == State::Done {
+                    does.push(press("Open", true, Act::Open));
+                }
+                does.push(press("Show in FileView", true, Act::Reveal));
+            }
             does.push(press("Clear", true, Act::Clear));
         }
         lines.push(row(vec![stands, row(does).spacing(8.0)]).spacing(10.0).align(Align::Center).width(Length::FILL));
@@ -234,8 +243,8 @@ fn follow(came: Came, waker: Waker) {
             return tell(Err(format!("The desktop could not be asked: {e}")));
         }
         while let Ok(m) = bus.next_event() {
-            if let ServerMsg::Transfers { jobs, .. } = m {
-                tell(Ok(jobs));
+            if let ServerMsg::Transfers { jobs, files, .. } = m {
+                tell(Ok((jobs, files)));
             }
         }
     });
@@ -274,8 +283,9 @@ impl Program for Transfers {
     fn woken(&mut self, window: &mut Window) -> bool {
         let came = self.came.lock().unwrap_or_else(|e| e.into_inner()).take();
         match came {
-            Some(Ok(jobs)) => {
+            Some(Ok((jobs, files))) => {
                 self.failed = None;
+                self.files = files;
                 self.took(jobs);
             }
             Some(Err(why)) => self.failed = Some(why),
@@ -324,7 +334,9 @@ impl Program for Transfers {
 
     fn view(&self, t: &Theme) -> Element<Msg> {
         let head = |words: &str| label(words).dim().size(12.0).weight(600);
-        let (over, going): (Vec<&Job>, Vec<&Job>) = self.jobs.iter().partition(|j| j.state.over());
+        let (mut over, going): (Vec<&Job>, Vec<&Job>) = self.jobs.iter().partition(|j| j.state.over());
+        // What ended last is what one comes to look at.
+        over.sort_by_key(|j| std::cmp::Reverse((j.ended, j.id)));
         let mut out = Vec::new();
         for (title, jobs) in [("Now", &going), ("Finished", &over)] {
             for (i, j) in jobs.iter().enumerate() {

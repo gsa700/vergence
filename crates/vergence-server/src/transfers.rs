@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use vergence_protocol::bus::{ErrorCode, ServerMsg, Topic};
-use vergence_protocol::transfers::{Act, Ask, At, Begin, Job, MAX_JOBS, MAX_ONTO, Say, State, clipped};
+use vergence_protocol::transfers::{
+    Act, Ask, At, Begin, Job, Leaves, MAX_JOBS, MAX_ONTO, MAX_PATH, Say, State, clipped,
+};
 
 use crate::Server;
 use crate::energy::{Hold, Holder};
@@ -24,7 +26,8 @@ pub const SHOWS: &str = "vergence-transfers";
 
 /// How long a job runs before it is shown: most are done sooner.
 const SHOWN_AFTER: Duration = Duration::from_secs(1);
-/// How long one that went well stays in the list.
+/// How long one that went well stays in the list; one that left a file stays
+/// until it is cleared, for that is where the person finds it.
 const KEPT: Duration = Duration::from_secs(60);
 /// The speed is that of the last few seconds; before the first of these there
 /// is not enough to go by.
@@ -46,6 +49,8 @@ struct Entry {
     shown: bool,
     /// Asked to stop, and not over yet.
     stopping: bool,
+    /// The file it leaves, and whether it can be opened from the list.
+    file: Option<(String, bool)>,
     /// How much was done when, of late.
     late: VecDeque<(Instant, u64)>,
     ended: Option<(Instant, u64)>,
@@ -55,6 +60,10 @@ impl Entry {
     /// Whether it needs a drive the other writes to.
     fn meets(&self, other: &Entry) -> bool {
         self.begin.onto.iter().any(|d| other.begin.onto.contains(d))
+    }
+
+    fn leaves_soon(&self) -> bool {
+        self.state == State::Done && self.file.is_none()
     }
 
     fn speed(&self) -> u64 {
@@ -123,14 +132,46 @@ impl List {
             began: now,
             shown: false,
             stopping: false,
+            file: None,
             late: VecDeque::new(),
             ended: None,
         });
+        Ok(self.turn_of(client, job))
+    }
+
+    /// Whose turn it is now, one that just came in line among them: it is told
+    /// to wait if it is not its own.
+    fn turn_of(&mut self, client: u32, job: u32) -> Vec<Told> {
         let mut told = self.turns();
         if !told.iter().any(|t| (t.0, t.1) == (client, job)) {
             told.push((client, job, Ask::Wait));
         }
-        Ok(told)
+        told
+    }
+
+    /// A job's second stage, which writes to these drives: behind whoever is
+    /// in line for them.
+    fn stage(&mut self, client: u32, job: u32, way: &str, onto: &[String], drive: &str) -> Option<Vec<Told>> {
+        let i = self.jobs.iter().position(|j| j.from == Some((client, job)))?;
+        let mut j = self.jobs.remove(i);
+        (j.begin.way, j.begin.drive) = (clipped(way), clipped(drive));
+        j.begin.onto = onto.iter().map(|d| clipped(d)).collect();
+        (j.state, j.at) = (State::Waiting, At::default());
+        self.jobs.push(j);
+        Some(self.turn_of(client, job))
+    }
+
+    fn leaves(&mut self, client: u32, job: u32, path: String, opens: bool) {
+        if let Some(j) = self.jobs.iter_mut().find(|j| j.from == Some((client, job))) {
+            j.file = Some((path, opens));
+        }
+    }
+
+    /// The file a job that is over left, if it may be opened (or only shown).
+    fn file_of(&self, id: u32, act: Act) -> Option<&str> {
+        let j = self.jobs.iter().find(|j| j.id == id && j.state.over())?;
+        let (path, opens) = j.file.as_ref()?;
+        (*opens || act == Act::Reveal).then_some(path)
     }
 
     /// Whoever waits and may write now does: nobody writes to its drives, and
@@ -160,7 +201,7 @@ impl List {
     }
 
     /// A job is over. One that never was shown leaves no trace, but a failure
-    /// its program wants told.
+    /// its program wants told, or a file.
     fn end(&mut self, client: u32, job: u32, how: State, why: &str, keep: bool, now: (Instant, u64)) -> Vec<Told> {
         let Some(i) = self.jobs.iter().position(|j| j.from == Some((client, job))) else { return Vec::new() };
         let j = &mut self.jobs[i];
@@ -168,7 +209,7 @@ impl List {
         if how == State::Done && j.at.total > 0 {
             j.at.done = j.at.total;
         }
-        j.shown |= keep;
+        j.shown |= keep || j.file.is_some();
         // Stopped by the person, who knows.
         if !j.shown || how == State::Canceled {
             self.jobs.remove(i);
@@ -183,7 +224,8 @@ impl List {
         let mut told = Vec::new();
         for (job, app) in mine {
             let why = format!("{app} ended before it was done.");
-            told.extend(self.end(client, job, State::Failed, &why, false, now));
+            // However soon: nobody is left to say it.
+            told.extend(self.end(client, job, State::Failed, &why, true, now));
         }
         told.retain(|t| t.0 != client);
         told
@@ -227,7 +269,7 @@ impl List {
     /// Time went by. True if a job is shown now that asks for the window.
     fn tick(&mut self, now: Instant) -> bool {
         let mut open = false;
-        self.jobs.retain(|j| j.state != State::Done || j.ended.is_none_or(|e| now.duration_since(e.0) < KEPT));
+        self.jobs.retain(|j| !j.leaves_soon() || j.ended.is_none_or(|e| now.duration_since(e.0) < KEPT));
         for j in self.jobs.iter_mut().filter(|j| !j.state.over()) {
             if !j.shown && now.duration_since(j.began) >= SHOWN_AFTER {
                 j.shown = true;
@@ -249,6 +291,11 @@ impl List {
         jobs
     }
 
+    fn files(&self) -> Vec<Leaves> {
+        let over = self.jobs.iter().filter(|j| j.shown && j.state.over());
+        over.filter_map(|j| j.file.as_ref().map(|f| Leaves { id: j.id, opens: f.1 })).collect()
+    }
+
     /// Something is not over, shown or not.
     pub fn busy(&self) -> bool {
         self.jobs.iter().any(|j| !j.state.over())
@@ -263,7 +310,7 @@ impl List {
         if self.jobs.iter().any(|j| matches!(j.state, State::Running | State::Waiting)) {
             return Some(TICK);
         }
-        self.jobs.iter().any(|j| j.state == State::Done).then_some(Duration::from_secs(5))
+        self.jobs.iter().any(Entry::leaves_soon).then_some(Duration::from_secs(5))
     }
 }
 
@@ -271,7 +318,7 @@ impl List {
 pub struct Transfers {
     pub list: List,
     /// The list as last told.
-    told: Vec<Job>,
+    told: (Vec<Job>, Vec<Leaves>),
     /// A look at it is due.
     looking: bool,
     /// The window that shows it was started from here, when, and whether the
@@ -298,6 +345,19 @@ impl Server {
             }
             // The next look tells it.
             Say::At(at) => return self.transfers.list.at(client, job, at),
+            Say::Stage { way, onto, drive } => match self.transfers.list.stage(client, job, &way, &onto, &drive) {
+                Some(told) => told,
+                None => {
+                    let message = "that job has not begun".into();
+                    return self.bus_send(client, ServerMsg::Error { serial, code: ErrorCode::Failed, message });
+                }
+            },
+            Say::File { path, opens } => {
+                if path.starts_with('/') && path.len() <= MAX_PATH {
+                    self.transfers.list.leaves(client, job, path, opens);
+                }
+                return;
+            }
             Say::End { how, why, notice } => {
                 if !notice.is_empty() {
                     let req = crate::notify::Request {
@@ -350,6 +410,16 @@ impl Server {
             }
             return self.bus_send(client, ServerMsg::Done { serial });
         }
+        if let Act::Open | Act::Reveal = act {
+            let program = if act == Act::Open { "vergence-open" } else { "vergence-files" };
+            let started = match self.transfers.list.file_of(id, act) {
+                Some(path) => {
+                    crate::spawn(std::process::Command::new(program).arg(path)).map(|_| ()).map_err(|e| e.to_string())
+                }
+                None => Err("it left no file to open".into()),
+            };
+            return self.bus_send(client, started.map_or_else(|e| refused(&e), |()| ServerMsg::Done { serial }));
+        }
         match self.transfers.list.act(id, act) {
             Some(told) => {
                 self.bus_send(client, ServerMsg::Done { serial });
@@ -366,7 +436,8 @@ impl Server {
 
     /// The topic's state for a new subscriber.
     pub fn bus_transfers(&self) -> ServerMsg {
-        ServerMsg::Transfers { serial: 0, jobs: self.transfers.told.clone() }
+        let (jobs, files) = self.transfers.told.clone();
+        ServerMsg::Transfers { serial: 0, jobs, files }
     }
 
     fn transfers_moved(&mut self, told: Vec<Told>) {
@@ -413,11 +484,11 @@ impl Server {
             self.energy.holds.set(Holder::Transfers, hold);
             self.holds_changed();
         }
-        let jobs = self.transfers.list.told();
-        if jobs == self.transfers.told {
+        let now = (self.transfers.list.told(), self.transfers.list.files());
+        if now == self.transfers.told {
             return;
         }
-        self.transfers.told = jobs;
+        self.transfers.told = now;
         let m = self.bus_transfers();
         for id in self.bus_subscribers(Topic::Transfers) {
             self.bus_send(id, m.clone());
@@ -506,6 +577,50 @@ mod tests {
         assert_eq!(l.act(a, Act::Cancel), Some(vec![(1, 1, Ask::Cancel)]));
         assert_eq!(l.act(a, Act::Clear), None, "not over yet");
         assert_eq!(l.act(99, Act::Cancel), None);
+    }
+
+    /// A download for a stick: kept on the computer while it comes, which
+    /// takes no turn; then in line for the stick.
+    #[test]
+    fn a_second_stage_waits_behind_those_in_line() {
+        let (mut l, t) = (List::default(), Instant::now());
+        l.begin(1, 1, "d", onto(""), t).unwrap();
+        l.begin(2, 1, "a", onto("sdb"), t).unwrap();
+        l.begin(3, 1, "b", onto("sdb"), t).unwrap();
+        l.at(1, 1, At { done: 9, total: 9, ..Default::default() });
+        let sdb = ["sdb".to_string()];
+        assert_eq!(l.stage(1, 1, "Copying to USB", &sdb, "USB"), Some(vec![(1, 1, Ask::Wait)]));
+        assert_eq!(state(&l, 1), Some(State::Waiting));
+        assert_eq!(l.end(2, 1, State::Done, "", false, (t, 0)), vec![(3, 1, Ask::Go)]);
+        assert_eq!(l.end(3, 1, State::Done, "", false, (t, 0)), vec![(1, 1, Ask::Go)]);
+        l.tick(t + SHOWN_AFTER);
+        let j = l.told();
+        assert_eq!((j[0].way.as_str(), j[0].drive.as_str(), j[0].at.done), ("Copying to USB", "USB", 0));
+        assert_eq!(l.stage(9, 1, "", &sdb, ""), None);
+        // With nobody there, at once.
+        l.begin(4, 1, "e", onto(""), t).unwrap();
+        assert_eq!(l.stage(4, 1, "", &["sdc".to_string()], ""), Some(vec![(4, 1, Ask::Go)]));
+    }
+
+    #[test]
+    fn what_left_a_file_stays_until_it_is_cleared() {
+        let (mut l, t) = (List::default(), Instant::now());
+        for (c, opens) in [(1, true), (2, false)] {
+            l.begin(c, 1, "d", Begin { opens: false, ..onto("") }, t).unwrap();
+            l.leaves(c, 1, format!("/d/{c}"), opens);
+        }
+        let (a, b) = (id(&l, 1), id(&l, 2));
+        assert!(l.files().is_empty() && l.file_of(a, Act::Open).is_none(), "not there yet");
+        // However soon it was over.
+        l.end(1, 1, State::Done, "", false, (t, 0));
+        l.end(2, 1, State::Done, "", false, (t, 0));
+        l.tick(t + KEPT * 10);
+        assert_eq!(l.files(), [Leaves { id: a, opens: true }, Leaves { id: b, opens: false }]);
+        assert!(l.next_look().is_none());
+        assert_eq!((l.file_of(a, Act::Open), l.file_of(a, Act::Reveal)), (Some("/d/1"), Some("/d/1")));
+        assert_eq!((l.file_of(b, Act::Open), l.file_of(b, Act::Reveal)), (None, Some("/d/2")));
+        assert_eq!(l.act(a, Act::Clear), Some(vec![]));
+        assert!(l.file_of(a, Act::Reveal).is_none());
     }
 
     #[test]

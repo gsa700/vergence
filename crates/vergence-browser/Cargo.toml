@@ -13,6 +13,7 @@ description = "Navigate, Vergence's web browser: web views from vergence-web in 
 vergence-look.workspace = true
 vergence-protocol.workspace = true
 vergence-scene.workspace = true
+vergence-types.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true
 # desktop.toml found and read as every program does.

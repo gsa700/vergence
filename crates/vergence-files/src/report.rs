@@ -278,13 +278,7 @@ fn tell(
 
 /// The window that shows the list, in front.
 pub(crate) fn show() {
-    std::thread::spawn(|| {
-        use vergence_protocol::transfers::Act;
-        let Ok(mut bus) = Client::connect("vergence-files-work") else { return };
-        if bus.speaks(TRANSFERS) {
-            let _ = bus.request(|serial| ClientMsg::TransferAct { serial, id: 0, act: Act::Show });
-        }
-    });
+    vergence_widgets::transfers::show("vergence-files-work");
 }
 
 #[cfg(test)]

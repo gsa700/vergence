@@ -31,13 +31,16 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use vergence_protocol::{
     Client,
     bus::{ClientMsg, OutputInfo, ServerMsg, Topic},
     sock,
+    transfers::{self, Ask as Turn, At, Begin, Say, State},
     web::{self, Keep, ListStatus, ProtectionState, Remembered, Security, WebEvent, WebRequest},
     window::{GestureKind, WinEvent, WinRequest},
     wire::FrameReader,
@@ -48,6 +51,7 @@ use vergence_web::{
     certs::{self, Accepteds},
     filters::{Filter, Manager, Store},
     host::{KeepHost, ServerHost, Shown, handle_event},
+    landing::{self, Drive, Work},
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
     repeat::KeyRepeat,
@@ -243,7 +247,7 @@ const LIST_EVERY: Duration = Duration::from_millis(250);
 struct Saving {
     number: u32,
     /// The program that hears of it: the one whose view began it, or, that
-    /// one gone, another of the same app.
+    /// one gone, another of the same app, or NOBODY.
     program: u64,
     /// Saved where the program said, and in the downloads' list (a page's
     /// source read for an editor is saved and not listed).
@@ -253,6 +257,50 @@ struct Saving {
     /// once it is saved (vergence_types::origin).
     url: String,
     page: String,
+    /// In the desktop's list too (Transfers), which can stop it with no
+    /// program of ours left; how far it was said to be there, and when.
+    told: bool,
+    said: (At, Instant),
+    /// Where it goes in the end, and whether over a file that was there.
+    to: PathBuf,
+    replaces: bool,
+    /// The drive people pull out that is on, and where the download is kept
+    /// on its way there (landing.rs).
+    drive: Option<Drive>,
+    held: Option<PathBuf>,
+}
+
+/// The program of a download whose own is gone, with no other of its app:
+/// their numbers begin at 1.
+const NOBODY: u64 = 0;
+
+/// A download that has come, on its way to its drive.
+struct Landing {
+    number: u32,
+    program: u64,
+    url: String,
+    page: String,
+    to: PathBuf,
+    replaces: bool,
+    held: Option<PathBuf>,
+    drive: Drive,
+    /// Its turn was asked for by this serial, and has come.
+    serial: u32,
+    going: bool,
+    work: Arc<Work>,
+    said: At,
+}
+
+/// How a listed download ended.
+enum Ending {
+    Saved(PathBuf),
+    Canceled,
+    Failed(String),
+    /// Not where it was to go: what happened, and where it is instead.
+    Aside {
+        notice: String,
+        at: Option<PathBuf>,
+    },
 }
 
 struct Service {
@@ -265,6 +313,10 @@ struct Service {
     joining: HashMap<u32, u32>,
     /// Downloads, by WebKit's id for them.
     downloads: HashMap<usize, Saving>,
+    /// Those that have come and are not on their drives yet; they are looked
+    /// at a few times a second.
+    landings: Vec<Landing>,
+    landings_watched: bool,
     next_download: u32,
     /// The downloads' list (downloads.rs): one for every program. As last
     /// written, and when it was last told.
@@ -667,14 +719,19 @@ impl Service {
                 if let Some(p) = self.programs.get_mut(&program) {
                     p.lists = true;
                 }
+                // Those that went on with nobody are its own now.
+                let programs = self.downloads.values_mut().map(|s| &mut s.program);
+                for p in programs.chain(self.landings.iter_mut().map(|l| &mut l.program)) {
+                    if *p == NOBODY {
+                        *p = program;
+                    }
+                }
                 let e = self.downloads_event(program);
                 self.send(program, &e);
                 return true;
             }
             WebRequest::CancelDownload { id } => {
-                if let Some(s) = self.downloads.values().find(|s| s.listed && s.number == id) {
-                    s.download.cancel();
-                }
+                self.cancel_download(id);
                 return true;
             }
             WebRequest::RemoveDownload { id } => {
@@ -2499,19 +2556,248 @@ impl Service {
     fn save_download(&mut self, program: u64, number: u32, path: &str, listed: bool) {
         // Listed only for a program that shows the list.
         let listed = listed && self.programs.get(&program).is_some_and(|p| p.lists);
+        let told = listed && self.tells();
+        let coming = self.guard.paths.as_ref().map(|p| p.coming.clone());
         let Some(s) = self.downloads.values_mut().find(|s| s.program == program && s.number == number) else {
             return;
         };
-        if path.starts_with('/') {
-            s.download.save(path);
-            if listed {
-                s.listed = true;
-                let url = s.url.clone();
-                self.list.begin(number, path, &url, now_secs());
-                self.downloads_changed();
+        if !path.starts_with('/') {
+            return s.download.cancel();
+        }
+        s.to = PathBuf::from(path);
+        s.replaces = s.to.symlink_metadata().is_ok();
+        if told {
+            s.drive = landing::drive_of(&s.to);
+            let holds = s.drive.is_some();
+            s.held = coming.filter(|_| holds).and_then(|dir| landing::place(&dir, number, s.download.length()));
+        }
+        match s.held.as_ref().and_then(|h| h.to_str()) {
+            Some(held) => s.download.save(held),
+            None => s.download.save(path),
+        }
+        if !listed {
+            return;
+        }
+        (s.listed, s.told) = (true, told);
+        let url = s.url.clone();
+        let begin = Begin {
+            title: file_name(&s.to),
+            way: format!("From {} to {}", site_of(s), folder_name(&s.to)),
+            drive: s.drive.as_ref().map(|d| d.name.clone()).unwrap_or_default(),
+            // (WebKit has no way to pause one; and Navigate's own button shows
+            // it already, so no window opens for it.)
+            ..Begin::default()
+        };
+        self.list.begin(number, path, &url, now_secs());
+        if told {
+            self.say(number, Say::Begin(begin));
+        }
+        self.downloads_changed();
+    }
+
+    /// The desktop lists downloads (Transfers): they can be seen and stopped
+    /// there, so they need no program of ours.
+    fn tells(&self) -> bool {
+        self.server.borrow().speaks(transfers::DOWNLOADS)
+    }
+
+    /// Something said of a download to the desktop's list; the serial.
+    fn say(&self, number: u32, say: Say) -> u32 {
+        let mut server = self.server.borrow_mut();
+        let serial = server.next_serial();
+        let _ = server.send(&ClientMsg::Transfer { serial, job: number, say });
+        serial
+    }
+
+    /// Stopped by the person, from here or from Transfers.
+    fn cancel_download(&mut self, number: u32) {
+        if let Some(s) = self.downloads.values().find(|s| s.listed && s.number == number) {
+            // (WebKit says when it is over.)
+            return s.download.cancel();
+        }
+        let Some(i) = self.landings.iter().position(|l| l.number == number) else { return };
+        if self.landings[i].going {
+            self.landings[i].work.stop.store(true, Relaxed);
+            return;
+        }
+        let l = self.landings.remove(i);
+        if let Some(held) = &l.held {
+            let _ = std::fs::remove_file(held);
+        }
+        self.download_over(number, l.program, true, Ending::Canceled);
+    }
+
+    /// Download `s` has come, all of it: now to its drive.
+    fn land(&mut self, s: Saving, drive: Drive) {
+        let mut l = Landing {
+            number: s.number,
+            program: s.program,
+            url: s.url,
+            page: s.page,
+            to: s.to,
+            replaces: s.replaces,
+            held: s.held,
+            serial: 0,
+            going: false,
+            work: Arc::default(),
+            said: At::default(),
+            drive,
+        };
+        // Written there already, it takes no turn: only its end is waited for.
+        let waits = l.held.is_some();
+        if waits {
+            let way = format!("Copying to {}", l.drive.name);
+            let (onto, drive) = (vec![l.drive.disk.clone()], l.drive.name.clone());
+            l.serial = self.say(l.number, Say::Stage { way, onto, drive });
+        }
+        let number = l.number;
+        self.landings.push(l);
+        if !waits {
+            self.landing_goes(number);
+        }
+        self.look_at_landings();
+        if !self.landings_watched {
+            self.landings_watched = true;
+            let me = self.me.clone();
+            vergence_web::every(
+                LIST_EVERY.as_millis() as u32,
+                Box::new(move || {
+                    let Some(s) = me.upgrade() else { return false };
+                    let mut s = s.borrow_mut();
+                    s.look_at_landings();
+                    s.landings_watched = !s.landings.is_empty();
+                    s.landings_watched
+                }),
+            );
+        }
+    }
+
+    /// Its turn has come.
+    fn landing_goes(&mut self, number: u32) {
+        let Some(l) = self.landings.iter_mut().find(|l| l.number == number && !l.going) else { return };
+        l.going = true;
+        let (url, page) = (l.url.clone(), l.page.clone());
+        let ours = move |at: &Path| make_theirs(at, &url, &page);
+        let (held, disk, work) = (l.held.clone(), l.drive.disk.clone(), l.work.clone());
+        if let Err(e) = landing::start(held, l.to.clone(), l.replaces, disk, work, ours) {
+            *l.work.end.lock().unwrap_or_else(|e| e.into_inner()) = Some(landing::End::Failed(e.to_string()));
+        }
+    }
+
+    /// How far those on their way to a drive are, told; what is over, ended.
+    fn look_at_landings(&mut self) {
+        let mut over = Vec::new();
+        let mut says = Vec::new();
+        let mut changed = false;
+        for l in &mut self.landings {
+            if let Some(end) = l.work.end.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                over.push((l.number, end));
+                continue;
             }
-        } else {
-            s.download.cancel();
+            let w = &l.work;
+            let at = At {
+                done: w.done.load(Relaxed),
+                total: w.total.load(Relaxed),
+                finishing: w.finishing.load(Relaxed),
+                ..At::default()
+            };
+            let name = &l.drive.name;
+            let words = match (l.going, at.finishing) {
+                (false, _) => format!("Waiting for {name}"),
+                (true, false) => format!("Copying to {name}"),
+                (true, true) => format!("Finishing writing to {name}"),
+            };
+            self.list.stage(l.number, &words);
+            let part = at.done as f64 / at.total.max(1) as f64;
+            changed |= self.list.progress(l.number, part, Some((at.done, at.total)));
+            if at != l.said {
+                l.said = at.clone();
+                changed = true;
+                says.push((l.number, at));
+            }
+        }
+        for (number, at) in says {
+            self.say(number, Say::At(at));
+        }
+        for (number, end) in over {
+            self.landed(number, end);
+        }
+        if changed {
+            self.tell_downloads();
+        }
+    }
+
+    fn landed(&mut self, number: u32, end: landing::End) {
+        let Some(i) = self.landings.iter().position(|l| l.number == number) else { return };
+        let l = self.landings.remove(i);
+        let drive = &l.drive.name;
+        let name = file_name(&l.to);
+        let notice = match end {
+            landing::End::There(at) => {
+                if let Some(held) = &l.held {
+                    let _ = std::fs::remove_file(held);
+                }
+                return self.download_over(number, l.program, true, Ending::Saved(at));
+            }
+            landing::End::Stopped => {
+                if let Some(held) = &l.held {
+                    let _ = std::fs::remove_file(held);
+                }
+                return self.download_over(number, l.program, true, Ending::Canceled);
+            }
+            landing::End::PulledOut => format!("“{drive}” was pulled out too early"),
+            landing::End::Failed(why) => format!("“{name}” could not be put on “{drive}”: {why}"),
+        };
+        // It came whole, and coming again could take hours: it is not lost
+        // with the drive.
+        let at = l.held.as_deref().and_then(|held| landing::keep(held, &name));
+        self.download_over(number, l.program, true, Ending::Aside { notice, at });
+    }
+
+    /// A listed download is over: in our list, and in the desktop's (`told`),
+    /// and its program hears of it, or, with none, the person does.
+    fn download_over(&mut self, number: u32, program: u64, told: bool, end: Ending) {
+        let name = self.list.entries.iter().find(|e| e.id == number).map(|e| file_name(Path::new(&e.path)));
+        let name = name.unwrap_or_default();
+        let nobody = !self.programs.contains_key(&program);
+        // What the program is told; and for the desktop's list how it went,
+        // why, and what a notification is to say.
+        let words = |at: &Path| at.to_string_lossy().into_owned();
+        let (saved, error, how, why, notice) = match end {
+            Ending::Saved(at) => {
+                let notice = if nobody { "Download finished" } else { "" };
+                (Some(at), String::new(), State::Done, name, notice.to_string())
+            }
+            Ending::Canceled => (None, String::new(), State::Canceled, String::new(), String::new()),
+            Ending::Failed(e) => {
+                let (why, notice) = if nobody { (format!("{name}: {e}"), "Download failed") } else { (e.clone(), "") };
+                (None, e, State::Failed, why, notice.to_string())
+            }
+            Ending::Aside { notice, at: Some(at) } => {
+                let why = format!("“{}” is in {} instead.", file_name(&at), folder_name(&at));
+                (Some(at), String::new(), State::Failed, why, notice)
+            }
+            Ending::Aside { notice, at: None } => {
+                (None, notice.clone(), State::Failed, format!("“{name}” was not finished."), notice)
+            }
+        };
+        let size = saved.as_ref().and_then(|at| at.metadata().ok()).map_or(0, |m| m.len());
+        let path = saved.as_deref().map(words).unwrap_or_default();
+        if self.list.ended(number, &path, &error, size, now_secs()) {
+            self.downloads_changed();
+        }
+        // Said by the desktop already, it is not said by the program again.
+        if notice.is_empty() || !told {
+            self.send(program, &WebEvent::DownloadDone { download: number, path: path.clone(), error });
+        }
+        if told {
+            if !path.is_empty() {
+                let opens = !vergence_types::origin::is_program(&file_name(Path::new(&path)));
+                self.say(number, Say::File { path, opens });
+                // A quick one may never have said how large it is.
+                self.say(number, Say::At(At { done: size, total: size, ..At::default() }));
+            }
+            self.say(number, Say::End { how, why, notice });
         }
     }
 
@@ -2522,7 +2808,8 @@ impl Service {
         let others = self.programs.get(&program).is_some_and(|me| {
             self.programs.iter().any(|(id, q)| *id != program && q.welcomed && q.app_id == me.app_id && q.pid != me.pid)
         });
-        WebEvent::Downloads { downloads: self.list.entries.clone(), others }
+        // In the desktop's list, they need none of its windows.
+        WebEvent::Downloads { downloads: self.list.entries.clone(), others: others || self.tells() }
     }
 
     /// The downloads' list told to every program.
@@ -2587,15 +2874,17 @@ impl Service {
         // Its downloads in the list go on with another program of the same
         // app, which hears of their end and shows the same list: closing a
         // tab is not canceling what it was fetching. With none left, nobody
-        // could see them or stop them: they end, and the list says why. One
-        // not in the list (never answered, or a page's source) has nobody
-        // left it was for.
+        // could see them or stop them but in the desktop's own list: they go
+        // on there, or, where it has none, end, and our list says why. One not
+        // in the list (never answered, or a page's source) has nobody left it
+        // was for.
         let heir =
             app_id.and_then(|a| self.programs.iter().find(|(_, q)| q.welcomed && q.app_id == a).map(|(id, _)| *id));
         let mut closed = false;
         for s in self.downloads.values_mut().filter(|s| s.program == program) {
             match heir {
                 Some(h) if s.listed => s.program = h,
+                None if s.told => s.program = NOBODY,
                 _ => {
                     if s.listed {
                         closed |= self.list.ended(s.number, "", vergence_web::downloads::CLOSED, 0, now_secs());
@@ -2603,6 +2892,9 @@ impl Service {
                     s.download.cancel();
                 }
             }
+        }
+        for l in self.landings.iter_mut().filter(|l| l.program == program) {
+            l.program = heir.unwrap_or(NOBODY);
         }
         if closed {
             self.downloads_changed();
@@ -2624,6 +2916,16 @@ impl Service {
                     self.send(program, &WebEvent::Opened { view: number });
                 }
             }
+            // The desktop's list would not have it in line: it takes no turn.
+            ServerMsg::Error { serial, .. } if self.landings.iter().any(|l| l.serial == serial && !l.going) => {
+                let number = self.landings.iter().find(|l| l.serial == serial).map(|l| l.number);
+                number.into_iter().for_each(|n| self.landing_goes(n));
+            }
+            ServerMsg::TransferAsk { job, ask } => match ask {
+                Turn::Go => self.landing_goes(job),
+                Turn::Cancel => self.cancel_download(job),
+                Turn::Wait | Turn::Pause | Turn::Other(_) => {}
+            },
             ServerMsg::Error { serial, message, .. } => {
                 if let Some(window) = self.joining.remove(&serial)
                     && let Some(v) = self.views.remove(&window)
@@ -2876,56 +3178,52 @@ impl Service {
                             self.tell_downloads();
                         }
                     }
+                    let (done, total) = bytes.unwrap_or_default();
+                    let at = At { done, total, ..At::default() };
+                    if let Some(s) = self.downloads.get_mut(d)
+                        && s.told
+                        && s.said.0 != at
+                        && s.said.1.elapsed() >= LIST_EVERY
+                    {
+                        s.said = (at.clone(), Instant::now());
+                        let number = s.number;
+                        self.say(number, Say::At(at));
+                    }
                     continue;
                 }
                 Change::DownloadDone(d, path, error) => {
-                    // A download is the person's file, not Navigate's data: the
-                    // modes their session would give it (the service's own
-                    // umask is owner-only).
-                    if error.is_empty() && !path.is_empty() {
-                        use std::os::unix::fs::PermissionsExt;
-                        let mode = 0o666 & !SESSION_UMASK.load(std::sync::atomic::Ordering::Relaxed);
-                        if let Ok(m) = std::fs::symlink_metadata(path)
-                            && m.is_file()
-                        {
-                            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-                            // Marked as from the web: the desktop asks before running
-                            // anything that comes of it, saying where it came from.
-                            if let Some(s) = self.downloads.get(d) {
-                                // A blob: or data: address names nothing; the page does.
-                                let url = if s.url.starts_with("blob:") || s.url.starts_with("data:") {
-                                    s.page.clone()
-                                } else {
-                                    s.url.clone()
-                                };
-                                let mark = vergence_types::origin::Mark {
-                                    url,
-                                    referrer: s.page.clone(),
-                                    when: vergence_types::origin::now(),
-                                    by: "navigate".into(),
-                                };
-                                if let Err(e) = vergence_types::origin::write(std::path::Path::new(path), &mark) {
-                                    eprintln!("vergence-web: the download's origin was not kept ({e})");
-                                }
-                            }
-                        }
+                    let Some(s) = self.downloads.remove(d) else { continue };
+                    let saved = error.is_empty() && !path.is_empty();
+                    if saved {
+                        make_theirs(Path::new(path), &s.url, &s.page);
                     }
-                    if let Some(s) = self.downloads.remove(d) {
-                        // The list first: the program that hears of the end
-                        // finds it there as it ended.
-                        if s.listed {
-                            let saved = error.is_empty() && !path.is_empty();
-                            let size = if saved { std::fs::metadata(path).map_or(0, |m| m.len()) } else { 0 };
-                            let at = if saved { path.as_str() } else { "" };
-                            if self.list.ended(s.number, at, error, size, now_secs()) {
-                                self.downloads_changed();
-                            }
-                        }
-                        out.push((
-                            s.program,
-                            WebEvent::DownloadDone { download: s.number, path: path.clone(), error: error.clone() },
-                        ));
+                    if !s.listed {
+                        let (path, error) = (path.clone(), error.clone());
+                        out.push((s.program, WebEvent::DownloadDone { download: s.number, path, error }));
+                        continue;
                     }
+                    // What was told before it goes first.
+                    for (p, e) in out.drain(..) {
+                        self.send(p, &e);
+                    }
+                    if saved {
+                        match s.drive.clone() {
+                            Some(drive) => self.land(s, drive),
+                            None => self.download_over(s.number, s.program, s.told, Ending::Saved(path.into())),
+                        }
+                        continue;
+                    }
+                    if let Some(held) = &s.held {
+                        let _ = std::fs::remove_file(held);
+                    }
+                    let end = match &s.drive {
+                        _ if error.is_empty() => Ending::Canceled,
+                        Some(d) if s.held.is_none() && !vergence_media::drives::is_there(&d.disk) => {
+                            Ending::Aside { notice: format!("“{}” was pulled out too early", d.name), at: None }
+                        }
+                        _ => Ending::Failed(error.clone()),
+                    };
+                    self.download_over(s.number, s.program, s.told, end);
                     continue;
                 }
                 Change::State(id)
@@ -3370,7 +3668,23 @@ impl Service {
                     let name = d.name.clone();
                     out.push((program, WebEvent::Download { view, download: number, uri, name, mark }));
                     let (url, page) = (d.uri(), v.web.uri());
-                    self.downloads.insert(d.id(), Saving { number, program, listed: false, download: d, url, page });
+                    self.downloads.insert(
+                        d.id(),
+                        Saving {
+                            number,
+                            program,
+                            listed: false,
+                            download: d,
+                            url,
+                            page,
+                            told: false,
+                            said: (At::default(), Instant::now()),
+                            to: PathBuf::new(),
+                            replaces: false,
+                            drive: None,
+                            held: None,
+                        },
+                    );
                 }
                 Change::DownloadFailed(_, mark, error) => {
                     out.push((program, WebEvent::DownloadFailed { view, mark, error }))
@@ -3732,6 +4046,49 @@ fn gst_feature_rank(theirs: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
     value
 }
 
+/// A download is the person's file, not Navigate's data: it has the modes their
+/// session would give it (the service's own umask is owner-only), and is
+/// marked as from the web: the desktop asks before running anything that comes
+/// of it, saying where it came from.
+fn make_theirs(at: &Path, url: &str, page: &str) {
+    if !std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file()) {
+        return;
+    }
+    let mode = 0o666 & !SESSION_UMASK.load(Relaxed);
+    let _ = std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode));
+    // A blob: or data: address names nothing; the page does.
+    let named = !url.starts_with("blob:") && !url.starts_with("data:");
+    let mark = vergence_types::origin::Mark {
+        url: if named { url } else { page }.to_string(),
+        referrer: page.to_string(),
+        when: vergence_types::origin::now(),
+        by: "navigate".into(),
+    };
+    if let Err(e) = vergence_types::origin::write(at, &mark) {
+        eprintln!("vergence-web: the download's origin was not kept ({e})");
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The folder `path` is in, by its name for people.
+fn folder_name(path: &Path) -> String {
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    match std::env::var_os("HOME") {
+        Some(home) if dir == Path::new(&home) => "Home".into(),
+        _ => file_name(dir),
+    }
+}
+
+/// The site a download comes from: never its whole address, which may hold
+/// what is nobody else's to read.
+fn site_of(s: &Saving) -> String {
+    let host = [&s.url, &s.page].map(|u| protection::host_of(u)).into_iter().find(|h| !h.is_empty());
+    host.unwrap_or_else(|| "the page".into())
+}
+
 /// The umask the service was started with (downloads get its modes).
 static SESSION_UMASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0o022);
 
@@ -3801,6 +4158,7 @@ fn main() {
     // The one service now: what the last one was writing when it was ended.
     if let Some(p) = Paths::home() {
         p.remove_unfinished();
+        landing::clear_left(&p.coming);
     }
     let socket = web::socket_path();
     let server = match Client::connect("vergence-web") {
@@ -3831,6 +4189,8 @@ fn main() {
         views: HashMap::new(),
         joining: HashMap::new(),
         downloads: HashMap::new(),
+        landings: Vec::new(),
+        landings_watched: false,
         list: Paths::home().map(|p| vergence_web::downloads::List::load(&p.downloads)).unwrap_or_default(),
         list_kept: None,
         list_told: Instant::now(),
@@ -4103,8 +4463,14 @@ fn main() {
                     vergence_web::debug("this program was replaced (an install): ending once nothing is open");
                 }
                 ticks = ticks.wrapping_add(1);
-                let held =
-                    (s.programs.len(), s.views.len(), s.downloads.len(), s.guard.busy, s.leaving.len(), s.checks.len());
+                let held = (
+                    s.programs.len(),
+                    s.views.len(),
+                    s.downloads.len() + s.landings.len(),
+                    s.guard.busy,
+                    s.leaving.len(),
+                    s.checks.len(),
+                );
                 if held != (0, 0, 0, false, 0, 0) {
                     if held != last_held {
                         vergence_web::debug(&format!(

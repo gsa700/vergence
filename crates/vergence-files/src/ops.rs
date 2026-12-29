@@ -480,9 +480,11 @@ impl Flushed {
             return Ok(());
         }
         let on_it = if self.whole {
-            synced(write_out(f, self.start, len, false))?;
+            synced(vergence_media::drives::write_out(f, self.start, len, false))?;
             match self.before.replace(len) {
-                Some(before) => synced(write_out(f, self.start - before, before, true)).map(|()| before)?,
+                Some(before) => {
+                    synced(vergence_media::drives::write_out(f, self.start - before, before, true)).map(|()| before)?
+                }
                 None => 0,
             }
         } else {
@@ -508,25 +510,6 @@ impl Flushed {
         }
         Ok(())
     }
-}
-
-/// A piece of a file sent on its way to the disk, and with `wait` there.
-#[cfg(target_os = "linux")]
-fn write_out(f: &fs::File, at: u64, len: u64, wait: bool) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32;
-    }
-    // WRITE; with WAIT_BEFORE and WAIT_AFTER.
-    let how = if wait { 7 } else { 2 };
-    // SAFETY: a descriptor held open here; no memory passed.
-    let r = unsafe { sync_file_range(f.as_raw_fd(), at as i64, len as i64, how) };
-    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn write_out(f: &fs::File, _: u64, _: u64, wait: bool) -> io::Result<()> {
-    if wait { f.sync_data() } else { Ok(()) }
 }
 
 /// Before work that wrote to a drive people pull out is called done: all of

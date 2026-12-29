@@ -45,6 +45,21 @@ impl Mark {
     }
 }
 
+/// Whether a file by this name is a program: a list of
+/// downloads shows where it is, and does not open it (there is no warning
+/// before running one yet).
+pub fn is_program(name: &str) -> bool {
+    const PROGRAMS: [&str; 20] = [
+        "sh", "bash", "zsh", "run", "bin", "appimage", "exe", "msi", "bat", "cmd", "com", "desktop", "jar", "py", "pl",
+        "rb", "xbps", "deb", "rpm", "ps1",
+    ];
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => PROGRAMS.contains(&ext.to_ascii_lowercase().as_str()),
+        // No ending at all: could be anything; a program is the careful guess.
+        _ => true,
+    }
+}
+
 /// The longest value kept or read (an address).
 const MAX_VALUE: usize = 4096;
 
@@ -208,6 +223,16 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_are_shown_not_run() {
+        for p in ["setup.exe", "install.sh", "Tool.AppImage", "thing.desktop", "noending", "x.deb"] {
+            assert!(is_program(p), "{p}");
+        }
+        for f in ["photo.jpg", "paper.pdf", "music.flac", "archive.tar.gz", "notes.txt"] {
+            assert!(!is_program(f), "{f}");
+        }
+    }
 
     #[test]
     fn a_mark_is_written_read_copied_and_cleared() {
