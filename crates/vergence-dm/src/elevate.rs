@@ -215,7 +215,7 @@ impl Action {
             [action @ (crate::disks::ERASE | crate::disks::WRITE), rest @ ..] => {
                 Ok(Action::Disk { job: crate::disks::Job::parse(action, rest)?, found: None })
             }
-            [name, ..] => Err(format!("no such action: {name}")),
+            [name, ..] => Err(format!("{NO_SUCH}: {name}")),
             [] => Err("no action".into()),
         }
     }
@@ -575,6 +575,14 @@ pub fn random_id() -> u128 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_action_newer_than_vdm_asks_for_a_restart() {
+        let said = Action::parse(&w(&["disks.polish", "sdb"])).unwrap_err();
+        assert!(refused(said).contains("restart the computer"));
+        assert_eq!(refused("the drive is in use".into()), "the drive is in use");
+        assert_eq!(refused(String::new()), "not allowed");
+    }
+
     fn w(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
     }
@@ -793,6 +801,22 @@ pub fn write_image(
 }
 
 /// Asks, and hears how it ended; what vdm says before that goes to `between`.
+/// Why vdm would not, as a program tells it. An action it does not know is one
+/// newer than it: an update brings a new vdm, and the old one runs until the
+/// computer is started again.
+fn refused(said: String) -> String {
+    if said.is_empty() {
+        "not allowed".into()
+    } else if said.starts_with(NO_SUCH) {
+        "Vergence was updated: restart the computer to finish the update, then try again".into()
+    } else {
+        said
+    }
+}
+
+/// How vdm says that it does not know an action, before its name.
+const NO_SUCH: &str = "no such action";
+
 fn converse(
     words: &[&str],
     most: u64,
@@ -811,7 +835,7 @@ fn converse(
             Ok(FromVdm::Info(t) | FromVdm::Error(t)) => said = t,
             Ok(FromVdm::Done { ok: true, .. }) => return Ok(said),
             Ok(FromVdm::Done { ok: false, .. }) => {
-                return Err(if said.is_empty() { "not allowed".into() } else { said });
+                return Err(refused(said));
             }
             Ok(other) => between(&s, other)?,
             Err(e) => return Err(format!("vdm: {e}")),

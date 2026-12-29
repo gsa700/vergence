@@ -278,6 +278,11 @@ impl Program for Writing {
         self.app_id.into()
     }
 
+    /// Its place and size are its own, not those Disks' window had.
+    fn role(&self) -> String {
+        "write".into()
+    }
+
     fn view(&self, _: &Theme) -> Element<Msg> {
         let all = match &self.state {
             State::Asking => self.asking(),

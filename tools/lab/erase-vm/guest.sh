@@ -182,6 +182,48 @@ images() {
     check "vdm runs on" test -d /proc/$DAEMON
     cat /tmp/vdm.log
 }
+start_udisks() {
+    mkdir -p /run/dbus /run/udisks2 /run/media
+    dbus-daemon --system --fork
+    /usr/libexec/udisks2/udisksd --no-debug >/tmp/udisks.log 2>&1 &
+    sleep 2
+}
+
+# What the session mounts when it is plugged in; and a volume this kernel cannot
+# mount (by its mark a UFS, as on a FreeBSD installer), tried a few times only.
+mounts() {
+    local tries
+    tries() { grep -c "could not be mounted" /tmp/said; }
+    start_udisks
+    plug r; erase "$S" exfat GOOD; unplug r
+    plug q
+    echo 'start=2048, type=a5' | sfdisk -q "/dev/$S"; settle; appears "/dev/$V"
+    printf '\031\001\124\031' >/tmp/mark
+    { head -c 66908 /dev/zero; cat /tmp/mark; } >"/dev/$V"; sync
+    unplug q
+    drives-vm automount 150 >/tmp/said 2>&1 &
+    sleep 2
+    plug q again
+    check "it is taken for a UFS" test "$(blkid -p -o value -s TYPE "/dev/$V")" = ufs
+    sleep 20
+    check "in twenty seconds it is tried two or three times ($(tries))" eval '[ "$(tries)" -ge 2 ] && [ "$(tries)" -le 3 ]'
+    BAD=$S
+    plug r again
+    sleep 3
+    check "a good drive plugged in meanwhile is mounted" grep -q ' /run/media/root/GOOD exfat' /proc/mounts
+    umount /run/media/root/GOOD; unplug r
+    sleep 70
+    check "then no more ($(tries))" eval '[ "$(tries)" = 4 ] && said "left alone now"'
+    S=$BAD; unplug q; plug q again; sleep 4
+    check "plugged in again, it is tried again ($(tries))" test "$(tries)" -gt 4
+    while read -r l; do say "     $l"; done </tmp/said
+}
+
+if grep -qw vergence.part=mounts /proc/cmdline; then
+    mounts
+    echo over >&9
+    sleep 100
+fi
 if grep -qw vergence.part=image /proc/cmdline; then
     images
     sync
@@ -361,10 +403,7 @@ check "vdm runs on" test -d /proc/$DAEMON
 cat /tmp/vdm.log
 
 # udisks, as the session uses it.
-mkdir -p /run/dbus /run/udisks2 /run/media
-dbus-daemon --system --fork
-/usr/libexec/udisks2/udisksd --no-debug >/tmp/udisks.log 2>&1 &
-sleep 2
+start_udisks
 drives() { drives-vm "$@" >/tmp/said 2>&1; LAST=$?; cat /tmp/said; }
 at() { sed -n "s|^/dev/$1 \([^ ]*\) .*|\1|p" /proc/mounts; }
 plug l; erase "$S" exfat FIRST

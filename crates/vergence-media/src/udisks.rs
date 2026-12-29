@@ -1,8 +1,8 @@
 // udisks2 over the system bus (Linux).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vergence_dbus::client::{Client, bytes_str, lookup};
 use vergence_dbus::{Message, Value};
@@ -13,8 +13,51 @@ const FS: &str = "org.freedesktop.UDisks2.Filesystem";
 const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const LOOP: &str = "org.freedesktop.UDisks2.Loop";
-/// How often a failed mount is tried again when nothing else happens.
-const RETRY: Duration = Duration::from_secs(60);
+/// How often it looks when nothing happens.
+const LOOK: Duration = Duration::from_secs(60);
+/// How long after each failed mount it is tried again; then no more, until the
+/// drive is plugged in again. A mount refused because polkit was not up yet
+/// works by the second or third; one of a file system this kernel cannot mount
+/// never does.
+const AGAIN: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(60)];
+
+/// The mounts that failed: how often each did, and when it is tried again
+/// (None: not any more). Kept by time and not by what udisks tells: each try is
+/// itself told of (udisks adds a job and takes it away), so trying whenever
+/// something was told never ended.
+#[derive(Default)]
+struct Failed(HashMap<String, (usize, Option<Instant>)>);
+
+impl Failed {
+    fn may_try(&self, volume: &str, now: Instant) -> bool {
+        self.0.get(volume).is_none_or(|(_, at)| at.is_some_and(|at| now >= at))
+    }
+
+    /// Whether it will be tried again.
+    fn add(&mut self, volume: String, now: Instant) -> bool {
+        let f = self.0.entry(volume).or_default();
+        f.1 = AGAIN.get(f.0).map(|wait| now + *wait);
+        f.0 += 1;
+        f.1.is_some()
+    }
+
+    /// How long until the next is tried, or it is time to look anyway.
+    fn wait(&self, now: Instant) -> Duration {
+        self.0
+            .values()
+            .filter_map(|(_, at)| *at)
+            .map(|at| at.saturating_duration_since(now))
+            .min()
+            .unwrap_or(LOOK)
+            .min(LOOK)
+    }
+}
+
+/// A volume by its object and the kernel's number for its drive: another drive
+/// in its place, or the same plugged in again, is another volume.
+fn volume(path: &str, ifaces: &Value) -> String {
+    format!("{path} {}", device(ifaces).and_then(|d| sequence(&d)).unwrap_or_default())
+}
 
 /// Every object udisks has: (path, its interfaces' properties).
 fn objects(c: &mut Client) -> Result<Vec<(String, Value)>, String> {
@@ -107,13 +150,22 @@ fn label(ifaces: &Value) -> String {
 
 /// Mounts the file systems that are new since `seen` (and, the first time,
 /// those already there), and returns what is there now, less those whose
-/// mount failed: they are tried again next time (a mount refused because
-/// polkit was not up yet must not be given up on).
-fn mount_new(c: &mut Client, seen: Option<&HashSet<String>>, told: &dyn Fn(&str)) -> Result<HashSet<String>, String> {
+/// mount failed: `failed` says when they are tried again.
+fn mount_new(
+    c: &mut Client,
+    seen: Option<&HashSet<String>>,
+    failed: &mut Failed,
+    told: &dyn Fn(&str),
+) -> Result<HashSet<String>, String> {
     let all = objects(c)?;
-    let mut failed = HashSet::new();
+    let there: HashMap<&String, String> = all.iter().map(|(p, i)| (p, volume(p, i))).collect();
+    failed.0.retain(|v, _| there.values().any(|t| t == v));
     for (path, ifaces) in &all {
         if seen.is_some_and(|s| s.contains(path)) || !wants_mount(ifaces) || left_alone(ifaces) {
+            continue;
+        }
+        let volume = &there[path];
+        if !failed.may_try(volume, Instant::now()) {
             continue;
         }
         let m = Message::method_call(DEST, path, FS, "Mount", &[mount_options()]);
@@ -125,14 +177,15 @@ fn mount_new(c: &mut Client, seen: Option<&HashSet<String>>, told: &dyn Fn(&str)
                     .and_then(|a| a.first().and_then(|v| v.as_str().map(str::to_string)))
                     .unwrap_or_default();
                 told(&format!("media: {} mounted at {at}", label(ifaces)));
+                failed.0.remove(volume);
             }
             Err(e) => {
-                told(&format!("media: {} could not be mounted: {e}", label(ifaces)));
-                failed.insert(path.clone());
+                let then = if failed.add(volume.clone(), Instant::now()) { "" } else { "; it is left alone now" };
+                told(&format!("media: {} could not be mounted: {e}{then}", label(ifaces)));
             }
         }
     }
-    Ok(all.into_iter().map(|(p, _)| p).filter(|p| !failed.contains(p)).collect())
+    Ok(there.into_iter().filter(|(_, v)| !failed.0.contains_key(v)).map(|(p, _)| p.clone()).collect())
 }
 
 pub fn automount(told: &dyn Fn(&str)) {
@@ -151,19 +204,20 @@ fn watch(told: &dyn Fn(&str)) -> Result<(), String> {
     c.add_match(&format!("type='signal',sender='{DEST}',interface='org.freedesktop.DBus.ObjectManager'"))
         .map_err(|e| e.to_string())?;
     // What is plugged in at the session's start is mounted too.
-    let mut seen = mount_new(&mut c, None, told)?;
+    let mut failed = Failed::default();
+    let mut seen = mount_new(&mut c, None, &mut failed, told)?;
     told(&format!("media: watching udisks2 ({} objects)", seen.len()));
     loop {
-        // Quiet for a minute: look again anyway, for a mount that failed.
-        let Some(sig) = c.next_signal(RETRY).map_err(|e| e.to_string())? else {
-            seen = mount_new(&mut c, Some(&seen), told)?;
+        // Quiet: a mount that failed is tried again when it is time.
+        let Some(sig) = c.next_signal(failed.wait(Instant::now())).map_err(|e| e.to_string())? else {
+            seen = mount_new(&mut c, Some(&seen), &mut failed, told)?;
             continue;
         };
         if sig.member.as_deref() == Some("InterfacesAdded") || sig.member.as_deref() == Some("InterfacesRemoved") {
             // A drive's partitions and file systems come one after another.
             std::thread::sleep(Duration::from_millis(400));
             while c.next_signal(Duration::from_millis(100)).map_err(|e| e.to_string())?.is_some() {}
-            seen = mount_new(&mut c, Some(&seen), told)?;
+            seen = mount_new(&mut c, Some(&seen), &mut failed, told)?;
         }
     }
 }
@@ -406,6 +460,26 @@ mod tests {
         assert!(!wants_mount(&ifaces(true, false, Some("/run/media/u/STICK"))), "mounted already");
         assert_eq!(mount_points(&ifaces(true, false, Some("/run/media/u/STICK"))), vec!["/run/media/u/STICK"]);
         assert_eq!(label(&ifaces(true, false, None)), "STICK");
+    }
+
+    #[test]
+    fn a_volume_that_cannot_be_mounted_is_left_alone_after_a_few_tries() {
+        let (mut f, start) = (Failed::default(), Instant::now());
+        let v = || "/block_devices/sda5 41".to_string();
+        assert!(f.may_try(&v(), start));
+        assert_eq!(f.wait(start), LOOK);
+        let mut now = start;
+        for wait in AGAIN {
+            assert!(f.add(v(), now));
+            assert!(!f.may_try(&v(), now + Duration::from_millis(500)), "not at the next thing told");
+            assert_eq!(f.wait(now), wait);
+            now += wait;
+            assert!(f.may_try(&v(), now));
+        }
+        assert!(!f.add(v(), now));
+        assert!(!f.may_try(&v(), now + Duration::from_secs(86_400)), "no more");
+        assert_eq!(f.wait(now), LOOK);
+        assert!(f.may_try("/block_devices/sda5 42", now), "plugged in again");
     }
 
     #[test]

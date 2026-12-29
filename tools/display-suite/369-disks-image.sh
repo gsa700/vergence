@@ -49,6 +49,13 @@ EOF
         sleep 0.5
     }
 
+    # Disks' own window first, large: its size is remembered, and is not the sheet's.
+    vctl spawn "env VERGENCE_DISKS_FIXTURE=$fixture $TARGET/vergence-disks" >/dev/null
+    wait_for 10 win_up vergence-disks || check 0 "Disks opened"
+    sleep 0.5; spstop -f "$TARGET/vergence-disks"
+    shut() { [ -z "$(sheet Disks)" ]; }
+    wait_for 5 shut || check 0 "Disks closed"
+
     vctl spawn "env PATH=$TARGET:$PATH VERGENCE_DISKS_FIXTURE=$fixture $TARGET/vergence-files $files" >/dev/null
     wait_for 10 win_up vergence-files || { check 0 "FileView opened"; return; }
     wait_for 5 has example-live; sleep 1
@@ -68,6 +75,8 @@ EOF
     check "$(yes_if "has 'Write “example-live-x86_64.iso” to a drive?' && has 'Everything on it will be lost: PHOTOS (FAT32, 32.0 GB)'")" "the image, and what is lost"
     check "$(yes_if "[ '$(vctl windows | grep -c '"vergence-disks"')' = 1 ]")" "alone, without Disks' own"
     sleep 0.6; shot MEM-1 sheet >/dev/null
+    set -- $(app_geo vergence-disks)
+    check "$(yes_if "[ '${3:-0}' = 460 ] && [ '${4:-999}' -lt 320 ]")" "as large as its words, not as Disks was (${3:-}x${4:-})"
     press Write
     wait_for 5 has 'Your password is asked for first'
     sleep 0.6; shot MEM-1 waiting >/dev/null
