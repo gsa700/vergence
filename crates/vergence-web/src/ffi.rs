@@ -360,6 +360,7 @@ calls! {
     webkit_network_session_allow_tls_certificate_for_host: unsafe extern "C" fn(GPointer, GPointer, *const c_char);
     // A download of an address, as a link's (Save Link As, View Source).
     webkit_web_view_download_uri: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
+    webkit_network_session_download_uri: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
     webkit_web_view_get_back_forward_list: unsafe extern "C" fn(GPointer) -> GPointer;
     // A page's history both ways and the place in each of its pages, kept
     // when its tab is let go of and given back when it comes again.

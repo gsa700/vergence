@@ -198,10 +198,7 @@ impl Viewer {
             plan.len(),
             if plan.len() == 1 { "" } else { "s" }
         );
-        let from: Vec<PathBuf> = plan.iter().map(|(from, _)| from.clone()).collect();
-        let verb = if cut { "Moving" } else { "Copying" };
-        let about = report::About { pauses: true, ..report::About::of(verb, &from, &dir) };
-        self.start_job(words, about, move |p| ops::run_paste(&plan, cut, p));
+        self.start_told(words, move |p| report::paste(plan, &dir, cut, p));
     }
 
     /// Whether nothing more can begin here: a job goes on that the session's
@@ -235,6 +232,15 @@ impl Viewer {
         about: report::About,
         work: impl FnOnce(&Arc<ops::Progress>) -> (ops::Done, Option<String>) + Send + 'static,
     ) {
+        self.start_told(words, move |p| report::told(about, p, || work(p)));
+    }
+
+    /// The same of work that tells the session's list of itself.
+    fn start_told(
+        &mut self,
+        words: String,
+        work: impl FnOnce(&Arc<ops::Progress>) -> (ops::Done, Option<String>) + Send + 'static,
+    ) {
         let progress = Arc::new(ops::Progress::default());
         let result: JobResult = Arc::default();
         let (p, r, waker) = (progress.clone(), result.clone(), self.waker.clone());
@@ -250,7 +256,7 @@ impl Viewer {
                     }
                 }
             });
-            let out = report::told(about, &p, || work(&p));
+            let out = work(&p);
             *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
             ticking.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(w) = waker {

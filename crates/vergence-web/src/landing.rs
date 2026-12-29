@@ -68,6 +68,14 @@ pub fn clear_left(dir: &Path) {
     }
 }
 
+/// Whether less came than the site said it would send (`length`; 0: it did
+/// not say): WebKit takes a connection that breaks off for the end of the
+/// file. Sent packed, a file may be a little shorter than what was sent.
+pub fn cut_off(at: &Path, length: u64) -> bool {
+    let came = at.metadata().map_or(0, |m| m.len());
+    came.saturating_add(1024 + length / 1000) < length
+}
+
 /// How far the work on the drive is, shared with its thread.
 #[derive(Debug, Default)]
 pub struct Work {
@@ -207,7 +215,7 @@ fn settle(at: &Path, work: &Work) -> io::Result<()> {
 }
 
 /// `path`, or with a number before its ending where that is taken.
-fn free(path: &Path) -> PathBuf {
+pub fn free(path: &Path) -> PathBuf {
     let taken = |p: &Path| p.symlink_metadata().is_ok();
     if !taken(path) {
         return path.to_path_buf();
@@ -262,6 +270,17 @@ mod tests {
         let mut left: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         left.sort();
         assert_eq!(left, ["a (2).iso", "a.iso", "held"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn half_a_file_is_not_a_whole_one() {
+        let d = folder("cut");
+        fs::write(d.join("a"), vec![0; 1_500_000]).unwrap();
+        assert!(cut_off(&d.join("a"), 3_000_000) && cut_off(&d.join("none"), 3_000_000));
+        assert!(!cut_off(&d.join("a"), 1_500_000) && !cut_off(&d.join("a"), 0), "whole, or nobody knows");
+        fs::write(d.join("b"), "tiny").unwrap();
+        assert!(!cut_off(&d.join("b"), 24), "sent packed");
         let _ = fs::remove_dir_all(&d);
     }
 

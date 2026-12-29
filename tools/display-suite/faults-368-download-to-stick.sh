@@ -88,7 +88,7 @@ EOF
     check "$(yes_if "wait_for 12 lists 'pulled out too early.*vg-four.zip.* is in Home instead'")" "the drive pulled out: it is said, and where the download is"
     check "$(yes_if "whole '$HEADLESS_HOME/vg-four.zip'")" "it is there, whole"
     vctl tree > "$OUT/pulled.tree.txt"; vctl notes > "$OUT/notes.txt"
-    check "$(yes_if "grep -q 'was pulled out too early' '$OUT/notes.txt' && ! grep -q 'Download failed' '$OUT/notes.txt'")" "said once, by a notification"
+    check "$(yes_if "grep -q 'was pulled out too early' '$OUT/notes.txt' && ! grep -q 'was not downloaded' '$OUT/notes.txt'")" "said once, by a notification"
     vctl focus "$(app_index vergence-transfers)" >/dev/null; sleep 0.4
     shot MEM-1 pulled >/dev/null
 

@@ -43,6 +43,17 @@ class H(BaseHTTPRequestHandler):
                     self.wfile.write(b'l' * (SIZE // 300))
                     self.wfile.flush()
                     time.sleep(0.1)
+            elif self.path.startswith('/vg-twice'):
+                # Breaks off halfway the first time; whole the second.
+                H.twice = getattr(H, 'twice', 0) + 1
+                self.head('application/octet-stream', SIZE, 'vg-twice.bin')
+                for i in range(40):
+                    if i == 20 and H.twice == 1:
+                        self.close_connection = True
+                        return
+                    self.wfile.write(b't' * (SIZE // 40))
+                    self.wfile.flush()
+                    time.sleep(0.2)
             elif self.path.startswith('/vg-slow'):
                 # About eight seconds, so it is seen coming (and under the
                 # ten after which its end is told even with Navigate in front).
@@ -70,7 +81,7 @@ EOF
     kept=$OUT/downloads-list
     rm -rf "$state/navigate-tabs" "$state/navigate-tabs.states"
     rm -f "$kept"
-    rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin "$dl"/vg-long*.bin
+    rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin "$dl"/vg-long*.bin "$dl"/vg-twice*.bin
     nav() { vctl windows | grep '"vergence-browser"' | grep -v '"Navigate Settings"' | head -1 | cut -d' ' -f1; }
     nav_pid() { vctl windows | grep '"vergence-browser"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/'; }
     titled() { vctl windows | grep '"vergence-browser"' | grep -q "\"$1 — Navigate\""; }
@@ -254,6 +265,20 @@ EOF
     check "$(yes_if "wait_for 20 eval '[ \"\$(vctl notes | grep -c \"Download finished\")\" -gt $before ]'")" "one that ends with Navigate closed is told by a notification"
     wait_for 20 not spgrep -x vergence-web
     check "$(yes_if "head -1 '$kept' | grep -q '^done ' && lists 'button \"Show in FileView\"' && ! lists 'button \"Open\".*vg-slow'")" "its file is found from Transfers, with the web service gone"
+
+    # One the site breaks off, tried again from Transfers.
+    start "http://127.0.0.1:$port/vg-twice.bin"
+    wait_for 10 says 'downloading'
+    vctl focus "$(nav)" > /dev/null; sleep 0.3
+    vctl key ctrl+w > /dev/null
+    wait_for 5 not win_up vergence-browser
+    check "$(yes_if "wait_for 15 lists 'button \"Try Again\"' && vctl notes | grep -q 'vg-twice.bin” was not downloaded'")" "one the site broke off can be tried again, and is told by a notification"
+    vctl focus "$(app_index vergence-transfers)" > /dev/null; sleep 0.4
+    shot MEM-1 broken > /dev/null
+    does "Try Again"
+    check "$(yes_if "wait_for 8 lists 'button \"Cancel\"' && not lists 'button \"Try Again\"'")" "it comes again, with Navigate closed"
+    wait_for 20 not spgrep -x vergence-web
+    check "$(yes_if "[ \"\$(stat -c %s '$dl/vg-twice.bin')\" = 3000000 ] && [ \"\$(grep -c 'vg-twice.bin' '$kept')\" = 1 ] && head -1 '$kept' | grep -q '^done '")" "this time whole, in one row of Navigate's list too"
 
     # The service ended in the middle of one: the list says so.
     start "http://127.0.0.1:$port/vg-long.bin"

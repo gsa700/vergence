@@ -206,6 +206,8 @@ wait_for() {
 # fault place unmounts it), and a file already open there fails with EIO in
 # an app started with `env LD_PRELOAD=$FAULTLIB VERGENCE_FAULTS=$FAULTS/gone=gone:$FAULTS/pulled`
 # (an unmount alone leaves open files readable; a pulled stick does not).
+# plug: a drive in its place again, empty.
+plug() { rm -f "$FAULTS/pulled"; echo plug > "$FAULTS/control"; sleep 0.5; }
 unplug() { : > "$FAULTS/pulled"; echo unplug > "$FAULTS/control"; sleep 0.5; }
 # win_up <app>: whether one of the app's windows is shown.
 win_up() { vctl windows | grep -q "\"$1\""; }

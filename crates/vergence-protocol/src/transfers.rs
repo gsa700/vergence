@@ -16,6 +16,9 @@ pub const TRANSFERS: u32 = 78;
 /// ([`Say::Stage`]), and the file it leaves ([`Say::File`]).
 pub const DOWNLOADS: u32 = 79;
 
+/// The bus version in which one that failed can be tried again ([`Say::Again`]).
+pub const AGAIN: u32 = 80;
+
 /// The most bytes of the path of a file a job leaves.
 pub const MAX_PATH: usize = 4096;
 
@@ -98,6 +101,11 @@ pub enum Say {
     /// the list, or only see where it is (version 79). The job then stays in
     /// the list until it is cleared.
     File { path: String, opens: bool },
+    /// It can be tried again if it fails, said before its end (version 80).
+    /// The program then stays connected: asked to ([`Ask::Again`]), it begins
+    /// the job anew under the same number. It takes the offer back by an end
+    /// with Canceled.
+    Again,
 }
 
 /// A job as its program announces it.
@@ -140,6 +148,10 @@ pub enum Ask {
     Wait,
     Pause,
     Cancel,
+    /// One that failed is to begin anew, as offered ([`Say::Again`]).
+    Again,
+    /// Nobody wants that any more: it is out of the list.
+    Over,
     Other(u8),
 }
 
@@ -150,6 +162,8 @@ impl Ask {
             Ask::Wait => 2,
             Ask::Pause => 3,
             Ask::Cancel => 4,
+            Ask::Again => 5,
+            Ask::Over => 6,
             Ask::Other(v) => v,
         }
     }
@@ -160,6 +174,8 @@ impl Ask {
             2 => Ask::Wait,
             3 => Ask::Pause,
             4 => Ask::Cancel,
+            5 => Ask::Again,
+            6 => Ask::Over,
             v => Ask::Other(v),
         }
     }
@@ -178,6 +194,8 @@ pub enum Act {
     /// The file a job left opened, or shown in FileView (version 79).
     Open,
     Reveal,
+    /// One that failed tried again (version 80).
+    Again,
 }
 
 impl Act {
@@ -190,6 +208,7 @@ impl Act {
             Act::Show => 5,
             Act::Open => 6,
             Act::Reveal => 7,
+            Act::Again => 8,
         }
     }
 
@@ -202,6 +221,7 @@ impl Act {
             5 => Act::Show,
             6 => Act::Open,
             7 => Act::Reveal,
+            8 => Act::Again,
             _ => return Err(WireError::BadValue("job action")),
         })
     }
@@ -236,7 +256,11 @@ pub struct Job {
 
 impl Act {
     pub(crate) fn since(self) -> u32 {
-        if matches!(self, Act::Open | Act::Reveal) { DOWNLOADS } else { TRANSFERS }
+        match self {
+            Act::Again => AGAIN,
+            Act::Open | Act::Reveal => DOWNLOADS,
+            _ => TRANSFERS,
+        }
     }
 }
 
@@ -257,7 +281,11 @@ fn get_onto(d: &mut Decoder) -> Result<Vec<String>, WireError> {
 
 impl Say {
     pub(crate) fn since(&self) -> u32 {
-        if matches!(self, Say::Stage { .. } | Say::File { .. }) { DOWNLOADS } else { TRANSFERS }
+        match self {
+            Say::Again => AGAIN,
+            Say::Stage { .. } | Say::File { .. } => DOWNLOADS,
+            _ => TRANSFERS,
+        }
     }
 
     pub(crate) fn encode(&self, e: &mut Encoder) {
@@ -282,6 +310,9 @@ impl Say {
             Say::File { path, opens } => {
                 e.u8(5).str(path).bool(*opens);
             }
+            Say::Again => {
+                e.u8(6);
+            }
         }
     }
 
@@ -301,6 +332,7 @@ impl Say {
             }
             4 => Say::Stage { way: d.str()?, onto: get_onto(d)?, drive: d.str()? },
             5 => Say::File { path: d.str()?, opens: d.bool()? },
+            6 => Say::Again,
             _ => return Err(WireError::BadValue("what a job says")),
         })
     }
@@ -359,6 +391,22 @@ pub(crate) fn get_leaves(d: &mut Decoder) -> Result<Vec<Leaves>, WireError> {
     (0..n).map(|_| Ok(Leaves { id: d.u32()?, opens: d.bool()? })).collect()
 }
 
+pub(crate) fn put_ids(e: &mut Encoder, ids: &[u32]) {
+    e.count(ids.len());
+    for id in ids {
+        e.u32(*id);
+    }
+}
+
+/// None from a server older than they are.
+pub(crate) fn get_ids(d: &mut Decoder) -> Result<Vec<u32>, WireError> {
+    if d.at_end() {
+        return Ok(Vec::new());
+    }
+    let n = d.count(4)?;
+    (0..n).map(|_| d.u32()).collect()
+}
+
 pub(crate) fn put_ask(e: &mut Encoder, a: Ask) {
     e.u8(a.to_wire());
 }
@@ -403,6 +451,7 @@ mod tests {
             serial: 0,
             jobs: vec![job; MAX_JOBS],
             files: vec![Leaves { id: 1, opens: true }; MAX_JOBS],
+            again: vec![1; MAX_JOBS],
         };
         assert!(m.encode().is_ok());
     }
