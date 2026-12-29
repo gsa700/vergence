@@ -737,7 +737,8 @@ impl Server {
                             (part.w - 3).max(1) as f32,
                             (part.h - 3).max(1) as f32,
                         ),
-                        Color::rgb(accent.r, accent.g, accent.b),
+                        // On the lit row, which is of the accent too, in the text's ink.
+                        if m.hover == Some(i) { color(look.menu_ink) } else { accent },
                     );
                     indent = 8.0 + ICON_W as f32;
                 }

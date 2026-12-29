@@ -1338,6 +1338,8 @@ impl Server {
                         scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     let ink = if *enabled { s.menu_ink } else { s.menu_ink_off };
+                    // The fainter ink does not read on the lit row.
+                    let faint = if lit && *enabled { s.menu_ink } else { s.menu_ink_off };
                     if let Some(face) = face {
                         let size = 13.0;
                         let m = fonts.metrics(face, size);
@@ -1377,7 +1379,7 @@ impl Server {
                                 fonts,
                                 face,
                                 11.5,
-                                color(s.menu_ink_off),
+                                color(faint),
                                 ScenePoint::new(left + lw + 8.0, base),
                                 menu,
                             );
@@ -1389,7 +1391,7 @@ impl Server {
                                 fonts,
                                 face,
                                 12.0,
-                                color(s.menu_ink_off),
+                                color(faint),
                                 ScenePoint::new(r.x + r.w - 12.0 - kw, base),
                                 keys,
                             );
@@ -1397,7 +1399,7 @@ impl Server {
                         // Added by the user: a small star at the line's end (before its keys).
                         if *pinned {
                             let cx = r.x + r.w - 12.0 - kw - if keys.is_empty() { 4.0 } else { 14.0 };
-                            star(&mut scene, cx, r.y + r.h / 2.0, 4.5, color(vergence_look::ACCENT));
+                            star(&mut scene, cx, r.y + r.h / 2.0, 4.5, if lit { color(ink) } else { accent });
                         }
                     }
                 }
