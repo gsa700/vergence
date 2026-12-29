@@ -255,9 +255,11 @@ struct Viewer {
     drives_last: Vec<PathBuf>,
     side_pull: vergence_widgets::Pull,
     side_target: Option<sidebar::Line>,
-    /// Each folder's disk's free space (`df -kP`, read apart), and what was asked.
-    free: Arc<Mutex<std::collections::HashMap<PathBuf, Option<u64>>>>,
-    free_asked: RefCell<std::collections::HashSet<PathBuf>>,
+    /// The disks' free space (`df -kP`, read apart), the folder it was last
+    /// read for, and when.
+    free: Arc<Mutex<drives::Free>>,
+    free_for: RefCell<Option<PathBuf>>,
+    free_at: Cell<Option<Instant>>,
     desktop: String,
     stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
@@ -298,6 +300,9 @@ struct Viewer {
     /// A disk image being mounted (on a worker): its name, and the answer
     /// once it comes (where it is mounted, or why not).
     mounting: Option<(String, Arc<Mutex<Option<Result<PathBuf, String>>>>)>,
+    /// Drives being ejected, and those that were, for the desktop to take.
+    ejecting: Vec<drives::Ejecting>,
+    ejected: Vec<PathBuf>,
     job: Option<Job>,
     /// Closing the window while a job runs.
     closing: asking::Closing,
@@ -520,7 +525,8 @@ impl Viewer {
             side_pull: vergence_widgets::Pull::default(),
             side_target: None,
             free: Arc::default(),
-            free_asked: RefCell::new(std::collections::HashSet::new()),
+            free_for: RefCell::new(None),
+            free_at: Cell::new(None),
             desktop,
             stamp,
             waker: None,
@@ -548,6 +554,8 @@ impl Viewer {
             rename_after: None,
             box_from: None,
             mounting: None,
+            ejecting: Vec::new(),
+            ejected: Vec::new(),
             landing: Vec::new(),
             clip_kinds: Vec::new(),
             pasting: None,
@@ -1139,6 +1147,11 @@ impl Program for Viewer {
             }
             Input::Button { pressed: true, button: vergence_ui::Button::Other(0x114), .. } => {
                 self.run(cmd::FORWARD, window)
+            }
+            // Other programs may have written meanwhile.
+            Input::Focus(true) => {
+                self.free_again();
+                return false;
             }
             _ => return false,
         }

@@ -63,6 +63,7 @@ impl Drop for Ends {
 fn on_worker(
     waker: Option<vergence_widgets::Waker>,
     result: JobResult,
+    progress: Arc<ops::Progress>,
     work: impl FnOnce() -> (ops::Done, Option<String>) + Send + 'static,
 ) {
     std::thread::spawn(move || {
@@ -79,6 +80,8 @@ fn on_worker(
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
             (ops::Done::Extracted(Vec::new()), Some("It stopped on an error inside FileView.".into()))
         });
+        let late = ops::settle(&out.0, &progress);
+        let out = (out.0, out.1.or(late));
         *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
         ticking.store(false, Ordering::Relaxed);
         if let Some(w) = waker {
@@ -117,7 +120,7 @@ impl Viewer {
         let result: JobResult = Arc::default();
         let ask: Arc<Mutex<Option<Ask>>> = Arc::default();
         let (p, q) = (progress.clone(), ask.clone());
-        on_worker(self.waker.clone(), result.clone(), move || {
+        on_worker(self.waker.clone(), result.clone(), p.clone(), move || {
             let work = Arc::new(unpack::Progress::default());
             let running = Ends(Arc::new(AtomicBool::new(true)));
             mirror(p.clone(), work.clone(), running.0.clone());
@@ -192,7 +195,7 @@ impl Viewer {
         let progress = Arc::new(ops::Progress::default());
         let result: JobResult = Arc::default();
         let p = progress.clone();
-        on_worker(self.waker.clone(), result.clone(), move || {
+        on_worker(self.waker.clone(), result.clone(), p.clone(), move || {
             p.total.store(make::size_of(&chosen).max(1), Ordering::Relaxed);
             let work = Arc::new(unpack::Progress::default());
             let running = Ends(Arc::new(AtomicBool::new(true)));

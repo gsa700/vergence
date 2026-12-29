@@ -6,9 +6,11 @@
 // the subscribers of the bus topic `Drives` whenever it changes. Eject,
 // Mount and Mount Disk Image are done here on a worker, so one "Safe to
 // remove" comes from the server whichever app asked (a disk image put away
-// says nothing). `vctl drives` prints the list.
+// says nothing), and before it "Finishing writing" while that takes a while:
+// the drive is gone from the list at once, and written to for minutes after. `vctl drives` prints the list.
 
 use crate::wake::InsertMarked;
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -20,6 +22,9 @@ use crate::Server;
 /// How often the drives are looked at when nothing pokes.
 const EVERY: Duration = Duration::from_secs(2);
 
+/// How long an eject takes before it is told of.
+const SOON: Duration = Duration::from_millis(1500);
+
 #[derive(Default)]
 pub struct Drives {
     pub list: Vec<DriveInfo>,
@@ -27,11 +32,20 @@ pub struct Drives {
     poke: Option<mpsc::Sender<()>>,
     /// Sends a finished action's answer back to the event loop.
     done: Option<channel::Sender<Heard>>,
+    /// The drives being ejected, by who asked (client and serial), and the
+    /// notice that says so, once there is one.
+    ejecting: HashMap<(u32, u32), Option<u32>>,
 }
 
 /// What the threads tell the event loop.
 pub enum Heard {
     List(Vec<DriveInfo>),
+    /// An eject that is taking a while: the drive's name.
+    Writing {
+        client: u32,
+        serial: u32,
+        name: String,
+    },
     /// An action done: the client and its serial, and where it is mounted (or why not);
     /// the drive's name and kind, for the notice.
     Done {
@@ -121,7 +135,22 @@ impl Server {
                     self.bus_send(id, m.clone());
                 }
             }
+            Heard::Writing { client, serial, name } => {
+                // Over meanwhile: nothing to say.
+                if self.drives.ejecting.contains_key(&(client, serial)) {
+                    let id = self.drive_note(
+                        0,
+                        format!("Finishing writing to “{name}”"),
+                        "Leave the drive plugged in until it is safe to remove.",
+                    );
+                    self.drives.ejecting.insert((client, serial), Some(id));
+                }
+            }
             Heard::Done { client, serial, result, action, name, kind } => {
+                let note = self.drives.ejecting.remove(&(client, serial)).flatten();
+                if let Some(id) = note.filter(|_| result.is_err()) {
+                    self.notify_close(crate::notify::Origin::Server, id);
+                }
                 match &result {
                     Ok(path) => {
                         self.bus_send(client, ServerMsg::DriveDone { serial, path: path.clone() });
@@ -130,16 +159,11 @@ impl Server {
                         if action == DriveAction::Eject
                             && matches!(kind, Some(DriveKind::Removable | DriveKind::Optical))
                         {
-                            let req = crate::notify::Request {
-                                app: String::new(),
-                                replaces: 0,
-                                summary: format!("Safe to remove “{name}”"),
-                                body: "The drive can be pulled out now.".into(),
-                                urgency: 1,
-                                timeout_ms: 0,
-                                actions: Vec::new(),
-                            };
-                            self.notify(crate::notify::Origin::Server, req);
+                            self.drive_note(
+                                note.unwrap_or(0),
+                                format!("Safe to remove “{name}”"),
+                                "The drive can be pulled out now.",
+                            );
                         }
                     }
                     Err(why) => self
@@ -150,6 +174,20 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// A notice about a drive, in place of the one before (0: none).
+    fn drive_note(&mut self, replaces: u32, summary: String, body: &str) -> u32 {
+        let req = crate::notify::Request {
+            app: String::new(),
+            replaces,
+            summary,
+            body: body.into(),
+            urgency: 1,
+            timeout_ms: 0,
+            actions: Vec::new(),
+        };
+        self.notify(crate::notify::Origin::Server, req)
     }
 
     /// The topic's state for a new subscriber.
@@ -187,6 +225,14 @@ impl Server {
             |d| d.name.clone(),
         );
         let kind = known.as_ref().map(|d| d.kind);
+        if action == DriveAction::Eject && kind == Some(DriveKind::Removable) {
+            self.drives.ejecting.insert((client, serial), None);
+            let (late, name) = (done.clone(), name.clone());
+            let _ = std::thread::Builder::new().name("drive eject".into()).spawn(move || {
+                std::thread::sleep(SOON);
+                let _ = late.send(Heard::Writing { client, serial, name });
+            });
+        }
         let started = std::thread::Builder::new().name("drive action".into()).spawn(move || {
             let p = std::path::Path::new(&path);
             let result = match action {
@@ -198,6 +244,7 @@ impl Server {
             let _ = done.send(Heard::Done { client, serial, result, action, name, kind });
         });
         if let Err(e) = started {
+            self.drives.ejecting.remove(&(client, serial));
             tracing::warn!("drives: can't start the action: {e}");
         }
     }

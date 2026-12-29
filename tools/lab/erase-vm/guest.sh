@@ -243,5 +243,47 @@ host unplug g; wait $RUN; cat /tmp/said
 check "pulled out: the program is told" said "ENDED no: The drive was unplugged before it was finished."
 check "vdm runs on" test -d /proc/$DAEMON
 cat /tmp/vdm.log
+
+# udisks, as the session uses it.
+mkdir -p /run/dbus /run/udisks2 /run/media
+dbus-daemon --system --fork
+/usr/libexec/udisks2/udisksd --no-debug >/tmp/udisks.log 2>&1 &
+sleep 2
+drives() { drives-vm "$@" >/tmp/said 2>&1; LAST=$?; cat /tmp/said; }
+at() { sed -n "s|^/dev/$1 \([^ ]*\) .*|\1|p" /proc/mounts; }
+plug l; erase "$S" exfat FIRST
+drives made "$S" exfat FIRST
+check "a volume just made is mounted, under its name" test "$(at "$V")" = /run/media/root/FIRST
+drives eject /run/media/root/FIRST
+check "ejected: no longer mounted" test -z "$(at "$V")"
+unplug l; plug l again
+drives made "$S" exfat FIRST; umount /run/media/root/FIRST
+erase "$S" fat32 SECOND
+drives made "$S" vfat SECOND
+check "erased again, it has the new name and not the old" test "$(at "$V")" = /run/media/root/SECOND
+drives eject-drive "$S"
+check "the whole drive is let go of" eval 'said "Ok(())" && [ -z "$(at "$V")" ]'
+unplug l; plug l again
+drives eject-drive "$S"
+check "and with nothing mounted" said "Ok(())"
+unplug l
+
+# A slow stick: 1 MB/s.
+plug m; erase "$S" exfat SLOW; unplug m; plug m again slow
+drives made "$S" exfat SLOW
+SLOW=$(at "$V")
+VERGENCE_SLOW_DRIVE=$SLOW files-tests --ignored --nocapture --exact ops::tests::a_slow_drive_keeps_up_with_a_copy >/tmp/said 2>&1; LAST=$?
+grep waited /tmp/said
+check "a copy is done when the stick has it" ended 0
+# More than it writes in the thirty seconds an eject used to have.
+head -c 45000000 /dev/urandom >"$SLOW/late"
+SUM=$(cksum <"$SLOW/late")
+drives eject "$SLOW"
+check "an eject waits for what is still to be written" eval 'said "Ok(true)" && [ "$(sed "s/.*after \([0-9]*\) s/\1/" /tmp/said)" -gt 32 ]'
+unplug m; plug m again
+drives made "$S" exfat SLOW
+check "and all of it is there" test "$(cksum <"$SLOW/late")" = "$SUM"
+check "and it is sound" eval 'umount "$SLOW"; fsck.exfat -n "/dev/$V" >/tmp/said 2>&1'
+unplug m
 echo over >&9
 sleep 100

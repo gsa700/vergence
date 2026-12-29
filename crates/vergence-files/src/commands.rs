@@ -310,22 +310,7 @@ impl Viewer {
             cmd::EJECT => {
                 if let Some(here) = self.here().filter(|_| self.here_ejectable()) {
                     let name = here.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let image = files::is_image_mount(&here);
-                    for t in self.tabs.iter_mut().filter(|t| t.dir().is_some_and(|d| d.starts_with(&here))) {
-                        t.go(Showing::Folder(home()));
-                    }
-                    match files::eject(&here) {
-                        Ok(told) => {
-                            if !image && !told {
-                                notify(&format!("Safe to remove “{name}”"), "The drive can be pulled out now.");
-                            }
-                            *self.ejectable.borrow_mut() = None;
-                            if let Some(h) = files::home() {
-                                self.go(Showing::Folder(h));
-                            }
-                        }
-                        Err(why) => self.notice = Some(format!("“{name}” could not be ejected: {why}")),
-                    }
+                    self.eject(here, name);
                 }
             }
             cmd::NEW_FILE => {
@@ -459,27 +444,7 @@ impl Viewer {
                     && let Some(p) = item.path
                 {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let image = files::is_image_mount(&p);
-                    // Tabs on it go home first: on FreeBSD a look into the folder
-                    // after the eject would have the automounter mount it again.
-                    for t in self.tabs.iter_mut().filter(|t| t.dir().is_some_and(|d| d.starts_with(&p))) {
-                        t.go(Showing::Folder(home()));
-                    }
-                    match files::eject(&p) {
-                        Ok(told) => {
-                            // A drive: safe to pull out (the server says so itself when it
-                            // ejected); a disk image: put away, nothing to say.
-                            if !image && !told {
-                                notify(&format!("Safe to remove “{name}”"), "The drive can be pulled out now.");
-                            }
-                            *self.ejectable.borrow_mut() = None;
-                            // Tabs showing it go home.
-                            for t in self.tabs.iter_mut().filter(|t| t.dir().is_some_and(|d| d.starts_with(&p))) {
-                                t.go(Showing::Folder(home()));
-                            }
-                        }
-                        Err(why) => self.notice = Some(format!("“{name}” could not be ejected: {why}")),
-                    }
+                    self.eject(p, name);
                 }
             }
             cmd::SETTINGS => self.open_settings(window),

@@ -347,12 +347,145 @@ pub struct Progress {
     pub rename_only: bool,
     /// The folders already cleared of what killed programs left there.
     cleared: Mutex<HashSet<PathBuf>>,
+    /// Whether what is copied to is a drive people pull out ([`Flushed`]):
+    /// None asks the system, once for each file system (`drives`).
+    pub to_drive: Option<bool>,
+    drives: Mutex<HashMap<u64, bool>>,
+    /// Bytes copied to such a drive and not known to be on it: not in `done` yet.
+    unwritten: AtomicU64,
+    /// When the drive last had everything.
+    written_at: Mutex<Option<Instant>>,
 }
 
 impl Progress {
     /// For the window's own thread, which must not wait for a copy.
     pub fn at_once() -> Progress {
         Progress { rename_only: true, ..Default::default() }
+    }
+
+    fn is_drive(&self, f: &fs::File) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(is) = self.to_drive {
+            return is;
+        }
+        let Ok(m) = f.metadata() else { return false };
+        let mut drives = self.drives.lock().unwrap_or_else(|e| e.into_inner());
+        *drives.entry(m.dev()).or_insert_with(|| vergence_media::drives::removable_number(m.dev()))
+    }
+
+    /// All that was copied is on its disk.
+    fn all_written(&self) {
+        self.done.fetch_add(self.unwritten.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+        *self.written_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// Bytes copied, on the disk or not.
+    fn copied(&self) -> u64 {
+        self.done.load(Ordering::Relaxed) + self.unwritten.load(Ordering::Relaxed)
+    }
+}
+
+/// A file being copied to a drive people pull out. The system takes writes
+/// into memory, gigabytes of them, and a slow stick has them minutes later: a
+/// copy that said it was done by then would lose files to whoever believed
+/// it. So the drive is made to keep up, and only what it has is counted.
+struct Flushed {
+    /// Whether the disk can be synced whole; else each file is, as it goes.
+    whole: bool,
+    at: u64,
+    start: u64,
+    /// The piece on its way to the drive while the next is read.
+    before: Option<u64>,
+}
+
+impl Flushed {
+    const PIECE: u64 = 8 << 20;
+    /// Of small files, and the ends of large ones: how much waits, how long.
+    const MOST: u64 = 32 << 20;
+    const LONGEST: Duration = Duration::from_secs(2);
+
+    fn new(f: &fs::File) -> Flushed {
+        Flushed { whole: syncs_whole(f), at: 0, start: 0, before: None }
+    }
+
+    fn wrote(&mut self, n: u64, f: &fs::File, progress: &Progress) -> io::Result<()> {
+        self.at += n;
+        progress.unwritten.fetch_add(n, Ordering::Relaxed);
+        let len = self.at - self.start;
+        if len < Self::PIECE {
+            return Ok(());
+        }
+        let on_it = if self.whole {
+            synced(write_out(f, self.start, len, false))?;
+            match self.before.replace(len) {
+                Some(before) => synced(write_out(f, self.start - before, before, true)).map(|()| before)?,
+                None => 0,
+            }
+        } else {
+            synced(f.sync_data()).map(|()| len)?
+        };
+        self.start = self.at;
+        progress.unwritten.fetch_sub(on_it, Ordering::Relaxed);
+        progress.done.fetch_add(on_it, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The file is whole.
+    fn end(self, f: &fs::File, progress: &Progress) -> io::Result<()> {
+        if !self.whole {
+            synced(f.sync_all())?;
+            progress.all_written();
+            return Ok(());
+        }
+        let since = *progress.written_at.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now);
+        if progress.unwritten.load(Ordering::Relaxed) >= Self::MOST || since.elapsed() >= Self::LONGEST {
+            sync_disk(f)?;
+            progress.all_written();
+        }
+        Ok(())
+    }
+}
+
+/// A piece of a file sent on its way to the disk, and with `wait` there.
+#[cfg(target_os = "linux")]
+fn write_out(f: &fs::File, at: u64, len: u64, wait: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32;
+    }
+    // WRITE; with WAIT_BEFORE and WAIT_AFTER.
+    let how = if wait { 7 } else { 2 };
+    // SAFETY: a descriptor held open here; no memory passed.
+    let r = unsafe { sync_file_range(f.as_raw_fd(), at as i64, len as i64, how) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn write_out(f: &fs::File, _: u64, _: u64, wait: bool) -> io::Result<()> {
+    if wait { f.sync_data() } else { Ok(()) }
+}
+
+/// Before work that wrote to a drive people pull out is called done: all of
+/// it on the drive. What went wrong, in words.
+pub fn settle(done: &Done, progress: &Progress) -> Option<String> {
+    let made = match done {
+        Done::Copied(v) | Done::Extracted(v) => v.first()?,
+        Done::Made(p) => p,
+        Done::Replaced(d, _) => return settle(d, progress),
+        // Moved to another disk, it is on it already ([`Group`]).
+        _ => return None,
+    };
+    let dir = to_sync(made.parent()?).ok()??;
+    if !progress.is_drive(&dir) {
+        return None;
+    }
+    *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = "Finishing writing to the drive".into();
+    match sync_disk(&dir) {
+        Ok(()) => {
+            progress.all_written();
+            None
+        }
+        Err(e) => Some(format!("Not all of it may be on the drive: {}", vergence_widgets::files::plain(&e))),
     }
 }
 
@@ -770,12 +903,12 @@ impl Group {
         let each = !self.disk.as_ref().is_some_and(syncs_whole);
         let mut moved = Move { each, ..Default::default() };
         let part = self.parts.next();
-        let before = progress.done.load(Ordering::Relaxed);
+        let before = progress.copied();
         if let Err(e) = copy_part(from, &part, progress, Some(&mut moved)) {
             let _ = remove_tree(&part);
             return Err(e);
         }
-        self.bytes += progress.done.load(Ordering::Relaxed).saturating_sub(before);
+        self.bytes += progress.copied().saturating_sub(before);
         self.files += moved.seen.len().max(1);
         self.held.push(Held { from: from.to_path_buf(), to: to.to_path_buf(), part, moved });
         Ok(())
@@ -803,6 +936,7 @@ impl Group {
         if let Err(e) = synced_all.and_then(|()| if stop { Err(stopped()) } else { Ok(()) }) {
             return self.held.into_iter().map(|h| (h, Err(again(&e)))).collect();
         }
+        progress.all_written();
         let mut placed: Vec<_> = (self.held.into_iter())
             .map(|h| {
                 let r = named(&h.part, &h.to);
@@ -893,6 +1027,7 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
     let mut dst = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut copied = 0;
+    let mut drive = progress.is_drive(&dst).then(|| Flushed::new(&dst));
     loop {
         if progress.stop.load(Ordering::Relaxed) {
             return Err(stopped());
@@ -903,7 +1038,12 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
         }
         dst.write_all(&buf[..n])?;
         copied += n as u64;
-        progress.done.fetch_add(n as u64, Ordering::Relaxed);
+        match &mut drive {
+            Some(d) => d.wrote(n as u64, &dst, progress)?,
+            None => {
+                progress.done.fetch_add(n as u64, Ordering::Relaxed);
+            }
+        }
     }
     if let Some(moved) = moved.as_deref_mut() {
         let (before, now) = (Seen::of(&before), Seen::of(&src.metadata()?));
@@ -928,6 +1068,9 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
     }
     // Where it came from goes with it (a download's mark: origin.rs).
     vergence_types::origin::copy(from, to);
+    if let Some(d) = drive {
+        d.end(&dst, progress)?;
+    }
     if moved.is_some_and(|m| m.each) { synced(dst.sync_all()) } else { Ok(()) }
 }
 
@@ -2146,6 +2289,73 @@ pub(crate) mod tests {
         assert_eq!((names(&o).len(), f.exists()), (0, true));
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&o).unwrap();
+    }
+
+    /// A folder with a large file, small ones and an empty one, and its bytes.
+    fn mixed(d: &Path, large: usize) -> (PathBuf, u64) {
+        let from = d.join("from");
+        fs::create_dir(&from).unwrap();
+        let bytes: Vec<u8> = (0..large).map(|i| (i / 4096 + i) as u8).collect();
+        fs::write(from.join("large"), bytes).unwrap();
+        for i in 0..20 {
+            fs::write(from.join(format!("small {i}")), vec![i as u8; 5000]).unwrap();
+        }
+        fs::write(from.join("empty"), "").unwrap();
+        let size = tree_size(&from);
+        (from, size)
+    }
+
+    #[test]
+    fn a_copy_to_a_drive_counts_what_is_on_it() {
+        for cut in [false, true] {
+            let (d, Some(o)) = (tmp("drive"), other_disk("drive")) else { return };
+            let (from, size) = mixed(&d, (27 << 20) + 5);
+            let (keep, to) = (d.join("keep"), o.join("from"));
+            copy_tree(&from, &keep, &Progress::default()).unwrap();
+            let p = Arc::new(Progress { to_drive: Some(true), ..Default::default() });
+            let (done, error) = run_paste(&[(from.clone(), to.clone())], cut, &p);
+            assert_eq!(error, None);
+            assert_eq!(p.copied(), size);
+            assert_eq!(settle(&done, &p), None);
+            assert_eq!((p.done.load(Ordering::Relaxed), p.unwritten.load(Ordering::Relaxed)), (size, 0), "cut: {cut}");
+            for n in ["large", "small 7", "empty"] {
+                assert!(same_bytes(&keep.join(n), &to.join(n), &Progress::default()).unwrap(), "{n}");
+            }
+            fs::remove_dir_all(&d).unwrap();
+            fs::remove_dir_all(&o).unwrap();
+        }
+    }
+
+    /// On a real drive, slow, mounted at VERGENCE_SLOW_DRIVE: tools/lab/erase-vm.
+    #[test]
+    #[ignore]
+    fn a_slow_drive_keeps_up_with_a_copy() {
+        let Some(drive) = std::env::var_os("VERGENCE_SLOW_DRIVE").map(PathBuf::from) else { return };
+        let waiting = || -> u64 {
+            let text = fs::read_to_string("/proc/meminfo").unwrap();
+            let of =
+                |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse::<u64>().ok());
+            (of("Dirty:").unwrap() + of("Writeback:").unwrap()) << 10
+        };
+        let (d, p) = (tmp("slow"), Arc::new(Progress::default()));
+        let (from, size) = mixed(&d, 60 << 20);
+        let (q, plan) = (p.clone(), vec![(from, drive.join("from"))]);
+        let copying = std::thread::spawn(move || {
+            let (done, error) = run_paste(&plan, false, &q);
+            error.or(settle(&done, &q))
+        });
+        let mut most = 0;
+        while !copying.is_finished() {
+            most = most.max(waiting());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let left = waiting();
+        assert_eq!(copying.join().unwrap(), None);
+        println!("at most {} MB waited, {} KB at its end", most >> 20, left >> 10);
+        assert_eq!(p.done.load(Ordering::Relaxed), size);
+        assert!(most < 40 << 20, "{most} waited");
+        assert!(left < 1 << 20, "{left} were not on the drive");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[cfg(target_os = "linux")]
