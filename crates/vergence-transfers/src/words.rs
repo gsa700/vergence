@@ -76,12 +76,12 @@ mod tests {
         assert_eq!(part(2_700_000_000, 5_900_000_000), "2.7 of 5.9 GB");
         assert_eq!(part(853_000_000, 1_200_000_000), "853.0 MB of 1.2 GB");
         assert_eq!(part(5_000_000, 0), "5.0 MB");
-        let said: Vec<String> = [3, 12, 29, 58, 94, 3500, 3600, 5000].into_iter().map(left).collect();
+        let said: Vec<String> = [3, 12, 31, 58, 94, 3500, 3600, 5000].into_iter().map(left).collect();
         assert_eq!(
             said,
             [
                 "a few seconds left",
-                "about 20 s left",
+                "about 10 s left",
                 "about 30 s left",
                 "about 1 min left",
                 "about 2 min left",

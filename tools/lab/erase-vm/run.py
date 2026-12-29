@@ -2,10 +2,11 @@
 """Erases made-up USB drives and a memory card with the real vdm, as root, in a
 virtual machine; no drive of this computer is given to it.
 
-  run.py VDM EXAMPLE DRIVES FILES [image]
+  run.py VDM EXAMPLE DRIVES FILES [image|mounts]
         vdm, vergence-dm's example "erase-vm", vergence-media's "drives-vm"
         and the tests of vergence-files, all built; with "image" the writing
-        of images instead, and a computer started from one that was written
+        of images instead, and a computer started from one that was written;
+        with "mounts" what the session mounts, and leaves alone
 
 Needs qemu-system-x86_64, /dev/kvm, cpio, udisks2, dbus, and this system's own kernel, tools
 and modules, from which the machine's memory disk is made (guest.sh is its
@@ -27,7 +28,7 @@ KERNEL = platform.release()
 TOOLS = """bash sh cat ls mkdir mount umount sleep stty chmod grep sed tr head tail cmp sync setsid setpriv unshare
  modprobe udevd udevadm sfdisk blkid fsck.exfat fsck.vfat cryptsetup dmsetup losetup kill readlink mknod touch seq
  dbus-daemon cksum tr stat cp chown""".split()
-MODULES = """xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt dm-mod loop fuse sdhci-pci mmc_block
+MODULES = """xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat ufs dm-crypt dm-mod loop fuse sdhci-pci mmc_block
  nls_iso8859-1 nls_utf8 nls_cp437 xts aesni-intel algif_skcipher af_alg algif_hash""".split()
 LIMIT = 560
 GB = 1000 * 1000 * 1000
@@ -222,7 +223,7 @@ class Machine:
 
 def main():
     part = sys.argv[5] if len(sys.argv) == 6 else "erase"
-    if len(sys.argv) not in (5, 6) or part not in ("erase", "image"):
+    if len(sys.argv) not in (5, 6) or part not in ("erase", "image", "mounts"):
         sys.exit(__doc__)
     os.umask(0o022)
     WORK.mkdir(parents=True, exist_ok=True)

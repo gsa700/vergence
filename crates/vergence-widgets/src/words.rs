@@ -86,7 +86,7 @@ pub fn part(done: u64, total: u64) -> String {
 pub fn left(seconds: u32) -> String {
     match seconds {
         0..10 => "a few seconds left".into(),
-        10..55 => format!("about {} s left", seconds.div_ceil(10) * 10),
+        10..55 => format!("about {} s left", (seconds + 5) / 10 * 10),
         55..3570 => format!("about {} min left", (seconds + 30) / 60),
         _ => {
             let tens = (seconds + 300) / 600;
