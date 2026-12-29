@@ -182,7 +182,7 @@ struct Put<'a> {
     clash: ops::Clash,
     names: HashSet<&'a OsStr>,
     progress: &'a ops::Progress,
-    replaced: Vec<(PathBuf, String)>,
+    replaced: Vec<(PathBuf, PathBuf)>,
 }
 
 impl receive::Places for Put<'_> {
@@ -199,7 +199,7 @@ impl receive::Places for Put<'_> {
             let to = ops::free_place(self.dir, name, there);
             return ops::named(whole, &to).map(|()| to);
         }
-        let (old, left) = ops::trash(&to, self.progress)?;
+        let (old, left) = ops::trash_at_home(&to, self.progress)?;
         let r = left.map_or(Ok(()), Err).and_then(|()| ops::named(whole, &to));
         // Nothing took its place: back it goes.
         if r.is_err() && !there(&to) && ops::restore(&old, &ops::Progress::default()).is_ok() {

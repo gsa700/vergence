@@ -11,7 +11,8 @@ use vergence_ui::Modifiers;
 use vergence_widgets::files;
 use vergence_widgets::{Input, Program, Window};
 
-use crate::{RENAME_TIMER, Showing, Viewer, desktop_text, home};
+use crate::tab::Tab;
+use crate::{RENAME_TIMER, Showing, Viewer, desktop_text, home, ops};
 
 /// How often the folders shown are looked at for changes where nothing
 /// tells of them (vergence_ui::watch): a network share, a system with no
@@ -222,6 +223,10 @@ impl Viewer {
                 dirs.push(d.to_path_buf());
             }
         }
+        // Not where a watch holds its folder open: the drive could not be let go of.
+        if cfg!(target_os = "linux") && self.tabs.iter().any(Tab::is_trash) {
+            dirs.extend(ops::drive_trashes().iter().map(|t| t.join("files")));
+        }
         if dirs == self.watched {
             return;
         }
@@ -286,6 +291,8 @@ impl Viewer {
                 t.go(Showing::Folder(home()));
             }
             self.drives_last = drives;
+            // What lies in the trash of a drive comes and goes with it.
+            self.tabs.iter_mut().filter(|t| t.is_trash()).for_each(Tab::read);
             self.free_again();
             return true;
         }
@@ -305,8 +312,15 @@ impl Viewer {
         // Every tab's folder, not the front one's alone: the watch told of
         // a change once, and a tab behind is not looked at again when brought forward.
         let mut changed = false;
+        let on_drives = self.tabs.iter().any(Tab::is_trash) && !ops::drive_trashes().is_empty();
         for t in &mut self.tabs {
             if t.dir().is_none_or(off) {
+                continue;
+            }
+            // Several folders, whose times say less: a stick's are of two seconds.
+            if on_drives && t.is_trash() && t.reading().is_none() {
+                t.read();
+                changed = true;
                 continue;
             }
             // Asked within READ_WAIT: a disk that does not answer is taken as

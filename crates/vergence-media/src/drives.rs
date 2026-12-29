@@ -409,6 +409,16 @@ pub fn is_there(disk: &str) -> bool {
     fs::canonicalize(Path::new("/sys/block").join(disk)).is_ok()
 }
 
+/// A size in words: "3.4 MB".
+pub fn size_words(n: u64) -> String {
+    match n {
+        0..1000 => format!("{n} bytes"),
+        1000..1_000_000 => format!("{:.0} KB", n as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
+        _ => format!("{:.1} GB", n as f64 / 1e9),
+    }
+}
+
 /// Bytes free to an ordinary user on the disk holding `dir`.
 pub fn room(dir: &Path) -> Option<u64> {
     #[cfg(target_os = "linux")]

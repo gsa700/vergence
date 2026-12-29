@@ -83,6 +83,7 @@ impl Viewer {
                 if *sec == Section::Locations && item.path.as_deref().is_some_and(files::ejectable) {
                     v.push(MenuLine::Separator);
                     v.push(MenuLine::item(cmd::SIDE_EJECT, "Eject", ""));
+                    v.extend(item.path.as_deref().and_then(crate::drives::empty_line));
                     if item.path.as_deref().is_some_and(files::erasable) && crate::commands::has_disks() {
                         v.push(MenuLine::item(cmd::SIDE_ERASE, "Erase…", ""));
                     }

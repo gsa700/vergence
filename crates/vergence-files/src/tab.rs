@@ -49,6 +49,12 @@ fn read_showing(showing: &Showing) -> Read {
             let entries = files::read_folder(dir).map(|mut v| {
                 if let Some(t) = ops::trash_dir().filter(|t| t.join("files") == *dir) {
                     from = as_trashed(&mut v, &t);
+                    // And what lies in the trash of each drive plugged in.
+                    for t in ops::drive_trashes() {
+                        let mut on_drive = files::read_folder(&t.join("files")).unwrap_or_default();
+                        from.extend(as_trashed(&mut on_drive, &t));
+                        v.append(&mut on_drive);
+                    }
                 }
                 v
             });
@@ -174,11 +180,16 @@ impl Tab {
         }
     }
 
+    /// Whether it shows the Trash.
+    pub(crate) fn is_trash(&self) -> bool {
+        self.dir().is_some_and(|d| ops::trash_dir().is_some_and(|t| t.join("files") == d))
+    }
+
     pub(crate) fn name(&self) -> String {
         match &self.showing {
             Showing::Recent => "Recent".into(),
             Showing::Folder(p) if Some(p.as_path()) == files::home().as_deref() => "Home".into(),
-            Showing::Folder(p) if ops::trash_dir().is_some_and(|t| t.join("files") == *p) => "Trash".into(),
+            Showing::Folder(_) if self.is_trash() => "Trash".into(),
             Showing::Folder(p) if p.as_os_str() == "/" => "Computer".into(),
             Showing::Folder(p) => {
                 p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
@@ -524,8 +535,7 @@ impl Viewer {
 
     /// Whether the folder shown is the Trash's.
     pub(crate) fn in_trash(&self) -> bool {
-        let trash = ops::trash_dir().map(|d| d.join("files"));
-        trash.is_some() && self.here() == trash
+        self.front_tab().is_some_and(Tab::is_trash)
     }
 
     /// Every tab read again (after an operation).

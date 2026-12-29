@@ -1146,15 +1146,6 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-pub fn size_words(n: u64) -> String {
-    match n {
-        0..1000 => format!("{n} bytes"),
-        1000..1_000_000 => format!("{:.0} KB", n as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
-        _ => format!("{:.1} GB", n as f64 / 1e9),
-    }
-}
-
 /// When a file changed, in words, as the person's clock shows time
 /// (desktop.toml `[clock]` 24-hour): "Today 2:03 PM", "Yesterday 9:12 AM",
 /// "Nov 3", "Nov 3, 2025" on a 12-hour clock; "Today 14:03", "Yesterday
@@ -1301,7 +1292,7 @@ pub fn text_start(p: &Path) -> Option<String> {
 // The mount table and the drives found in it live in vergence-media
 // (drives.rs), shared with the server, which keeps the drive list for every
 // app since drives milestone 1; these are its names here.
-pub use vergence_media::drives::{Mount, mounts, network_kind, parse_mounts};
+pub use vergence_media::drives::{Mount, mounts, network_kind, parse_mounts, size_words};
 pub use vergence_protocol::bus::{DriveInfo, DriveKind};
 
 /// The drive list the server keeps (bus topic Drives), followed by a

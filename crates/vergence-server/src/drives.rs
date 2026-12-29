@@ -8,6 +8,9 @@
 // remove" comes from the server whichever app asked (a disk image put away
 // says nothing), and before it "Finishing writing" while that takes a while:
 // the drive is gone from the list at once, and written to for minutes after. `vctl drives` prints the list.
+// A drive let go of with trash of the person's on it says how much, with a
+// button that mounts it once more, empties that and lets go of it again; until
+// the notice is closed the drive is left on for it.
 
 use crate::wake::InsertMarked;
 use std::collections::HashMap;
@@ -15,6 +18,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use smithay::reexports::calloop::channel::{self, Event};
+use vergence_media::{Kept, trash};
 use vergence_protocol::bus::{DriveAction, DriveInfo, DriveKind, ErrorCode, ServerMsg, Topic};
 
 use crate::Server;
@@ -24,6 +28,10 @@ const EVERY: Duration = Duration::from_secs(2);
 
 /// How long an eject takes before it is told of.
 const SOON: Duration = Duration::from_millis(1500);
+
+/// How long the trash on a drive is counted before it is let go of; more than
+/// that is told of without its size.
+const COUNTED: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Drives {
@@ -35,6 +43,16 @@ pub struct Drives {
     /// The drives being ejected, by who asked (client and serial), and the
     /// notice that says so, once there is one.
     ejecting: HashMap<(u32, u32), Option<u32>>,
+    /// The notices that offer to empty the trash left on a drive: the drive
+    /// and its name.
+    trash: HashMap<u32, (Kept, String)>,
+}
+
+/// The trash on a drive let go of: its size, if it was counted in time, and
+/// the drive, if it can be mounted once more.
+pub struct Left {
+    size: Option<u64>,
+    kept: Option<Kept>,
 }
 
 /// What the threads tell the event loop.
@@ -55,6 +73,15 @@ pub enum Heard {
         action: DriveAction,
         name: String,
         kind: Option<DriveKind>,
+        left: Option<Left>,
+    },
+    /// A drive's trash emptied and the drive let go of again: how many items
+    /// stayed, or why it was not (and whether the drive is mounted still).
+    /// `note` says that it is going on.
+    Emptied {
+        note: u32,
+        name: String,
+        result: Result<usize, (String, bool)>,
     },
 }
 
@@ -130,6 +157,17 @@ impl Server {
                         .join(", ")
                 );
                 self.drives.list = list;
+                // One mounted again some other way: no longer safe to remove.
+                let back: Vec<u32> = (self.drives.trash.iter())
+                    .filter(|(_, (k, _))| {
+                        self.drives.list.iter().any(|d| d.mounted && k.top.as_os_str() == d.path.as_str())
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in back {
+                    self.drives.trash.remove(&id);
+                    self.notify_close(crate::notify::Origin::Server, id);
+                }
                 let m = ServerMsg::Drives { serial: 0, drives: self.drives.list.clone() };
                 for id in self.bus_subscribers(Topic::Drives) {
                     self.bus_send(id, m.clone());
@@ -138,15 +176,11 @@ impl Server {
             Heard::Writing { client, serial, name } => {
                 // Over meanwhile: nothing to say.
                 if self.drives.ejecting.contains_key(&(client, serial)) {
-                    let id = self.drive_note(
-                        0,
-                        format!("Finishing writing to “{name}”"),
-                        "Leave the drive plugged in until it is safe to remove.",
-                    );
+                    let id = self.drive_note(0, format!("Finishing writing to “{name}”"), LEAVE_IT, Vec::new());
                     self.drives.ejecting.insert((client, serial), Some(id));
                 }
             }
-            Heard::Done { client, serial, result, action, name, kind } => {
+            Heard::Done { client, serial, result, action, name, kind, left } => {
                 let note = self.drives.ejecting.remove(&(client, serial)).flatten();
                 if let Some(id) = note.filter(|_| result.is_err()) {
                     self.notify_close(crate::notify::Origin::Server, id);
@@ -159,25 +193,63 @@ impl Server {
                         if action == DriveAction::Eject
                             && matches!(kind, Some(DriveKind::Removable | DriveKind::Optical))
                         {
-                            self.drive_note(
-                                note.unwrap_or(0),
-                                format!("Safe to remove “{name}”"),
-                                "The drive can be pulled out now.",
-                            );
+                            let (size, kept) = left.map_or((None, None), |l| (Some(l.size), l.kept));
+                            let body = removable_words(size);
+                            let empty = kept.iter().map(|_| ("empty".into(), "Empty Trash".into())).collect();
+                            let id =
+                                self.drive_note(note.unwrap_or(0), format!("Safe to remove “{name}”"), &body, empty);
+                            if let Some(kept) = kept {
+                                self.drives.trash.insert(id, (kept, name));
+                            }
                         }
                     }
                     Err(why) => self
                         .bus_send(client, ServerMsg::Error { serial, code: ErrorCode::Failed, message: why.clone() }),
                 }
-                if let Some(p) = &self.drives.poke {
-                    let _ = p.send(());
-                }
+                self.drives_poke();
+            }
+            Heard::Emptied { note, name, result } => {
+                let (summary, body) = emptied_words(&name, result);
+                self.drive_note(note, summary, &body, Vec::new());
+                self.drives_poke();
+            }
+        }
+    }
+
+    fn drives_poke(&self) {
+        if let Some(p) = &self.drives.poke {
+            let _ = p.send(());
+        }
+    }
+
+    /// Empty Trash on the notice of a drive let go of; false if `id` is not one.
+    pub fn drive_note_action(&mut self, id: u32) -> bool {
+        let Some((kept, name)) = self.drives.trash.remove(&id) else { return false };
+        let Some(done) = self.drives.done.clone() else { return true };
+        let note = self.drive_note(0, format!("Emptying the trash on “{name}”"), LEAVE_IT, Vec::new());
+        let started = std::thread::Builder::new().name("drive trash".into()).spawn(move || {
+            let result = empty_kept(&kept);
+            let _ = done.send(Heard::Emptied { note, name, result });
+        });
+        if let Err(e) = started {
+            tracing::warn!("drives: can't empty the trash: {e}");
+            self.notify_close(crate::notify::Origin::Server, note);
+        }
+        true
+    }
+
+    /// A notice of the server's is closed: a drive left on for it is powered off.
+    pub fn drive_note_closed(&mut self, id: u32) {
+        if let Some((kept, _)) = self.drives.trash.remove(&id) {
+            let off = move || vergence_media::power_off(&kept);
+            if let Err(e) = std::thread::Builder::new().name("drive off".into()).spawn(off) {
+                tracing::warn!("drives: can't power a drive off: {e}");
             }
         }
     }
 
     /// A notice about a drive, in place of the one before (0: none).
-    fn drive_note(&mut self, replaces: u32, summary: String, body: &str) -> u32 {
+    fn drive_note(&mut self, replaces: u32, summary: String, body: &str, actions: Vec<(String, String)>) -> u32 {
         let req = crate::notify::Request {
             app: String::new(),
             replaces,
@@ -185,7 +257,7 @@ impl Server {
             body: body.into(),
             urgency: 1,
             timeout_ms: 0,
-            actions: Vec::new(),
+            actions,
         };
         self.notify(crate::notify::Origin::Server, req)
     }
@@ -235,13 +307,18 @@ impl Server {
         }
         let started = std::thread::Builder::new().name("drive action".into()).spawn(move || {
             let p = std::path::Path::new(&path);
+            let mut left = None;
             let result = match action {
+                DriveAction::Eject if kind == Some(DriveKind::Removable) => eject_told(p).map(|l| {
+                    left = l;
+                    String::new()
+                }),
                 DriveAction::Eject => eject(p).map(|()| String::new()),
                 // Looked into, the automounter mounts it.
                 DriveAction::Mount => std::fs::read_dir(p).map(|_| path.clone()).map_err(|e| e.to_string()),
                 DriveAction::MountImage => vergence_media::mount_image(p).map(|at| at.to_string_lossy().into_owned()),
             };
-            let _ = done.send(Heard::Done { client, serial, result, action, name, kind });
+            let _ = done.send(Heard::Done { client, serial, result, action, name, kind, left });
         });
         if let Err(e) = started {
             self.drives.ejecting.remove(&(client, serial));
@@ -284,8 +361,83 @@ fn is_disk_node(line: &str) -> bool {
     })
 }
 
+const LEAVE_IT: &str = "Leave the drive plugged in until it is safe to remove.";
+
+/// What is said of a drive let go of; `trash`: there is some on it, of this size.
+fn removable_words(trash: Option<Option<u64>>) -> String {
+    let left = match trash {
+        None => return "The drive can be pulled out now.".into(),
+        Some(None | Some(0)) => "There is still trash on it.".to_string(),
+        Some(Some(n)) => format!("{} of trash is still on it.", vergence_media::drives::size_words(n)),
+    };
+    format!("The drive can be pulled out now. {left}")
+}
+
+/// What came of emptying a drive's trash after it was let go of.
+fn emptied_words(name: &str, result: Result<usize, (String, bool)>) -> (String, String) {
+    let safe = format!("Safe to remove “{name}”");
+    match result {
+        Ok(0) => (safe, "Its trash is empty. The drive can be pulled out now.".into()),
+        Ok(_) => (safe, "Some of its trash could not be deleted. The drive can be pulled out now.".into()),
+        Err((why, false)) => (format!("The trash on “{name}” was not emptied"), why),
+        Err((why, true)) => (format!("“{name}” could not be ejected"), why),
+    }
+}
+
+/// Lets go of a drive people pull out, and says what trash is left on it.
+fn eject_told(path: &std::path::Path) -> Result<Option<Left>, String> {
+    let Some(dir) = trash::at(path).filter(|d| trash::any(d)) else { return eject(path).map(|()| None) };
+    let size = trash::size(&dir, std::time::Instant::now() + COUNTED);
+    let kept = vergence_media::eject_kept(path)?;
+    match kept {
+        Some(_) => note_ejected(path),
+        None => eject(path)?,
+    }
+    Ok(Some(Left { size, kept }))
+}
+
+/// Mounts the drive once more, empties its trash and lets go of it for good.
+fn empty_kept(kept: &Kept) -> Result<usize, (String, bool)> {
+    let top = vergence_media::mount_again(kept).map_err(|e| (e, false))?;
+    let stay = trash::at(&top).map_or(0, |dir| trash::empty(&dir));
+    // A window that shows the Trash may be looking into it for a moment.
+    for left in (0..5).rev() {
+        match eject(&top) {
+            Ok(()) => break,
+            Err(e) if left == 0 => return Err((e, true)),
+            Err(_) => std::thread::sleep(Duration::from_millis(300)),
+        }
+    }
+    Ok(stay)
+}
+
+/// FreeBSD leaves an ejected drive under /media: noted, so the list leaves it
+/// out while it stays plugged in.
+fn note_ejected(path: &std::path::Path) {
+    if path.starts_with("/media/") {
+        vergence_media::drives::note_ejected(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_is_said_of_the_trash_on_a_drive() {
+        use super::{emptied_words, removable_words};
+        assert_eq!(removable_words(None), "The drive can be pulled out now.");
+        assert_eq!(
+            removable_words(Some(Some(1_200_000_000))),
+            "The drive can be pulled out now. 1.2 GB of trash is still on it."
+        );
+        for uncounted in [None, Some(0)] {
+            assert!(removable_words(Some(uncounted)).ends_with(" There is still trash on it."));
+        }
+        assert_eq!(emptied_words("S", Ok(0)).0, "Safe to remove “S”");
+        assert!(emptied_words("S", Ok(2)).1.starts_with("Some of its trash could not be deleted."));
+        assert_eq!(emptied_words("S", Err(("busy".into(), true))).0, "“S” could not be ejected");
+        assert_eq!(emptied_words("S", Err(("gone".into(), false))).0, "The trash on “S” was not emptied");
+    }
+
     #[test]
     fn devd_disk_nodes_are_told_apart() {
         assert!(super::is_disk_node("!system=DEVFS subsystem=CDEV type=CREATE cdev=da0s1"));
@@ -300,9 +452,7 @@ mod tests {
 /// so the list leaves it out while it stays plugged in.
 fn eject(path: &std::path::Path) -> Result<(), String> {
     if vergence_media::eject(path)? {
-        if path.starts_with("/media/") {
-            vergence_media::drives::note_ejected(path);
-        }
+        note_ejected(path);
         return Ok(());
     }
     let kind = vergence_media::drives::mounts().into_iter().find(|m| m.at == path).map(|m| m.kind).unwrap_or_default();

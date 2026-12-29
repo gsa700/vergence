@@ -200,7 +200,7 @@ impl Viewer {
                 ]));
             }
             // Asked in a window of its own (asking.rs).
-            Some(Ask::Forever(_) | Ask::EmptyTrash) | None => {}
+            Some(Ask::Forever(_) | Ask::NoTrash(..) | Ask::EmptyTrash | Ask::EmptyDrive(_)) | None => {}
         }
         if let Some(n) = self.naming.as_ref().filter(|n| n.rename.is_none() || self.renaming_row().is_none()) {
             out.push(strip(vec![

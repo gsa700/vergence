@@ -133,7 +133,7 @@ fn left_alone(ifaces: &Value) -> bool {
 }
 
 /// The kernel's number for the drive this device ("/dev/sdb1") is or is on.
-fn sequence(device: &str) -> Option<String> {
+pub fn sequence(device: &str) -> Option<String> {
     let dir = std::fs::canonicalize(Path::new("/sys/class/block").join(device.strip_prefix("/dev/")?)).ok()?;
     let read = |d: &Path| std::fs::read_to_string(d.join("diskseq")).ok();
     read(&dir).or_else(|| read(dir.parent()?)).map(|s| s.trim().to_string())
@@ -223,6 +223,11 @@ fn watch(told: &dyn Fn(&str)) -> Result<(), String> {
 }
 
 pub fn eject(path: &Path) -> Result<bool, String> {
+    let_go(path, true)
+}
+
+/// Unmounts it, and with `power` powers the drive off.
+pub fn let_go(path: &Path, power: bool) -> Result<bool, String> {
     let mut c = Client::system().map_err(|e| e.to_string())?;
     let all = objects(&mut c)?;
     let want = path.to_string_lossy();
@@ -237,13 +242,51 @@ pub fn eject(path: &Path) -> Result<bool, String> {
         let _ = c.call(Message::method_call(DEST, obj, LOOP, "Delete", &[quiet()]), super::CALL);
         return Ok(true);
     }
+    if power {
+        drive_off(&mut c, &all, ifaces);
+    }
+    Ok(true)
+}
+
+/// Powers off the drive a volume is on, if it can be; best effort.
+fn drive_off(c: &mut Client, all: &[(String, Value)], ifaces: &Value) {
     if let Some(Value::Path(drive)) = lookup(ifaces, BLOCK).and_then(|b| lookup(b, "Drive"))
         && let Some((_, d)) = all.iter().find(|(p, _)| p == drive)
         && lookup(d, DRIVE).is_some_and(|d| flag(d, "CanPowerOff"))
     {
         let _ = c.call(Message::method_call(DEST, drive, DRIVE, "PowerOff", &[quiet()]), WRITTEN);
     }
-    Ok(true)
+}
+
+/// The volume on this device, if the drive is still the one of that number.
+fn same<'a>(all: &'a [(String, Value)], dev: &str, seq: Option<&str>) -> Option<&'a (String, Value)> {
+    let there = all.iter().find(|(_, i)| device(i).as_deref() == Some(dev))?;
+    (sequence(dev).as_deref() == seq).then_some(there)
+}
+
+/// Mounts a volume let go of with the drive left on: where. It may be mounted
+/// already, by somebody else.
+pub fn mount_again(dev: &str, seq: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let mut c = Client::system().map_err(|e| e.to_string())?;
+    let all = objects(&mut c)?;
+    let (obj, ifaces) = same(&all, dev, seq).ok_or("it is not plugged in any more.")?;
+    if let Some(at) = mount_points(ifaces).into_iter().next() {
+        return Ok(at.into());
+    }
+    let r = c
+        .call(Message::method_call(DEST, obj, FS, "Mount", &[mount_options()]), super::CALL)
+        .map_err(|e| plain(&e.to_string()))?;
+    let at = r.args().ok().and_then(|a| a.first().and_then(|v| v.as_str().map(str::to_string)));
+    at.map(Into::into).ok_or_else(|| "udisks did not say where it is mounted.".into())
+}
+
+/// Powers off the drive of a volume let go of; udisks refuses one in use.
+pub fn power_off(dev: &str, seq: Option<&str>) {
+    let Ok(mut c) = Client::system() else { return };
+    let Ok(all) = objects(&mut c) else { return };
+    if let Some((_, ifaces)) = same(&all, dev, seq) {
+        drive_off(&mut c, &all, ifaces);
+    }
 }
 
 /// Unmounts what is mounted of these devices ("/dev/sdb1"), the drive left on:

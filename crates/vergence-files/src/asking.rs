@@ -5,10 +5,12 @@
 //! deletes or stops.
 
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use vergence_widgets::ask::{Ask, Front, Said};
+use vergence_widgets::files::size_words;
 use vergence_widgets::{Waker, Window};
 
 use crate::ops;
@@ -20,11 +22,32 @@ fn items(n: usize) -> String {
 
 /// Empty the Trash? None when there is nothing in it.
 pub fn empty_trash(app_id: &str) -> Option<Ask> {
-    let n = ops::trash_count();
-    (n > 0).then(|| {
-        let detail = format!("{} will be deleted for good. This cannot be undone.", items(n));
-        Ask::new(app_id, "Empty the Trash?", &detail, "Empty Trash", "Cancel")
-    })
+    let (n, drives) = ops::trash_count();
+    (n > 0).then(|| Ask::new(app_id, "Empty the Trash?", &emptied_words(n, &drives), "Empty Trash", "Cancel"))
+}
+
+/// What goes, and what of it is on drives plugged in.
+fn emptied_words(n: usize, drives: &[(String, usize)]) -> String {
+    let on: Vec<String> = drives.iter().map(|(name, k)| format!("{k} on “{name}”")).collect();
+    let on = if on.is_empty() { String::new() } else { format!(", {}", on.join(", ")) };
+    format!("{} will be deleted for good{on}. This cannot be undone.", items(n))
+}
+
+/// Empty the trash of the drive mounted at `top`? None when it holds nothing.
+pub fn empty_drive(app_id: &str, top: &Path) -> Option<Ask> {
+    let (n, size) = ops::drive_holds(top, crate::tab::READ_WAIT)?;
+    let name = top.file_name().unwrap_or_default().to_string_lossy();
+    let size = size.map(|s| format!(" ({})", size_words(s))).unwrap_or_default();
+    let detail = format!("{}{size} will be deleted for good. This cannot be undone.", items(n));
+    Some(Ask::new(app_id, &format!("Empty the trash on “{name}”?"), &detail, "Empty Trash", "Cancel"))
+}
+
+/// Delete these for good, since their drive takes nothing into a trash?
+pub fn no_trash(app_id: &str, name: &str, n: usize, why: &str) -> Ask {
+    let words = if n == 1 { format!("Delete “{name}” forever?") } else { format!("Delete {} forever?", items(n)) };
+    let (it, they) = if n == 1 { ("It", "it") } else { ("They", "they") };
+    let detail = format!("{it} cannot go to the Trash: {why}. Deleted, {they} cannot be put back.");
+    Ask::new(app_id, &words, &detail, "Delete Forever", "Cancel")
 }
 
 /// The window closed while `words` ("Copying 3 items") is going on, which

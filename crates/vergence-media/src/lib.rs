@@ -25,6 +25,7 @@ use std::time::Duration;
 pub mod drives;
 #[cfg(target_os = "freebsd")]
 mod freebsd;
+pub mod trash;
 #[cfg(target_os = "linux")]
 mod udisks;
 #[cfg(target_os = "freebsd")]
@@ -53,6 +54,46 @@ pub fn eject(path: &std::path::Path) -> Result<bool, String> {
         let _ = path;
         Ok(false)
     }
+}
+
+/// A drive let go of and left on, so that it can be mounted once more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub top: std::path::PathBuf,
+    device: String,
+    /// The kernel's number for it, where it has one: no other drive's.
+    seq: Option<String>,
+}
+
+/// As [`eject`], the drive left on: for one with something left to do on it
+/// ([`mount_again`]), or nothing after all ([`power_off`]). It is as safe to
+/// pull out. None: not a drive this knows about.
+pub fn eject_kept(path: &std::path::Path) -> Result<Option<Kept>, String> {
+    let device = drives::mounts().into_iter().find(|m| m.at == path).map(|m| m.what).unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let (seq, done) = (udisks::sequence(&device), udisks::let_go(path, false)?);
+    #[cfg(not(target_os = "linux"))]
+    let (seq, done) = (None, eject(path)?);
+    Ok(done.then(|| Kept { top: path.to_path_buf(), device, seq }))
+}
+
+/// Mounts it again: where. An error if it was pulled out since, also if it is
+/// back: then it is mounted as any drive plugged in.
+pub fn mount_again(kept: &Kept) -> Result<std::path::PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    return udisks::mount_again(&kept.device, kept.seq.as_deref());
+    // Looked into, the automounter mounts it.
+    #[cfg(not(target_os = "linux"))]
+    return std::fs::read_dir(&kept.top).map(|_| kept.top.clone()).map_err(|e| e.to_string());
+}
+
+/// Powers it off where that can be, as [`eject`] does. Nothing if it is in use
+/// again or gone.
+pub fn power_off(kept: &Kept) {
+    #[cfg(target_os = "linux")]
+    udisks::power_off(&kept.device, kept.seq.as_deref());
+    #[cfg(not(target_os = "linux"))]
+    let _ = kept;
 }
 
 /// Unmounts what is mounted of these devices ("/dev/sdb1") and leaves the drive
