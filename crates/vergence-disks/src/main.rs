@@ -39,6 +39,8 @@ enum Msg {
     Part(usize),
     Open(String),
     Eject(String),
+    /// The whole drive, mounted or not.
+    EjectDrive,
     Erase,
 }
 
@@ -61,7 +63,8 @@ struct Disks {
     again: Option<std::sync::mpsc::Sender<()>>,
     /// Whether any reading has come yet (before it, "Reading the disks…").
     read_once: bool,
-    /// To wake this window, and what became of an erase whose own window was closed meanwhile.
+    /// To wake this window, and what a thread has to say: a drive ejected, or how an erase ended
+    /// whose own window was closed meanwhile.
     waker: Option<Waker>,
     news: sheet::News,
 }
@@ -353,26 +356,29 @@ impl Disks {
             }
         }
         if d.seq.is_some() {
+            let action = |name: &str, what: &str, word: &str, m: Msg| {
+                Disks::wide(
+                    row(vec![
+                        column(vec![label(name), label(what).size(11.0).dim().wrap()]).spacing(1.0).width(Length::FILL),
+                        button(label(word)).padding(Padding::hv(5.0, 14.0)).on_press(m).name(word),
+                    ])
+                    .spacing(16.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                )
+            };
             v.push(self.group(
                 t,
                 None,
-                vec![Disks::wide(
-                        row(vec![
-                            column(vec![
-                                label("Erase this drive"),
-                                label("Everything on it is lost, and it gets one new, empty volume.")
-                                    .size(11.0)
-                                    .dim()
-                                    .wrap(),
-                            ])
-                            .spacing(1.0)
-                            .width(Length::FILL),
-                            button(label("Erase…")).padding(Padding::hv(5.0, 14.0)).on_press(Msg::Erase).name("Erase…"),
-                        ])
-                        .spacing(16.0)
-                        .align(Align::Center)
-                        .width(Length::FILL),
-                    )],
+                vec![
+                    action("Eject this drive", "Then it is safe to unplug.", "Eject", Msg::EjectDrive),
+                    action(
+                        "Erase this drive",
+                        "Everything on it is lost, and it gets one new, empty volume.",
+                        "Erase…",
+                        Msg::Erase,
+                    ),
+                ],
             ));
         }
         let mut rows = Vec::new();
@@ -735,6 +741,24 @@ impl Program for Disks {
                 // Read again at once, on the reading thread.
                 if let Some(again) = &self.again {
                     let _ = again.send(());
+                }
+            }
+            Msg::EjectDrive => {
+                if let Some(Sel::Disk(i)) = self.current() {
+                    let (disk, news) = (self.disks[i].clone(), self.news.clone());
+                    let (waker, again) = (self.waker.clone(), self.again.clone());
+                    self.note = "Ejecting…".into();
+                    // What was copied to it may still be on its way.
+                    std::thread::spawn(move || {
+                        let (Ok(said) | Err(said)) = vergence_disks::erase::eject(&disk);
+                        *news.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
+                        if let Some(again) = again {
+                            let _ = again.send(());
+                        }
+                        if let Some(w) = waker {
+                            w.wake();
+                        }
+                    });
                 }
             }
             Msg::Erase => {

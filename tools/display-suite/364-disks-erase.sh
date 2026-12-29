@@ -45,6 +45,9 @@ EOF
     wait_for 5 has 'Erase this drive'
     check "$(yes_if "has 'Erase this drive'")" "the stick is"
     picture Disks page >/dev/null
+    press Eject
+    wait_for 5 has 'Example Stick can be unplugged now.'
+    check "$(yes_if "has 'Example Stick can be unplugged now.' && [ '$(cat "$fixture/ejected")' = sdx ]")" "Eject, with no partition chosen"
     press "Erase…"
     wait_for 5 has 'Everything on it will be lost: PHOTOS'
     check "$(yes_if "has 'Everything on it will be lost: PHOTOS (FAT32, 32.0 GB)'")" "what is lost is named"

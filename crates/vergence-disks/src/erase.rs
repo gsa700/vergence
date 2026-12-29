@@ -44,6 +44,9 @@ pub fn holds(d: &Disk) -> Vec<String> {
         .collect()
 }
 
+/// vdm's words, as a sentence, when there is no more to say.
+pub const DONE: &str = "The drive is erased.";
+
 fn parts(d: &Disk) -> impl Iterator<Item = &Part> {
     d.parts.iter().chain(d.whole.iter())
 }
@@ -65,10 +68,34 @@ pub fn run(d: &Disk, ask: &Erase) -> Outcome {
     let mut all = vec!["disks.erase"];
     all.extend(words.iter().map(String::as_str));
     let outcome = heard(vergence_dm::elevate::request(&all));
-    if !matches!(outcome, Outcome::Done(_)) {
-        vergence_media::mount(&mounted);
+    let kind = match ask.format {
+        Format::ExFat => "exfat",
+        Format::Fat32 => "vfat",
+    };
+    match outcome {
+        Outcome::Done(said) if said == DONE && !vergence_media::mount_made(&d.name, kind, &ask.name) => {
+            Outcome::Done("It could not be mounted: unplug it and plug it in again to use it.".into())
+        }
+        Outcome::Done(_) => outcome,
+        _ => {
+            vergence_media::mount(&mounted);
+            outcome
+        }
     }
-    outcome
+}
+
+/// Lets go of the drive: what is to be said then.
+pub fn eject(d: &Disk) -> Result<String, String> {
+    let name = if d.model.is_empty() { &d.name } else { &d.model };
+    if parts(d).any(|p| p.role.contains("unlocked")) {
+        return Err(format!("{name} could not be ejected: lock its encrypted volume first."));
+    }
+    match fixture_dir() {
+        Some(dir) => std::fs::write(dir.join("ejected"), &d.name).map_err(|e| e.to_string()),
+        None => vergence_media::eject_drive(&d.name),
+    }
+    .map(|_| format!("{name} can be unplugged now."))
+    .map_err(|e| format!("{name} could not be ejected: {}", sentence(&e)))
 }
 
 fn heard(said: Result<String, String>) -> Outcome {

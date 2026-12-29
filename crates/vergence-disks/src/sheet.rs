@@ -192,7 +192,7 @@ impl Sheet {
             v.push(label(volume).wrap().width(Length::FILL));
         }
         // vdm says more when there is more to do: plug it in again.
-        if said != "The drive is erased." {
+        if said != erase::DONE {
             v.push(label(said).wrap().width(Length::FILL));
         }
         v.push(space().height(Length::Fixed(6.0)));
