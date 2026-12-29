@@ -274,6 +274,8 @@ fn a_size_as_the_drive_has_it_printed_on_it() {
         (1_500_301_910_016, "1.5 TB"),
         (2_000_398_934_016, "2 TB"),
         (256_000_000, "256 MB"),
+        (32_774, "33 kB"),
+        (512, "512 bytes"),
     ] {
         assert_eq!(size_words(bytes), words);
     }

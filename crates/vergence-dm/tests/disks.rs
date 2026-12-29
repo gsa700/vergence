@@ -256,6 +256,8 @@ fn only_a_plain_readable_file_of_the_right_size_is_taken() {
     assert_eq!(hand(&[&good, &good]), no(Ended::NoImage), "two files");
     assert_eq!(hand(&[]), no(Ended::NoImage), "none");
     assert_eq!(hand(&[&OpenOptions::new().write(true).open(&file.0).unwrap()]), no(Ended::NoImage), "not for reading");
+    let both = OpenOptions::new().read(true).write(true).open(&file.0).unwrap();
+    assert_eq!(hand(&[&both]), no(Ended::NoImage), "for writing too");
     assert_eq!(hand(&[&File::open("/tmp").unwrap()]), no(Ended::NoImage), "a folder");
     assert_eq!(hand(&[&File::open("/dev/zero").unwrap()]), no(Ended::NoImage), "a device");
     // A pipe is on no mount.

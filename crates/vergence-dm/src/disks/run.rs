@@ -168,7 +168,8 @@ impl Ended {
             Ended::NotBegun => "Writing was canceled. Nothing was changed on the drive.".into(),
             Ended::Canceled => format!("Writing was canceled. {LOST}"),
             Ended::ImageFailed => format!("The image could not be read to its end. {LOST}"),
-            Ended::Stalled => format!("The drive stopped answering. {LOST}"),
+            // The drive, or where the image is.
+            Ended::Stalled => format!("Writing stopped: nothing moved for five minutes. {LOST}"),
         };
         Err(e)
     }
@@ -348,12 +349,16 @@ pub fn take(words: &[&str]) {
     drop(image);
 }
 
-/// Whether the image is a plain file of that size, open for reading, on a file
+/// Whether the image is a plain file of that size, open only for reading, on a file
 /// system that answers for itself.
 fn fit(image: &File, bytes: u64) -> Result<(), Ended> {
     // Before anything is asked of the file, which could wait for an answer.
     if !kernels_own(image) {
         return Err(Ended::ImageAway);
+    }
+    // One open for writing too could wait for its server when it is closed.
+    if !only_read(image) {
+        return Err(Ended::NoImage);
     }
     let m = image.metadata().map_err(|_| Ended::NoImage)?;
     if !m.is_file() {
@@ -378,15 +383,26 @@ fn mount_kind<'a>(mounts: &'a str, id: &str) -> Option<&'a str> {
     after.split(' ').next()
 }
 
+unsafe extern "C" {
+    fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
+}
+
+/// How an open file was opened: not for writing.
+fn only_read(f: &File) -> bool {
+    const F_GETFL: c_int = 3;
+    // Of its flags, those that say reading (0), writing or both.
+    const O_ACCMODE: c_int = 3;
+    // SAFETY: asks about an open file, no memory passed.
+    let flags = unsafe { fcntl(f.as_raw_fd(), F_GETFL) };
+    flags != -1 && flags & O_ACCMODE == 0
+}
+
 /// Above the numbers the writer gives its own.
 const ABOVE: c_int = 10;
 
 /// The same open file under a number above [`ABOVE`], which a program started
 /// from here gets too.
 fn handed_on(f: &impl AsRawFd) -> std::io::Result<OwnedFd> {
-    unsafe extern "C" {
-        fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
-    }
     const F_DUPFD: c_int = 0;
     // SAFETY: a new number for an open file, ours from here.
     match unsafe { fcntl(f.as_raw_fd(), F_DUPFD, ABOVE) } {

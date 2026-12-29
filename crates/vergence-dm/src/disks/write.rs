@@ -5,8 +5,9 @@
 //! The order is so that a drive pulled out at any moment is never left with a
 //! table that names a volume that is not whole: the old table goes first, the
 //! new one comes last, and each step is on the drive before the next begins. So
-//! with an image: its first bytes come last, and until then the drive looks
-//! empty.
+//! with an image: its first bytes come last, those a table is known by, and
+//! before them the rest of the first mebibyte, where many a file system says what
+//! it is. A computer does not start from it until the last.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -347,19 +348,22 @@ pub fn image<D: Drive, R: Read + Seek>(
     }
 
     said(Step::Finishing, done);
-    let head = HEAD.min(first.len());
-    if first.len() > head {
-        put(&first[head..], head as u64)?;
+    // From the back: what is beyond the first mebibyte, then beyond the head.
+    let mut end = first.len();
+    for from in [MIB as usize, HEAD, 0] {
+        if from < end {
+            put(&first[from..end], from as u64)?;
+            compare(from as u64, end - from, &|b| *b == first[from..end])?;
+            end = from;
+        }
     }
-    compare(head as u64, first.len() - head, &|b| *b == first[head..])?;
-    put(&first[..head], 0)?;
     compare(0, first.len(), &|b| *b == *first)?;
-    // On a drive with less room than it says, by less than one piece, the first
-    // went where the last was.
-    match count - 1 {
-        0 => Ok(()),
-        n => compare(n * CHUNK, whole(n), &|b| sha256(b) == sums[n as usize - 1]),
+    // On a drive with less room than it says, by no more than one piece, the
+    // first went over the end: that of the last piece, or of the one before too.
+    for n in count.saturating_sub(2).max(1)..count {
+        compare(n * CHUNK, whole(n), &|b| sha256(b) == sums[n as usize - 1])?;
     }
+    Ok(())
 }
 
 /// Memory at an address the drive can read into directly.

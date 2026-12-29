@@ -283,7 +283,7 @@ fn a_drive_pulled_out_at_any_moment_never_looks_like_the_image() {
     whole.borrow_mut().writes_left = 1000;
     write_it(&whole, &image, &mut Vec::new()).unwrap();
     let writes = 1000 - whole.borrow().writes_left;
-    assert_eq!(writes, 6, "two ends, two pieces, the first and its head");
+    assert_eq!(writes, 7, "two ends, two pieces, and the first in three");
     let first = |d: &Fake, n: u64| d.sector(n) == image.0[n as usize * 512..][..512];
     for stop in 0..writes {
         for _ in 0..6 {
@@ -299,6 +299,9 @@ fn a_drive_pulled_out_at_any_moment_never_looks_like_the_image() {
             let there = behind.into_iter().all(|(n, b)| disk.sector((PIECE / 512 + n) as u64)[..b.len()] == *b);
             assert!(!begun || there, "stopped at {stop}");
             assert!(!first(&disk, 0), "stopped at {stop}");
+            // Where a disc's volume says what it is: after all beyond the first mebibyte.
+            let rest = (MIB / 512..PIECE as u64 / 512).all(|n| first(&disk, n));
+            assert!(!(8..MIB / 512).any(|n| first(&disk, n)) || rest, "stopped at {stop}");
             if stop > 0 {
                 assert_ne!(disk.sector(0), [0xAB; 512], "the old table");
             }
@@ -370,6 +373,19 @@ fn a_drive_with_less_room_than_it_says_is_found_out() {
         let r = super::image(&mut Liar(&disk, has, 0), &mut Liar(&disk, has, 0), SMALL, &image, len, |_, _| {});
         assert_eq!(r, Err(Wrong::Differs), "less by {less}");
     }
+}
+
+#[test]
+fn a_drive_with_a_little_less_room_is_found_out_under_zeros() {
+    const K: usize = 1024;
+    let mut image = made(4 * PIECE + 512 * K);
+    // As in many: nothing between the table and the first mebibyte, nor at the end.
+    image.0[64 * K..1024 * K].fill(0);
+    image.0[4 * PIECE..].fill(0);
+    let (len, has) = (image.0.len() as u64, (4 * PIECE - 64 * K) as u64);
+    let disk = std::cell::RefCell::new(Fake::new(SMALL));
+    let r = super::image(&mut Liar(&disk, has, 0), &mut Liar(&disk, has, 0), SMALL, &image, len, |_, _| {});
+    assert_eq!(r, Err(Wrong::Differs));
 }
 
 #[test]

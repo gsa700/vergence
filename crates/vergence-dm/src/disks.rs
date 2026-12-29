@@ -541,7 +541,10 @@ fn size_words(bytes: u64) -> String {
     let (n, unit) = match bytes {
         b if b >= 1_000_000_000_000 => (b as f64 / 1e12, "TB"),
         b if b >= 1_000_000_000 => (b as f64 / 1e9, "GB"),
-        b => (b as f64 / 1e6, "MB"),
+        b if b >= 1_000_000 => (b as f64 / 1e6, "MB"),
+        b if b >= 1000 => (b as f64 / 1e3, "kB"),
+        1 => return "1 byte".into(),
+        b => return format!("{b} bytes"),
     };
     if n < 9.95 && (n - n.round()).abs() >= 0.05 { format!("{n:.1} {unit}") } else { format!("{n:.0} {unit}") }
 }
