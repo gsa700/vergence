@@ -30,4 +30,6 @@ pub mod styles;
 pub mod table;
 
 pub use compile::{Compiled, compile, compile_except, compile_narrowed};
-pub use parse::{Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, parse, parse_with};
+pub use parse::{
+    Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, includes, parse, parse_with,
+};

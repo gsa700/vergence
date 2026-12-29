@@ -28,12 +28,20 @@ pub struct Source {
     pub address: String,
 }
 
+impl Source {
+    /// The most bytes taken of this list, its parts with it.
+    fn most(&self) -> usize {
+        if self.id == MALICIOUS { MAX_MALICIOUS } else { MAX_LIST }
+    }
+}
+
 /// The lists Protection uses: uBlock Origin's own defaults (EasyList,
 /// EasyPrivacy, uBlock's filters, privacy, badware, quick-fix and unbreak
 /// lists, Peter Lowe's server list and the malicious URL list), then the
-/// person's own (`own`: name and address). With them all WebKit compiles
-/// about 262,000 rules in two filters, about 9 s on a desktop machine, off the main
-/// loop and only when a list changed; the filters in use stay until then.
+/// person's own (`own`: name and address). With them all there are some
+/// half a million filters: the addresses go to the address table, and WebKit
+/// compiles the few thousand rules left, off the main loop and only when a
+/// list changed; the filters in use stay until then.
 /// `VERGENCE_PROTECTION_LISTS` names others in place of the four (`name=address`
 /// each, `;` between), for tests with lists of their own.
 pub fn sources(own: &[(String, String)], extras: &BTreeSet<String>) -> Vec<Source> {
@@ -117,26 +125,36 @@ fn default_sources() -> Vec<Source> {
     [
         ("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"),
         ("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"),
-        ("ublock-filters", "uBlock filters", "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
-        ("ublock-privacy", "uBlock filters – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt"),
+        // uBlock's lists as published whole (`.min`): the plain ones are mostly
+        // `!#include` lines, a file for each year.
+        ("ublock-filters", "uBlock filters", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt"),
+        (
+            "ublock-privacy",
+            "uBlock filters – Privacy",
+            "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
+        ),
         (
             "ublock-badware",
             "uBlock filters – Badware risks",
-            "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+            "https://ublockorigin.github.io/uAssets/filters/badware.min.txt",
         ),
         (
             "ublock-quick-fixes",
             "uBlock filters – Quick fixes",
-            "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+            "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt",
         ),
-        ("ublock-unbreak", "uBlock filters – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
+        (
+            "ublock-unbreak",
+            "uBlock filters – Unbreak",
+            "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
+        ),
         (
             "peter-lowe",
             "Peter Lowe's Ad and tracking server list",
             "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext",
         ),
         (
-            "urlhaus",
+            MALICIOUS,
             "Online Malicious URL Blocklist",
             "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-ag-online.txt",
         ),
@@ -568,6 +586,9 @@ pub struct Meta {
     pub expires: u64,
     /// Why the last fetch failed.
     pub error: String,
+    /// Where the copy came from: one from elsewhere is due at once, and what
+    /// that server said of it means nothing to this one.
+    pub address: String,
 }
 
 impl Meta {
@@ -582,6 +603,7 @@ impl Meta {
                 "fetched" => m.fetched = v.parse().unwrap_or(0),
                 "expires" => m.expires = v.parse().unwrap_or(0),
                 "error" => m.error = v.to_string(),
+                "address" => m.address = v.to_string(),
                 _ => {}
             }
         }
@@ -591,12 +613,13 @@ impl Meta {
     fn save(&self, path: &Path) -> std::io::Result<()> {
         let one = |s: &str| s.replace(['\r', '\n'], " ");
         let text = format!(
-            "etag {}\nmodified {}\nfetched {}\nexpires {}\nerror {}\n",
+            "etag {}\nmodified {}\nfetched {}\nexpires {}\nerror {}\naddress {}\n",
             one(&self.etag),
             one(&self.modified),
             self.fetched,
             self.expires,
-            one(&self.error)
+            one(&self.error),
+            one(&self.address)
         );
         write_whole(path, text.as_bytes())
     }
@@ -615,8 +638,9 @@ pub struct Fetched {
     pub modified: String,
 }
 
-/// Fetches an address with some request headers.
-pub type Fetch<'a> = &'a dyn Fn(&str, &[(String, String)]) -> Result<Fetched, String>;
+/// Fetches an address with some request headers, taking no more than so many
+/// bytes (an answer over it is an error, or a body longer than it).
+pub type Fetch<'a> = &'a dyn Fn(&str, &[(String, String)], usize) -> Result<Fetched, String>;
 
 /// What a refresh found.
 #[derive(Debug, Default)]
@@ -652,6 +676,99 @@ pub fn trusted(id: &str) -> bool {
 /// The largest list taken (EasyList is about 2 MB).
 const MAX_LIST: usize = 32 * 1024 * 1024;
 
+/// The malicious URL list, and the most taken of it: it names every bad
+/// address known to be up, and grows by the hundred thousand when one host is
+/// flooded with them (38 MB at the time of writing). They go to the address
+/// table, whose lookups cost the same at any size.
+const MALICIOUS: &str = "urlhaus";
+const MAX_MALICIOUS: usize = 128 * 1024 * 1024;
+
+/// A list this long is no broken answer, however long the last one was.
+const PLAINLY_A_LIST: u32 = 1000;
+
+/// The most parts (`!#include`) one list is made of.
+const MAX_PARTS: usize = 64;
+
+/// The address of a list's part: a file beside the list or below it, never
+/// elsewhere (as uBlock does), so a list cannot send Protection to another
+/// server.
+fn part_address(list: &str, part: &str) -> Option<String> {
+    let plain = !part.is_empty()
+        && part.len() <= 256
+        && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+        && part.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
+    let list = list.split(['?', '#']).next()?;
+    let (folder, _) = list.split_once("://")?.1.rsplit_once('/')?;
+    let scheme = list.split_once("://")?.0;
+    plain.then(|| format!("{scheme}://{folder}/{part}"))
+}
+
+/// A list is asked for again this soon when a part of it could not be
+/// reached and there was no whole copy to keep.
+const PART_AGAIN: u64 = 3600;
+
+/// A list, its parts in it.
+struct Whole {
+    text: String,
+    /// It named parts.
+    in_parts: bool,
+    /// What to tell of parts left out ("" if none was).
+    told: String,
+    /// A part could not be reached: worth asking again soon.
+    again: bool,
+}
+
+/// A list with its parts put where it names them, one level deep, `most`
+/// bytes in all. A part that cannot be reached is an error when there is a
+/// copy to keep (`copy`), else it is left out.
+fn with_parts(address: &str, text: String, most: usize, copy: bool, fetch: Fetch) -> Result<Whole, String> {
+    let parts = vergence_filter::includes(&text);
+    if parts.is_empty() {
+        return Ok(Whole { text, in_parts: false, told: String::new(), again: false });
+    }
+    let mut again = false;
+    let mut out = String::with_capacity(text.len());
+    let mut room = most.saturating_sub(text.len());
+    let mut told = String::new();
+    let mut next = parts.into_iter().take(MAX_PARTS).peekable();
+    for (n, line) in text.lines().enumerate() {
+        if let Some((_, name)) = next.next_if(|(at, _)| *at == n)
+            && let Some(from) = part_address(address, &name)
+        {
+            let f = match fetch(&from, &[], room) {
+                Err(e) if copy => return Err(e),
+                f => f,
+            };
+            if let Ok(f) = &f
+                && f.status == 200
+                && f.body.len() <= room
+            {
+                room -= f.body.len();
+                // Its title and how long it is good for are not the list's.
+                for l in String::from_utf8_lossy(&f.body).lines() {
+                    let about = l.trim().strip_prefix('!').map(str::trim_start);
+                    if !about.is_some_and(|a| a.starts_with("Title:") || a.starts_with("Expires:")) {
+                        out.push_str(l);
+                        out.push('\n');
+                    }
+                }
+                continue;
+            }
+            told = match f {
+                Ok(f) if f.status == 200 => format!("Its part {name} was too large, and is left out."),
+                Ok(f) => format!("Its part {name} is missing: the server answered {}.", f.status),
+                Err(e) => {
+                    again = true;
+                    format!("Its part {name} could not be fetched: {e}")
+                }
+            };
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(Whole { text: out, in_parts: true, told, again })
+}
+
 /// Brings the lists up to date (each fetched if due, or all if `force`)
 /// and makes the filters from them and the person's own (`mine`, in the
 /// lists' language). Runs off the main loop: it waits on the network.
@@ -667,7 +784,12 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
         let parse = |t: &str| vergence_filter::parse_with(t, trusted(&src.id));
         let mut list = text.as_deref().map(parse);
         let good_for = if meta.expires == 0 { DEFAULT_EXPIRES } else { meta.expires };
-        if force || text.is_none() || now >= meta.fetched.saturating_add(good_for) {
+        let moved = meta.address != src.address;
+        if moved {
+            meta.etag.clear();
+            meta.modified.clear();
+        }
+        if force || moved || text.is_none() || now >= meta.fetched.saturating_add(good_for) {
             let mut headers = Vec::new();
             if text.is_some() {
                 if !meta.etag.is_empty() {
@@ -677,12 +799,32 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
                     headers.push(("If-Modified-Since".to_string(), meta.modified.clone()));
                 }
             }
-            match fetch(&src.address, &headers) {
+            // The list whole, its parts in it.
+            let (mut told, mut again) = (String::new(), false);
+            let got = fetch(&src.address, &headers, src.most()).and_then(|mut f| {
+                if f.status == 200 && f.body.len() <= src.most() {
+                    let plain = String::from_utf8_lossy(&f.body).into_owned();
+                    let whole = with_parts(&src.address, plain, src.most(), text.is_some(), fetch)?;
+                    // The server speaks for the list's own file only: a part
+                    // may change while it does not, so it is asked for whole.
+                    if whole.in_parts {
+                        f.etag.clear();
+                        f.modified.clear();
+                    }
+                    f.body = whole.text.into_bytes();
+                    (told, again) = (whole.told, whole.again);
+                }
+                Ok(f)
+            });
+            if got.as_ref().is_ok_and(|f| matches!(f.status, 200 | 304)) {
+                meta.address = src.address.clone();
+            }
+            match got {
                 Ok(f) if f.status == 304 && text.is_some() => {
                     meta.fetched = now;
                     meta.error.clear();
                 }
-                Ok(f) if f.status == 200 && f.body.len() > MAX_LIST => {
+                Ok(f) if f.status == 200 && f.body.len() > src.most() => {
                     meta.error = "The list was too large; the last copy is kept.".into();
                     meta.fetched = now;
                 }
@@ -692,8 +834,10 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
                     let before = list.as_ref().map_or(0, |l| l.carried());
                     // Nearly empty (a tenth of what it was, or nothing): a
                     // broken answer, the last copy kept until the next time it
-                    // is due (lists like URLhaus shrink by half legitimately).
-                    if new_list.carried() == 0 || new_list.carried() < before / 10 {
+                    // is due. One still long is taken, however much it shrank:
+                    // the malicious URL list does, when a flood is cleaned up.
+                    let now_carried = new_list.carried();
+                    if now_carried == 0 || now_carried < before / 10 && now_carried < PLAINLY_A_LIST {
                         meta.error = "The list came back nearly empty; the last copy is kept.".into();
                         meta.fetched = now;
                     } else if let Err(e) = write_whole(&text_path, new_text.as_bytes()) {
@@ -703,8 +847,9 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
                             etag: f.etag,
                             modified: f.modified,
                             fetched: now,
-                            expires: new_list.expires.unwrap_or(DEFAULT_EXPIRES),
-                            error: String::new(),
+                            expires: if again { PART_AGAIN } else { new_list.expires.unwrap_or(DEFAULT_EXPIRES) },
+                            error: told,
+                            address: src.address.clone(),
                         };
                         text = Some(new_text);
                         list = Some(new_list);
@@ -936,7 +1081,7 @@ pub fn now() -> u64 {
 
 /// Fetches over HTTPS (vergence-http, the system's TLS through its helper);
 /// `file://` addresses are read from disk (tests' own lists).
-pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, String> {
+pub fn fetch(address: &str, headers: &[(String, String)], most: usize) -> Result<Fetched, String> {
     if let Some(path) = address.strip_prefix("file://") {
         // Only a test's own lists (named by VERGENCE_PROTECTION_LISTS), and
         // no more than a list may be.
@@ -945,7 +1090,7 @@ pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, Str
         }
         let mut body = Vec::new();
         std::fs::File::open(path)
-            .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_LIST as u64 + 1), &mut body))
+            .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, most as u64 + 1), &mut body))
             .map_err(|e| format!("{path}: {e}"))?;
         return Ok(Fetched { status: 200, body, ..Default::default() });
     }
@@ -956,7 +1101,7 @@ pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, Str
     let tls = vergence_tls::Tls::system().ok_or("HTTPS is not available (the TLS helper is missing).")?;
     let opts = vergence_http::Options {
         tls: Some(std::sync::Arc::new(tls)),
-        max_body: MAX_LIST as u64 + 1,
+        max_body: most as u64 + 1,
         answer: std::time::Duration::from_secs(120),
         headers: headers.to_vec(),
         ..Default::default()
@@ -1058,7 +1203,7 @@ mod tests {
     fn fetched_when_due_and_asked_if_changed() {
         let p = tmp("refresh");
         let asked: RefCell<Vec<Vec<(String, String)>>> = RefCell::new(Vec::new());
-        let ok = |_: &str, h: &[(String, String)]| {
+        let ok = |_: &str, h: &[(String, String)], _: usize| {
             asked.borrow_mut().push(h.to_vec());
             Ok(Fetched { status: 200, body: LIST.into(), etag: "\"v1\"".into(), modified: String::new() })
         };
@@ -1076,7 +1221,7 @@ mod tests {
         assert!(r.unchanged);
 
         // Due: asked whether it changed; the server says no.
-        let same = |_: &str, h: &[(String, String)]| {
+        let same = |_: &str, h: &[(String, String)], _: usize| {
             asked.borrow_mut().push(h.to_vec());
             Ok(Fetched { status: 304, ..Default::default() })
         };
@@ -1090,16 +1235,18 @@ mod tests {
     #[test]
     fn a_bad_fetch_keeps_the_copy() {
         let p = tmp("bad");
-        let ok = |_: &str, _: &[(String, String)]| Ok(Fetched { status: 200, body: LIST.into(), ..Default::default() });
+        let ok = |_: &str, _: &[(String, String)], _: usize| {
+            Ok(Fetched { status: 200, body: LIST.into(), ..Default::default() })
+        };
         refresh(&src(), "", &p, 1000, false, &ok);
-        let empty = |_: &str, _: &[(String, String)]| {
+        let empty = |_: &str, _: &[(String, String)], _: usize| {
             Ok(Fetched { status: 200, body: b"! nothing\n".to_vec(), ..Default::default() })
         };
         let r = refresh(&src(), "", &p, 1000, true, &empty);
         assert_eq!(r.lists[0].carried, 3, "the last copy kept");
         assert!(r.lists[0].error.contains("nearly empty"));
         assert!(r.compiled.is_some());
-        let down = |_: &str, _: &[(String, String)]| Err("unreachable".to_string());
+        let down = |_: &str, _: &[(String, String)], _: usize| Err("unreachable".to_string());
         let r = refresh(&src(), "", &p, 1000, true, &down);
         assert_eq!(r.lists[0].error, "unreachable");
         assert_eq!(r.lists[0].carried, 3);
@@ -1107,9 +1254,98 @@ mod tests {
     }
 
     #[test]
+    fn a_list_is_fetched_with_its_parts() {
+        let p = tmp("parts");
+        let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let get = |a: &str, h: &[(String, String)], _: usize| {
+            assert!(h.is_empty(), "a list in parts is asked for whole");
+            asked.borrow_mut().push(a.to_string());
+            let body = match a {
+                "https://lists.example/a.txt" => {
+                    "! Expires: 2 days\n||one.example^\n!#include sub/b.txt\n!#if env_firefox\n!#include no.txt\n!#endif\n\
+                     !#include ../up.txt\n!#include https://other.example/c.txt\n!#include gone.txt\n||last.example^\n"
+                }
+                "https://lists.example/sub/b.txt" => {
+                    "! Title: B\n! Expires: 9 days\n||two.example^\n!#include deeper.txt\n"
+                }
+                _ => return Ok(Fetched { status: 404, ..Default::default() }),
+            };
+            Ok(Fetched { status: 200, body: body.into(), etag: "\"v1\"".into(), ..Default::default() })
+        };
+        let r = refresh(&src(), "", &p, 1000, false, &get);
+        assert_eq!(
+            *asked.borrow(),
+            ["https://lists.example/a.txt", "https://lists.example/sub/b.txt", "https://lists.example/gone.txt"]
+        );
+        assert_eq!(r.lists[0].carried, 3);
+        assert!(r.lists[0].error.contains("gone.txt"), "{}", r.lists[0].error);
+        // Good for as long as the list says, not its part; then whole again.
+        refresh(&src(), "", &p, 1000 + 86_400, false, &get);
+        assert_eq!(asked.borrow().len(), 3);
+        refresh(&src(), "", &p, 1000 + 3 * 86_400, false, &get);
+        assert_eq!(asked.borrow().len(), 6);
+        // A part that cannot be reached: the last copy, whole, is kept.
+        let cut = |a: &str, _: &[(String, String)], _: usize| {
+            if a.ends_with("a.txt") {
+                Ok(Fetched {
+                    status: 200,
+                    body: b"||one.example^\n!#include sub/b.txt\n".to_vec(),
+                    ..Default::default()
+                })
+            } else {
+                Err("unreachable".to_string())
+            }
+        };
+        let r = refresh(&src(), "", &p, 1000, true, &cut);
+        assert_eq!((r.lists[0].carried, r.lists[0].error.as_str()), (3, "unreachable"));
+        // With no copy: what there is of it, and asked again within the hour.
+        let _ = std::fs::remove_dir_all(&p.lists);
+        let r = refresh(&src(), "", &p, 1000, false, &cut);
+        assert_eq!(r.lists[0].carried, 1);
+        assert!(r.lists[0].error.contains("sub/b.txt"), "{}", r.lists[0].error);
+        let r = refresh(&src(), "", &p, 1000 + PART_AGAIN, false, &get);
+        assert_eq!(r.lists[0].carried, 3);
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn a_list_that_moved_is_fetched_at_once() {
+        let p = tmp("moved");
+        let get = |_: &str, h: &[(String, String)], _: usize| {
+            assert!(h.is_empty(), "the other server's tag is not sent");
+            Ok(Fetched { status: 200, body: LIST.into(), etag: "\"v1\"".into(), ..Default::default() })
+        };
+        refresh(&src(), "", &p, 1000, false, &get);
+        let mut there = src();
+        there[0].address = "https://lists.example/whole.txt".into();
+        let r = refresh(&there, "", &p, 1001, false, &get);
+        assert_eq!(r.lists[0].updated, 1001);
+        let none = |_: &str, _: &[(String, String)], _: usize| panic!("not due");
+        refresh(&there, "", &p, 1002, false, &none);
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn a_long_list_may_shrink() {
+        let p = tmp("shrink");
+        let long = |n: usize| (0..n).map(|i| format!("||h{i}.example^\n")).collect::<String>();
+        let of = |n: usize| {
+            move |_: &str, _: &[(String, String)], _: usize| {
+                Ok(Fetched { status: 200, body: long(n).into(), ..Default::default() })
+            }
+        };
+        refresh(&src(), "", &p, 1000, false, &of(20_000));
+        let r = refresh(&src(), "", &p, 1000, true, &of(1500));
+        assert_eq!((r.lists[0].carried, r.lists[0].error.as_str()), (1500, ""));
+        let r = refresh(&src(), "", &p, 1000, true, &of(100));
+        assert_eq!(r.lists[0].carried, 1500);
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
     fn nothing_fetched_is_told() {
         let p = tmp("none");
-        let down = |_: &str, _: &[(String, String)]| Err("offline".to_string());
+        let down = |_: &str, _: &[(String, String)], _: usize| Err("offline".to_string());
         let r = refresh(&src(), "", &p, 1000, false, &down);
         // The built-in social list is made into filters all the same.
         assert!(r.compiled.is_some());
@@ -1143,7 +1379,7 @@ mod tests {
         assert!(!address_allowed("https://"));
         assert!(!address_allowed("https://a.example/x y"));
         // Only the person's own filters: they alone are made into filters.
-        let down = |_: &str, _: &[(String, String)]| Err("offline".to_string());
+        let down = |_: &str, _: &[(String, String)], _: usize| Err("offline".to_string());
         let r = refresh(&src(), "||mine.example^\n! a comment\n", &p, 1000, false, &down);
         assert_eq!(r.mine, 1);
         assert!(r.compiled.is_some());
@@ -1170,7 +1406,7 @@ mod tests {
 
     #[test]
     fn only_https() {
-        assert!(fetch("http://lists.example/a.txt", &[]).unwrap_err().contains("HTTPS"));
+        assert!(fetch("http://lists.example/a.txt", &[], MAX_LIST).unwrap_err().contains("HTTPS"));
     }
 
     fn names(v: &[&str]) -> Vec<String> {
