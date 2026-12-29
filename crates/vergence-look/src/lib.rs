@@ -437,8 +437,8 @@ pub const ACCENT: Rgb = Rgb(114, 159, 207);
 /// tile behind the letter of an application with no icon and that letter,
 /// the marks (the apps button's dots, a running application's mark), a
 /// menu's ground, text, text for what cannot be chosen (and hints), the line
-/// around a menu or popup, the row under the pointer, a menu's separators,
-/// and the popup's search field.
+/// around a menu or popup, a menu's separators, and the popup's search field.
+/// (The row under the pointer: [`menu_hover`].)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShelfLook {
     pub dock: Rgb,
@@ -450,7 +450,6 @@ pub struct ShelfLook {
     pub menu_ink: Rgb,
     pub menu_ink_off: Rgb,
     pub edge: Rgb,
-    pub hover: Rgb,
     pub separator: Rgb,
     pub field: Rgb,
 }
@@ -466,7 +465,6 @@ pub const SHELF_DARK: ShelfLook = ShelfLook {
     menu_ink: Rgb(235, 235, 235),
     menu_ink_off: Rgb(128, 128, 134),
     edge: Rgb(64, 68, 80),
-    hover: Rgb(51, 92, 158),
     separator: Rgb(77, 79, 87),
     field: Rgb(32, 35, 44),
 };
@@ -485,14 +483,49 @@ pub const SHELF_LIGHT: ShelfLook = ShelfLook {
     menu_ink: Rgb(29, 29, 31),
     menu_ink_off: Rgb(128, 128, 134),
     edge: Rgb(200, 202, 210),
-    hover: Rgb(207, 222, 247),
     separator: Rgb(222, 223, 228),
     field: Rgb(238, 239, 243),
 };
 
+/// The accent's hue as a highlight of saturation `s` and lightness `l`. No
+/// more saturated than the accent looks, so a gray one gives gray: by the
+/// distance between its strongest and weakest part, for near white and near
+/// black the saturation itself says nothing. The default accent keeps nearly all of `s`.
+fn tinted(accent: Rgb, s: f64, l: f64) -> (f64, f64, f64) {
+    let (hue, ..) = palette::to_hsl(accent);
+    let most = accent.0.max(accent.1).max(accent.2) - accent.0.min(accent.1).min(accent.2);
+    (hue, s.min(most as f64 / 255.0 * 1.9), l)
+}
+
+/// The row under the pointer in a menu, and all that is lit as it is: the
+/// accent, at a lightness every menu's text reads on (4.5:1) and, in the light
+/// style, that is told from the menu's ground (yellow and green are the pale ones).
+pub fn menu_hover(light: bool, accent: Rgb) -> Rgb {
+    let (s, l) = if light { (0.71, 0.89) } else { (0.51, 0.41) };
+    let (h, s, l) = tinted(accent, s, l);
+    if light {
+        return palette::floor(palette::from_hsl(h, s, l), SHELF_LIGHT.menu, 1.22);
+    }
+    palette::from_hsl(h, s, l.min(palette::max_ground_lightness(SHELF_DARK.menu_ink, h, s, 4.5)))
+}
+
+/// The same laid on the launcher's frost: the color and how much it covers.
+pub fn launcher_hover(light: bool, accent: Rgb) -> (Rgb, u8) {
+    let (s, l, cover) = if light { (0.60, 0.42, 40) } else { (0.60, 0.62, 85) };
+    let (h, s, l) = tinted(accent, s, l);
+    (palette::from_hsl(h, s, l), cover)
+}
+
+/// The launcher's chosen chip and what is written on it: the accent, moved a
+/// little where neither of the two inks reads on it (some middling ones).
+pub fn launcher_chosen(accent: Rgb) -> (Rgb, Rgb) {
+    let ink = ink_on(accent);
+    (palette::floor(accent, ink, 4.5), ink)
+}
+
 /// The launcher's look (the panel the dock's orb opens): the menus' ground
-/// frosted, with the orb's indigo for what is chosen, so the two read as one
-/// thing. Each pair is a color and how much it covers (of 255), laid on the frost.
+/// frosted. What is chosen in it is in the accent ([`launcher_hover`]).
+/// Each pair is a color and how much it covers (of 255), laid on the frost.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LauncherLook {
     pub ground: Rgb,
@@ -504,7 +537,6 @@ pub struct LauncherLook {
     pub line: (Rgb, u8),
     pub field: (Rgb, u8),
     pub chip: (Rgb, u8),
-    pub hover: (Rgb, u8),
     pub bar: (Rgb, u8),
 }
 
@@ -517,7 +549,6 @@ pub const LAUNCHER_DARK: LauncherLook = LauncherLook {
     line: (Rgb(255, 255, 255), 31),
     field: (Rgb(18, 19, 26), 115),
     chip: (Rgb(255, 255, 255), 20),
-    hover: (Rgb(106, 100, 216), 85),
     bar: (Rgb(166, 166, 174), 140),
 };
 
@@ -530,15 +561,8 @@ pub const LAUNCHER_LIGHT: LauncherLook = LauncherLook {
     line: (Rgb(29, 29, 31), 31),
     field: (Rgb(255, 255, 255), 153),
     chip: (Rgb(255, 255, 255), 128),
-    hover: (Rgb(70, 66, 164), 36),
     bar: (Rgb(101, 101, 108), 140),
 };
-
-/// The chosen chip, from its top to its foot, and what is written on it: the
-/// orb's ground.
-pub const ORB_TOP: Rgb = Rgb(91, 86, 196);
-pub const ORB_FOOT: Rgb = Rgb(58, 54, 144);
-pub const ORB_INK: Rgb = Rgb(255, 255, 255);
 
 /// The launcher's corners.
 pub const LAUNCHER_RADIUS: f32 = 18.0;
@@ -998,7 +1022,6 @@ mod tests {
         for (name, l) in [("dark", &SHELF_DARK), ("light", &SHELF_LIGHT)] {
             for (what, ink, ground, need) in [
                 ("menu", l.menu_ink, l.menu, 4.5),
-                ("row under the pointer", l.menu_ink, l.hover, 4.5),
                 ("search field", l.menu_ink, l.field, 4.5),
                 ("letter tile", l.tile_ink, l.tile, 4.5),
                 ("hint on the menu", l.menu_ink_off, l.menu, 3.0),
@@ -1008,6 +1031,35 @@ mod tests {
                 let c = contrast(ink, ground);
                 assert!(c >= need, "{name}: {what} {c:.2} < {need}");
             }
+        }
+    }
+
+    /// Whatever the accent, text reads on what it lights, and that is seen on
+    /// the menu's ground; a gray accent lights gray.
+    #[test]
+    fn what_the_accent_lights_is_readable_in_both_styles() {
+        for light in [false, true] {
+            let (menu, launcher) = (shelf_look(light), launcher_look(light));
+            for r in (0..=255).step_by(17) {
+                for g in (0..=255).step_by(17) {
+                    for b in (0..=255).step_by(17) {
+                        let accent = Rgb(r as u8, g as u8, b as u8);
+                        let hover = menu_hover(light, accent);
+                        let c = contrast(menu.menu_ink, hover);
+                        assert!(c >= 4.5, "{accent:?}, light {light}: a menu's text {c:.2}");
+                        let c = contrast(menu.menu, hover);
+                        assert!(c >= 1.2, "{accent:?}, light {light}: lit on the menu {c:.2}");
+                        let (color, cover) = launcher_hover(light, accent);
+                        let c = contrast(launcher.ink, over(launcher.ground, color, cover));
+                        assert!(c >= 4.5, "{accent:?}, light {light}: the launcher's text {c:.2}");
+                        let (chip, ink) = launcher_chosen(accent);
+                        let c = contrast(ink, chip);
+                        assert!(c >= 4.49, "{accent:?}: the chosen chip's text {c:.2}");
+                    }
+                }
+            }
+            let Rgb(r, g, b) = menu_hover(light, Rgb(128, 128, 128));
+            assert!(r == g && g == b);
         }
     }
 

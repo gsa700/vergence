@@ -1104,6 +1104,7 @@ impl Server {
             self.redraw_in_ms(crate::wake::until_next_step(since, CARET_BLINK_MS));
         }
         let mut elements = Vec::new();
+        let accent = self.accent();
         for (slot, rect, lines, chosen, field, keyboard_here) in panels {
             if !rect.overlaps(out) {
                 continue;
@@ -1120,8 +1121,8 @@ impl Server {
                 open_sub,
                 scale.to_bits(),
                 light,
-                rect.size.w,
-                rect.size.h,
+                (accent.r, accent.g, accent.b),
+                (rect.size.w, rect.size.h),
             )
                 .hash(&mut hasher);
             let stamp = hasher.finish();
@@ -1177,7 +1178,7 @@ impl Server {
         light: bool,
         scale: f64,
     ) -> Option<MemoryRenderBuffer> {
-        let accent = self.accent();
+        let (accent, hover) = (self.accent(), self.lit_color(light));
         let s = vergence_look::shelf_look(light);
         let color = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
         let (w, h) = (rect.size.w as f32, rect.size.h as f32);
@@ -1265,7 +1266,7 @@ impl Server {
                 }
                 Line::Zoom { now, .. } => {
                     if lit {
-                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(s.hover));
+                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     let parts =
                         appmenu::zoom_parts(vergence_shell::Rect::new(r.x as i32, r.y as i32, r.w as i32, r.h as i32));
@@ -1334,7 +1335,7 @@ impl Server {
                 }
                 Line::Item { label, keys, enabled, checked, pinned, .. } => {
                     if lit && *enabled {
-                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(s.hover));
+                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     let ink = if *enabled { s.menu_ink } else { s.menu_ink_off };
                     if let Some(face) = face {
@@ -1402,7 +1403,7 @@ impl Server {
                 }
                 Line::Sub(name) => {
                     if lit {
-                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(s.hover));
+                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     if let Some(face) = face {
                         let size = 13.0;

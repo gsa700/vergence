@@ -615,7 +615,11 @@ impl Server {
                 let y = list_top + i as f32 * row_h;
                 let r = SceneRect::new(30.0, y, w - 60.0, row_h - 4.0);
                 if i == chosen {
-                    scene.fill_rounded(r, vergence_look::RADIUS, ink(s.hover));
+                    scene.fill_rounded(
+                        r,
+                        vergence_look::RADIUS,
+                        ink(vergence_look::menu_hover(false, vergence_look::ACCENT)),
+                    );
                 }
                 let (initials, name) = match people.get(i) {
                     Some(p) => (

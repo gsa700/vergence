@@ -1817,6 +1817,13 @@ impl Server {
         self.shelf.config.opacity.filter(|o| o.is_finite()).unwrap_or(1.0).clamp(0.3, 1.0)
     }
 
+    /// What is lit in a menu, a notice or a popup.
+    pub fn lit_color(&self, light: bool) -> Color {
+        let a = self.accent();
+        let c = vergence_look::menu_hover(light, vergence_look::Rgb(a.r, a.g, a.b));
+        Color::rgb(c.0, c.1, c.2)
+    }
+
     /// The accent the settings name (Appearance), or the default.
     pub fn accent(&self) -> Color {
         match self.settings.current.get(&(crate::settings::APPEARANCE.to_string(), "accent-color".to_string())) {

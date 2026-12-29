@@ -4496,7 +4496,9 @@ fn menu_ground(scene: &mut Scene, r: Rect, theme: &Theme) -> MenuInk {
     );
     scene.fill_rounded(r, radius, c(s.menu));
     scene.stroke(r, radius, vergence_look::EDGE, if theme.high_contrast { theme.text } else { c(s.edge) });
-    MenuInk { hover: c(s.hover), ink: c(s.menu_ink), ink_off: c(s.menu_ink_off) }
+    let lit =
+        vergence_look::menu_hover(!theme.dark, vergence_look::Rgb(theme.accent.r, theme.accent.g, theme.accent.b));
+    MenuInk { hover: c(lit), ink: c(s.menu_ink), ink_off: c(s.menu_ink_off) }
 }
 
 /// A node's fade and blur, open while its subtree is drawn.

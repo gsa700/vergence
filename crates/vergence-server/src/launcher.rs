@@ -762,12 +762,13 @@ impl Server {
         (&o.field, caret_on, o.tab, o.chips_scroll.to_bits(), o.chip_hover, o.foot_hover, scroll, &o.person)
             .hash(&mut hasher);
         (o.bar_wide || o.bar_drag.is_some(), light, frost.is_some(), scale.to_bits(), at.size.h).hash(&mut hasher);
+        let accent = self.accent();
+        (accent.r, accent.g, accent.b).hash(&mut hasher);
         for t in favorites.iter().chain(&rows) {
             (t.at.x, t.at.y, &t.name, t.icon.is_some(), t.lit).hash(&mut hasher);
         }
         let stamp = hasher.finish();
         if self.launcher.picture.as_ref().map(|(k, _)| *k) != Some(stamp) {
-            let accent = self.accent();
             let fonts = self.shelf.fonts.get_or_insert_with(Fonts::system);
             let scene = draw(o, &panel, &favorites, &rows, fonts, accent, caret_on, light, frost.is_none(), scale);
             match vergence_render::Cpu::new().render(&scene, fonts, scale as f32, Color::rgba(0, 0, 0, 0)) {
@@ -858,6 +859,9 @@ fn draw(
 ) -> Scene {
     let s = vergence_look::launcher_look(light);
     let (ink, ink_off) = (solid(s.ink), solid(s.ink_off));
+    let of_accent = Rgb(accent.r, accent.g, accent.b);
+    let hover = over(vergence_look::launcher_hover(light, of_accent));
+    let (chosen, chosen_ink) = vergence_look::launcher_chosen(of_accent);
     let regular = fonts.face("sans-serif", 400, false);
     let medium = fonts.face("sans-serif", 500, false).or(regular);
     let (w, h) = (launcher::WIDTH as f32, panel.height as f32);
@@ -881,7 +885,7 @@ fn draw(
         field_text(&mut scene, fonts, face, FIELD_SIZE, &o.field, field, (ink, ink_off, accent), caret_on, hint);
     }
 
-    // The chips, cut off at the row's ends; the chosen one the orb's.
+    // The chips, cut off at the row's ends; the chosen one in the accent.
     let row = rect(panel.chips());
     scene.push_clip(row, 0.0);
     for (i, c) in o.chips.iter().enumerate() {
@@ -891,12 +895,12 @@ fn draw(
         }
         let on = c.tab == o.tab;
         if on {
-            gradient(&mut scene, r, r.h / 2.0, vergence_look::ORB_TOP, vergence_look::ORB_FOOT);
+            scene.fill_rounded(r, r.h / 2.0, solid(chosen));
         } else {
-            scene.fill_rounded(r, r.h / 2.0, over(if o.chip_hover == Some(i) { s.hover } else { s.chip }));
+            scene.fill_rounded(r, r.h / 2.0, if o.chip_hover == Some(i) { hover } else { over(s.chip) });
         }
         if let Some(face) = medium {
-            let color = if on { solid(vergence_look::ORB_INK) } else { ink };
+            let color = if on { solid(chosen_ink) } else { ink };
             let base = baseline(fonts, face, CHIP_SIZE, r);
             vergence_render::text(
                 &mut scene,
@@ -914,7 +918,7 @@ fn draw(
     for t in favorites {
         let r = rect(t.at);
         if t.lit {
-            scene.fill_rounded(SceneRect::new(r.x + 2.0, r.y, r.w - 4.0, r.h), 10.0, over(s.hover));
+            scene.fill_rounded(SceneRect::new(r.x + 2.0, r.y, r.w - 4.0, r.h), 10.0, hover);
         }
         let side = launcher::FAVORITE_ICON as f32;
         icon(&mut scene, fonts, t, SceneRect::new(r.x + (r.w - side) / 2.0, r.y + 6.0, side, side), light, scale);
@@ -933,7 +937,7 @@ fn draw(
     for t in rows {
         let r = rect(t.at);
         if t.lit {
-            scene.fill_rounded(r, 8.0, over(s.hover));
+            scene.fill_rounded(r, 8.0, hover);
         }
         let side = launcher::ROW_ICON as f32;
         icon(&mut scene, fonts, t, SceneRect::new(r.x + 8.0, r.y + (r.h - side) / 2.0, side, side), light, scale);
@@ -968,7 +972,7 @@ fn draw(
     }
     for (spot, r) in [(Spot::Lock, lock), (Spot::Power, power)] {
         if o.foot_hover == Some(spot) {
-            scene.fill_rounded(r, 8.0, over(s.hover));
+            scene.fill_rounded(r, 8.0, hover);
         }
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         use std::f32::consts::{FRAC_PI_2, PI};
@@ -1029,19 +1033,6 @@ fn fitted(fonts: &mut Fonts, face: vergence_text::FaceId, size: f32, text: &str,
         }
     }
     t
-}
-
-/// `r` filled from `top` to `foot`, a point at a time.
-fn gradient(scene: &mut Scene, r: SceneRect, radius: f32, top: Rgb, foot: Rgb) {
-    scene.push_clip(r, radius);
-    let steps = r.h.ceil() as i32;
-    for i in 0..steps {
-        let k = i as f32 / (steps - 1).max(1) as f32;
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8;
-        let c = Color::rgb(mix(top.0, foot.0), mix(top.1, foot.1), mix(top.2, foot.2));
-        scene.fill(SceneRect::new(r.x, r.y + i as f32, r.w, 1.0), c);
-    }
-    scene.pop_clip();
 }
 
 /// An arc of a circle from angle `a` to `b` (radians, y down), as short lines.

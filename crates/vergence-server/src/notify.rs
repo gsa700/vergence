@@ -666,7 +666,7 @@ impl Server {
         let light = self.light_style();
         let look = vergence_look::shelf_look(light);
         let ink = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
-        let accent = self.accent();
+        let (accent, hover) = (self.accent(), self.lit_color(light));
         let alarm = vergence_look::bar_look(light).alert;
         let frost = self.frost_program(renderer);
         let frost_look = self.panel_frost(scale);
@@ -735,7 +735,7 @@ impl Server {
                         br.size.w as f32,
                         br.size.h as f32,
                     );
-                    scene.fill_rounded(b, vergence_look::RADIUS, ink(look.hover));
+                    scene.fill_rounded(b, vergence_look::RADIUS, hover);
                     if let Some(face) = regular {
                         let m = fonts.metrics(face, BODY_SIZE);
                         let lw = fonts.layout(face, BODY_SIZE, &label).1;

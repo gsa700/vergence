@@ -770,7 +770,7 @@ impl Server {
         }
         let tile = self.tiles.list[index].tile.clone();
         let light = self.light_style();
-        let accent = self.accent();
+        let (accent, hover) = (self.accent(), self.lit_color(light));
         // Frosted as the menus are (look milestone 1); solid without the frost.
         let frost = self.frost_program(renderer);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -784,7 +784,7 @@ impl Server {
             (self.shelf_opacity() * 255.0).round() as u8
         };
         let glass = Color::rgba(ground.0, ground.1, ground.2, alpha);
-        alpha.hash(&mut hasher);
+        (alpha, accent.r, accent.g, accent.b).hash(&mut hasher);
         let key = (hasher.finish(), scale.to_bits(), light);
         let s = vergence_look::shelf_look(light);
         let ink = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
@@ -966,7 +966,7 @@ impl Server {
                     ControlKind::Icon(icon) => {
                         use vergence_render::transport::Glyph;
                         let r = SceneRect::new(place.x, top, place.w, place.h);
-                        scene.fill_rounded(r, place.w / 2.0, ink(s.hover));
+                        scene.fill_rounded(r, place.w / 2.0, hover);
                         let g = match icon {
                             vergence_protocol::tile::Icon::Previous => Glyph::Previous,
                             vergence_protocol::tile::Icon::Play => Glyph::Play,
@@ -978,7 +978,7 @@ impl Server {
                     }
                     ControlKind::Button => {
                         let r = SceneRect::new(14.0, top + 3.0, w - 28.0, CONTROL_H - 6.0);
-                        scene.fill_rounded(r, vergence_look::RADIUS, ink(s.hover));
+                        scene.fill_rounded(r, vergence_look::RADIUS, hover);
                         let lw = fonts.layout(face, 13.0, &k.label).1;
                         vergence_render::text(
                             &mut scene,

@@ -318,7 +318,7 @@ impl Server {
         let light = self.light_style();
         let s = vergence_look::shelf_look(light);
         let frost = self.frost_program(renderer);
-        let accent = self.accent();
+        let (accent, hover) = (self.accent(), self.lit_color(light));
         let pixels = (ICON as f64 * scale).round() as u32;
         let at = self.input.switching.as_ref().unwrap().at;
         let rows: Vec<(String, String, bool)> = self
@@ -371,7 +371,7 @@ impl Server {
                 // The one stepped to: shaded, outlined in the accent.
                 if i == at {
                     let r = SceneRect::new(x - 5.0, y - 5.0, tw as f32 + 10.0, (th + TITLE_H) as f32 + 5.0);
-                    scene.fill_rounded(r, vergence_look::RADIUS + 2.0, Color { a: 60, ..color(s.hover) });
+                    scene.fill_rounded(r, vergence_look::RADIUS + 2.0, Color { a: 60, ..hover });
                     scene.stroke(r, vergence_look::RADIUS + 2.0, 2.5, accent);
                 }
                 let alpha = if *minimized { 0.45 } else { 1.0 };
