@@ -721,15 +721,16 @@ pub const TERM_LATTE: TermColors = TermColors {
     light: true,
 };
 
-/// Slate: a dark blue-gray with muted colors, those of the Mac terminal's
-/// Clear Dark.
+/// Slate: a dark gray with a little blue. Its colors are halfway between the
+/// Mac terminal's Clear Dark, muted, and Tango's, strong: the first alone
+/// was too dark and pale, the second too harsh.
 pub const TERM_SLATE: TermColors = TermColors {
-    bg: 0x212734,
-    fg: 0xe6e6e6,
-    accent: 0x67b5ed,
+    bg: 0x282e35,
+    fg: 0xdddfdb,
+    accent: 0x6daade,
     ansi: [
-        0x35424c, 0xb45648, 0x6caa71, 0xc4ac62, 0x6d96b4, 0xbd7bcd, 0x7ccbcd, 0xdee5eb, 0x465c6d, 0xdf6c5a, 0x79be7e,
-        0xe5c872, 0x67b5ed, 0xd389e5, 0x84dde0, 0xe5eff5,
+        0x323b41, 0xc02b24, 0x5da23c, 0xc4a631, 0x517eac, 0x9966a4, 0x41b2b4, 0xd9dedd, 0x4e5a60, 0xe74b42, 0x82d059,
+        0xf1d961, 0x6daade, 0xc084c7, 0x5ce0e1, 0xeaeff1,
     ],
     light: false,
 };
@@ -762,7 +763,7 @@ pub const TERM_SCHEMES: [TermScheme; 3] = [
 ];
 
 /// The choices in a sentence, for the settings' help.
-pub const TERM_SCHEMES_HELP: &str = "Slate is a dark blue-gray with the muted colors of the Mac's terminal; Tango is \
+pub const TERM_SCHEMES_HELP: &str = "Slate is a dark gray with calm colors, between Tango and the Mac's terminal; Tango is \
                                      the classic set mc, htop and vim were tuned for; Catppuccin is softer.";
 
 /// The choice where nobody made one.
