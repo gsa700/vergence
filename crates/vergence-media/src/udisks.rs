@@ -162,8 +162,7 @@ pub fn eject(path: &Path) -> Result<bool, String> {
     let Some((obj, ifaces)) = all.iter().find(|(_, i)| mount_points(i).iter().any(|m| *m == want)) else {
         return Ok(false);
     };
-    c.call(Message::method_call(DEST, obj, FS, "Unmount", &[quiet()]), super::CALL)
-        .map_err(|e| plain(&e.to_string()))?;
+    c.call(Message::method_call(DEST, obj, FS, "Unmount", &[quiet()]), WRITTEN).map_err(|e| plain(&e.to_string()))?;
     // Then the drive itself is powered off, if it can be (best effort: the
     // file system is let go of already, so it is safe to pull out).
     // A disk image's loop device is taken away (files milestone 3, step 7).
@@ -175,7 +174,7 @@ pub fn eject(path: &Path) -> Result<bool, String> {
         && let Some((_, d)) = all.iter().find(|(p, _)| p == drive)
         && lookup(d, DRIVE).is_some_and(|d| flag(d, "CanPowerOff"))
     {
-        let _ = c.call(Message::method_call(DEST, drive, DRIVE, "PowerOff", &[quiet()]), super::CALL);
+        let _ = c.call(Message::method_call(DEST, drive, DRIVE, "PowerOff", &[quiet()]), WRITTEN);
     }
     Ok(true)
 }

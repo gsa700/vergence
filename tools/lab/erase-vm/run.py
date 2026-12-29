@@ -2,9 +2,11 @@
 """Erases made-up USB drives and a memory card with the real vdm, as root, in a
 virtual machine; no drive of this computer is given to it.
 
-  run.py VDM EXAMPLE      vdm, and vergence-dm's example "erase-vm", both built
+  run.py VDM EXAMPLE DRIVES FILES
+        vdm, vergence-dm's example "erase-vm", vergence-media's "drives-vm"
+        and the tests of vergence-files, all built
 
-Needs qemu-system-x86_64, /dev/kvm, cpio, and this system's own kernel, tools
+Needs qemu-system-x86_64, /dev/kvm, cpio, udisks2, dbus, and this system's own kernel, tools
 and modules, from which the machine's memory disk is made (guest.sh is its
 first program). No root here. Output: ~/.cache/vergence-lab/erase-vm/.
 """
@@ -22,10 +24,11 @@ HERE = Path(__file__).resolve().parent
 WORK = Path.home() / ".cache/vergence-lab/erase-vm"
 KERNEL = platform.release()
 TOOLS = """bash sh cat ls mkdir mount umount sleep stty chmod grep sed tr head tail cmp sync setsid setpriv unshare
- modprobe udevd udevadm sfdisk blkid fsck.exfat fsck.vfat cryptsetup dmsetup losetup kill readlink mknod touch seq""".split()
+ modprobe udevd udevadm sfdisk blkid fsck.exfat fsck.vfat cryptsetup dmsetup losetup kill readlink mknod touch seq
+ dbus-daemon cksum""".split()
 MODULES = """xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt dm-mod loop fuse sdhci-pci mmc_block
  nls_iso8859-1 nls_utf8 nls_cp437 xts aesni-intel algif_skcipher af_alg algif_hash""".split()
-LIMIT = 420
+LIMIT = 560
 GB = 1000 * 1000 * 1000
 
 
@@ -37,7 +40,7 @@ def image(name, size):
     return str(p)
 
 
-def memory_disk(vdm, example):
+def memory_disk(vdm, example, drives, files):
     root = WORK / "root"
     shutil.rmtree(root, ignore_errors=True)
     for d in "proc sys dev run tmp etc/pam.d var/lib/vdm usr/bin usr/lib usr/libexec/vergence mnt home/tester".split():
@@ -71,6 +74,17 @@ def memory_disk(vdm, example):
         program(where, f"/usr/bin/{t}")
     program(vdm, "/usr/libexec/vergence/vdm")
     program(example, "/usr/libexec/vergence/vergence-server")
+    program(drives, "/usr/bin/drives-vm")
+    program(files, "/usr/bin/files-tests")
+    program("/usr/libexec/udisks2/udisksd", "/usr/libexec/udisks2/udisksd")
+    for f in Path("/usr/lib").glob("libbd_*.so*"):
+        program(str(f), str(f))
+    for d in ("/usr/share/dbus-1", "/etc/udisks2", "/etc/libblockdev"):
+        if Path(d).is_dir():
+            shutil.copytree(d, root / d.lstrip("/"), dirs_exist_ok=True, ignore_dangling_symlinks=True)
+    for d in ("var/lib/udisks2", "run/udisks2", "run/dbus", "var/lib/dbus"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "etc/machine-id").write_text("0" * 31 + "1\n")
     program("/usr/lib/security/pam_permit.so", "/usr/lib/security/pam_permit.so")
     shutil.copytree("/usr/lib/udev", root / "usr/lib/udev", dirs_exist_ok=True, symlinks=True)
     for f in (Path("/usr/lib/modules") / KERNEL).glob("modules.*"):
@@ -83,8 +97,8 @@ def memory_disk(vdm, example):
     shutil.copy(HERE / "guest.sh", root / "init")
     (root / "init").chmod(0o755)
     (root / "etc/passwd").write_text("root:x:0:0::/:/bin/sh\ntester:x:1000:1000::/home/tester:/bin/sh\n"
-                                     "nobody:x:65534:65534::/:/bin/false\n")
-    (root / "etc/group").write_text("root:x:0:\nwheel:x:4:tester\ntester:x:1000:\nnogroup:x:65534:\n")
+                                     "nobody:x:65534:65534::/:/bin/false\ndbus:x:22:22::/:/bin/false\n")
+    (root / "etc/group").write_text("root:x:0:\nwheel:x:4:tester\ntester:x:1000:\nnogroup:x:65534:\ndbus:x:22:\n")
     for s in "vdm vdm-unlock vdm-elevate".split():
         (root / "etc/pam.d" / s).write_text("auth required pam_permit.so\naccount required pam_permit.so\n")
     out = WORK / "memory-disk"
@@ -178,7 +192,7 @@ class Machine:
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 5:
         sys.exit(__doc__)
     os.umask(0o022)
     WORK.mkdir(parents=True, exist_ok=True)

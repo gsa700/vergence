@@ -223,7 +223,9 @@ impl Viewer {
                     }
                 }
             });
-            let out = work(&p);
+            let (done, error) = work(&p);
+            let late = ops::settle(&done, &p);
+            let out = (done, error.or(late));
             *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
             ticking.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(w) = waker {

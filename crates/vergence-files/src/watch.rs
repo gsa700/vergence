@@ -21,6 +21,8 @@ pub(crate) const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVE
 /// The look at the folders and drives where nothing tells, and the keeping
 /// of where the tabs are scrolled, KEEP_AFTER after the last thing done.
 pub(crate) const WATCH_TIMER: u64 = 1;
+/// The free space read once more (2 is the renaming's).
+const FREE_TIMER: u64 = 3;
 pub(crate) const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Viewer {
@@ -156,6 +158,10 @@ impl Viewer {
             window.open_window(vergence_widgets::window(w));
         }
         changed |= self.work_woken();
+        if self.free_changed() {
+            window.wake_after(FREE_TIMER, crate::drives::FREE_AGAIN);
+            changed = true;
+        }
         self.close_when_stopped(window);
         // A picture decoded: drawn if it is the cursor's.
         if self.cursor_entry().is_some_and(|e| self.picture_of(&e.path).is_some()) {
@@ -164,6 +170,11 @@ impl Viewer {
         // A folder shown changed (the watch woke us), or the drive list came.
         let folder = self.watch.as_ref().is_some_and(|w| w.take_changed());
         changed |= self.look(folder);
+        // Written to, by whoever: now, and once more when it may be over.
+        if folder {
+            self.free_while_working();
+            window.wake_after(FREE_TIMER, crate::drives::FREE_AGAIN);
+        }
         self.rewatch(window);
         changed
     }
@@ -187,6 +198,7 @@ impl Viewer {
             }
             changed = true;
         }
+        changed |= self.ejects_answered();
         // Extract To…'s folder chosen.
         if self.extract_to_answered() {
             changed = true;
@@ -194,6 +206,11 @@ impl Viewer {
         // A copy or move running (its ticks) or ended.
         if self.job.is_some() {
             self.job_ended();
+            if self.job.is_some() {
+                self.free_while_working()
+            } else {
+                self.free_again()
+            }
             changed = true;
         }
         changed
@@ -241,6 +258,10 @@ impl Viewer {
             }
             return false;
         }
+        if id == FREE_TIMER {
+            self.free_again();
+            return false;
+        }
         if id != WATCH_TIMER {
             return false;
         }
@@ -268,6 +289,7 @@ impl Viewer {
                 t.go(Showing::Folder(home()));
             }
             self.drives_last = drives;
+            self.free_again();
             return true;
         }
         // A drive ejected or pulled out leaves the server's list, and its tabs
@@ -299,6 +321,9 @@ impl Viewer {
                 t.read();
                 changed = true;
             }
+        }
+        if changed {
+            self.free_again();
         }
         changed
     }

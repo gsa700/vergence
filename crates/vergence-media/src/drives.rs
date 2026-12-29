@@ -376,6 +376,21 @@ pub fn removable(device: &str) -> bool {
     matches!(base.as_str(), "da" | "cd" | "mmcsd" | "sdda")
 }
 
+/// The same of a file system by its number (`st_dev`); an encrypted volume
+/// by the drive below it. False where a number does not lead to a device.
+pub fn removable_number(dev: u64) -> bool {
+    fn at(p: &Path) -> bool {
+        let Ok(real) = fs::canonicalize(p) else { return false };
+        let name = real.file_name().unwrap_or_default().to_string_lossy();
+        removable(&format!("/dev/{name}"))
+            || fs::read_dir(real.join("slaves")).is_ok_and(|below| below.flatten().any(|b| at(&b.path())))
+    }
+    // As Linux splits it (gnu_dev_major, gnu_dev_minor).
+    let major = (dev >> 8 & 0xfff) | (dev >> 32 & !0xfff);
+    let minor = (dev & 0xff) | (dev >> 12 & !0xff);
+    cfg!(target_os = "linux") && at(Path::new(&format!("/sys/dev/block/{major}:{minor}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

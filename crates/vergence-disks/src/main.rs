@@ -262,6 +262,23 @@ impl Disks {
         self.group(t, Some("Partitions"), rows)
     }
 
+    /// Lets go of a drive on a thread of its own, for what was copied to it is
+    /// written first; what `work` then says is shown.
+    fn eject(&mut self, work: impl FnOnce() -> String + Send + 'static) {
+        self.note = "Ejecting…".into();
+        let (news, waker, again) = (self.news.clone(), self.waker.clone(), self.again.clone());
+        std::thread::spawn(move || {
+            *news.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(work());
+            // Read again at once, on the reading thread.
+            if let Some(again) = again {
+                let _ = again.send(());
+            }
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+    }
+
     fn part_rows(p: &Part, external: bool) -> Vec<Element<Msg>> {
         let mut rows = Vec::new();
         if let Some((total, free)) = p.usage {
@@ -734,30 +751,17 @@ impl Program for Disks {
                 }
             }
             Msg::Eject(path) => {
-                self.note = match vergence_widgets::files::eject(Path::new(&path)) {
+                self.eject(move || match vergence_widgets::files::eject(Path::new(&path)) {
                     Ok(_) => String::new(),
                     Err(e) => format!("Could not eject: {e}"),
-                };
-                // Read again at once, on the reading thread.
-                if let Some(again) = &self.again {
-                    let _ = again.send(());
-                }
+                });
             }
             Msg::EjectDrive => {
                 if let Some(Sel::Disk(i)) = self.current() {
-                    let (disk, news) = (self.disks[i].clone(), self.news.clone());
-                    let (waker, again) = (self.waker.clone(), self.again.clone());
-                    self.note = "Ejecting…".into();
-                    // What was copied to it may still be on its way.
-                    std::thread::spawn(move || {
+                    let disk = self.disks[i].clone();
+                    self.eject(move || {
                         let (Ok(said) | Err(said)) = vergence_disks::erase::eject(&disk);
-                        *news.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
-                        if let Some(again) = again {
-                            let _ = again.send(());
-                        }
-                        if let Some(w) = waker {
-                            w.wake();
-                        }
+                        said
                     });
                 }
             }
