@@ -10,6 +10,5 @@ description = "Transfers: every copy and download of the session in one window"
 # (transfers.rs), the work each program's own.
 [dependencies]
 vergence-protocol.workspace = true
-vergence-scene.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true

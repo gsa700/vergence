@@ -1385,7 +1385,7 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
         },
         Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
         // Answered when it is done: see erase_begins.
-        Action::DiskErase { .. } => Err("not carried out here".into()),
+        Action::Disk { .. } => Err("not carried out here".into()),
         Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
@@ -1464,20 +1464,21 @@ fn wallpapers_ended(pid: i32, status: c_int) -> Option<String> {
     Some(format!("wallpapers: {words}"))
 }
 
-/// The drive being erased: its process, who waits to hear, and the words for
+/// The drive being erased or written: its process, who waits to hear, and the words for
 /// the log. One at a time.
 static ERASE_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::sync::Mutex::new(None);
 
 /// After the yes: the drive looked at again (the prompt may have waited two
-/// minutes) and its erase started as a child vdm does not wait for. The program
-/// that asked hears how it ended, from erase_ended.
-fn erase_begins(ask: &vergence_dm::disks::Erase, program: UnixStream, words: String) {
+/// minutes) and the work started as a child vdm does not wait for. The program
+/// that asked hears how it ended, from erase_ended; what is said over an image
+/// before that is between it and the child.
+fn erase_begins(job_asked: &vergence_dm::disks::Job, program: UnixStream, words: String) {
     let mut job = ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner());
     let started = if job.is_some() {
-        Err("Another drive is being erased. Try again when it is finished.".to_string())
+        Err("Another drive is being erased or written. Try again when it is finished.".to_string())
     } else {
-        vergence_dm::disks::look(&vergence_dm::disks::Places::system(), ask)
-            .and_then(|_| vergence_dm::disks::run::start(ask))
+        vergence_dm::disks::look(&vergence_dm::disks::Places::system(), job_asked)
+            .and_then(|_| vergence_dm::disks::run::start(job_asked, &program))
     };
     match started {
         Ok(pid) => {
@@ -1491,7 +1492,7 @@ fn erase_begins(ask: &vergence_dm::disks::Erase, program: UnixStream, words: Str
     }
 }
 
-/// If `pid` was the erase: the program that asked is told, and the words to log.
+/// If `pid` was that child: the program that asked is told, and the words to log.
 fn erase_ended(pid: i32, status: c_int) -> Option<String> {
     let (_, program, words) =
         ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(erasing, ..)| *erasing == pid)?;
@@ -1500,8 +1501,8 @@ fn erase_ended(pid: i32, status: c_int) -> Option<String> {
     Some(format!("{words}: {ended:?}"))
 }
 
-/// The connection of the program waiting for an erase, if there is one: also
-/// whether a drive is being erased.
+/// The connection of the program waiting for a drive, if there is one: also
+/// whether one is being erased or written.
 fn erase_waits() -> Option<c_int> {
     ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, program, _)| program.as_raw_fd())
 }
@@ -1839,12 +1840,19 @@ fn main() {
             .and_then(|exe| exe.parent().and_then(|d| d.parent()).map(|p| p.join("bin/vergence-server"))),
     );
     let args: Vec<String> = std::env::args().collect();
-    // An erase's two processes (disks/run.rs), started by vdm as itself anew.
+    // The processes of an erase and of an image (disks/run.rs), started by vdm as
+    // itself anew.
     {
-        use vergence_dm::disks::run;
+        use vergence_dm::disks::{self, run};
         let words: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
         match args.get(1).map(String::as_str) {
-            Some(run::OPEN) => std::process::exit(run::open_and_erase(&words).code()),
+            Some(run::OPEN) => std::process::exit(run::open_and_do(disks::ERASE, &words).code()),
+            Some(run::OPEN_IMAGE) => std::process::exit(run::open_and_do(disks::WRITE, &words).code()),
+            Some(run::TAKE_IMAGE) => {
+                run::take(&words);
+                std::process::exit(0);
+            }
+            Some(run::WRITE_IMAGE) => std::process::exit(run::write_image(&words).code()),
             Some(run::WRITE) if words == ["check"] => std::process::exit(run::try_to_escape()),
             Some(run::WRITE) => std::process::exit(run::write(&words).code()),
             _ => {}
@@ -2259,9 +2267,9 @@ fn main() {
                     declined.remove(&uid);
                     let e = elevations.remove(i);
                     let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: true, wait: 0 });
-                    if let vergence_dm::elevate::Action::DiskErase { ask, .. } = &e.action {
+                    if let vergence_dm::elevate::Action::Disk { job, .. } = &e.action {
                         let words = format!("elevation: {} by {} through {}", e.action.logged(), e.name, e.who);
-                        erase_begins(ask, e.program, words);
+                        erase_begins(job, e.program, words);
                         continue;
                     }
                     let asker = account(&e.name).filter(|a| a.uid == e.uid);
@@ -2751,8 +2759,11 @@ fn main() {
                             } else if word != vergence_dm::power::BATTERY_SHUT_DOWN && erase_waits().is_some() {
                                 // The drive would be left without a volume. An empty
                                 // battery does not wait for it.
-                                log(&format!("power: {} for {who}: refused (a drive is being erased)", p.word()));
-                                "no: a drive is being erased; try again when it is finished".to_string()
+                                log(&format!(
+                                    "power: {} for {who}: refused (a drive is being erased or written)",
+                                    p.word()
+                                ));
+                                "no: a drive is being erased or written; try again when it is finished".to_string()
                             } else if p != vergence_dm::power::Power::Sleep
                                 && word != vergence_dm::power::BATTERY_SHUT_DOWN
                                 && u != 0

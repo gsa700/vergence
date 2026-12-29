@@ -24,12 +24,11 @@ use std::time::{Duration, Instant, SystemTime};
 use vergence_protocol::Client;
 use vergence_protocol::bus::{ClientMsg, ServerMsg, Topic};
 use vergence_protocol::transfers::{Act, Job, Leaves, State, TRANSFERS};
-use vergence_scene::Rect;
 use vergence_widgets::ask::{Ask, Front, Said};
 use vergence_widgets::chart::chart;
 use vergence_widgets::files::{clock_24h, local_stamp, size_words};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, drawing, label, panel,
+    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, progress,
     row, rule, scroll, space,
 };
 
@@ -146,7 +145,7 @@ impl Transfers {
             label(words::way(j)).dim().elide_middle().width(Length::FILL),
         ];
         let still = j.state != State::Running;
-        lines.extend(words::full(j).map(|part| bar(part, still)));
+        lines.extend(words::full(j).map(|part| progress(part, still)));
         let stands = label(words::stands(j, clock)).wrap().width(Length::FILL);
         let stands = match j.state {
             State::Failed => stands.color(self.theme().red),
@@ -208,17 +207,6 @@ impl Transfers {
         }
         out
     }
-}
-
-/// A job's bar; gray while nothing moves.
-fn bar(part: f32, still: bool) -> Element<Msg> {
-    drawing(move |scene, _, r: Rect, t: &Theme| {
-        let r = Rect::new(r.x, r.y + (r.h - 6.0) / 2.0, r.w, 6.0);
-        scene.fill_rounded(r, 3.0, t.line);
-        scene.fill_rounded(Rect::new(r.x, r.y, r.w * part, r.h), 3.0, if still { t.dim } else { t.accent });
-    })
-    .height(Length::Fixed(14.0))
-    .width(Length::FILL)
 }
 
 /// "8:14 PM", or "20:14" where the clock has 24 hours.

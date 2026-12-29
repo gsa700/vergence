@@ -66,6 +66,129 @@ udevadm trigger; settle
 for i in $(seq 600); do [ -e /sys/block/mmcblk0 ] && break; sleep 0.1; done
 settle
 
+ask() {
+    setsid -c -w setpriv --reuid 1000 --regid 1000 --init-groups $HELPER server disks.erase "$S" "$(seq_of "$S")" \
+        "$(bytes_of "$S")" "$1" "$2" </dev/tty2 >/tmp/said 2>&1
+}
+said() { grep -qF -- "$1" /tmp/said; }
+start_vdm() {
+    [ -e /dev/tty2 ] || mknod /dev/tty2 c 4 2
+    $VDM >/tmp/vdm.log 2>&1 & DAEMON=$!
+    appears /run/vdm/elevate
+}
+
+# Images, the whole way: vdm, a program that asks, the prompt, the yes. /boot.img
+# is one a computer starts from; run.py starts one from stick p afterwards.
+images() {
+    local size run w
+    cp /boot.img "/tmp/void live.img"; chown 1000:1000 "/tmp/void live.img"
+    size=$(stat -c %s /boot.img)
+    image="/tmp/void live.img"
+    # [BYTES] with IMAGE and THEN for the program.
+    write() {
+        IMAGE=$image THEN=$then setsid -c -w setpriv --reuid 1000 --regid 1000 --init-groups $HELPER server disks.write \
+            "$S" "$(seq_of "$S")" "$(bytes_of "$S")" "${1:-$size}" "${image##*/}" </dev/tty2 >/tmp/said 2>&1
+        cat /tmp/said
+    }
+    first() { head -c "$1" "/dev/$S" | cmp -s - "$2"; }
+    empty() { cmp -s -n 1048576 "/dev/$S" /dev/zero; }
+    # The process that writes, W.
+    writer() {
+        local i p
+        for i in $(seq 200); do
+            for p in /proc/[0-9]*; do
+                tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q disks-image-write && grep -q "^Seccomp:.2" "$p/status" \
+                    && W=${p#/proc/} && return
+            done
+            sleep 0.05
+        done
+        return 1
+    }
+    then=
+    start_vdm
+    plug p; $VDM disks-erase "$S" "$(seq_of "$S")" "$(bytes_of "$S")" exfat "Old name"; appears "/dev/$V"
+    write
+    check "the prompt says which image, which drive and what it holds" said 'ASKED Write “void live.img”, 9.5 MB, to “QEMU QEMU HARDDISK”, 8 GB, connected by USB. Everything on it is lost. It now holds “Old name”'
+    check "the image is written, compared and said to be safe to remove" said "ENDED yes: the image is on the drive, and it was read back and compared; it is safe to remove"
+    check "the program hears how far it is" eval 'said "STEP Writing" && said "STEP Checking" && said "STEP Finishing"'
+    check "it is on the stick" first "$size" /boot.img
+    check "the old volume is not" test ! -e "/dev/$V"
+    unplug p
+
+    plug q
+    write $((size + 1))
+    check "a file of another size is refused" said "ENDED no: The image changed while you were asked. Nothing was changed on the drive."
+    write 9000000000
+    check "one larger than the drive is refused without a prompt" eval 'said "does not fit" && ! said ASKED'
+    unplug q
+    for d in /sys/block/sd*; do on_usb "$d" || S=${d##*/}; done
+    write
+    check "a disk inside the machine is refused without a prompt" eval 'said "ENDED no: only a USB drive" && ! said ASKED'
+    check "nothing was written to it" cmp -n 100000000 "/dev/$S" /dev/zero
+    plug r sector=4096; write
+    check "sectors of 4096 are refused without a prompt" eval 'said "its sectors are larger" && ! said ASKED'
+    unplug r
+
+    # A file on a file system that no longer answers, which holds whoever closes it.
+    plug s
+    mkdir -p /tmp/gone; $HELPER stuck /tmp/gone image $size >/tmp/held 2>&1 & w=$!
+    for i in $(seq 100); do grep -q HELD /tmp/held && break; sleep 0.1; done
+    : >/tmp/said
+    image=/tmp/gone/image write >/dev/null & run=$!
+    for i in $(seq 200); do said ENDED && break; sleep 0.1; done
+    cat /tmp/said
+    check "an image on a file system a program answers for is refused" said "ENDED no: The image is where it cannot be read from safely."
+    check "its process waits, and nothing for it" eval 'grep -qs disks-image-take /proc/[0-9]*/cmdline && ! grep -qs "disks-image.sd" /proc/[0-9]*/cmdline'
+    check "vdm has finished with it" grep -q ImageAway /tmp/vdm.log
+    kill -9 $w; wait $run; umount -l /tmp/gone
+    unplug s
+
+    plug t slow
+    then=cancel write
+    check "canceled: said so" said "ENDED no: Writing was canceled. What was on it is lost"
+    check "the stick looks empty" empty
+    check "nobody writes to it any more" eval '! grep -qs disks-image /proc/[0-9]*/cmdline'
+    then=leave write
+    check "the program goes away after the yes" eval 'said STARTED && ! said ENDED'
+    writer
+    cat "/proc/$W/status" >/tmp/status; ls -l "/proc/$W/fd" >/tmp/fds; cat /tmp/fds
+    has() { grep -qE "$1" /tmp/status; }
+    check "the writer is nobody, in no group" eval 'has "^Uid:.65534.65534.65534.65534" && has "^Gid:.65534.65534.65534.65534" && has "^Groups:[[:space:]]*$"'
+    check "with no capability, under the filter" eval 'has "^CapEff:.0+$" && has "^CapPrm:.0+$" && has "^NoNewPrivs:.1"'
+    check "it holds the drive, the image and a pipe" eval '[ $(grep -c -- "-> /dev/$S\$" /tmp/fds) = 2 ] && grep -q "3 -> /tmp/void live.img" /tmp/fds && grep -q "4 -> pipe" /tmp/fds && [ $(grep -c -- "->" /tmp/fds) = 5 ]'
+    POWER=$($HELPER power sleep 2>&1); echo "power: $POWER"
+    check "sleep waits for it" test "$POWER" = "no: a drive is being erased or written; try again when it is finished"
+    goes "/proc/$W"; for i in $(seq 100); do grep -q Written /tmp/vdm.log && [ "$(grep -c ": Written" /tmp/vdm.log)" = 2 ] && break; sleep 0.1; done
+    check "and it is finished all the same" test "$(grep -c ": Written" /tmp/vdm.log)" = 2
+    check "and on the stick" first "$size" /boot.img
+    then=cut write
+    check "a file cut short meanwhile is said to" said "ENDED no: The image could not be read to its end. What was on it is lost"
+    check "the stick looks empty again" empty
+    cp /boot.img "$image"; then=
+    write >/dev/null & run=$!
+    writer; host unplug t; wait $run; cat /tmp/said
+    check "pulled out: said so" said "ENDED no: The drive was unplugged before it was finished."
+    goes "/sys/block/$S"; settle
+
+    # The first process killed: the writer does not go on.
+    plug u slow
+    write >/dev/null & run=$!
+    writer; kill -9 "$(sed -n "s/^PPid:.//p" "/proc/$W/status")"; wait $run; goes "/proc/$W"; cat /tmp/said
+    check "the first process killed: the writer has ended, and it is said" eval '[ ! -d "/proc/$W" ] && said "ENDED no: It stopped unexpectedly"'
+    ask exfat "Again"; cat /tmp/said
+    check "it can be erased again" said "ENDED yes: the drive is erased"
+    check "it is sound" sound "$V" exfat Again
+    unplug u
+    check "vdm runs on" test -d /proc/$DAEMON
+    cat /tmp/vdm.log
+}
+if grep -qw vergence.part=image /proc/cmdline; then
+    images
+    sync
+    echo over >&9
+    sleep 100
+fi
+
 # Erased, and what others make of it.
 plug a; erase "$S" exfat "MY PHOTOS"
 check "a stick is erased as exFAT" ended 0
@@ -218,14 +341,7 @@ check "the first process killed: the writer does not go on" test ! -d "/proc/$W"
 unplug i
 
 # The whole way: vdm running, a program that asks, the prompt, the yes.
-[ -e /dev/tty2 ] || mknod /dev/tty2 c 4 2
-$VDM >/tmp/vdm.log 2>&1 & DAEMON=$!
-appears /run/vdm/elevate
-ask() {
-    setsid -c -w setpriv --reuid 1000 --regid 1000 --init-groups $HELPER server disks.erase "$S" "$(seq_of "$S")" \
-        "$(bytes_of "$S")" "$1" "$2" </dev/tty2 >/tmp/said 2>&1
-}
-said() { grep -qF -- "$1" /tmp/said; }
+start_vdm
 LAST=
 plug f; erase "$S" exfat "Old name"; appears "/dev/$V"
 ask exfat "Été 2026"; cat /tmp/said
@@ -238,7 +354,7 @@ unplug f
 plug g slow; ask exfat SLOW & RUN=$!
 for i in $(seq 100); do [ "$(grep -c begun /tmp/vdm.log)" = 2 ] && break; sleep 0.1; done
 POWER=$($HELPER power sleep 2>&1); echo "power: $POWER"
-check "sleep waits for an erase" test "$POWER" = "no: a drive is being erased; try again when it is finished"
+check "sleep waits for an erase" test "$POWER" = "no: a drive is being erased or written; try again when it is finished"
 host unplug g; wait $RUN; cat /tmp/said
 check "pulled out: the program is told" said "ENDED no: The drive was unplugged before it was finished."
 check "vdm runs on" test -d /proc/$DAEMON

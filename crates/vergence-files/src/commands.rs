@@ -77,6 +77,9 @@ pub(crate) mod cmd {
     pub const SIDE_HIDE_RECENT: u32 = 73;
     pub const SIDE_EJECT: u32 = 74;
     pub const MOUNT_IMAGE: u32 = 75;
+    /// Disks' two windows: an image written to a drive, a drive erased.
+    pub const WRITE_IMAGE: u32 = 87;
+    pub const SIDE_ERASE: u32 = 88;
     pub const EXTRACT_HERE: u32 = 76;
     pub const EXTRACT_TO: u32 = 77;
     /// Sound and video files added to what the media player plays.
@@ -97,7 +100,19 @@ pub(crate) mod cmd {
     pub const MAX_OPEN_WITH: usize = 16;
 }
 
+/// Whether Disks is installed: a package of its own.
+pub(crate) fn has_disks() -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("vergence-disks").is_file()))
+}
+
 impl Viewer {
+    /// One of Disks' windows, for this file or this drive.
+    fn ask_disks(&mut self, what: &str, path: &Path) {
+        if let Err(e) = crate::start(std::process::Command::new("vergence-disks").arg(what).arg(path)) {
+            self.notice = Some(format!("Disks could not be started: {}", files::plain(&e)));
+        }
+    }
+
     /// Opens a file with the app chosen for its type, and puts it among the recent ones.
     pub(crate) fn open_file(&mut self, p: &Path) {
         if let Some(dir) = p.parent() {
@@ -439,6 +454,18 @@ impl Viewer {
                     self.mount_image(one.clone());
                 }
             }
+            cmd::WRITE_IMAGE => {
+                if let [one] = self.chosen_paths().as_slice() {
+                    self.ask_disks("--write", one);
+                }
+            }
+            cmd::SIDE_ERASE => {
+                if let Some(sidebar::Line::Item(_, item)) = self.side_target.take()
+                    && let Some(p) = item.path
+                {
+                    self.ask_disks("--erase", &p);
+                }
+            }
             cmd::SIDE_EJECT => {
                 if let Some(sidebar::Line::Item(_, item)) = self.side_target.take()
                     && let Some(p) = item.path
@@ -511,6 +538,13 @@ impl Viewer {
             disk_image: one
                 && !trash
                 && self.visible().iter().any(|e| Some(&e.path) == first && files::is_disk_image(e)),
+            writes: one
+                && !trash
+                && matches!(
+                    mimes.first().map(String::as_str),
+                    Some("application/x-cd-image" | "application/x-raw-disk-image")
+                )
+                && has_disks(),
             // Sound and video: after what the media player plays, not in its place.
             media: !trash && self.chosen_media(),
             archives: self.chosen_archives().len(),

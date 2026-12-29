@@ -33,6 +33,8 @@ pub(crate) struct Chosen {
     /// One item, and it is a picture; a disk image.
     pub picture: bool,
     pub disk_image: bool,
+    /// One disk image that Disks can write to a drive.
+    pub writes: bool,
     /// Sound and video files and nothing else.
     pub media: bool,
     /// How many of them are archives that can be extracted.
@@ -109,6 +111,9 @@ pub(crate) fn item_lines(c: &Chosen) -> Vec<MenuLine> {
     if c.disk_image {
         lines.push(MenuLine::item(cmd::MOUNT_IMAGE, "Mount Disk Image", ""));
     }
+    if c.writes {
+        lines.push(MenuLine::item(cmd::WRITE_IMAGE, "Write to Drive…", ""));
+    }
     if folder && !c.in_sidebar {
         lines.push(MenuLine::item(cmd::ADD_TO_SIDEBAR, "Add to Sidebar", ""));
     }
@@ -183,13 +188,21 @@ mod tests {
         assert!(!w.contains(&"Compress".to_string()), "an archive is extracted, not compressed again");
         let song = Chosen { count: 1, media: true, ..Chosen::default() };
         assert!(words(&song).contains(&"Add to Queue".to_string()));
-        let image = Chosen { count: 1, disk_image: true, ..Chosen::default() };
+        let image = Chosen { count: 1, disk_image: true, writes: true, ..Chosen::default() };
         assert!(words(&image).contains(&"Mount Disk Image".to_string()));
+        assert!(words(&image).contains(&"Write to Drive…".to_string()));
         let found = Chosen { count: 1, results: true, ..Chosen::default() };
         assert!(words(&found).contains(&"Show in Folder".to_string()));
         // And none of them on a plain file.
         let plain = words(&Chosen { count: 1, ..Chosen::default() });
-        for absent in ["Set as Wallpaper", "Extract Here", "Add to Queue", "Mount Disk Image", "Show in Folder"] {
+        for absent in [
+            "Set as Wallpaper",
+            "Extract Here",
+            "Add to Queue",
+            "Mount Disk Image",
+            "Write to Drive…",
+            "Show in Folder",
+        ] {
             assert!(!plain.contains(&absent.to_string()), "{absent}");
         }
     }

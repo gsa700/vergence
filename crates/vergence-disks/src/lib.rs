@@ -17,6 +17,7 @@ use std::collections::HashMap;
 mod btrfs;
 pub mod erase;
 mod geom;
+pub mod image;
 #[cfg(target_os = "linux")]
 mod linux;
 

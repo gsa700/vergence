@@ -14,6 +14,10 @@ vergence-power.workspace = true
 vergence-wireguard.workspace = true
 # The tables and volumes an erased drive gets (disks/write.rs).
 vergence-diskfmt.workspace = true
+# An open file passed over a socket, and the checksums an image is compared by
+# (disks/run.rs, disks/write.rs). Neither depends on anything.
+vergence-protocol.workspace = true
+vergence-types.workspace = true
 
 [dev-dependencies]
 vergence-fuzz.workspace = true

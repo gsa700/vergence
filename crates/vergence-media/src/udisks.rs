@@ -83,6 +83,19 @@ fn wants_mount(ifaces: &Value) -> bool {
         && mount_points(ifaces).is_empty()
 }
 
+/// Whether it is on a drive an image was written to ([`super::leave_alone`]).
+fn left_alone(ifaces: &Value) -> bool {
+    let list = super::left_alone_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    !list.is_empty() && device(ifaces).and_then(|d| sequence(&d)).is_some_and(|s| list.lines().any(|l| l == s))
+}
+
+/// The kernel's number for the drive this device ("/dev/sdb1") is or is on.
+fn sequence(device: &str) -> Option<String> {
+    let dir = std::fs::canonicalize(Path::new("/sys/class/block").join(device.strip_prefix("/dev/")?)).ok()?;
+    let read = |d: &Path| std::fs::read_to_string(d.join("diskseq")).ok();
+    read(&dir).or_else(|| read(dir.parent()?)).map(|s| s.trim().to_string())
+}
+
 fn label(ifaces: &Value) -> String {
     lookup(ifaces, BLOCK)
         .and_then(|b| lookup(b, "IdLabel"))
@@ -100,7 +113,7 @@ fn mount_new(c: &mut Client, seen: Option<&HashSet<String>>, told: &dyn Fn(&str)
     let all = objects(c)?;
     let mut failed = HashSet::new();
     for (path, ifaces) in &all {
-        if seen.is_some_and(|s| s.contains(path)) || !wants_mount(ifaces) {
+        if seen.is_some_and(|s| s.contains(path)) || !wants_mount(ifaces) || left_alone(ifaces) {
             continue;
         }
         let m = Message::method_call(DEST, path, FS, "Mount", &[mount_options()]);

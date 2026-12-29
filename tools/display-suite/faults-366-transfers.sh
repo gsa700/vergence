@@ -50,6 +50,8 @@ scenario() {
     press_button vergence-transfers Pause
     check "$(yes_if "wait_for 3 lists 'Paused' && wait_for 3 not lists 'Waiting for'")" "paused, the first gives its turn to the second"
     paused() { app_tree vergence-files | grep -o 'paused · .* of [0-9]* bytes'; }
+    stands() { [ -n "$(paused)" ]; }
+    wait_for 5 stands
     n=$(paused); sleep 2
     check "$(yes_if "[ -n '$n' ] && [ '$(paused)' = '$n' ]")" "and nothing of it is written meanwhile ($n)"
     shot MEM-1 paused >/dev/null

@@ -2,9 +2,10 @@
 """Erases made-up USB drives and a memory card with the real vdm, as root, in a
 virtual machine; no drive of this computer is given to it.
 
-  run.py VDM EXAMPLE DRIVES FILES
+  run.py VDM EXAMPLE DRIVES FILES [image]
         vdm, vergence-dm's example "erase-vm", vergence-media's "drives-vm"
-        and the tests of vergence-files, all built
+        and the tests of vergence-files, all built; with "image" the writing
+        of images instead, and a computer started from one that was written
 
 Needs qemu-system-x86_64, /dev/kvm, cpio, udisks2, dbus, and this system's own kernel, tools
 and modules, from which the machine's memory disk is made (guest.sh is its
@@ -25,7 +26,7 @@ WORK = Path.home() / ".cache/vergence-lab/erase-vm"
 KERNEL = platform.release()
 TOOLS = """bash sh cat ls mkdir mount umount sleep stty chmod grep sed tr head tail cmp sync setsid setpriv unshare
  modprobe udevd udevadm sfdisk blkid fsck.exfat fsck.vfat cryptsetup dmsetup losetup kill readlink mknod touch seq
- dbus-daemon cksum""".split()
+ dbus-daemon cksum tr stat cp chown""".split()
 MODULES = """xhci-pci usb-storage sd_mod virtio_pci virtio_scsi exfat vfat dm-crypt dm-mod loop fuse sdhci-pci mmc_block
  nls_iso8859-1 nls_utf8 nls_cp437 xts aesni-intel algif_skcipher af_alg algif_hash""".split()
 LIMIT = 560
@@ -38,6 +39,33 @@ def image(name, size):
     with open(p, "wb") as f:
         f.truncate(size)
     return str(p)
+
+
+STARTED = b"started from the stick"
+
+
+def boot_image():
+    """A disk whose first sector says STARTED on the serial line; the rest is noise."""
+    code = bytes.fromhex("31c08ed8be157cac08c07406baf803eeebf5f4ebfd") + STARTED + b"\n\0"
+    return code.ljust(510, b"\0") + b"\x55\xaa" + os.urandom(9_500_123 - 512)
+
+
+def starts(name):
+    """Whether a computer starts from the stick as it was left."""
+    out = WORK / "started.log"
+    run = subprocess.Popen(
+        ["qemu-system-x86_64", "-enable-kvm", "-m", "256", "-nodefaults", "-display", "none", "-serial", f"file:{out}",
+         "-device", "qemu-xhci", "-blockdev", f"driver=raw,node-name=s,file.driver=file,file.filename={WORK}/{name}.img",
+         "-device", "usb-storage,drive=s,bootindex=1"], stdin=subprocess.DEVNULL)
+    try:
+        for _ in range(300):
+            if out.exists() and STARTED in out.read_bytes():
+                return True
+            time.sleep(0.1)
+        return False
+    finally:
+        run.kill()
+        run.wait()
 
 
 def memory_disk(vdm, example, drives, files):
@@ -94,6 +122,7 @@ def memory_disk(vdm, example, drives, files):
         for line in o.stdout.splitlines():
             if line.startswith("insmod"):
                 put(line.split()[1], "/usr" + line.split()[1].removeprefix("/usr"))
+    (root / "boot.img").write_bytes(boot_image())
     shutil.copy(HERE / "guest.sh", root / "init")
     (root / "init").chmod(0o755)
     (root / "etc/passwd").write_text("root:x:0:0::/:/bin/sh\ntester:x:1000:1000::/home/tester:/bin/sh\n"
@@ -109,7 +138,7 @@ def memory_disk(vdm, example, drives, files):
 
 
 class Machine:
-    def __init__(self, disk):
+    def __init__(self, disk, part):
         for s in ("qmp", "ask"):
             (WORK / s).unlink(missing_ok=True)
         inside, card = image("internal", 2 * GB), image("card", 4 << 30)
@@ -118,7 +147,7 @@ class Machine:
             ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "2048", "-smp", "2", "-nodefaults",
              "-display", "none", "-vga", "std", "-no-reboot", "-nic", "none",
              "-kernel", f"/boot/vmlinuz-{KERNEL}", "-initrd", str(disk),
-             "-append", "console=tty0 console=ttyS0 vergence.erase-vm quiet loglevel=4",
+             "-append", f"console=tty0 console=ttyS0 vergence.erase-vm vergence.part={part} quiet loglevel=4",
              "-serial", "stdio",
              "-chardev", f"socket,id=ask,path={WORK}/ask,server=on,wait=off", "-device", "isa-serial,chardev=ask",
              "-qmp", f"unix:{WORK}/qmp,server=on,wait=off",
@@ -192,11 +221,13 @@ class Machine:
 
 
 def main():
-    if len(sys.argv) != 5:
+    part = sys.argv[5] if len(sys.argv) == 6 else "erase"
+    if len(sys.argv) not in (5, 6) or part not in ("erase", "image"):
         sys.exit(__doc__)
     os.umask(0o022)
     WORK.mkdir(parents=True, exist_ok=True)
-    m = Machine(memory_disk(*sys.argv[1:]))
+    (WORK / "started.log").unlink(missing_ok=True)
+    m = Machine(memory_disk(*sys.argv[1:5]), part)
     failed, passed, whole = 0, 0, False
     until = time.monotonic() + LIMIT
     try:
@@ -228,6 +259,10 @@ def main():
     finally:
         m.run.kill()
         m.run.wait()
+        if whole and part == "image":
+            good = starts("p")
+            print("PASS" if good else "FAIL", "a computer starts from the stick")
+            passed, failed = passed + good, failed + (not good)
         for f in WORK.glob("*.img"):
             f.unlink()
     print(f"{passed} passed, {failed} failed" + ("" if whole else f"; it did not reach its end: {WORK}/console.log"))

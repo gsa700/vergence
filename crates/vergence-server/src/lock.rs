@@ -336,7 +336,13 @@ pub(crate) fn converse(
             }
             // Only on the session socket; here it breaks the protocol.
             Ok(
-                FromVdm::LockNow | FromVdm::Ask { .. } | FromVdm::Withdrawn(_) | FromVdm::PowerKey | FromVdm::Sshd(_),
+                FromVdm::LockNow
+                | FromVdm::Ask { .. }
+                | FromVdm::Withdrawn(_)
+                | FromVdm::PowerKey
+                | FromVdm::Sshd(_)
+                | FromVdm::HandOver
+                | FromVdm::Progress { .. },
             ) => {
                 let _ = heard.send(Heard::Gone("vdm: a session's message on the unlock socket".into()));
                 return;

@@ -47,7 +47,7 @@ pub fn holds(d: &Disk) -> Vec<String> {
 /// vdm's words, as a sentence, when there is no more to say.
 pub const DONE: &str = "The drive is erased.";
 
-fn parts(d: &Disk) -> impl Iterator<Item = &Part> {
+pub(crate) fn parts(d: &Disk) -> impl Iterator<Item = &Part> {
     d.parts.iter().chain(d.whole.iter())
 }
 
@@ -57,21 +57,22 @@ pub fn run(d: &Disk, ask: &Erase) -> Outcome {
     if let Some(dir) = fixture_dir() {
         return pretend(&dir, ask);
     }
-    let mounted: Vec<String> = parts(d).filter(|p| p.mount.is_some()).map(|p| format!("/dev/{}", p.name)).collect();
-    let mounted = match vergence_media::unmount(&mounted) {
+    let mounted = match unmounted(d) {
         Ok(m) => m,
-        Err(e) => {
-            return Outcome::Failed(format!("The drive could not be unmounted: {} Nothing was changed.", sentence(&e)));
-        }
+        Err(e) => return e,
     };
     let words = ask.words();
     let mut all = vec!["disks.erase"];
     all.extend(words.iter().map(String::as_str));
-    let outcome = heard(vergence_dm::elevate::request(&all));
+    let outcome = heard(vergence_dm::elevate::request(&all), "erase");
     let kind = match ask.format {
         Format::ExFat => "exfat",
         Format::Fat32 => "vfat",
     };
+    // An image may have been written to it before; it is gone only now.
+    if let (Outcome::Done(_), Some(seq)) = (&outcome, d.seq) {
+        vergence_media::mount_as_usual(seq);
+    }
     match outcome {
         Outcome::Done(said) if said == DONE && !vergence_media::mount_made(&d.name, kind, &ask.name) => {
             Outcome::Done("It could not be mounted: unplug it and plug it in again to use it.".into())
@@ -82,6 +83,14 @@ pub fn run(d: &Disk, ask: &Erase) -> Outcome {
             outcome
         }
     }
+}
+
+/// Unmounts what is mounted of it: those that were.
+pub(crate) fn unmounted(d: &Disk) -> Result<Vec<String>, Outcome> {
+    let mounted: Vec<String> = parts(d).filter(|p| p.mount.is_some()).map(|p| format!("/dev/{}", p.name)).collect();
+    vergence_media::unmount(&mounted).map_err(|e| {
+        Outcome::Failed(format!("The drive could not be unmounted: {} Nothing was changed.", sentence(&e)))
+    })
 }
 
 /// Lets go of the drive: what is to be said then.
@@ -98,12 +107,13 @@ pub fn eject(d: &Disk) -> Result<String, String> {
     .map_err(|e| format!("{name} could not be ejected: {}", sentence(&e)))
 }
 
-fn heard(said: Result<String, String>) -> Outcome {
+/// `what`: "erase", "write to".
+pub(crate) fn heard(said: Result<String, String>, what: &str) -> Outcome {
     match said {
         Ok(s) => Outcome::Done(sentence(&s)),
         Err(e) if e == vergence_dm::elevate::DECLINED => Outcome::Declined,
         Err(e) if e == "vdm is not running here" => {
-            Outcome::Failed("Vergence's login service (vdm) is not running, and only it may erase a drive.".into())
+            Outcome::Failed(format!("Vergence's login service (vdm) is not running, and only it may {what} a drive."))
         }
         Err(e) => Outcome::Failed(sentence(&e)),
     }
@@ -114,19 +124,25 @@ fn heard(said: Result<String, String>) -> Outcome {
 fn pretend(dir: &std::path::Path, ask: &Erase) -> Outcome {
     let _ = std::fs::write(dir.join("asked"), ask.words().join(" "));
     loop {
-        if let Ok(said) = std::fs::read_to_string(dir.join("answer")) {
-            let said = said.trim();
-            return heard(match said.strip_prefix("yes ") {
-                Some(s) => Ok(s.into()),
-                None => Err(said.trim_start_matches("no ").into()),
-            });
+        if let Some(said) = answered(dir, "erase") {
+            return said;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
+pub(crate) fn answered(dir: &std::path::Path, what: &str) -> Option<Outcome> {
+    let said = std::fs::read_to_string(dir.join("answer")).ok()?;
+    let said = said.trim();
+    let answer = match said.strip_prefix("yes ") {
+        Some(s) => Ok(s.into()),
+        None => Err(said.trim_start_matches("no ").into()),
+    };
+    Some(heard(answer, what))
+}
+
 /// vdm's words as a sentence.
-fn sentence(s: &str) -> String {
+pub(crate) fn sentence(s: &str) -> String {
     let mut c = s.trim().chars();
     let mut out: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
     if !out.is_empty() && !out.ends_with(['.', '?', '!']) {
@@ -174,8 +190,8 @@ mod tests {
 
     #[test]
     fn an_answer_is_told_apart_and_put_in_a_sentence() {
-        assert_eq!(heard(Ok("the drive is erased".into())), Outcome::Done("The drive is erased.".into()));
-        assert_eq!(heard(Err(vergence_dm::elevate::DECLINED.into())), Outcome::Declined);
-        assert_eq!(heard(Err("the drive is in use".into())), Outcome::Failed("The drive is in use.".into()));
+        assert_eq!(heard(Ok("the drive is erased".into()), "erase"), Outcome::Done("The drive is erased.".into()));
+        assert_eq!(heard(Err(vergence_dm::elevate::DECLINED.into()), "erase"), Outcome::Declined);
+        assert_eq!(heard(Err("the drive is in use".into()), "erase"), Outcome::Failed("The drive is in use.".into()));
     }
 }

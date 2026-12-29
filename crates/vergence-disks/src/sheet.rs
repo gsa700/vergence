@@ -12,16 +12,18 @@ use vergence_widgets::{
     field, label, panel, row, scroll, space,
 };
 
+use crate::writing::UnderWay;
+
 const FORMATS: [(Format, &str, &str); 2] = [
     (Format::ExFat, "exFAT", "Every current computer reads and writes it."),
     (Format::Fat32, "FAT32", "For older cameras, car stereos and printers. A file can be 4 GB at most."),
 ];
 
 /// Around the words; and the least the window is.
-const PAD: f32 = 20.0;
-const MIN: (f64, f64) = (460.0, 120.0);
+pub const PAD: f32 = 20.0;
+pub const MIN: (f64, f64) = (460.0, 120.0);
 /// The height for a few words; one that needs more grows (scroll_span).
-const SHORT: u32 = 148;
+pub const SHORT: u32 = 148;
 
 /// What the window and the thread that waits for the erase share.
 #[derive(Default)]
@@ -64,6 +66,8 @@ pub struct Sheet {
     disks: Option<Waker>,
     again: Option<Sender<()>>,
     news: News,
+    /// Asked for by another program: there is no window of Disks under it.
+    pub alone: bool,
 }
 
 impl Sheet {
@@ -83,6 +87,7 @@ impl Sheet {
             disks,
             again,
             news,
+            alone: false,
         }
     }
 
@@ -98,8 +103,11 @@ impl Sheet {
         let Ok(ask) = self.plan() else { return };
         self.state = State::Waiting;
         let (disk, shared, waker) = (self.disk.clone(), self.shared.clone(), self.waker.clone());
+        let app_id = self.app_id;
         let (disks, again, news, drive) = (self.disks.clone(), self.again.clone(), self.news.clone(), self.drive());
+        let under_way = UnderWay::new();
         std::thread::spawn(move || {
+            let _under_way = under_way;
             let outcome = erase::run(&disk, &ask);
             if let Some(again) = again {
                 let _ = again.send(());
@@ -112,10 +120,17 @@ impl Sheet {
                 }
                 return;
             }
-            let said = match outcome {
-                Outcome::Done(said) | Outcome::Failed(said) => format!("{drive}: {said}"),
+            let (head, said) = match outcome {
+                Outcome::Done(said) => ("is erased", said),
+                Outcome::Failed(said) => ("was not erased", said),
                 Outcome::Declined => return,
             };
+            // No window of Disks to say it in.
+            if disks.is_none() {
+                vergence_widgets::words::card(app_id, &format!("“{drive}” {head}"), &said);
+                return;
+            }
+            let said = format!("{drive}: {said}");
             *news.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
             if let Some(w) = disks {
                 w.wake();
@@ -201,11 +216,11 @@ impl Sheet {
     }
 }
 
-fn heading(words: String) -> Element<Msg> {
+pub fn heading<M: 'static>(words: String) -> Element<M> {
     label(words).size(15.0).weight(600).wrap().width(Length::FILL)
 }
 
-fn buttons(them: Vec<Element<Msg>>) -> Element<Msg> {
+pub fn buttons<M: 'static>(them: Vec<Element<M>>) -> Element<M> {
     let mut all = vec![space().width(Length::FILL)];
     all.extend(them);
     row(all).spacing(8.0).align(Align::Center).width(Length::FILL)
@@ -297,7 +312,7 @@ impl Program for Sheet {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { kind: vergence_ui::WinKind::Dialog, modal: true, min: MIN, ..Default::default() }
+        vergence_ui::Style { kind: vergence_ui::WinKind::Dialog, modal: !self.alone, min: MIN, ..Default::default() }
     }
 }
 

@@ -70,6 +70,32 @@ pub fn not_started(name: &str, e: &std::io::Error) -> String {
     format!("{name} could not be started: {why}")
 }
 
+/// "2.7 of 5.9 GB": the unit once where both have the same.
+pub fn part(done: u64, total: u64) -> String {
+    if total == 0 {
+        return crate::files::size_words(done);
+    }
+    let (a, b) = (crate::files::size_words(done), crate::files::size_words(total));
+    match (a.rsplit_once(' '), b.rsplit_once(' ')) {
+        (Some((n, x)), Some((_, y))) if x == y => format!("{n} of {b}"),
+        _ => format!("{a} of {b}"),
+    }
+}
+
+/// "about 2 min left": in round words, for it is a guess.
+pub fn left(seconds: u32) -> String {
+    match seconds {
+        0..10 => "a few seconds left".into(),
+        10..55 => format!("about {} s left", seconds.div_ceil(10) * 10),
+        55..3570 => format!("about {} min left", (seconds + 30) / 60),
+        _ => {
+            let tens = (seconds + 300) / 600;
+            let (h, m) = (tens / 6, tens % 6 * 10);
+            if m == 0 { format!("about {h} h left") } else { format!("about {h} h {m} min left") }
+        }
+    }
+}
+
 /// Says something to the person on the session's notification card (its
 /// own words, from the app): for a failure of an action the person asked
 /// for in a window with no place to say it (APP-30). Outside a Vergence

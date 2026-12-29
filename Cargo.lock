@@ -2333,7 +2333,9 @@ dependencies = [
  "vergence-diskfmt",
  "vergence-fuzz",
  "vergence-power",
+ "vergence-protocol",
  "vergence-sysinfo",
+ "vergence-types",
  "vergence-wireguard",
 ]
 
@@ -2791,7 +2793,6 @@ name = "vergence-transfers"
 version = "0.7.1"
 dependencies = [
  "vergence-protocol",
- "vergence-scene",
  "vergence-ui",
  "vergence-widgets",
 ]

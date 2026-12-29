@@ -1,5 +1,5 @@
-//! Erasing a removable drive: what a program may ask for, and vdm's own look
-//! at the drive before anyone is asked for a password.
+//! Erasing a removable drive, or writing an image to one: what a program may ask
+//! for, and vdm's own look at the drive before anyone is asked for a password.
 //!
 //! Which drive it is comes from the kernel and never from the program: the
 //! program names one as the kernel does, with the number the kernel gave it when
@@ -10,7 +10,11 @@
 //! drive.
 //!
 //! In use is said here for the person's sake. What decides is opening the drive
-//! for oneself alone, when it is erased.
+//! for oneself alone, when it is erased or written.
+//!
+//! An image comes as an open file, after the yes (run.rs): nothing here opens a
+//! file somebody named. Its size is checked against that file; its name is the
+//! program's word for it, and is only shown.
 
 use std::path::{Path, PathBuf};
 
@@ -44,13 +48,174 @@ impl Format {
     }
 }
 
-/// An erase as a program asks for it, its words checked.
+/// The drive a program means.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Erase {
+struct Named {
     /// The kernel's name, "sdb": never a path.
     disk: String,
     sequence: u64,
     bytes: u64,
+}
+
+impl Named {
+    fn parse(disk: &str, sequence: &str, bytes: &str) -> Result<Named, String> {
+        if !disk_name(disk) {
+            return Err(NOT_REMOVABLE.into());
+        }
+        let bytes = number(bytes).ok_or("a size in bytes")?;
+        Ok(Named { disk: disk.to_string(), sequence: number(sequence).ok_or("a disk's sequence number")?, bytes })
+    }
+
+    fn words(&self) -> [String; 3] {
+        [self.disk.clone(), self.sequence.to_string(), self.bytes.to_string()]
+    }
+}
+
+const NOT_REMOVABLE: &str = "only a USB drive or a memory card can be erased or written";
+
+/// What a drive is opened for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    Erase(Erase),
+    Write(WriteImage),
+}
+
+impl Job {
+    /// The action's name and its words, or why not.
+    pub fn parse(action: &str, words: &[&str]) -> Result<Job, String> {
+        match action {
+            ERASE => Erase::parse(words).map(Job::Erase),
+            WRITE => WriteImage::parse(words).map(Job::Write),
+            _ => Err("no such action".into()),
+        }
+    }
+
+    pub fn action(&self) -> &'static str {
+        match self {
+            Job::Erase(_) => ERASE,
+            Job::Write(_) => WRITE,
+        }
+    }
+
+    fn drive(&self) -> &Named {
+        match self {
+            Job::Erase(e) => &e.drive,
+            Job::Write(w) => &w.drive,
+        }
+    }
+
+    fn words(&self) -> [String; 5] {
+        match self {
+            Job::Erase(e) => e.words(),
+            Job::Write(w) => w.words(),
+        }
+    }
+
+    /// What the prompt says, of the drive as vdm found it.
+    pub fn describe(&self, found: Option<&Found>) -> String {
+        match self {
+            Job::Erase(e) => e.describe(found),
+            Job::Write(w) => w.describe(found),
+        }
+    }
+
+    /// For the log: which drive it was, and what for.
+    pub fn logged(&self) -> String {
+        let [disk, sequence, bytes, what, _] = self.words();
+        format!("{} {disk} {sequence} {bytes} {what}", self.action())
+    }
+}
+
+/// The two actions' names.
+pub const ERASE: &str = "disks.erase";
+pub const WRITE: &str = "disks.write";
+
+/// How far the writing of an image is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Writing = 1,
+    /// All of it is written; it is read back and compared.
+    Checking,
+    /// Its beginning, which makes the drive one that starts. Not canceled any
+    /// more.
+    Finishing,
+}
+
+impl Step {
+    pub fn from_number(n: u8) -> Option<Step> {
+        [Step::Writing, Step::Checking, Step::Finishing].into_iter().find(|s| *s as u8 == n)
+    }
+}
+
+/// An image to be written, as a program asks for it, its words checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteImage {
+    drive: Named,
+    /// The image's size.
+    image: u64,
+    /// Its file's name, for the prompt.
+    name: String,
+}
+
+/// Below this a drive has no room for what is cleared and kept apart.
+const LEAST_WRITTEN: u64 = 8 * 1024 * 1024;
+
+impl WriteImage {
+    /// `disk sequence bytes image-bytes name`, or why not.
+    pub fn parse(words: &[&str]) -> Result<WriteImage, String> {
+        let [disk, sequence, bytes, image, name] = words else {
+            return Err("an image is a disk, its sequence, its size, the image's size and its name".into());
+        };
+        let drive = Named::parse(disk, sequence, bytes)?;
+        if drive.bytes < LEAST_WRITTEN || !drive.bytes.is_multiple_of(512) {
+            return Err("that drive is too small to write an image to".into());
+        }
+        let image = number(image).ok_or("the image's size in bytes")?;
+        if image == 0 {
+            return Err("the image is empty".into());
+        }
+        if image > drive.bytes {
+            let (is, has) = (size_words(image), size_words(drive.bytes));
+            return Err(if is == has {
+                format!("the image is a little larger than the drive ({is})")
+            } else {
+                format!("the image is {is} and the drive {has}: it does not fit")
+            });
+        }
+        if name.is_empty() || name.len() > 255 || name.contains('/') || name.contains(char::is_control) {
+            return Err("an image's name is a file's name".into());
+        }
+        Ok(WriteImage { drive, image, name: name.to_string() })
+    }
+
+    /// The words [`WriteImage::parse`] reads.
+    pub fn words(&self) -> [String; 5] {
+        let [disk, sequence, bytes] = self.drive.words();
+        [disk, sequence, bytes, self.image.to_string(), self.name.clone()]
+    }
+
+    /// The image's size.
+    pub fn bytes(&self) -> u64 {
+        self.image
+    }
+
+    fn describe(&self, found: Option<&Found>) -> String {
+        let image = format!("Write \u{201c}{}\u{201d}, {},", shown_to(&self.name, 60), size_words(self.image));
+        let Some(f) = found else { return format!("{image} to a drive. Everything on it is lost") };
+        format!(
+            "{image} to \u{201c}{}\u{201d}, {}, {}. Everything on it is lost{}",
+            f.model,
+            size_words(self.drive.bytes),
+            f.bus,
+            f.holding()
+        )
+    }
+}
+
+/// An erase as a program asks for it, its words checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Erase {
+    drive: Named,
     pub format: Format,
     /// The new volume's name; may be empty.
     pub name: String,
@@ -66,55 +231,37 @@ impl Erase {
             return Err("an erase is a disk, its sequence, its size, a format and a name".into());
         };
         let format = Format::from_word(format).ok_or("no such format")?;
-        if !disk_name(disk) {
-            return Err("only a USB drive or a memory card can be erased".into());
-        }
-        let bytes = number(bytes).ok_or("a size in bytes")?;
-        if bytes < LEAST {
+        let drive = Named::parse(disk, sequence, bytes)?;
+        if drive.bytes < LEAST {
             return Err("that drive is too small to erase here".into());
         }
         // FAT32 counts its sectors in 32 bits.
-        if format == Format::Fat32 && bytes / 512 > u64::from(u32::MAX) {
+        if format == Format::Fat32 && drive.bytes / 512 > u64::from(u32::MAX) {
             return Err("that drive is too large for FAT32: choose exFAT".into());
         }
         volume_name(name, format)?;
-        Ok(Erase {
-            disk: disk.to_string(),
-            sequence: number(sequence).ok_or("a disk's sequence number")?,
-            bytes,
-            format,
-            name: name.to_string(),
-        })
+        Ok(Erase { drive, format, name: name.to_string() })
     }
 
     /// The words [`Erase::parse`] reads.
     pub fn words(&self) -> [String; 5] {
-        let format = self.format.word().to_string();
-        [self.disk.clone(), self.sequence.to_string(), self.bytes.to_string(), format, self.name.clone()]
+        let [disk, sequence, bytes] = self.drive.words();
+        [disk, sequence, bytes, self.format.word().to_string(), self.name.clone()]
     }
 
-    /// What the prompt says, of the drive as vdm found it.
-    pub fn describe(&self, found: Option<&Found>) -> String {
+    fn describe(&self, found: Option<&Found>) -> String {
         let volume = match self.name.as_str() {
             "" => format!("one empty {} volume with no name", self.format.label()),
             n => format!("one empty {} volume named \u{201c}{n}\u{201d}", self.format.label()),
         };
         let Some(f) = found else { return format!("Erase a drive and make {volume}. Everything on it is lost") };
-        let holds = match f.holds.as_slice() {
-            [] => String::new(),
-            h => format!(". It now holds {}", listed(h)),
-        };
         format!(
-            "Erase \u{201c}{}\u{201d}, {}, {}, and make {volume}. Everything on it is lost{holds}",
+            "Erase \u{201c}{}\u{201d}, {}, {}, and make {volume}. Everything on it is lost{}",
             f.model,
-            size_words(self.bytes),
-            f.bus
+            size_words(self.drive.bytes),
+            f.bus,
+            f.holding()
         )
-    }
-
-    /// For the log: the request itself, which says which drive it was.
-    pub fn logged(&self) -> String {
-        format!("{} {} {} {}", self.disk, self.sequence, self.bytes, self.format.word())
     }
 }
 
@@ -127,6 +274,16 @@ pub struct Found {
     bus: &'static str,
     /// What is on it now, each in words.
     holds: Vec<String>,
+}
+
+impl Found {
+    /// The end of the prompt.
+    fn holding(&self) -> String {
+        match self.holds.as_slice() {
+            [] => String::new(),
+            h => format!(". It now holds {}", listed(h)),
+        }
+    }
 }
 
 /// Where the kernel and udev say these things: other folders in tests.
@@ -151,13 +308,15 @@ impl Places {
     }
 }
 
-/// The drive an erase names, if it is there, is that one, and may be erased.
-pub fn look(at: &Places, ask: &Erase) -> Result<Found, String> {
+/// The drive a job names, if it is there, is that one, and may be erased or
+/// written.
+pub fn look(at: &Places, job: &Job) -> Result<Found, String> {
     if !cfg!(target_os = "linux") {
-        return Err("erasing a drive is not on this system yet".into());
+        return Err("erasing or writing a drive is not on this system yet".into());
     }
+    let ask = job.drive();
     let gone = || "that drive is not here any more".to_string();
-    let unknown = |what: &str| format!("the drive was not erased: {what} could not be found out");
+    let unknown = |what: &str| format!("the drive was not changed: {what} could not be found out");
     let dir = std::fs::canonicalize(at.sys.join("block").join(&ask.disk)).map_err(|_| gone())?;
 
     let sequence = number(&line(&dir.join("diskseq")).ok_or_else(|| unknown("which drive it is"))?);
@@ -172,12 +331,12 @@ pub fn look(at: &Places, ask: &Erase) -> Result<Found, String> {
         // "MMC" is flash soldered into the computer.
         match line(&dir.join("device/type")).as_deref() {
             Some("SD") => "a memory card",
-            _ => return Err("only a USB drive or a memory card can be erased".into()),
+            _ => return Err(NOT_REMOVABLE.into()),
         }
     } else if on_usb(&at.sys, &dir) {
         "connected by USB"
     } else {
-        return Err("only a USB drive or a memory card can be erased".into());
+        return Err(NOT_REMOVABLE.into());
     };
     match line(&dir.join("ro")).as_deref() {
         Some("0") => {}
@@ -218,10 +377,17 @@ pub fn look(at: &Places, ask: &Erase) -> Result<Found, String> {
         holds.extend(held);
     }
     // Said now and not after the password; the writer decides for itself.
-    if let Some(sector) = line(&dir.join("queue/logical_block_size")).and_then(|s| s.parse().ok())
-        && write::Plan::new(ask, sector, [0; 40]).is_err()
-    {
-        return Err(format!("the drive cannot hold a volume of the format {}", ask.format.label()));
+    let sector = line(&dir.join("queue/logical_block_size")).and_then(|s| s.parse::<u32>().ok());
+    match (job, sector) {
+        (Job::Erase(e), Some(sector)) if write::Plan::new(e, sector, [0; 40]).is_err() => {
+            return Err(format!("the drive cannot hold a volume of the format {}", e.format.label()));
+        }
+        // Images are laid out for sectors of 512.
+        (Job::Write(_), Some(sector)) if sector != write::SECTOR => {
+            return Err("a computer could not start from this drive: its sectors are larger than an image's".into());
+        }
+        (Job::Write(_), None) => return Err(unknown("the size of its sectors")),
+        _ => {}
     }
     let model = if card {
         line(&dir.join("device/name")).unwrap_or_default()
@@ -352,8 +518,12 @@ fn unescaped(s: &str) -> String {
 /// Words that came with the drive, whoever wrote them there: one line, short,
 /// and nothing that hides or reorders the prompt's own.
 fn shown(s: &str) -> String {
+    shown_to(s, 40)
+}
+
+fn shown_to(s: &str, most: usize) -> String {
     let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    crate::elevate::shortened(&crate::elevate::shown_name(&words), 40)
+    crate::elevate::shortened(&crate::elevate::shown_name(&words), most)
 }
 
 fn listed(all: &[String]) -> String {
@@ -371,7 +541,10 @@ fn size_words(bytes: u64) -> String {
     let (n, unit) = match bytes {
         b if b >= 1_000_000_000_000 => (b as f64 / 1e12, "TB"),
         b if b >= 1_000_000_000 => (b as f64 / 1e9, "GB"),
-        b => (b as f64 / 1e6, "MB"),
+        b if b >= 1_000_000 => (b as f64 / 1e6, "MB"),
+        b if b >= 1000 => (b as f64 / 1e3, "kB"),
+        1 => return "1 byte".into(),
+        b => return format!("{b} bytes"),
     };
     if n < 9.95 && (n - n.round()).abs() >= 0.05 { format!("{n:.1} {unit}") } else { format!("{n:.0} {unit}") }
 }

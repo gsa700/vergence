@@ -11,6 +11,7 @@
 //! Rule: nothing here opens a device or reads a disk's bytes.
 
 mod sheet;
+mod writing;
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use vergence_disks::{BtrfsFs, Disk, Kind, Part, Pool, Segment, Vdev, disk_use, s
 use vergence_scene::Color;
 use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::meter;
+use vergence_widgets::filedialog::{FileDialog, Filter};
 use vergence_widgets::{
     Align, ButtonLook, Chip, Element, Length, Padding, Program, Theme, Waker, Window, button, chip, column, label,
     panel, row, rule, scroll, space, vrule,
@@ -42,6 +44,7 @@ enum Msg {
     /// The whole drive, mounted or not.
     EjectDrive,
     Erase,
+    WriteImage,
 }
 
 struct Disks {
@@ -67,6 +70,8 @@ struct Disks {
     /// whose own window was closed meanwhile.
     waker: Option<Waker>,
     news: sheet::News,
+    /// The image chosen in the file dialog, and the drive it is for.
+    picked: std::sync::Arc<std::sync::Mutex<Option<(std::path::PathBuf, Option<u64>)>>>,
 }
 
 type Fresh = std::sync::Arc<std::sync::Mutex<Option<(Vec<Disk>, Vec<Pool>, Vec<BtrfsFs>)>>>;
@@ -97,6 +102,7 @@ impl Disks {
             read_once: false,
             waker: None,
             news: Default::default(),
+            picked: Default::default(),
         };
         // The first reading, waited for a moment: on a working machine the
         // window opens with the disks in it. Later ones come from the
@@ -394,6 +400,12 @@ impl Disks {
                         "Everything on it is lost, and it gets one new, empty volume.",
                         "Erase…",
                         Msg::Erase,
+                    ),
+                    action(
+                        "Write an image to this drive",
+                        "Such as an installer that a computer starts from. Everything on the drive is lost.",
+                        "Write Image…",
+                        Msg::WriteImage,
                     ),
                 ],
             ));
@@ -773,6 +785,25 @@ impl Program for Disks {
                     window.open_window(vergence_widgets::window(sheet));
                 }
             }
+            Msg::WriteImage => {
+                if let Some(Sel::Disk(i)) = self.current() {
+                    self.note.clear();
+                    let (picked, waker, seq) = (self.picked.clone(), self.waker.clone(), self.disks[i].seq);
+                    let done = move |paths: Vec<std::path::PathBuf>| {
+                        let Some(p) = paths.into_iter().next() else { return };
+                        *picked.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, seq));
+                        if let Some(w) = waker {
+                            w.wake();
+                        }
+                    };
+                    let kinds = vec![
+                        Filter::new("Disk images (.iso, .img)", &["*.iso", "*.img"]),
+                        Filter::new("All files", &[]),
+                    ];
+                    let d = FileDialog::open(APP_ID, "Write Image", self.theme(), done).accept("Choose").filters(kinds);
+                    window.open_window(vergence_widgets::window(d));
+                }
+            }
         }
         window.redraw();
     }
@@ -811,7 +842,12 @@ impl Program for Disks {
         self.seen.set(seen);
     }
 
-    fn woken(&mut self, _window: &mut Window) -> bool {
+    fn woken(&mut self, window: &mut Window) -> bool {
+        let picked = self.picked.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((path, seq)) = picked {
+            let w = writing::Writing::new(APP_ID, &path, self.disks.clone(), seq);
+            window.open_window(vergence_widgets::window(w));
+        }
         let news = self.news.0.lock().unwrap_or_else(|e| e.into_inner()).take();
         let told = news.is_some();
         if let Some(news) = news {
@@ -919,7 +955,35 @@ fn main() {
         }
         return;
     }
-    if let Err(e) = vergence_widgets::run(Disks::new(), (900, 640)) {
+    // Asked for by FileView: the one window, without Disks'. An image's file, or
+    // where the drive to erase is mounted.
+    let size = (sheet::MIN.0 as u32, sheet::SHORT);
+    let ran = match args.get(1..).unwrap_or_default() {
+        [what, path] if what == "--write" => {
+            let mut w = writing::Writing::new(APP_ID, path.as_ref(), vergence_disks::disks(), None);
+            w.alone = true;
+            vergence_widgets::run(w, size)
+        }
+        [what, path] if what == "--erase" => {
+            let all = vergence_disks::image::drives(vergence_disks::disks());
+            let on = |d: &Disk| d.parts.iter().chain(d.whole.iter()).any(|p| p.mount.as_ref() == Some(path));
+            match all.into_iter().find(on) {
+                Some(d) => {
+                    let mut s = sheet::Sheet::new(APP_ID, d, None, None, Default::default());
+                    s.alone = true;
+                    vergence_widgets::run(s, size)
+                }
+                None => {
+                    let why = "Only a USB drive or a memory card can be erased.";
+                    vergence_widgets::words::card(APP_ID, "This drive cannot be erased here", why);
+                    Ok(())
+                }
+            }
+        }
+        _ => vergence_widgets::run(Disks::new(), (900, 640)),
+    };
+    writing::wait();
+    if let Err(e) = ran {
         eprintln!("vergence-disks: {e}");
         std::process::exit(1);
     }
