@@ -407,7 +407,7 @@ impl Server {
         match origin {
             Origin::DBus(conn) => self.dbus_notification_closed(conn, id, reason),
             Origin::Bus(client) => self.bus_notification_closed(client, id, reason),
-            Origin::Server => {}
+            Origin::Server => self.drive_note_closed(id),
         }
     }
 

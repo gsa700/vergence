@@ -94,8 +94,7 @@ impl Viewer {
             Dest::Folder(d) if pointless(sources, d) => Dest::Nothing,
             Dest::Folder(d) if std::fs::metadata(d).is_ok_and(|m| m.permissions().readonly()) => Dest::Nothing,
             Dest::Trash => {
-                let trash = ops::trash_dir();
-                if !sources.is_empty() && sources.iter().all(|p| trash.as_ref().is_some_and(|t| p.starts_with(t))) {
+                if !sources.is_empty() && sources.iter().all(|p| ops::in_a_trash(p)) {
                     Dest::Nothing
                 } else {
                     dest

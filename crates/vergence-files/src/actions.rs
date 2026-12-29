@@ -296,7 +296,7 @@ impl Viewer {
     /// A question before something is deleted for good: a window over this
     /// one, which waits for it. Asked again while it is open, it comes forward.
     pub(crate) fn ask_in_front(&mut self, window: &mut Window) {
-        if !matches!(self.ask, Some(Ask::Forever(_) | Ask::EmptyTrash)) {
+        if !matches!(self.ask, Some(Ask::Forever(_) | Ask::NoTrash(..) | Ask::EmptyTrash | Ask::EmptyDrive(_))) {
             return;
         }
         let Some(what) = self.ask.take() else { return };
@@ -310,6 +310,11 @@ impl Viewer {
                 let name = paths.first().map(|p| self.shown_name(p)).unwrap_or_default();
                 Some(crate::asking::forever(&app, &name, paths.len()))
             }
+            Ask::NoTrash(paths, why) => {
+                let name = paths.first().map(|p| self.shown_name(p)).unwrap_or_default();
+                Some(crate::asking::no_trash(&app, &name, paths.len(), why))
+            }
+            Ask::EmptyDrive(top) => crate::asking::empty_drive(&app, top),
             _ => crate::asking::empty_trash(&app),
         };
         let Some(question) = question else {
@@ -342,7 +347,11 @@ impl Viewer {
                 let words = "Emptying the Trash";
                 self.start_job(words.into(), report::About::words(words), move |p| (none(), ops::empty_trash(p)))
             }
-            Ask::Forever(paths) => {
+            Ask::EmptyDrive(top) => {
+                let words = "Emptying the Trash";
+                self.start_job(words.into(), report::About::words(words), move |p| (none(), ops::empty_drive(&top, p)))
+            }
+            Ask::Forever(paths) | Ask::NoTrash(paths, _) => {
                 let all: Vec<(PathBuf, String)> = paths.into_iter().map(|p| (p.clone(), self.shown_name(&p))).collect();
                 let words = format!("Deleting {} item{}", all.len(), if all.len() == 1 { "" } else { "s" });
                 self.start_job(words.clone(), report::About::words(&words), move |progress| {
@@ -407,7 +416,7 @@ impl Viewer {
         }
         // This operation's words replace the last one's.
         self.notice = None;
-        if self.in_trash() {
+        if self.in_trash() || paths.iter().all(|p| ops::in_a_trash(p)) {
             // In the Trash itself, Delete means for good.
             self.ask = Some(Ask::Forever(paths));
             return;
@@ -419,13 +428,16 @@ impl Viewer {
     /// does it, those on another disk by a worker, which copies them.
     pub(crate) fn trash_these(&mut self, paths: &[PathBuf]) {
         // What is in the Trash already stays as it is.
-        let trash = ops::trash_dir();
         let at_once = ops::Progress::at_once();
         let (mut done, mut far) = (Vec::new(), Vec::new());
-        for p in paths.iter().filter(|p| !trash.as_ref().is_some_and(|t| p.starts_with(t))) {
+        let mut refused: Option<(Vec<PathBuf>, String)> = None;
+        for p in paths.iter().filter(|p| !ops::in_a_trash(p)) {
             match ops::trash(p, &at_once) {
                 Ok((name, _)) => done.push((p.clone(), name)),
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => far.push(p.clone()),
+                Err(e) if ops::no_trash(&e).is_some() => {
+                    refused.get_or_insert_with(|| (Vec::new(), e.to_string())).0.push(p.clone());
+                }
                 Err(e) => {
                     self.notice = Some(ops::not_trashed(p, &e));
                     break;
@@ -443,6 +455,9 @@ impl Viewer {
         } else if !done.is_empty() {
             // No notice of it: the user knows what they did, it shows in the Trash, and Ctrl+Z puts it back.
             self.shared.borrow_mut().undo.push(ops::Done::Trashed(done));
+        }
+        if let Some((paths, why)) = refused {
+            self.ask = Some(Ask::NoTrash(paths, why));
         }
         self.read_all();
     }
@@ -472,9 +487,9 @@ impl Viewer {
         self.read_all();
     }
 
-    /// These of the Trash (each its name there and the one it is shown by)
+    /// These of the Trash (each where it is there and the name it is shown by)
     /// put back, at once or by a worker as with [`Viewer::undo_last`].
-    pub(crate) fn put_back(&mut self, items: Vec<(String, String)>) {
+    pub(crate) fn put_back(&mut self, items: Vec<(PathBuf, String)>) {
         let not = |shown: &str, e: &std::io::Error| match e.kind() {
             std::io::ErrorKind::Interrupted => "Stopped.".to_string(),
             _ => format!("“{shown}” could not be put back: {e}"),

@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use vergence_media::trash as drive_trash;
+use vergence_media::trash::open_up;
+pub use vergence_media::trash::remove_tree;
+
 /// The freedesktop Trash in the user's data folder: its `files` and `info`.
 pub fn trash_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -19,6 +23,83 @@ pub fn trash_dir() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
     Some(base.join("Trash"))
+}
+
+/// Where the drives plugged in are mounted. What is thrown away on one stays
+/// on it, in a trash of its own ([`vergence_media::trash`]).
+#[cfg(not(test))]
+fn plugged() -> Vec<PathBuf> {
+    use vergence_widgets::files::{DriveKind, drive_list};
+    let drives = drive_list().into_iter().filter(|d| d.kind == DriveKind::Removable && d.mounted);
+    drives.map(|d| PathBuf::from(d.path)).collect()
+}
+
+/// The tests' own, set under [`tests::own_trash`].
+#[cfg(test)]
+pub(crate) static PLUGGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+#[cfg(test)]
+fn plugged() -> Vec<PathBuf> {
+    PLUGGED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The trashes on the drives plugged in.
+pub fn drive_trashes() -> Vec<PathBuf> {
+    plugged().iter().filter_map(|top| drive_trash::at(top)).collect()
+}
+
+/// Every trash there is: the person's own, then the drives'.
+fn trashes() -> Vec<PathBuf> {
+    trash_dir().into_iter().chain(drive_trashes()).collect()
+}
+
+/// Whether `p` is in a trash already, or is one. By the path alone.
+pub fn in_a_trash(p: &Path) -> bool {
+    trash_dir().is_some_and(|t| p.starts_with(t)) || plugged().iter().any(|top| p.starts_with(drive_trash::place(top)))
+}
+
+/// The drive `path` is on, by where it is mounted, and the path as it is
+/// there (a link may lead to it).
+fn on_a_drive(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let drives = plugged();
+    if drives.is_empty() {
+        return None;
+    }
+    let real = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+    let top =
+        drives.into_iter().filter(|t| real.starts_with(t) && real != *t).max_by_key(|t| t.components().count())?;
+    Some((top, real))
+}
+
+/// Why a drive takes nothing into its trash, though what is on it may still be
+/// deleted for good.
+#[derive(Debug)]
+pub struct NoTrash {
+    pub drive: String,
+    pub full: bool,
+}
+
+impl std::fmt::Display for NoTrash {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let why = if self.full { "is full" } else { "cannot hold a Trash" };
+        write!(f, "the drive “{}” {why}", self.drive)
+    }
+}
+
+impl std::error::Error for NoTrash {}
+
+/// `e` as [`NoTrash`], if it is.
+pub fn no_trash(e: &io::Error) -> Option<&NoTrash> {
+    e.get_ref()?.downcast_ref()
+}
+
+/// An error at making the drive's trash or a note in it. A drive that can only
+/// be read gives nothing up for good either.
+fn drive_refuses(top: &Path, e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::ReadOnlyFilesystem {
+        return io::Error::new(e.kind(), "the drive can only be read");
+    }
+    let drive = top.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    io::Error::new(e.kind(), NoTrash { drive, full: e.kind() == io::ErrorKind::StorageFull })
 }
 
 /// A path %-escaped as the Trash's info files write it (the spec's URL
@@ -128,14 +209,38 @@ pub struct Trashed {
 
 /// Moves `path` to the Trash: an info file first (made new, so two never
 /// share a name), then the file itself renamed in; across file systems it is
-/// copied in and the original removed. Returns the name it has there. An
+/// copied in and the original removed. Returns where it is there. An
 /// error: it is where it was, and nothing of it in the Trash. An error beside
-/// the name: all of it is in the Trash, and some of it also where it was.
-pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io::Error>)> {
+/// the place: all of it is in the Trash, and some of it also where it was.
+/// What is on a drive people pull out goes to that drive's own.
+pub fn trash(path: &Path, progress: &Progress) -> io::Result<(PathBuf, Option<io::Error>)> {
+    let Some((top, path)) = on_a_drive(&std::path::absolute(path)?) else { return trash_at_home(path, progress) };
+    let dir = drive_trash::make(&top).map_err(|e| drive_refuses(&top, e))?;
+    trash_into(&dir, Some(&top), &path, progress)
+}
+
+/// The same into the person's own Trash, wherever `path` is: for what is
+/// replaced, which on its own drive would take the room of what replaces it.
+pub fn trash_at_home(path: &Path, progress: &Progress) -> io::Result<(PathBuf, Option<io::Error>)> {
     let dir = trash_dir().ok_or_else(|| io::Error::other("no Trash folder (no home)"))?;
+    fs::create_dir_all(dir.join("files"))?;
+    fs::create_dir_all(dir.join("info"))?;
+    trash_into(&dir, None, path, progress)
+}
+
+/// `top`: `dir` is the trash of the drive mounted there, whose notes say where
+/// things were from there on: it is mounted elsewhere on another computer.
+fn trash_into(
+    dir: &Path,
+    top: Option<&Path>,
+    path: &Path,
+    progress: &Progress,
+) -> io::Result<(PathBuf, Option<io::Error>)> {
     let (files, info) = (dir.join("files"), dir.join("info"));
-    fs::create_dir_all(&files)?;
-    fs::create_dir_all(&info)?;
+    let refused = |e| match top {
+        Some(top) => drive_refuses(top, e),
+        None => e,
+    };
     let name = trash_name(&path.file_name().ok_or_else(|| io::Error::other("no name"))?.to_string_lossy());
     let path = std::path::absolute(path)?;
     for _ in 0..50 {
@@ -145,17 +250,17 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
         let info_path = info.join(format!("{n}.trashinfo"));
         let text = format!(
             "[Trash Info]\nPath={}\nDeletionDate={}\n",
-            escape(&path),
+            escape(top.and_then(|top| path.strip_prefix(top).ok()).unwrap_or(&path)),
             vergence_widgets::files::local_stamp(std::time::SystemTime::now())
         );
         let made = fs::OpenOptions::new().write(true).create_new(true).open(&info_path);
         let mut f = match made {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(refused(e)),
         };
         let dest = files.join(&n);
-        let moved = f.write_all(text.as_bytes()).and_then(|()| match fs::rename(&path, &dest) {
+        let moved = f.write_all(text.as_bytes()).map_err(refused).and_then(|()| match fs::rename(&path, &dest) {
             Ok(()) => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !progress.rename_only => {
                 progress.total.fetch_add(tree_size(&path), Ordering::Relaxed);
@@ -176,7 +281,7 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
             Err(e) => Err(e),
         });
         return match moved {
-            Ok(left) => Ok((n, left)),
+            Ok(left) => Ok((dest, left)),
             Err(e) => {
                 let _ = fs::remove_file(&info_path);
                 Err(e)
@@ -188,12 +293,12 @@ pub fn trash(path: &Path, progress: &Progress) -> io::Result<(String, Option<io:
 
 /// Moves these to the Trash, after those in `done` that are there already:
 /// one undo for all. Stops at the first error.
-pub fn trash_all(paths: &[PathBuf], mut done: Vec<(PathBuf, String)>, progress: &Progress) -> (Done, Option<String>) {
+pub fn trash_all(paths: &[PathBuf], mut done: Vec<(PathBuf, PathBuf)>, progress: &Progress) -> (Done, Option<String>) {
     let mut error = None;
     for p in paths {
         let e = match trash(p, progress) {
-            Ok((name, left)) => {
-                done.push((p.clone(), name));
+            Ok((there, left)) => {
+                done.push((p.clone(), there));
                 left
             }
             Err(e) => Some(e),
@@ -214,13 +319,30 @@ pub fn not_trashed(p: &Path, e: &io::Error) -> String {
     format!("“{}” could not be moved to the Trash: {e}", p.file_name().unwrap_or_default().to_string_lossy())
 }
 
-/// What is in the Trash, newest first.
+/// What is in the person's own Trash, newest first.
+#[cfg(test)]
 pub fn trashed() -> Vec<Trashed> {
     trash_dir().map(|d| trashed_in(&d)).unwrap_or_default()
 }
 
-/// What is in the Trash at `dir` (its `files` and `info`), newest first.
+/// The top of the drive `dir` is the trash of.
+fn top_of(dir: &Path) -> Option<&Path> {
+    dir.parent().filter(|top| drive_trash::place(top) == dir)
+}
+
+/// Where a note on the drive at `top` says a thing was: on that drive, and
+/// nowhere else, whoever wrote the note. One that says otherwise means the top.
+fn from_on(top: &Path, said: &Path) -> PathBuf {
+    let within = said.strip_prefix(top).unwrap_or(said);
+    if within.components().all(|c| matches!(c, std::path::Component::Normal(_))) && within.file_name().is_some() {
+        return top.join(within);
+    }
+    top.join(said.file_name().unwrap_or("Unnamed".as_ref()))
+}
+
+/// What is in the trash at `dir` (its `files` and `info`), newest first.
 pub fn trashed_in(dir: &Path) -> Vec<Trashed> {
+    let top = top_of(dir);
     let mut out: Vec<Trashed> = fs::read_dir(dir.join("info"))
         .map(|rd| {
             rd.flatten()
@@ -229,9 +351,10 @@ pub fn trashed_in(dir: &Path) -> Vec<Trashed> {
                     let name = file.strip_suffix(".trashinfo")?.to_string();
                     let text = fs::read_to_string(e.path()).ok()?;
                     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim).map(str::to_string);
+                    let from = unescape(&get("Path=")?);
                     Some(Trashed {
                         name,
-                        from: unescape(&get("Path=")?),
+                        from: top.map_or_else(|| from.clone(), |top| from_on(top, &from)),
                         when: get("DeletionDate=").unwrap_or_default(),
                     })
                 })
@@ -242,21 +365,35 @@ pub fn trashed_in(dir: &Path) -> Vec<Trashed> {
     out
 }
 
-/// Puts a trashed item back where it came from (a free name there if that
-/// one is taken); its info file goes. Returns where it went.
-pub fn restore(name: &str, progress: &Progress) -> io::Result<PathBuf> {
-    let dir = trash_dir().ok_or_else(|| io::Error::other("no Trash folder"))?;
-    let item = trashed().into_iter().find(|t| t.name == name).ok_or_else(|| io::Error::other("not in the Trash"))?;
+/// The trash that `at` is an item of.
+fn trash_of(at: &Path) -> Option<PathBuf> {
+    let files = at.parent().filter(|d| d.file_name() == Some("files".as_ref()))?;
+    trashes().into_iter().find(|t| files.parent() == Some(t))
+}
+
+/// Puts the item at `at` in a trash back where it came from (a free name there
+/// if that one is taken); its info file goes. Returns where it went.
+pub fn restore(at: &Path, progress: &Progress) -> io::Result<PathBuf> {
+    let gone = || io::Error::other("not in the Trash");
+    let dir = trash_of(at).ok_or_else(gone)?;
+    let name = at.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let item = trashed_in(&dir).into_iter().find(|t| t.name == name).ok_or_else(gone)?;
     let parent = item.from.parent().ok_or_else(|| io::Error::other("no folder to go back to"))?.to_path_buf();
+    // A drive's note cannot lead off it by a link there either.
+    if let Some(top) = top_of(&dir) {
+        let there = parent.ancestors().find(|p| p.symlink_metadata().is_ok()).unwrap_or(top);
+        if !there.canonicalize()?.starts_with(top.canonicalize()?) {
+            return Err(io::Error::other("the folder it was in is a link to another disk"));
+        }
+    }
     fs::create_dir_all(&parent)?;
     let want = item.from.file_name().unwrap_or(name.as_ref());
     let to = free_place(&parent, want, |p| p.symlink_metadata().is_ok());
     // Some of it still in the Trash: its info stays with it.
-    let at = dir.join("files").join(name);
     if !progress.rename_only {
-        progress.total.fetch_add(tree_size(&at), Ordering::Relaxed);
+        progress.total.fetch_add(tree_size(at), Ordering::Relaxed);
     }
-    if let Some(e) = move_item(&at, &to, progress)? {
+    if let Some(e) = move_item(at, &to, progress)? {
         return Err(e);
     }
     let _ = fs::remove_file(dir.join("info").join(format!("{name}.trashinfo")));
@@ -269,49 +406,84 @@ fn unfinished(trash: &Path, name: &str) -> bool {
     name.starts_with(PART) && trash.join("info").join(format!("{name}.trashinfo")).symlink_metadata().is_err()
 }
 
-/// What the Trash holds, item by item.
-fn trash_items() -> impl Iterator<Item = fs::DirEntry> {
-    trash_dir().into_iter().flat_map(|dir| {
-        let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
-        files.filter(move |e| !unfinished(&dir, &e.file_name().to_string_lossy()))
-    })
+/// What the trash at `dir` holds, item by item.
+fn trash_items(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    let files = fs::read_dir(dir.join("files")).into_iter().flatten().flatten();
+    files.filter(move |e| !unfinished(dir, &e.file_name().to_string_lossy()))
 }
 
-/// How many items the Trash holds.
-pub fn trash_count() -> usize {
-    trash_items().count()
+/// How many items the Trash holds, and how many of them each drive plugged in.
+pub fn trash_count() -> (usize, Vec<(String, usize)>) {
+    let mut all = trash_dir().map_or(0, |d| trash_items(&d).count());
+    let mut drives = Vec::new();
+    for dir in drive_trashes() {
+        let n = trash_items(&dir).count();
+        let name = top_of(&dir).and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        all += n;
+        drives.extend((n > 0).then_some((name, n)));
+    }
+    (all, drives)
 }
 
 /// Whether it holds any: the first found answers, for this is asked each time
-/// the desktop is drawn.
+/// the desktop is drawn. A drive that does not answer is taken as empty.
 pub fn trash_full() -> bool {
-    trash_items().next().is_some()
+    trash_dir().is_some_and(|d| trash_items(&d).next().is_some())
+        || (!plugged().is_empty()
+            && crate::tab::within(crate::tab::READ_WAIT, || drive_trashes().iter().any(|d| drive_trash::any(d)))
+                .unwrap_or(false))
+}
+
+/// What the trash of the drive at `top` holds: how many items, and how much
+/// if that is counted within `wait`. None if there is nothing.
+pub fn drive_holds(top: &Path, wait: Duration) -> Option<(usize, Option<u64>)> {
+    let dir = drive_trash::at(top)?;
+    let n = trash_items(&dir).count();
+    (n > 0).then(|| (n, drive_trash::size(&dir, Instant::now() + wait)))
 }
 
 /// Deletes one item for good; out of the Trash, its info goes too.
 pub fn delete_forever(p: &Path) -> io::Result<()> {
     remove_tree(p)?;
-    if let (Some(dir), Some(n)) = (trash_dir(), p.file_name())
-        && p.parent() == Some(dir.join("files").as_path())
-    {
+    if let (Some(dir), Some(n)) = (trash_of(p), p.file_name()) {
         let _ = fs::remove_file(dir.join("info").join(format!("{}.trashinfo", n.to_string_lossy())));
     }
     Ok(())
 }
 
-/// Empties the Trash: every file and its info. One that cannot be deleted
-/// stays and the others still go; returns which stayed and why, in words.
-/// Stopped between items, what is left keeps its info and can still be put back.
+/// Empties the Trash, and that of each drive plugged in: every file and its
+/// info. One that cannot be deleted stays and the others still go; returns
+/// which stayed and why, in words. Stopped between items, what is left keeps
+/// its info and can still be put back.
 pub fn empty_trash(progress: &Progress) -> Option<String> {
-    let Some(dir) = trash_dir() else { return Some("There is no Trash folder.".into()) };
-    let known = trashed_in(&dir);
+    let all = trashes();
+    if all.is_empty() {
+        return Some("There is no Trash folder.".into());
+    }
+    stayed(all.iter().flat_map(|dir| empty(dir, progress)).collect())
+}
+
+/// Empties the trash of the drive at `top` alone.
+pub fn empty_drive(top: &Path, progress: &Progress) -> Option<String> {
+    stayed(drive_trash::at(top).map(|dir| empty(&dir, progress)).unwrap_or_default())
+}
+
+/// What stayed as a trash was emptied, in words.
+fn stayed(stay: Vec<(String, io::Error)>) -> Option<String> {
+    let (name, e) = stay.first()?;
+    let why = format!("“{name}” could not be deleted: {}", vergence_widgets::files::plain(e));
+    Some(if stay.len() == 1 { why } else { format!("{} items are still in the Trash. {why}", stay.len()) })
+}
+
+fn empty(dir: &Path, progress: &Progress) -> Vec<(String, io::Error)> {
+    let known = trashed_in(dir);
     let mut stay = Vec::new();
     for e in fs::read_dir(dir.join("files")).into_iter().flatten().flatten() {
         if progress.stops() {
             break;
         }
         let there = e.file_name().to_string_lossy().into_owned();
-        if unfinished(&dir, &there) {
+        if unfinished(dir, &there) {
             continue;
         }
         *progress.now.lock().unwrap_or_else(|e| e.into_inner()) = there.clone();
@@ -330,9 +502,10 @@ pub fn empty_trash(progress: &Progress) -> Option<String> {
             let _ = remove_tree(&e.path());
         }
     }
-    let (name, e) = stay.first()?;
-    let why = format!("“{name}” could not be deleted: {}", vergence_widgets::files::plain(e));
-    Some(if stay.len() == 1 { why } else { format!("{} items are still in the Trash. {why}", stay.len()) })
+    if top_of(dir).is_some() {
+        drive_trash::tidy(dir);
+    }
+    stay
 }
 
 /// How a long job is doing: bytes done of all, the file now, and a flag to stop.
@@ -1131,30 +1304,6 @@ fn copy_part(from: &Path, to: &Path, progress: &Progress, mut moved: Option<&mut
     if moved.is_some_and(|m| m.each) { synced(dst.sync_all()) } else { Ok(()) }
 }
 
-/// Removes a file, a link, or a folder and all in it, the person's own
-/// read-only folders in it too (a package cache's: nothing can be taken out
-/// of one as it is).
-pub fn remove_tree(p: &Path) -> io::Result<()> {
-    fn open_all(dir: &Path) {
-        let Ok(m) = dir.symlink_metadata() else { return };
-        if m.is_dir() {
-            open_up(dir, &m);
-            fs::read_dir(dir).into_iter().flatten().flatten().for_each(|e| open_all(&e.path()));
-        }
-    }
-    let m = p.symlink_metadata()?;
-    if !m.is_dir() {
-        return fs::remove_file(p);
-    }
-    match fs::remove_dir_all(p) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            open_all(p);
-            fs::remove_dir_all(p)
-        }
-        r => r,
-    }
-}
-
 /// Whether what is in `from`'s folder may be taken out of it, asked before a
 /// long copy that would end in a refusal. A full disk still gives things up.
 fn may_leave(from: &Path) -> io::Result<()> {
@@ -1165,16 +1314,6 @@ fn may_leave(from: &Path) -> io::Result<()> {
         Ok(()) => fs::remove_dir(&probe).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
         Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => Err(e),
         Err(_) => Ok(()),
-    }
-}
-
-/// A folder of the person's own made one they can take things out of.
-/// Refused for someone else's: what follows then says why.
-fn open_up(dir: &Path, m: &fs::Metadata) {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = m.permissions().mode();
-    if mode & 0o700 != 0o700 {
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
     }
 }
 
@@ -1327,8 +1466,8 @@ pub enum Done {
     Copied(Vec<PathBuf>),
     /// Items moved: (from, to) (undo moves them back).
     Moved(Vec<(PathBuf, PathBuf)>),
-    /// Items put in the Trash: (where it was, its name in the Trash).
-    Trashed(Vec<(PathBuf, String)>),
+    /// Items put in the Trash: (where it was, where it is there).
+    Trashed(Vec<(PathBuf, PathBuf)>),
     Renamed(PathBuf, PathBuf),
     NewFolder(PathBuf),
     /// Something new made from the menu (a file, a link, an archive): undo
@@ -1336,9 +1475,9 @@ pub enum Done {
     Made(PathBuf),
     /// Folders an extract made (undo puts them in the Trash).
     Extracted(Vec<PathBuf>),
-    /// A paste, and what it took the place of: (where that was, its name in
-    /// the Trash) (undo puts it back once its place is free again).
-    Replaced(Box<Done>, Vec<(PathBuf, String)>),
+    /// A paste, and what it took the place of: (where that was, where it is
+    /// in the Trash) (undo puts it back once its place is free again).
+    Replaced(Box<Done>, Vec<(PathBuf, PathBuf)>),
 }
 
 impl Done {
@@ -1503,9 +1642,9 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
             }
         }
         if at_once.is_none() && to.symlink_metadata().is_ok() {
-            let left = match trash(to, progress) {
-                Ok((name, left)) => {
-                    old = Some((to.clone(), name));
+            let left = match trash_at_home(to, progress) {
+                Ok((there, left)) => {
+                    old = Some((to.clone(), there));
                     left
                 }
                 Err(e) => Some(e),
@@ -1533,8 +1672,8 @@ pub fn run_paste(plan: &[(PathBuf, PathBuf)], cut: bool, progress: &Arc<Progress
         if let Ok(Some(e)) | Err(e) = r {
             let mut said = not_moved(from, &e);
             // Nothing took its place: back it goes, whatever was stopped.
-            if failed && let Some((_, name)) = &old {
-                match restore(name, &Progress::default()) {
+            if failed && let Some((_, there)) = &old {
+                match restore(there, &Progress::default()) {
                     Ok(_) => old = None,
                     Err(e) => said.push_str(&format!(" What it was to replace is still in the Trash: {e}")),
                 }
@@ -1619,7 +1758,7 @@ pub fn undo(d: &Done, progress: &Progress) -> (Done, Option<String>) {
         }
         Done::Trashed(items) => {
             let (rest, why) =
-                undo_each(items, |(from, _)| from, progress, |(_, name)| restore(name, progress).map(|_| ()));
+                undo_each(items, |(from, _)| from, progress, |(_, there)| restore(there, progress).map(|_| ()));
             (Done::Trashed(rest), why)
         }
         Done::Replaced(done, old) => {
@@ -1760,9 +1899,9 @@ pub(crate) mod tests {
         assert!(!f.exists());
         let t = trashed();
         assert_eq!(t.len(), 1);
-        assert_eq!((t[0].name.as_str(), t[0].from.as_path()), (name.as_str(), f.as_path()));
+        assert_eq!((data.join("Trash/files").join(&t[0].name), t[0].from.as_path()), (name.clone(), f.as_path()));
         assert!(
-            fs::read_to_string(data.join("Trash/info").join(format!("{name}.trashinfo")))
+            fs::read_to_string(data.join("Trash/info").join(format!("{}.trashinfo", t[0].name)))
                 .unwrap()
                 .starts_with("[Trash Info]\nPath=/")
         );
@@ -1788,6 +1927,7 @@ pub(crate) mod tests {
     pub(crate) fn own_trash(d: &Path) -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         let held = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        PLUGGED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // SAFETY: the tests' only write to the environment, made under the lock.
         unsafe { std::env::set_var("XDG_DATA_HOME", d.join("data")) };
         held
@@ -1920,11 +2060,11 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    fn throw(p: &Path) -> io::Result<String> {
-        trash(p, &Progress::default()).map(|(name, _)| name)
+    fn throw(p: &Path) -> io::Result<PathBuf> {
+        trash(p, &Progress::default()).map(|(there, _)| there)
     }
-    fn back(name: &str) -> io::Result<PathBuf> {
-        restore(name, &Progress::default())
+    fn back(there: &Path) -> io::Result<PathBuf> {
+        restore(there, &Progress::default())
     }
     fn undone(d: &Done) -> Option<String> {
         undo(d, &Progress::default()).1
@@ -1950,7 +2090,7 @@ pub(crate) mod tests {
         mode(&src.join("ro"), 0o555);
         let _ = throw(&src);
         assert_eq!(trashed().len(), 1, "what is in the Trash can be put back");
-        let home = back(&trashed()[0].name).unwrap();
+        let home = back(&d.join("data/Trash/files").join(&trashed()[0].name)).unwrap();
         assert_eq!(fs::read_to_string(home.join("ro/one")).unwrap(), "one");
         assert_eq!(fs::read_to_string(home.join("two")).unwrap(), "two");
         mode(&home.join("ro"), 0o755);
@@ -2045,6 +2185,100 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn what_is_thrown_away_on_a_drive_stays_on_it() {
+        let d = tmp("stick");
+        let _own = own_trash(&d);
+        let (stick, other) = (d.join("STICK"), d.join("OTHER"));
+        fs::create_dir_all(stick.join("trip")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        *PLUGGED.lock().unwrap() = vec![stick.clone(), other.clone()];
+        let (photo, near) = (stick.join("trip/a b.jpg"), d.join("near.txt"));
+        fs::write(&photo, "photo").unwrap();
+        fs::write(&near, "near").unwrap();
+        // By a link to the drive too.
+        std::os::unix::fs::symlink(&stick, d.join("link")).unwrap();
+        let there = throw(&d.join("link/trip/a b.jpg")).unwrap();
+        let trash = drive_trash::place(&stick);
+        assert_eq!(there, trash.join("files/a b.jpg"));
+        let info = fs::read_to_string(trash.join("info/a b.jpg.trashinfo")).unwrap();
+        assert!(info.starts_with("[Trash Info]\nPath=trip/a%20b.jpg\n"), "from the drive's top: {info}");
+        assert_eq!(trashed_in(&trash)[0].from, photo);
+        let home = throw(&near).unwrap();
+        assert!(home.starts_with(trash_dir().unwrap()));
+        assert_eq!((trash_count(), trash_full()), ((2, vec![("STICK".into(), 1)]), true));
+        assert_eq!(drive_holds(&stick, Duration::from_secs(60)), Some((1, Some(5))));
+        assert_eq!(drive_holds(&other, Duration::ZERO), None);
+        assert!(in_a_trash(&there) && in_a_trash(&trash) && in_a_trash(&home) && !in_a_trash(&photo));
+        // Undone, its folder gone meanwhile; thrown away again, then for good.
+        fs::remove_dir(stick.join("trip")).unwrap();
+        assert_eq!(undone(&Done::Trashed(vec![(photo.clone(), there.clone())])), None);
+        assert_eq!(fs::read_to_string(&photo).unwrap(), "photo");
+        delete_forever(&throw(&photo).unwrap()).unwrap();
+        assert!(names(&trash.join("info")).is_empty());
+        // What is replaced goes home, to leave the drive its room.
+        fs::write(&photo, "old").unwrap();
+        fs::write(d.join("a b.jpg"), "new").unwrap();
+        let plan = [(d.join("a b.jpg"), photo.clone())];
+        let (done, why) = run_paste(&plan, false, &Arc::new(Progress::default()));
+        assert_eq!((why, names(&trash.join("files")).len()), (None, 0));
+        assert_eq!(undone(&done), None);
+        assert_eq!(fs::read_to_string(&photo).unwrap(), "old");
+        // One drive's emptied, the rest stays; then all.
+        fs::write(other.join("x"), "x").unwrap();
+        throw(&photo).unwrap();
+        throw(&other.join("x")).unwrap();
+        assert_eq!(empty_drive(&stick, &Progress::default()), None);
+        assert_eq!(names(&stick), ["trip"], "and nothing of the trash is left there");
+        assert_eq!(trash_count().1, [("OTHER".to_string(), 1)]);
+        assert_eq!(emptied(), None);
+        assert_eq!((trash_count().0, names(&other).len()), (0, 0));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_drives_notes_lead_nowhere_else() {
+        let d = tmp("notes");
+        let _own = own_trash(&d);
+        let (stick, home) = (d.join("STICK"), d.join("home"));
+        fs::create_dir_all(&stick).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        *PLUGGED.lock().unwrap() = vec![stick.clone()];
+        let trash = drive_trash::make(&stick).unwrap();
+        std::os::unix::fs::symlink(&home, stick.join("link")).unwrap();
+        for (name, path) in
+            [("a", format!("{}/a", home.display())), ("b", "../home/b".into()), ("c", "link/new/c".into())]
+        {
+            fs::write(trash.join("files").join(name), name).unwrap();
+            let text = format!("[Trash Info]\nPath={path}\nDeletionDate=2026-01-01T10:00:00\n");
+            fs::write(trash.join(format!("info/{name}.trashinfo")), text).unwrap();
+        }
+        assert_eq!(back(&trash.join("files/a")).unwrap(), stick.join("a"));
+        assert_eq!(back(&trash.join("files/b")).unwrap(), stick.join("b"));
+        assert!(back(&trash.join("files/c")).is_err());
+        assert!(names(&home).is_empty() && trash.join("files/c").exists());
+        assert!(back(&stick.join("a")).is_err(), "no item of a trash");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_drive_that_takes_no_trash_says_so() {
+        let d = tmp("no-trash");
+        let _own = own_trash(&d);
+        let stick = d.join("STICK");
+        fs::create_dir_all(&stick).unwrap();
+        *PLUGGED.lock().unwrap() = vec![stick.clone()];
+        fs::write(stick.join("x"), "x").unwrap();
+        fs::write(drive_trash::place(&stick), "a file in its place").unwrap();
+        let e = throw(&stick.join("x")).unwrap_err();
+        assert_eq!(no_trash(&e).map(|n| (n.drive.as_str(), n.full)), Some(("STICK", false)));
+        assert_eq!(names(&stick).len(), 2, "left as it was");
+        let e = |kind: io::ErrorKind| drive_refuses(&stick, kind.into());
+        assert!(no_trash(&e(io::ErrorKind::StorageFull)).is_some_and(|n| n.full));
+        assert!(no_trash(&e(io::ErrorKind::ReadOnlyFilesystem)).is_none(), "nothing is deleted there either");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     fn emptied() -> Option<String> {
         empty_trash(&Progress::default())
     }
@@ -2079,8 +2313,8 @@ pub(crate) mod tests {
                 throw(&f).unwrap();
             }
             for _ in 0..2 {
-                let name = trashed()[0].name.clone();
-                assert_eq!(back(&name).unwrap(), f);
+                let there = d.join("data/Trash/files").join(&trashed()[0].name);
+                assert_eq!(back(&there).unwrap(), f);
                 fs::remove_file(&f).unwrap();
             }
         }
@@ -2291,10 +2525,10 @@ pub(crate) mod tests {
         fs::write(files.join(&dead), "").unwrap();
         fs::create_dir_all(files.join(format!("{dead}-0"))).unwrap();
         fs::write(files.join(&kept[0]), "x").unwrap();
-        assert_eq!((trash_count(), trash_full()), (2, true));
+        assert_eq!((trash_count().0, trash_full()), (2, true));
         assert_eq!(empty_trash(&Progress::default()), None);
         assert_eq!(names(&files), [kept[0].clone()]);
-        assert_eq!((trash_count(), trash_full()), (0, false), "a part is no item");
+        assert_eq!((trash_count().0, trash_full()), (0, false), "a part is no item");
         fs::remove_dir_all(&d).unwrap();
     }
 

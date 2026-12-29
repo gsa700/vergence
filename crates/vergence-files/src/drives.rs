@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use vergence_ui::MenuLine;
 use vergence_widgets::files;
 
 use crate::{Showing, Viewer, home};
@@ -34,6 +35,16 @@ pub(crate) struct Ejecting {
     name: String,
     image: bool,
     answer: Arc<Mutex<Option<Result<bool, String>>>>,
+}
+
+/// A drive's own line for its trash, with what it takes up; None if it holds
+/// nothing, or does not answer in time.
+pub(crate) fn empty_line(top: &Path) -> Option<MenuLine> {
+    let (top, wait) = (top.to_path_buf(), crate::tab::READ_WAIT);
+    // Less than is waited for: what is not all counted has no size.
+    let (_, size) = crate::tab::within(wait, move || crate::ops::drive_holds(&top, wait / 2)).flatten()?;
+    let size = size.map(|s| format!(" ({})", files::size_words(s))).unwrap_or_default();
+    Some(MenuLine::item(crate::commands::cmd::EMPTY_DRIVE, &format!("Empty Trash on This Drive{size}…"), ""))
 }
 
 fn ejecting_words(name: &str) -> String {

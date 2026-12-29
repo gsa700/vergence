@@ -191,6 +191,43 @@ start_udisks() {
 
 # What the session mounts when it is plugged in; and a volume this kernel cannot
 # mount (by its mark a UFS, as on a FreeBSD installer), tried a few times only.
+# A drive ejected with trash on it, while the session's automounter runs.
+trash_left() {
+    local at=/run/media/root/GOOD bin=/run/media/root/GOOD/.Trash-0
+    is_mounted() { grep -q " $at exfat" /proc/mounts; }
+    # WHAT [COMMAND in between]
+    kept() {
+        rm -f /tmp/go; mknod /tmp/go p
+        drives-vm eject-kept "$at" "$1" <>/tmp/go >/tmp/kept 2>&1 & RUN=$!
+        sleep 3; [ -z "$2" ] || eval "$2" >>/tmp/between
+        echo >/tmp/go; wait $RUN; cat /tmp/between >>/tmp/kept; : >/tmp/between; cat /tmp/kept
+    }
+    told() { grep -qF -- "$1" /tmp/kept; }
+    throw() {
+        mkdir -p "$bin/files/film" "$bin/info"; head -c 300000 /dev/urandom >"$bin/files/film/a"
+        echo x >"$bin/info/film.trashinfo"; echo keep >"$at/keep"
+    }
+    : >/tmp/between
+    plug r again; sleep 3; throw
+    kept empty 'is_mounted && echo still mounted'
+    check "with trash on it a drive is let go of, and not mounted again by itself" eval 'told "kept true mounted false" && ! told "still mounted"'
+    check "then mounted once more, emptied and ejected" eval 'told "$at stayed Some(0) Ok(true)" && ! is_mounted'
+    goes "/sys/block/$S"
+    check "and powered off" test ! -e "/sys/block/$S"
+    unplug r; plug r again; sleep 3
+    check "the trash is off it and the rest is there" eval '[ ! -e "$bin" ] && [ "$(cat "$at/keep")" = keep ]'
+    throw; kept off '[ -e "/sys/block/$S" ] && echo left on'
+    goes "/sys/block/$S"
+    check "left on until its notice is closed, then powered off" eval 'told "left on" && [ ! -e "/sys/block/$S" ]'
+    unplug r; plug r again; sleep 3
+    kept empty 'unplug r'
+    check "pulled out meanwhile, that is said" told "not mounted: it is not plugged in any more."
+    plug r again; sleep 3
+    kept empty 'unplug r; plug r again; sleep 3'
+    check "plugged in again it is another drive, left mounted" eval 'told "not plugged in any more" && is_mounted && [ -e "$bin/files/film/a" ]'
+    umount "$at"; unplug r
+}
+
 mounts() {
     local tries
     tries() { grep -c "could not be mounted" /tmp/said; }
@@ -201,7 +238,7 @@ mounts() {
     printf '\031\001\124\031' >/tmp/mark
     { head -c 66908 /dev/zero; cat /tmp/mark; } >"/dev/$V"; sync
     unplug q
-    drives-vm automount 150 >/tmp/said 2>&1 &
+    drives-vm automount 280 >/tmp/said 2>&1 &
     sleep 2
     plug q again
     check "it is taken for a UFS" test "$(blkid -p -o value -s TYPE "/dev/$V")" = ufs
@@ -216,6 +253,8 @@ mounts() {
     check "then no more ($(tries))" eval '[ "$(tries)" = 4 ] && said "left alone now"'
     S=$BAD; unplug q; plug q again; sleep 4
     check "plugged in again, it is tried again ($(tries))" test "$(tries)" -gt 4
+    unplug q
+    trash_left
     while read -r l; do say "     $l"; done </tmp/said
 }
 

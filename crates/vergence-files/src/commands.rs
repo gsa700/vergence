@@ -80,6 +80,8 @@ pub(crate) mod cmd {
     /// Disks' two windows: an image written to a drive, a drive erased.
     pub const WRITE_IMAGE: u32 = 87;
     pub const SIDE_ERASE: u32 = 88;
+    /// The trash of a drive in the sidebar, or on the desktop, emptied.
+    pub const EMPTY_DRIVE: u32 = 89;
     pub const EXTRACT_HERE: u32 = 76;
     pub const EXTRACT_TO: u32 = 77;
     /// Sound and video files added to what the media player plays.
@@ -311,12 +313,8 @@ impl Viewer {
             cmd::UNDO => self.undo_last(),
             cmd::RESTORE => {
                 self.notice = None;
-                let names: Vec<(String, String)> = self
-                    .chosen_paths()
-                    .iter()
-                    .filter_map(|p| p.file_name().map(|n| (n.to_string_lossy().into_owned(), self.shown_name(p))))
-                    .collect();
-                self.put_back(names);
+                let items = self.chosen_paths().into_iter().map(|p| (p.clone(), self.shown_name(&p))).collect();
+                self.put_back(items);
             }
             cmd::EMPTY_TRASH => {
                 self.notice = None;
@@ -464,6 +462,14 @@ impl Viewer {
                     && let Some(p) = item.path
                 {
                     self.ask_disks("--erase", &p);
+                }
+            }
+            cmd::EMPTY_DRIVE => {
+                if let Some(sidebar::Line::Item(_, item)) = self.side_target.take()
+                    && let Some(p) = item.path
+                {
+                    self.notice = None;
+                    self.ask = Some(Ask::EmptyDrive(p));
                 }
             }
             cmd::SIDE_EJECT => {

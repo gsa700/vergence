@@ -370,6 +370,41 @@ fn trash_and_undo_across_disks_are_work_the_window_does_not_wait_for() {
 }
 
 #[test]
+fn the_trash_shows_what_lies_on_the_drives_plugged_in() {
+    use crate::ops::tests::{own_trash, tmp};
+    let d = tmp("trash-drives");
+    let _own = own_trash(&d);
+    let stick = d.join("STICK");
+    std::fs::create_dir_all(&stick).unwrap();
+    *ops::PLUGGED.lock().unwrap() = vec![stick.clone()];
+    let (near, far, stuck) = (d.join("near"), stick.join("far"), stick.join("stuck"));
+    for f in [&near, &far, &stuck] {
+        std::fs::write(f, "x").unwrap();
+    }
+    let mut v = Viewer::new(shared());
+    v.trash_these(&[near.clone(), far.clone()]);
+    assert!(v.job.is_none(), "each by a rename");
+    let mut t = Viewer::trash_window(shared()).unwrap();
+    let mut names: Vec<String> = t.front_tab().unwrap().entries.iter().map(|e| e.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["far", "near"]);
+    let at = t.front_tab().unwrap().entries.iter().find(|e| e.name == "far").unwrap().path.clone();
+    assert_eq!(t.front_tab().unwrap().from.get(&at), Some(&far));
+    t.front_mut().unwrap().chosen = vec![at];
+    t.run(cmd::RESTORE, &mut Window::default());
+    assert!(far.exists() && !near.exists() && t.front_tab().unwrap().entries.len() == 1);
+    // Nothing goes into its trash: asked, and all else goes on.
+    std::fs::write(&near, "x").unwrap();
+    std::fs::remove_dir_all(vergence_media::trash::place(&stick)).unwrap();
+    std::fs::write(vergence_media::trash::place(&stick), "").unwrap();
+    v.trash_these(&[stuck.clone(), near.clone()]);
+    assert!(stuck.exists() && !near.exists() && v.notice.is_none());
+    let why = "the drive “STICK” cannot hold a Trash".to_string();
+    assert_eq!(v.ask, Some(Ask::NoTrash(vec![stuck], why)));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn a_window_with_work_going_on_asks_before_it_closes() {
     let dir = std::env::temp_dir().join(format!("vergence-files-close-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

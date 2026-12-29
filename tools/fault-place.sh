@@ -14,6 +14,12 @@
 #                 pulled: its folder empty, new opens fail); `echo plug`
 #                 puts an empty one back
 #
+#   DIR/stick     only with FAULT_STICK=NAME: a USB stick of that name and of
+#                 FAULT_STICK_SIZE (default 4m), as far as Vergence can tell.
+#                 It is a tmpfs mounted where sticks are, from a device named as
+#                 a memory card, in a /dev that has everything the real one has.
+#                 A link to it; it cannot be ejected
+#
 # Put the files the command needs in DIR/readonly and DIR/gone before. The
 # command runs as you (your uid inside), sees the rest of the machine as it
 # is, and nothing outside the namespace sees the mounts. Its exit status is
@@ -78,6 +84,21 @@ exec unshare -Urm --propagation private sh -c '
     mount --bind "$dir/readonly" "$dir/readonly" && mount -o remount,bind,ro "$dir/readonly" || exit 3
     keep=$(mktemp -d) && cp -a "$dir/gone/." "$keep/" || exit 3
     mount -t tmpfs fault-gone "$dir/gone" && cp -a "$keep/." "$dir/gone/" && rm -rf "$keep" || exit 3
+    if [ -n "${FAULT_STICK:-}" ]; then
+        for at in /run/media /media /mnt; do [ -d "$at" ] && break; done
+        mount -t tmpfs fault-media "$at" && mkdir "$at/$FAULT_STICK" && dev=$(mktemp -d) &&
+            mount -t tmpfs -o mode=755 fault-dev "$dev" || exit 3
+        for f in /dev/*; do
+            if [ -L "$f" ]; then cp -P "$f" "$dev/"
+            elif [ -d "$f" ]; then mkdir "$dev/${f##*/}" && mount --rbind "$f" "$dev/${f##*/}"
+            else : >"$dev/${f##*/}" && mount --bind "$f" "$dev/${f##*/}"
+            fi || exit 3
+        done
+        : >"$dev/mmcblk77p1"
+        mount --move "$dev" /dev && rmdir "$dev"
+        mount -t tmpfs -o "size=${FAULT_STICK_SIZE:-4m}" /dev/mmcblk77p1 "$at/$FAULT_STICK" || exit 3
+        ln -sfn "$at/$FAULT_STICK" "$dir/stick"
+    fi
     # Asked through the FIFO while the command runs.
     (
         while read -r what < "$dir/control"; do

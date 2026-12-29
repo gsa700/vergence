@@ -120,7 +120,11 @@ enum Ask {
     },
     /// Delete these for good.
     Forever(Vec<PathBuf>),
+    /// The same, since their drive takes nothing into a trash: why.
+    NoTrash(Vec<PathBuf>, String),
     EmptyTrash,
+    /// Of the drive mounted there alone.
+    EmptyDrive(PathBuf),
     /// An extract past the caps (archive milestone 1): why, in words; "Extract
     /// anyway" starts it again, agreed.
     Extract {

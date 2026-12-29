@@ -1102,6 +1102,12 @@ impl Desktop {
             }
             Ask::Work(crate::Ask::EmptyTrash) => crate::asking::empty_trash(APP_ID)
                 .unwrap_or_else(|| ask::Ask::notice(APP_ID, "Trash", "The Trash is empty.")),
+            Ask::Work(crate::Ask::EmptyDrive(top)) => crate::asking::empty_drive(APP_ID, top)
+                .unwrap_or_else(|| ask::Ask::notice(APP_ID, "Trash", "The Trash is empty.")),
+            Ask::Work(crate::Ask::NoTrash(paths, why)) => {
+                let name = paths.first().map(|p| self.viewer.shown_name(p)).unwrap_or_default();
+                crate::asking::no_trash(APP_ID, &name, paths.len(), why)
+            }
             Ask::Work(crate::Ask::Forever(paths)) => {
                 let name = paths.first().map(|p| self.viewer.shown_name(p)).unwrap_or_default();
                 crate::asking::forever(APP_ID, &name, paths.len())
@@ -1250,6 +1256,9 @@ impl Desktop {
         if fixed.contains(&Fixed::Volume) {
             l.push(MenuLine::Separator);
             l.push(MenuLine::item(cmd::EJECT, "Eject", ""));
+            if let [one] = chosen.as_slice() {
+                l.extend(crate::drives::empty_line(&one.path));
+            }
         }
         l
     }
@@ -1596,6 +1605,11 @@ impl Program for Desktop {
                 if let [one] = paths.as_slice() {
                     let at = if one.is_dir() { &self.dir } else { one };
                     let _ = crate::start(std::process::Command::new("vergence-files").arg(at));
+                }
+            }
+            cmd::EMPTY_DRIVE => {
+                if let Some(e) = chosen.iter().find(|e| self.fixed_of(e) == Some(Fixed::Volume)) {
+                    self.ask = Some(Ask::Work(crate::Ask::EmptyDrive(e.path.clone())));
                 }
             }
             cmd::EJECT => {
