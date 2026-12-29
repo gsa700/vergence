@@ -470,6 +470,11 @@ struct FrameTimes {
     elements: usize,
     cursor_plane: u32,
     cursor_drawn: u32,
+    /// When the frame on its way to the screen was handed over, and how many
+    /// came more than half a refresh after the one they were meant for: the
+    /// GPU was not done in time. The other times are the CPU's.
+    queued: Option<std::time::Instant>,
+    late: u32,
     /// The GPU's time as of the last report ([`gpu_used`]).
     gpu: std::collections::BTreeMap<u64, u64>,
 }
@@ -510,6 +515,11 @@ impl FrameTimes {
         }
     }
 
+    /// The frame handed over is on the screen, whose refresh takes `interval`.
+    fn on_screen(&mut self, interval: Duration) {
+        self.late += u32::from(self.queued.take().is_some_and(|q| q.elapsed() > interval * 3 / 2));
+    }
+
     fn report(&mut self, name: &str) {
         let Some(since) = self.since else { return };
         if since.elapsed() < Duration::from_secs(2) || self.frames == 0 {
@@ -525,10 +535,11 @@ impl FrameTimes {
             })
             .collect();
         tracing::info!(
-            "frames {name}: {} looked, {} shown in {:.1} s; build avg {:.1} max {:.1} ms; render avg {:.1} max {:.1} ms; \
+            "frames {name}: {} looked, {} shown, {} late in {:.1} s; build avg {:.1} max {:.1} ms; render avg {:.1} max {:.1} ms; \
              up to {} elements; pointer on the cursor plane {} of {}; GPU busy: {}",
             self.frames,
             self.shown,
+            self.late,
             since.elapsed().as_secs_f64(),
             self.build_us as f64 / n as f64 / 1000.0,
             self.build_max_us as f64 / 1000.0,
@@ -539,7 +550,7 @@ impl FrameTimes {
             self.cursor_plane + self.cursor_drawn,
             if gpu.is_empty() { "not known".into() } else { gpu.join(", ") },
         );
-        *self = FrameTimes { gpu: used, ..FrameTimes::default() };
+        *self = FrameTimes { gpu: used, queued: self.queued, ..FrameTimes::default() };
     }
 }
 
@@ -873,6 +884,7 @@ fn watch_vblanks(
             {
                 s.frame_submitted();
                 let frame = s.frame_interval();
+                s.times.on_screen(frame);
                 shown = Some((s.connector.clone(), b.surfaces.len(), frame));
             }
             // The lock's frame is on this screen now (lock.rs, before sleep).
@@ -2006,6 +2018,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
         Ok(Relayed::Shown) => {
             let queued = s.drm().map_or(Ok(()), |out| out.queue_frame(()).map_err(|e| format!("{e:?}")));
             if queued.is_ok() {
+                s.times.queued = Some(std::time::Instant::now());
                 let name = s.connector.clone();
                 // The answers in it are timed at its VBlank (latency.rs).
                 let on = state.natives_on(&output);

@@ -13,8 +13,15 @@
 // frame is flipped already and its rows run from the top (copied the other
 // way, the top of the screen was frosted into a dock at the bottom).
 //
-// The texture is made by the scene builder (which has the renderer) and kept
-// while the size stays the same; the element only copies into it.
+// The blur is made small (vergence-render's `shrink`): the capture shrinks the
+// region to a quarter each way on the GPU and frosts that; drawing stretches
+// it back. At full size, 24 samples for each of a large window's pixels took
+// longer than a frame on integrated graphics whenever something moved behind
+// it, and again for each frosted window over another. A title bar's strip
+// (`level`) stays at full size: letters are read through it.
+//
+// The textures are made by the scene builder (which has the renderer) and kept
+// while the size stays the same; the element only draws into them.
 
 use smithay::{
     backend::renderer::{
@@ -52,6 +59,219 @@ pub struct Backdrop {
     texture: GlesTexture,
     program: GlesTexProgram,
     uniforms: Vec<Uniform<'static>>,
+    small: Option<Small>,
+}
+
+/// A frost made small: what the region is shrunk into on the way (the last is
+/// what is frosted, into the Backdrop's own texture), with what.
+struct Small {
+    steps: Vec<GlesTexture>,
+    programs: Programs,
+    look: Look,
+    /// The reach in the small picture's pixels.
+    radius: f32,
+}
+
+/// Our own GL program that frosts the small picture, and Smithay's that
+/// stretches it over its place.
+#[derive(Clone)]
+struct Programs {
+    frost: ffi::types::GLuint,
+    glass: GlesTexProgram,
+}
+
+/// The corners of a picture, for the one quad that covers it.
+static QUAD: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+const QUAD_SHADER: &str = "#version 100
+attribute vec2 at;
+varying vec2 v_coords;
+void main() {
+    v_coords = at;
+    gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
+}
+";
+
+/// The programs on this renderer's context, made the first time. None where
+/// they cannot be (OpenGL ES 2 cannot shrink a framebuffer): the frost is made
+/// at full size there.
+fn programs(renderer: &mut GlesRenderer) -> Option<Programs> {
+    thread_local! {
+        static MADE: std::cell::RefCell<Vec<(Ctx, Option<Programs>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let now = ctx(renderer);
+    if let Some(p) = MADE.with_borrow(|m| m.iter().find(|(c, _)| *c == now).map(|(_, p)| p.clone())) {
+        return p;
+    }
+    let made = make_programs(renderer).inspect_err(|e| tracing::warn!("frost: made at full size: {e}")).ok();
+    MADE.with_borrow_mut(|m| {
+        // A context lost to a GPU hang never comes back.
+        if m.len() >= 8 {
+            m.remove(0);
+        }
+        m.push((now, made.clone()));
+    });
+    made
+}
+
+fn make_programs(renderer: &mut GlesRenderer) -> Result<Programs, String> {
+    use smithay::backend::renderer::gles::{UniformName, UniformType};
+    let frost = renderer
+        .with_context(|gl| {
+            // SAFETY: GL calls in the current context, on objects made here;
+            // the strings outlive the calls they are given to.
+            unsafe {
+                let mut major = 0;
+                gl.GetIntegerv(ffi::MAJOR_VERSION, &mut major);
+                // ES 2 does not know the question.
+                while gl.GetError() != ffi::NO_ERROR {}
+                if major < 3 {
+                    return Err("this is OpenGL ES 2".to_string());
+                }
+                let program = gl.CreateProgram();
+                let mut good = 1;
+                for (kind, text) in
+                    [(ffi::VERTEX_SHADER, QUAD_SHADER), (ffi::FRAGMENT_SHADER, vergence_render::blur::FROST_SHADER)]
+                {
+                    let shader = gl.CreateShader(kind);
+                    gl.ShaderSource(shader, 1, &text.as_ptr().cast(), &(text.len() as i32));
+                    gl.CompileShader(shader);
+                    let mut one = 0;
+                    gl.GetShaderiv(shader, ffi::COMPILE_STATUS, &mut one);
+                    good &= one;
+                    gl.AttachShader(program, shader);
+                    gl.DeleteShader(shader);
+                }
+                gl.BindAttribLocation(program, 0, c"at".as_ptr());
+                gl.LinkProgram(program);
+                let mut linked = 0;
+                gl.GetProgramiv(program, ffi::LINK_STATUS, &mut linked);
+                if good & linked == 0 {
+                    gl.DeleteProgram(program);
+                    return Err("the shader did not compile".to_string());
+                }
+                Ok(program)
+            }
+        })
+        .map_err(|e| e.to_string())??;
+    let glass = renderer
+        .compile_custom_texture_shader(
+            vergence_render::blur::GLASS_SHADER,
+            &[
+                UniformName::new("texel", UniformType::_2f),
+                UniformName::new("corner", UniformType::_1f),
+                UniformName::new("bottom", UniformType::_1f),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Programs { frost, glass })
+}
+
+impl Small {
+    /// The region `from` (x, y, width, height in the framebuffer's own rows)
+    /// shrunk through the steps, and the last frosted into `into`.
+    ///
+    /// # Safety
+    /// In the context the textures and the program were made on, with the
+    /// framebuffer to read bound.
+    unsafe fn make(&self, gl: &ffi::Gles2, from: [i32; 4], into: &GlesTexture) {
+        use smithay::backend::renderer::Texture;
+        // SAFETY: as the caller promises; what Smithay counts on (the
+        // framebuffers, the viewport, scissor, blending) is put back after.
+        unsafe {
+            let (mut draw, mut read, mut viewport) = (0, 0, [0i32; 4]);
+            gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+            gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
+            gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+            let (scissor, blend) = (gl.IsEnabled(ffi::SCISSOR_TEST), gl.IsEnabled(ffi::BLEND));
+            gl.Disable(ffi::SCISSOR_TEST);
+            gl.Disable(ffi::BLEND);
+            let mut buffers = [0; 2];
+            gl.GenFramebuffers(2, buffers.as_mut_ptr());
+            let attach = |to: u32, t: &GlesTexture| {
+                gl.FramebufferTexture2D(to, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, t.tex_id(), 0)
+            };
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, draw as u32);
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, buffers[0]);
+            let [x, y, w, h] = from;
+            let mut size = [x, y, x + w, y + h];
+            for (i, step) in self.steps.iter().enumerate() {
+                attach(ffi::DRAW_FRAMEBUFFER, step);
+                // What is past the screen's edge is not copied: clear, which
+                // the frost shows as its tint.
+                gl.ClearColor(0.0, 0.0, 0.0, 0.0);
+                gl.Clear(ffi::COLOR_BUFFER_BIT);
+                let (sw, sh) = (step.width() as i32, step.height() as i32);
+                // Half each way: each pixel is the four it covers.
+                gl.BlitFramebuffer(
+                    size[0],
+                    size[1],
+                    size[2],
+                    size[3],
+                    0,
+                    0,
+                    sw,
+                    sh,
+                    ffi::COLOR_BUFFER_BIT,
+                    ffi::LINEAR,
+                );
+                size = [0, 0, sw, sh];
+                if i + 1 < self.steps.len() {
+                    gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, buffers[1]);
+                    attach(ffi::READ_FRAMEBUFFER, step);
+                }
+            }
+            if let Some(last) = self.steps.last() {
+                attach(ffi::DRAW_FRAMEBUFFER, into);
+                gl.Viewport(0, 0, size[2], size[3]);
+                gl.UseProgram(self.programs.frost);
+                gl.ActiveTexture(ffi::TEXTURE0);
+                gl.BindTexture(ffi::TEXTURE_2D, last.tex_id());
+                for (what, how) in [
+                    (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
+                    (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
+                    // Past its edge what is inside again, mirrored: a line of
+                    // text cut by the edge is not smeared along it.
+                    (ffi::TEXTURE_WRAP_S, ffi::MIRRORED_REPEAT),
+                    (ffi::TEXTURE_WRAP_T, ffi::MIRRORED_REPEAT),
+                ] {
+                    gl.TexParameteri(ffi::TEXTURE_2D, what, how as i32);
+                }
+                let at = |name: &std::ffi::CStr| gl.GetUniformLocation(self.programs.frost, name.as_ptr());
+                let l = &self.look;
+                gl.Uniform1i(at(c"tex"), 0);
+                gl.Uniform1f(at(c"alpha"), 1.0);
+                gl.Uniform2f(at(c"texel"), 1.0 / size[2] as f32, 1.0 / size[3] as f32);
+                gl.Uniform1f(at(c"radius"), self.radius);
+                gl.Uniform4f(at(c"tint"), l.tint[0], l.tint[1], l.tint[2], l.strength);
+                gl.Uniform3f(at(c"ink"), l.ink[0], l.ink[1], l.ink[2]);
+                gl.Uniform1f(at(c"need"), l.need);
+                gl.Uniform1f(at(c"cap"), if l.cap { 1.0 } else { 0.0 });
+                // The others (corner, invert, split, clear, level) stay 0: this
+                // program is used for nothing else.
+                gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+                gl.EnableVertexAttribArray(0);
+                gl.VertexAttribDivisor(0, 0);
+                gl.VertexAttribPointer(0, 2, ffi::FLOAT, ffi::FALSE, 0, QUAD.as_ptr().cast());
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                gl.DisableVertexAttribArray(0);
+                gl.BindTexture(ffi::TEXTURE_2D, into.tex_id());
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
+            gl.DeleteFramebuffers(2, buffers.as_ptr());
+            gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            if scissor == ffi::TRUE {
+                gl.Enable(ffi::SCISSOR_TEST);
+            }
+            if blend == ffi::TRUE {
+                gl.Enable(ffi::BLEND);
+            }
+        }
+    }
 }
 
 impl Backdrop {
@@ -84,7 +304,15 @@ impl Backdrop {
             Uniform::new("clear", UniformValue::_1f(0.0)),
             Uniform::new("level", UniformValue::_1f(if look.level { 1.0 } else { 0.0 })),
         ];
-        Backdrop { id, commit, dst, texture, program, uniforms }
+        Backdrop { id, commit, dst, texture, program, uniforms, small: None }
+    }
+
+    /// The same made small, into `texture` (the last of `steps`' size).
+    fn small(mut self, steps: Vec<GlesTexture>, programs: Programs, look: &Look, shrink: i32) -> Backdrop {
+        self.uniforms.retain(|u| matches!(&*u.name, "texel" | "corner" | "bottom"));
+        self.program = programs.glass.clone();
+        self.small = Some(Small { steps, programs, look: *look, radius: look.radius / shrink as f32 });
+        self
     }
 }
 
@@ -102,7 +330,8 @@ impl Element for Backdrop {
     }
 
     fn src(&self) -> Rectangle<f64, BufferCoords> {
-        Rectangle::from_size((self.dst.size.w as f64, self.dst.size.h as f64).into())
+        use smithay::backend::renderer::Texture;
+        Rectangle::from_size((self.texture.width() as f64, self.texture.height() as f64).into())
     }
 
     fn transform(&self) -> Transform {
@@ -174,8 +403,15 @@ impl RenderElement<GlesRenderer> for Backdrop {
                 let mut viewport = [0i32; 4];
                 gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
                 let top = viewport[1] + viewport[3];
-                gl.BindTexture(ffi::TEXTURE_2D, texture);
                 let y = if from_top { viewport[1] + dst.loc.y } else { top - dst.loc.y - dst.size.h };
+                if let Some(small) = &self.small {
+                    small.make(gl, [dst.loc.x, y, dst.size.w, dst.size.h], &self.texture);
+                    return;
+                }
+                gl.BindTexture(ffi::TEXTURE_2D, texture);
+                // Past its edge what is inside again, not the other side's colors.
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::MIRRORED_REPEAT as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::MIRRORED_REPEAT as i32);
                 gl.CopyTexSubImage2D(ffi::TEXTURE_2D, 0, 0, 0, dst.loc.x, y, dst.size.w, dst.size.h);
                 gl.BindTexture(ffi::TEXTURE_2D, 0);
             }
@@ -203,7 +439,29 @@ fn rows_from_top(frame: &GlesFrame<'_, '_>) -> bool {
 /// drawn with: a new look (the dock's opacity, the Frost step, light or
 /// dark) is a new commit, or the screen kept the old frost until something
 /// behind it changed (the dock's opacity slider seemed to do nothing).
-pub type Slot = Option<(Id, GlesTexture, CommitCounter, Look, Ctx)>;
+pub type Slot = Option<(Id, Textures, CommitCounter, Look, Ctx)>;
+
+/// The region's size and how much smaller its frost is made, the texture that
+/// is drawn, and those it is shrunk through.
+pub struct Textures {
+    size: (i32, i32),
+    shrink: i32,
+    drawn: GlesTexture,
+    steps: Vec<GlesTexture>,
+}
+
+impl Textures {
+    fn new(renderer: &mut GlesRenderer, size: (i32, i32), shrink: i32) -> Result<Textures, GlesError> {
+        use smithay::backend::{allocator::Fourcc, renderer::Offscreen};
+        let mut make = |by: i32| {
+            let size = ((size.0 + by - 1) / by, (size.1 + by - 1) / by);
+            Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size.into())
+        };
+        let drawn = make(shrink)?;
+        let steps = [2, 4].into_iter().filter(|by| *by <= shrink).map(make).collect::<Result<_, _>>()?;
+        Ok(Textures { size, shrink, drawn, steps })
+    }
+}
 
 /// The GL context a texture or program was made on. After a GPU hang the
 /// server draws with a new context (drm.rs renew_renderer); everything made on
@@ -229,20 +487,29 @@ pub fn element(
     program: GlesTexProgram,
     look: &Look,
 ) -> Option<Backdrop> {
-    use smithay::backend::renderer::{Offscreen, Texture};
+    let programs = if look.level { None } else { programs(renderer) };
+    element_by(renderer, slot, dst, program, look, programs)
+}
+
+/// As [`element`], made small with `programs`, or at full size.
+fn element_by(
+    renderer: &mut GlesRenderer,
+    slot: &mut Slot,
+    dst: Rectangle<i32, Physical>,
+    program: GlesTexProgram,
+    look: &Look,
+    programs: Option<Programs>,
+) -> Option<Backdrop> {
+    let shrink = if programs.is_some() { vergence_render::blur::shrink(look.radius) } else { 1 };
     if dst.size.w <= 0 || dst.size.h <= 0 {
         return None;
     }
     let now = ctx(renderer);
     let fresh = slot
         .as_ref()
-        .is_none_or(|(_, t, _, _, c)| (t.width() as i32, t.height() as i32) != (dst.size.w, dst.size.h) || *c != now);
+        .is_none_or(|(_, t, _, _, c)| t.size != (dst.size.w, dst.size.h) || t.shrink != shrink || *c != now);
     if fresh {
-        match Offscreen::<GlesTexture>::create_buffer(
-            renderer,
-            smithay::backend::allocator::Fourcc::Abgr8888,
-            (dst.size.w, dst.size.h).into(),
-        ) {
+        match Textures::new(renderer, (dst.size.w, dst.size.h), shrink) {
             Ok(t) => {
                 let (id, mut commit) =
                     slot.take().map_or_else(|| (Id::new(), CommitCounter::default()), |(id, _, c, ..)| (id, c));
@@ -261,8 +528,12 @@ pub fn element(
         commit.increment();
         *was = *look;
     }
-    let (id, texture, commit, ..) = slot.as_ref()?;
-    Some(Backdrop::new(id.clone(), *commit, dst, texture.clone(), program, look))
+    let (id, t, commit, ..) = slot.as_ref()?;
+    let e = Backdrop::new(id.clone(), *commit, dst, t.drawn.clone(), program, look);
+    Some(match programs {
+        Some(p) if shrink > 1 => e.small(t.steps.clone(), p, look, shrink),
+        _ => e,
+    })
 }
 
 /// sRGB 0-255 as 0-1, for a look.
@@ -600,6 +871,186 @@ impl RenderElement<GlesRenderer> for Shaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::backend::renderer::{Bind, Color32F, Frame, Offscreen, Renderer};
+
+    /// A renderer on this machine's GPU; None without one.
+    fn renderer() -> Option<GlesRenderer> {
+        use smithay::backend::{allocator::gbm::GbmDevice, egl};
+        let card = std::fs::File::options().read(true).write(true).open("/dev/dri/renderD128").ok()?;
+        let gbm = GbmDevice::new(card).ok()?;
+        // SAFETY: the display and the context are this test's alone.
+        unsafe {
+            let display = egl::EGLDisplay::new(gbm).ok()?;
+            GlesRenderer::new(egl::EGLContext::new(&display).ok()?).ok()
+        }
+    }
+
+    fn frost_program(r: &mut GlesRenderer) -> GlesTexProgram {
+        use smithay::backend::renderer::gles::{UniformName, UniformType};
+        let mut names = vec![
+            UniformName::new("texel", UniformType::_2f),
+            UniformName::new("tint", UniformType::_4f),
+            UniformName::new("ink", UniformType::_3f),
+        ];
+        for n in ["radius", "need", "corner", "bottom", "invert", "split", "cap", "clear", "level"] {
+            names.push(UniformName::new(n, UniformType::_1f));
+        }
+        r.compile_custom_texture_shader(vergence_render::blur::FROST_SHADER, &names).expect("the frost shader")
+    }
+
+    fn look(radius: f32, need: f32) -> Look {
+        Look {
+            tint: [0.2, 0.22, 0.25],
+            strength: if need > 0.0 { 0.5 } else { 0.0 },
+            ink: [0.92, 0.92, 0.92],
+            need,
+            radius,
+            corner: 16.0,
+            bottom: true,
+            cap: false,
+            level: false,
+        }
+    }
+
+    /// A page of lines and words, reddish at the top and bluish at the foot,
+    /// under the frosts of `over`, small or not: its pixels, from the top.
+    fn drawn(
+        r: &mut GlesRenderer,
+        size: (i32, i32),
+        turn: Transform,
+        over: &[(Rectangle<i32, Physical>, Look)],
+        small: bool,
+    ) -> Vec<u8> {
+        let program = frost_program(r);
+        let small = small.then(|| programs(r).expect("OpenGL ES 3"));
+        let mut slots: Vec<Slot> = over.iter().map(|_| None).collect();
+        let glass: Vec<Backdrop> = over
+            .iter()
+            .zip(&mut slots)
+            .map(|((dst, l), s)| element_by(r, s, *dst, program.clone(), l, small.clone()).unwrap())
+            .collect();
+        let mut into: GlesTexture =
+            r.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (size.0, size.1).into()).unwrap();
+        let mut target = r.bind(&mut into).unwrap();
+        let mut frame = r.render(&mut target, size.into(), turn).unwrap();
+        let whole = Rectangle::from_size(size.into());
+        frame.clear(Color32F::new(0.9, 0.9, 0.88, 1.0), &[whole]).unwrap();
+        for y in (0..size.1).step_by(20) {
+            for x in (0..size.0).step_by(45) {
+                let c =
+                    if y < size.1 / 2 { Color32F::new(0.7, 0.1, 0.1, 1.0) } else { Color32F::new(0.1, 0.1, 0.7, 1.0) };
+                let word = Rectangle::new((x, y).into(), (10 + (x * 7 + y) % 30, 9).into());
+                frame.draw_solid(word, &[Rectangle::from_size(word.size)], c).unwrap();
+            }
+        }
+        for g in &glass {
+            g.capture_framebuffer(&mut frame, g.src(), g.dst, &UserDataMap::new()).unwrap();
+            g.draw(&mut frame, g.src(), g.dst, &[Rectangle::from_size(g.dst.size)], &[], None).unwrap();
+        }
+        let from_top = rows_from_top(&frame);
+        let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
+        frame
+            // SAFETY: the buffer holds the whole framebuffer.
+            .with_context(|gl| unsafe {
+                gl.ReadPixels(0, 0, size.0, size.1, ffi::RGBA, ffi::UNSIGNED_BYTE, px.as_mut_ptr().cast());
+                assert_eq!(gl.GetError(), ffi::NO_ERROR);
+            })
+            .unwrap();
+        let _ = frame.finish().unwrap();
+        if !from_top {
+            px = px.chunks_exact((size.0 * 4) as usize).rev().flatten().copied().collect();
+        }
+        px
+    }
+
+    /// Made small, the frost looks as it does made at full size, whichever way
+    /// up the framebuffer is, one over another, and past the screen's edge.
+    #[test]
+    fn a_frost_made_small_looks_the_same() {
+        let Some(mut r) = renderer() else { return };
+        if programs(&mut r).is_none() {
+            return;
+        }
+        let size = (801, 603);
+        for (turn, radius, need) in [
+            (Transform::Normal, 20.0, 0.0),
+            (Transform::Flipped180, 20.0, 0.0),
+            (Transform::Normal, 12.0, 7.0),
+            (Transform::Flipped180, 7.0, 7.0),
+        ] {
+            let l = look(radius, need);
+            let over = [
+                (Rectangle::new((40, 50).into(), (500, 480).into()), l),
+                (Rectangle::new((301, 203).into(), (450, 390).into()), l),
+            ];
+            let (full, small) = (drawn(&mut r, size, turn, &over, false), drawn(&mut r, size, turn, &over, true));
+            let far: Vec<u8> = full.iter().zip(&small).map(|(a, b)| a.abs_diff(*b)).collect();
+            let mean = far.iter().map(|d| *d as f64).sum::<f64>() / far.len() as f64;
+            let (at, worst) = far.iter().enumerate().max_by_key(|(_, d)| **d).unwrap();
+            let at = (at as i32 / 4 % size.0, at as i32 / 4 / size.0);
+            println!("{turn:?} reach {radius} need {need}: mean {mean:.2}, worst {worst} at {at:?}");
+            // Up to a few steps apart all over: at full size the few samples leave a speckle.
+            assert!(mean < 3.5 && *worst < 60, "{turn:?} reach {radius} need {need}: mean {mean:.2}, worst {worst}");
+            // And it is a frost at all: not the page as it was.
+            let bare = drawn(&mut r, size, turn, &[], true);
+            let changed = bare.iter().zip(&small).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / far.len() as f64;
+            assert!(changed > 10.0, "{turn:?}: {changed:.1}");
+        }
+        let past = [(Rectangle::new((-60, 500).into(), (400, 300).into()), look(20.0, 0.0))];
+        drawn(&mut r, size, Transform::Normal, &past, true);
+    }
+
+    /// What frosted windows over a moving page cost this GPU, at full size and
+    /// small: `cargo test -p vergence-server --release -- --ignored --nocapture what_the_frost_costs`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_the_frost_costs() {
+        let Some(mut r) = renderer() else { return };
+        let program = frost_program(&mut r);
+        let small = programs(&mut r);
+        let at = |x: i32, y: i32, w: i32, h: i32| Rectangle::<i32, Physical>::new((x, y).into(), (w, h).into());
+        let (little, big, term) = (at(900, 700, 1940, 1470), at(900, 100, 2485, 2590), at(300, 60, 2410, 2770));
+        let size = (5120, 2880);
+        let mut into: GlesTexture =
+            r.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, size.into()).unwrap();
+        for (what, over) in [
+            ("no glass", vec![]),
+            ("1940x1470", vec![little]),
+            ("2485x2590", vec![big]),
+            ("the whole screen", vec![at(0, 0, 5120, 2880)]),
+            ("2410x2770 and 1940x1470 over it", vec![term, little]),
+            ("2410x2770 and 2485x2590 over it", vec![term, big]),
+        ] {
+            for (how, p) in [("full", None), ("small", small.clone())] {
+                let mut slots: Vec<Slot> = over.iter().map(|_| None).collect();
+                let mut times = Vec::new();
+                for i in 0..80 {
+                    let glass: Vec<Backdrop> = over
+                        .iter()
+                        .zip(&mut slots)
+                        .map(|(dst, s)| {
+                            element_by(&mut r, s, *dst, program.clone(), &look(20.0, 0.0), p.clone()).unwrap()
+                        })
+                        .collect();
+                    let mut target = r.bind(&mut into).unwrap();
+                    let began = std::time::Instant::now();
+                    let mut frame = r.render(&mut target, size.into(), Transform::Normal).unwrap();
+                    let c = (i % 10) as f32 / 10.0;
+                    frame.clear(Color32F::new(c, 0.5, 0.5, 1.0), &[Rectangle::from_size(size.into())]).unwrap();
+                    for g in &glass {
+                        g.capture_framebuffer(&mut frame, g.src(), g.dst, &UserDataMap::new()).unwrap();
+                        g.draw(&mut frame, g.src(), g.dst, &[Rectangle::from_size(g.dst.size)], &[], None).unwrap();
+                    }
+                    // SAFETY: waits for what was drawn.
+                    frame.with_context(|gl| unsafe { gl.Finish() }).unwrap();
+                    let _ = frame.finish().unwrap();
+                    times.push(began.elapsed().as_secs_f64() * 1000.0);
+                }
+                times.sort_by(f64::total_cmp);
+                println!("{what}, {how}: {:.2} ms (middle of 80), {:.2} at best", times[40], times[0]);
+            }
+        }
+    }
 
     #[test]
     fn a_solid_picture_leaves_out_its_edges_and_corners() {
