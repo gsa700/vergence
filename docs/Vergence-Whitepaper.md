@@ -409,6 +409,7 @@ What it does not do, said plainly: switching to another virtual terminal stays p
 | WPE WebKit; bubblewrap, xdg-dbus-proxy | The web engine for Navigate and any app's web view, in a service process of the project's own; the sandbox WebKit runs its pages in | Loaded from the system; WebKit built for Vergence without its Wayland platform. Writing a web engine is out of scope |
 | GStreamer | Playing video and sound (Navigate, Media Player), encoding screen recordings | Loaded from the system at run time by two confined helpers and by WebKit, never by an app or the server |
 | OpenSSL | TLS for the project's own HTTP client | Linked from the system |
+| libsodium | Sealing the store of saved passwords | ISC, linked from the system, not shipped; through the project's own FFI, in one crate |
 | Xwayland | X11 applications (the X11 edge) | Off by default; an X server of our own is not planned |
 | ab_glyph, resvg | Glyph outlines, SVG wallpapers and icons | Small; candidates for our own |
 | image, png, zune-jpeg | Decoding picture files (in the decoding helper only), writing thumbnails | MIT/Apache; BMP is the project's own |

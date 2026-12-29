@@ -268,6 +268,27 @@ and a crypto library as crates (several crates and a crypto implementation
 brought in), or HTTP only. Watch: glibc opened /etc/localtime when a
 certificate's dates were checked (the helper sets TZ=UTC0 first).
 
+### libsodium (ISC), linked from the system
+
+The cryptography under the store of saved passwords
+(crates/vergence-keys): Argon2id, which makes a password slow to guess,
+XChaCha20-Poly1305, which seals, BLAKE2b, which makes one key from
+another, random bytes from the kernel, and memory for keys that stays out
+of swap. Only crates/vergence-keys calls it, through our own small FFI
+(src/crypto.rs; no bindings crate); nothing it is given comes from the
+network. Linked from the system, not shipped: Void, Debian and FreeBSD
+package it. Review: keep; as with TLS, writing our own is the risk rather
+than the safety. The alternatives weighed: the RustCrypto crates (several
+crates, and no outside audit of its Argon2 found) and the system's
+OpenSSL (Argon2id only since 3.2, no XChaCha20, no locked memory of its
+own). Rules, each from reading its source and testing it: it answers known
+questions right before it is trusted with a key; the stack is wiped after
+each call that had a key, since it leaves pieces there; whether memory was
+really locked is checked, since its allocator does not say; a file is read
+back and opened before it replaces another. The tests compare it with
+OpenSSL, which shares no code with it. Watch: the working memory of
+Argon2id is freed without being wiped or locked.
+
 ### Xwayland
 
 X11 applications, off by default. Review: keep as the only

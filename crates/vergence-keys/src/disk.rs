@@ -1,0 +1,251 @@
+//! The store's files in their folder: store, and up to three older versions,
+//! store.1 the newest.
+//!
+//! Every step below leaves a whole store in place, so a machine that stops at
+//! any moment starts again with the old one or the new one.
+
+use crate::Error;
+use crate::header::FILE_MOST;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+unsafe extern "C" {
+    safe fn geteuid() -> u32;
+}
+
+/// How many older versions are kept.
+pub(crate) const KEPT: u8 = 3;
+/// Where the oldest waits until the save that pushes it out is done.
+pub(crate) const SPARE: u8 = KEPT + 1;
+/// A file in the store's place that could not be used, set aside.
+pub(crate) const REFUSED: u8 = SPARE + 1;
+
+pub(crate) struct Dir {
+    path: PathBuf,
+    /// Held while the store is open: two writers would undo each other.
+    _lock: File,
+    #[cfg(test)]
+    pub stop_before: std::cell::Cell<Option<usize>>,
+}
+
+impl Dir {
+    /// The folder, made when it is not there, and the lock on it.
+    pub fn open(path: &Path) -> Result<Dir, Error> {
+        if let Err(e) = DirBuilder::new().recursive(true).mode(0o700).create(path)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_dir() || meta.uid() != geteuid() {
+            return Err(Error::NotPrivate("the folder"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            fs::set_permissions(path, Permissions::from_mode(0o700))?;
+        }
+        let at = path.join("lock");
+        // A link or a pipe there is not ours.
+        if fs::symlink_metadata(&at).is_ok_and(|m| !m.is_file()) {
+            return Err(Error::NotPrivate("the lock file"));
+        }
+        let lock = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(at)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(Error::Busy),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        Ok(Dir {
+            path: path.to_path_buf(),
+            _lock: lock,
+            #[cfg(test)]
+            stop_before: std::cell::Cell::new(None),
+        })
+    }
+
+    /// The store itself (0), an older version (1 the newest), or the one set aside.
+    fn name(&self, version: u8) -> PathBuf {
+        self.path.join(match version {
+            0 => "store".to_string(),
+            REFUSED => "store.refused".to_string(),
+            v => format!("store.{v}"),
+        })
+    }
+
+    fn there(&self, version: u8) -> bool {
+        fs::symlink_metadata(self.name(version)).is_ok()
+    }
+
+    /// A version's bytes, or None when there is none.
+    pub fn read(&self, version: u8) -> Result<Option<Vec<u8>>, Error> {
+        let path = self.name(version);
+        // Looked at before it is opened, so a link is not followed and a pipe
+        // does not make us wait; then the opened file is compared with it.
+        let seen = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if !seen.is_file() {
+            return Err(Error::NotPrivate("not a plain file"));
+        }
+        let file = File::open(&path)?;
+        let meta = file.metadata()?;
+        if (meta.dev(), meta.ino()) != (seen.dev(), seen.ino()) || !meta.is_file() {
+            return Err(Error::NotPrivate("the file was exchanged"));
+        }
+        // The one set aside is there because of this; only its header is looked at.
+        let private = meta.uid() == geteuid() && meta.nlink() == 1 && meta.mode() & 0o022 == 0;
+        if !private && version != REFUSED {
+            return Err(Error::NotPrivate("the file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(FILE_MOST as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > FILE_MOST {
+            return Err(Error::Damaged("too long"));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Whether the store is there, and whether an older version is.
+    pub fn any(&self) -> (bool, bool) {
+        (self.there(0), (1..=REFUSED).any(|v| self.there(v)))
+    }
+
+    /// Puts bytes in the store's place. With keep, what was there becomes the
+    /// newest older version. An error means the old store is still there; one
+    /// inside the answer came after the new one took its place.
+    ///
+    /// The oldest version goes last, and nothing is written over another:
+    /// stopped anywhere, everything that was there still is.
+    pub fn save(&self, bytes: &[u8], keep: bool) -> Result<Result<(), Error>, Error> {
+        let new = self.path.join("store.new");
+        self.write_new(&new, bytes)?;
+        let (old, refused) = match self.read(0) {
+            Err(Error::Damaged(_) | Error::NotPrivate(_)) => (None, true),
+            old => (old?, false),
+        };
+        // The same in the first place already: a save that was cut short put it there.
+        if keep
+            && let Some(old) = old
+            && !self.read(1).is_ok_and(|v| v.as_ref() == Some(&old))
+        {
+            let copy = self.path.join("copy.new");
+            self.write_new(&copy, &old)?;
+            let free = match (1..=SPARE).find(|v| !self.there(*v)) {
+                Some(v) => v,
+                // Left by a save that was done but for this.
+                None => {
+                    self.remove(SPARE)?;
+                    SPARE
+                }
+            };
+            for v in (1..free).rev() {
+                self.rename(&self.name(v), v + 1)?;
+            }
+            self.rename(&copy, 1)?;
+            self.sync()?;
+        }
+        if refused {
+            self.rename(&self.name(0), REFUSED)?;
+        }
+        self.rename(&new, 0)?;
+        let after = self.sync().and_then(|()| if keep { self.remove(SPARE) } else { Ok(()) });
+        Ok(after)
+    }
+
+    /// Puts bytes in the store's place and in the newest version's, and removes
+    /// the others: they open with a key that was given up. Errors as in save.
+    pub fn save_alone(&self, bytes: &[u8]) -> Result<Result<(), Error>, Error> {
+        let placed = self.save(bytes, false)?;
+        Ok(placed.and_then(|()| {
+            let copy = self.path.join("copy.new");
+            self.write_new(&copy, bytes)?;
+            self.rename(&copy, 1)?;
+            (2..=REFUSED).try_for_each(|v| self.remove(v))?;
+            self.sync()
+        }))
+    }
+
+    /// Removes what a save that was cut short was still writing.
+    pub fn remove_unfinished(&self) {
+        for name in ["store.new", "copy.new"] {
+            let _ = fs::remove_file(self.path.join(name));
+        }
+    }
+
+    fn rename(&self, from: &Path, to: u8) -> Result<(), Error> {
+        self.step()?;
+        Ok(fs::rename(from, self.name(to))?)
+    }
+
+    pub fn remove(&self, version: u8) -> Result<(), Error> {
+        self.step()?;
+        match fs::remove_file(self.name(version)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// A new file with bytes in it, on the disk and read back.
+    fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<(), Error> {
+        self.step()?;
+        // What a run that was cut short left here.
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        self.step()?;
+        let mut file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path)?;
+        let done = (|| {
+            let (half, rest) = bytes.split_at(bytes.len() / 2);
+            file.write_all(half)?;
+            self.step()?;
+            file.write_all(rest)?;
+            self.step()?;
+            file.sync_all()?;
+            let back = fs::read(path)?;
+            if back != bytes { Err(io::Error::other("what was written did not read back")) } else { Ok(()) }
+        })();
+        if done.is_err() && !self.stopped() {
+            // A full disk gets its room back.
+            let _ = fs::remove_file(path);
+        }
+        Ok(done?)
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.step()?;
+        Ok(File::open(&self.path)?.sync_all()?)
+    }
+
+    /// Before each change on the disk: where a test stops the machine.
+    #[cfg(test)]
+    fn step(&self) -> io::Result<()> {
+        match self.stop_before.get() {
+            Some(0) => Err(io::Error::other("stopped here")),
+            Some(n) => {
+                self.stop_before.set(Some(n - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// A machine that stopped tidies nothing up.
+    #[cfg(test)]
+    fn stopped(&self) -> bool {
+        self.stop_before.get() == Some(0)
+    }
+
+    #[cfg(not(test))]
+    fn stopped(&self) -> bool {
+        false
+    }
+
+    #[cfg(not(test))]
+    fn step(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
