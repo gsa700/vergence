@@ -291,7 +291,7 @@ impl Server {
         let minimized: Vec<bool> = windows.iter().map(|w| self.is_minimized(w)).collect();
         let light = self.light_style();
         let frost = self.frost_program(renderer);
-        let accent = self.accent();
+        let (accent, lit) = (self.accent(), self.lit_color(light));
         let p = self.picker.as_mut().expect("open");
         p.place = place;
         p.windows = windows.clone();
@@ -337,7 +337,7 @@ impl Server {
                     scene.fill_rounded(
                         SceneRect::new(tx - 4.0, ty - 4.0, tw as f32 + 8.0, (th + TITLE_H) as f32 + 4.0),
                         vergence_look::RADIUS,
-                        ink(s.hover),
+                        lit,
                     );
                 }
                 // The picture's room, a faint ground where the picture does not fill it.
@@ -368,7 +368,7 @@ impl Server {
                         scene.fill_rounded(
                             SceneRect::new(cx + 3.0, cy + 3.0, TITLE_H as f32 - 6.0, TITLE_H as f32 - 6.0),
                             4.0,
-                            ink(s.hover),
+                            lit,
                         );
                     }
                     let (mx, my, r) = (cx + TITLE_H as f32 / 2.0, cy + TITLE_H as f32 / 2.0, 4.0);

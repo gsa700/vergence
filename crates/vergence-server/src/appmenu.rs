@@ -1104,6 +1104,7 @@ impl Server {
             self.redraw_in_ms(crate::wake::until_next_step(since, CARET_BLINK_MS));
         }
         let mut elements = Vec::new();
+        let accent = self.accent();
         for (slot, rect, lines, chosen, field, keyboard_here) in panels {
             if !rect.overlaps(out) {
                 continue;
@@ -1120,8 +1121,8 @@ impl Server {
                 open_sub,
                 scale.to_bits(),
                 light,
-                rect.size.w,
-                rect.size.h,
+                (accent.r, accent.g, accent.b),
+                (rect.size.w, rect.size.h),
             )
                 .hash(&mut hasher);
             let stamp = hasher.finish();
@@ -1177,7 +1178,7 @@ impl Server {
         light: bool,
         scale: f64,
     ) -> Option<MemoryRenderBuffer> {
-        let accent = self.accent();
+        let (accent, hover) = (self.accent(), self.lit_color(light));
         let s = vergence_look::shelf_look(light);
         let color = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
         let (w, h) = (rect.size.w as f32, rect.size.h as f32);
@@ -1265,7 +1266,7 @@ impl Server {
                 }
                 Line::Zoom { now, .. } => {
                     if lit {
-                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(s.hover));
+                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     let parts =
                         appmenu::zoom_parts(vergence_shell::Rect::new(r.x as i32, r.y as i32, r.w as i32, r.h as i32));
@@ -1334,9 +1335,11 @@ impl Server {
                 }
                 Line::Item { label, keys, enabled, checked, pinned, .. } => {
                     if lit && *enabled {
-                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(s.hover));
+                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     let ink = if *enabled { s.menu_ink } else { s.menu_ink_off };
+                    // The fainter ink does not read on the lit row.
+                    let faint = if lit && *enabled { s.menu_ink } else { s.menu_ink_off };
                     if let Some(face) = face {
                         let size = 13.0;
                         let m = fonts.metrics(face, size);
@@ -1376,7 +1379,7 @@ impl Server {
                                 fonts,
                                 face,
                                 11.5,
-                                color(s.menu_ink_off),
+                                color(faint),
                                 ScenePoint::new(left + lw + 8.0, base),
                                 menu,
                             );
@@ -1388,7 +1391,7 @@ impl Server {
                                 fonts,
                                 face,
                                 12.0,
-                                color(s.menu_ink_off),
+                                color(faint),
                                 ScenePoint::new(r.x + r.w - 12.0 - kw, base),
                                 keys,
                             );
@@ -1396,13 +1399,13 @@ impl Server {
                         // Added by the user: a small star at the line's end (before its keys).
                         if *pinned {
                             let cx = r.x + r.w - 12.0 - kw - if keys.is_empty() { 4.0 } else { 14.0 };
-                            star(&mut scene, cx, r.y + r.h / 2.0, 4.5, color(vergence_look::ACCENT));
+                            star(&mut scene, cx, r.y + r.h / 2.0, 4.5, if lit { color(ink) } else { accent });
                         }
                     }
                 }
                 Line::Sub(name) => {
                     if lit {
-                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(s.hover));
+                        scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                     }
                     if let Some(face) = face {
                         let size = 13.0;

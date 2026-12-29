@@ -658,7 +658,7 @@ impl Server {
     ) -> Vec<SceneElement> {
         // Light or dark (look milestone 1): the dock's and menus' look.
         let light = self.light_style();
-        let accent = self.accent();
+        let (accent, hover) = (self.accent(), self.lit_color(light));
         let Some(m) = self.menu.as_ref() else { return Vec::new() };
         let rect = m.rect();
         if !rect.overlaps(out) {
@@ -708,7 +708,7 @@ impl Server {
                     continue;
                 }
                 if m.hover == Some(i) {
-                    scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, color(look.hover));
+                    scene.fill_rounded(r, vergence_look::MENU_ROW_RADIUS, hover);
                 }
                 // A layout's picture: a small screen, its part filled in the accent.
                 let zone = match e {
@@ -737,7 +737,8 @@ impl Server {
                             (part.w - 3).max(1) as f32,
                             (part.h - 3).max(1) as f32,
                         ),
-                        Color::rgb(accent.r, accent.g, accent.b),
+                        // On the lit row, which is of the accent too, in the text's ink.
+                        if m.hover == Some(i) { color(look.menu_ink) } else { accent },
                     );
                     indent = 8.0 + ICON_W as f32;
                 }
