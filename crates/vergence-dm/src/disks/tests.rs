@@ -73,7 +73,7 @@ impl Machine {
     }
 
     fn look(&self, disk: &str, sequence: u64, bytes: u64) -> Result<Found, String> {
-        look(&self.at, &ask(disk, sequence, bytes))
+        look(&self.at, &Job::Erase(ask(disk, sequence, bytes)))
     }
 
     fn stick(&self) -> Result<Found, String> {
@@ -166,7 +166,7 @@ fn what_could_not_be_read_is_said() {
 fn a_format_the_drive_cannot_hold_is_refused_before_the_prompt() {
     let m = Machine::new("small");
     m.disk("sdc", "pci0000:00/usb1/1-3/host7", "8:32", 50, 67_108_864);
-    let look = |format| look(&m.at, &Erase::parse(&["sdc", "50", "67108864", format, "A"]).unwrap());
+    let look = |format| look(&m.at, &Job::parse(ERASE, &["sdc", "50", "67108864", format, "A"]).unwrap());
     m.put("sys/block/sdc/queue/logical_block_size", "4096\n");
     assert!(look("fat32").unwrap_err().contains("cannot hold"));
     assert!(look("exfat").is_ok());
@@ -277,4 +277,51 @@ fn a_size_as_the_drive_has_it_printed_on_it() {
     ] {
         assert_eq!(size_words(bytes), words);
     }
+}
+
+fn image(disk: &str, bytes: u64, size: u64, name: &str) -> Result<Job, String> {
+    Job::parse(WRITE, &[disk, "41", &bytes.to_string(), &size.to_string(), name])
+}
+
+#[test]
+fn an_image_is_asked_for_by_drive_size_and_name() {
+    let m = Machine::new("image");
+    m.put("sys/block/sdb/queue/logical_block_size", "512\n");
+    let ask = image("sdb", STICK, 1_200_000_000, "void live.iso").unwrap();
+    let f = look(&m.at, &ask).unwrap();
+    assert_eq!(
+        ask.describe(Some(&f)),
+        "Write \u{201c}void live.iso\u{201d}, 1.2 GB, to \u{201c}SanDisk Ultra\u{201d}, 32 GB, connected by USB. \
+         Everything on it is lost. It now holds \u{201c}PHOTOS 2025\u{201d}"
+    );
+    assert_eq!(ask.logged(), format!("disks.write sdb 41 {STICK} 1200000000"));
+    // One that would not start a computer, and one that does not say.
+    m.put("sys/block/sdb/queue/logical_block_size", "4096\n");
+    assert!(look(&m.at, &ask).unwrap_err().contains("sectors"));
+    std::fs::remove_file(m.at.sys.join("block/sdb/queue/logical_block_size")).unwrap();
+    assert!(look(&m.at, &ask).unwrap_err().contains("could not be found out"));
+    m.put("mountinfo", "30 1 8:17 / /media/x rw - exfat /dev/sdb1 rw\n");
+    assert!(look(&m.at, &ask).unwrap_err().contains("still in use"));
+}
+
+#[test]
+fn an_image_that_cannot_be_written_is_refused() {
+    for (size, name, why) in [
+        (0, "a.iso", "empty"),
+        (STICK + 1, "a.iso", "a little larger than the drive (32 GB)"),
+        (64_000_000_000, "a.iso", "the image is 64 GB and the drive 32 GB"),
+        (1, "", "name"),
+        (1, "a/b", "name"),
+        (1, "a\nb", "name"),
+        (1, &"x".repeat(256), "name"),
+    ] {
+        assert!(image("sdb", STICK, size, name).unwrap_err().contains(why), "{size} {name}");
+    }
+    assert!(image("sdb", STICK, STICK, "-all.img").is_ok());
+    assert!(image("sda1", STICK, 1, "a").is_err());
+    assert!(image("sdb", 4 << 20, 1, "a").unwrap_err().contains("too small"));
+    // What hides or turns the prompt's own words around is not shown, and a
+    // long name keeps both ends.
+    let words = image("sdb", STICK, 1, &format!("a\u{202E}{}.iso", "b".repeat(90))).unwrap().describe(None);
+    assert!(!words.contains('\u{202E}') && words.contains('\u{2026}') && words.contains("b.iso"), "{words}");
 }

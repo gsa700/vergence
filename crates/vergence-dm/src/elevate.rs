@@ -3,6 +3,10 @@
 //! arguments checked here, and said in words for the prompt. Nothing a
 //! program sends reaches a shell or names a path.
 
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+
 /// One action vdm may carry out after the prompt's yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -51,11 +55,12 @@ pub enum Action {
     },
     /// A kept VPN taken down and forgotten, by its name.
     VpnRemove(String),
-    /// A removable drive erased, one empty volume made on it (disks.rs). vdm
+    /// A removable drive erased, one empty volume made on it, or an image
+    /// written to it (disks.rs). vdm
     /// looks at the drive before the prompt ([`Action::with_file`] fills
     /// `found`), so the prompt says what the kernel knows of it.
-    DiskErase {
-        ask: crate::disks::Erase,
+    Disk {
+        job: crate::disks::Job,
         found: Option<crate::disks::Found>,
     },
 }
@@ -207,7 +212,9 @@ impl Action {
             ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
             ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
             ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
-            ["disks.erase", rest @ ..] => Ok(Action::DiskErase { ask: crate::disks::Erase::parse(rest)?, found: None }),
+            [action @ (crate::disks::ERASE | crate::disks::WRITE), rest @ ..] => {
+                Ok(Action::Disk { job: crate::disks::Job::parse(action, rest)?, found: None })
+            }
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
         }
@@ -215,7 +222,7 @@ impl Action {
 
     /// The action with the file it names read and checked, for the one that
     /// names one to be read before the prompt (a VPN's settings): `read`
-    /// reads a path as the person who asks. A drive to be erased is looked at
+    /// reads a path as the person who asks. A drive to be erased or written is looked at
     /// here as well, by vdm itself. Every other action comes back as it was. Err: the file could not be read, or is not what it should be.
     pub fn with_file(self, read: impl FnOnce(&str) -> Result<Vec<u8>, String>) -> Result<Action, String> {
         match self {
@@ -224,9 +231,9 @@ impl Action {
                 let checked = crate::vpn::read(&path, &bytes)?;
                 Ok(Action::VpnAdd { path, read: Some(checked) })
             }
-            Action::DiskErase { ask, .. } => {
-                let found = crate::disks::look(&crate::disks::Places::system(), &ask)?;
-                Ok(Action::DiskErase { ask, found: Some(found) })
+            Action::Disk { job, .. } => {
+                let found = crate::disks::look(&crate::disks::Places::system(), &job)?;
+                Ok(Action::Disk { job, found: Some(found) })
             }
             other => Ok(other),
         }
@@ -320,7 +327,7 @@ impl Action {
             Action::VpnRemove(n) => {
                 format!("Remove the VPN \u{201c}{n}\u{201d} from this computer, turning it off first")
             }
-            Action::DiskErase { ask, found } => ask.describe(found.as_ref()),
+            Action::Disk { job, found } => job.describe(found.as_ref()),
         }
     }
 
@@ -336,7 +343,7 @@ impl Action {
             Action::LoginShell(sh) => format!("{} {sh}", self.name()),
             Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
             Action::VpnRemove(n) => format!("{} {n}", self.name()),
-            Action::DiskErase { ask, .. } => format!("{} {}", self.name(), ask.logged()),
+            Action::Disk { job, .. } => job.logged(),
             _ => self.name().to_string(),
         }
     }
@@ -357,7 +364,7 @@ impl Action {
             Action::LoginShell(_) => "login-shell.set",
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
-            Action::DiskErase { .. } => "disks.erase",
+            Action::Disk { job, .. } => job.action(),
         }
     }
 
@@ -739,12 +746,60 @@ pub const DECLINED: &str = "declined at the prompt";
 /// person's answer at the prompt (up to about two minutes: run it in a
 /// thread). What vdm said it did, or why not.
 pub fn request(words: &[&str]) -> Result<String, String> {
-    use crate::proto::{self, FromVdm, Service, ToVdm};
-    let mut s = std::os::unix::net::UnixStream::connect(crate::paths::ELEVATE_SOCKET)
-        .map_err(|_| "vdm is not running here".to_string())?;
     // The prompt waits 120 s, and a check after it may take as long again. An
     // erase answers when it is done: hours, on a large and slow drive.
-    let most = if words.first() == Some(&"disks.erase") { 6 * 60 * 60 } else { 260 };
+    let most = if words.first() == Some(&crate::disks::ERASE) { 6 * 60 * 60 } else { 260 };
+    converse(words, most, |_, _| Err("vdm answered out of turn".into()))
+}
+
+/// Ends the writing of an image, until its last step.
+pub struct Cancel(UnixStream);
+
+impl Cancel {
+    pub fn now(&self) {
+        let _ = (&self.0).write_all(&crate::proto::CANCEL);
+    }
+}
+
+/// As [`request`], to have `image` written to a drive: `started` at the yes,
+/// then `on` with how far it is, in bytes of the image.
+pub fn write_image(
+    ask: &crate::disks::WriteImage,
+    image: &std::fs::File,
+    started: impl FnOnce(Cancel),
+    mut on: impl FnMut(crate::disks::Step, u64),
+) -> Result<String, String> {
+    use crate::proto::FromVdm;
+    let words = ask.words();
+    let mut all = vec![crate::disks::WRITE];
+    all.extend(words.iter().map(String::as_str));
+    let mut started = Some(started);
+    converse(&all, 260, |s, said| match said {
+        FromVdm::HandOver => {
+            let started = started.take().ok_or("vdm asked for the image twice")?;
+            let failed = |e: std::io::Error| format!("the image could not be handed over: {e}");
+            // Longer than a drive that stopped answering is waited for.
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(420)));
+            vergence_protocol::sock::send_all(s, &[crate::disks::run::HERE], &[image.as_raw_fd()]).map_err(failed)?;
+            started(Cancel(s.try_clone().map_err(failed)?));
+            Ok(())
+        }
+        FromVdm::Progress { step, done } => {
+            on(step, done);
+            Ok(())
+        }
+        _ => Err("vdm answered out of turn".into()),
+    })
+}
+
+/// Asks, and hears how it ended; what vdm says before that goes to `between`.
+fn converse(
+    words: &[&str],
+    most: u64,
+    mut between: impl FnMut(&UnixStream, crate::proto::FromVdm) -> Result<(), String>,
+) -> Result<String, String> {
+    use crate::proto::{self, FromVdm, Service, ToVdm};
+    let mut s = UnixStream::connect(crate::paths::ELEVATE_SOCKET).map_err(|_| "vdm is not running here".to_string())?;
     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(most)));
     proto::send_to_vdm(&mut s, &ToVdm::Hello { version: proto::VERSION, service: Service::Elevate })
         .map_err(|e| e.to_string())?;
@@ -758,7 +813,7 @@ pub fn request(words: &[&str]) -> Result<String, String> {
             Ok(FromVdm::Done { ok: false, .. }) => {
                 return Err(if said.is_empty() { "not allowed".into() } else { said });
             }
-            Ok(_) => return Err("vdm answered out of turn".into()),
+            Ok(other) => between(&s, other)?,
             Err(e) => return Err(format!("vdm: {e}")),
         }
     }

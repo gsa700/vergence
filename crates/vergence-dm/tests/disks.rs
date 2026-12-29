@@ -3,9 +3,17 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use vergence_dm::disks::Step;
+use vergence_dm::disks::run::{self, Ended};
+use vergence_dm::proto::{self, FromVdm};
+use vergence_protocol::sock;
 
 struct Image(PathBuf);
 
@@ -140,4 +148,118 @@ fn the_writer_cannot_open_anything() {
     let s = c.args(["disks-write", "check"]).stdin(Stdio::null()).stdout(Stdio::null()).status().unwrap();
     // SIGSYS is 31 on both processors.
     assert_eq!(s.signal(), Some(31), "{s:?}");
+}
+
+/// A drive of 80 MiB full of ones, and the writer of an image to it as the first
+/// process starts and watches it. What the program is told comes back too.
+fn write_image(name: &str, image: &[u8], program: impl FnOnce(UnixStream) + Send + 'static) -> (Ended, Vec<u8>) {
+    write_image_when(name, image, program, || {})
+}
+
+fn write_image_when(
+    name: &str,
+    image: &[u8],
+    program: impl FnOnce(UnixStream) + Send + 'static,
+    ready: impl FnOnce(),
+) -> (Ended, Vec<u8>) {
+    let (drive, file) = (Image::new(name, 0), Image::new(&format!("{name}-image"), 0));
+    std::fs::write(&drive.0, vec![1; 80 << 20]).unwrap();
+    std::fs::write(&file.0, image).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vdm"));
+    c.args([run::WRITE_IMAGE, "sdb", "7", &(80u64 << 20).to_string(), &image.len().to_string(), "an image.iso"]);
+    c.stdin(OpenOptions::new().write(true).open(&drive.0).unwrap()).stdout(File::open(&drive.0).unwrap());
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let program = std::thread::spawn(move || program(theirs));
+    ready();
+    let ended = run::watched(c, &std::process::id().to_string(), ours, File::open(&file.0).unwrap());
+    program.join().unwrap();
+    (ended, std::fs::read(&drive.0).unwrap())
+}
+
+fn some_image(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i / 512 * 7 + i) as u8 | 1).collect()
+}
+
+/// The tests start programs: one that is started while another has a file
+/// under a number to be handed on would keep it open.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn an_image_is_written_and_the_program_hears_how_far() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let image = some_image(30_000_001);
+    let (heard, hears) = std::sync::mpsc::channel();
+    let (ended, drive) = write_image("written", &image, move |mut s| {
+        while let Ok(FromVdm::Progress { step, done }) = proto::read_from_vdm(&mut s) {
+            heard.send((step, done)).unwrap();
+        }
+    });
+    assert_eq!(ended, Ended::Written);
+    assert!(drive[..image.len()] == image[..] && drive[79 << 20..].iter().all(|b| *b == 0));
+    let told: Vec<_> = hears.try_iter().collect();
+    assert!(told.is_sorted() && told.iter().any(|(s, _)| *s == Step::Checking), "{told:?}");
+}
+
+#[test]
+fn a_cancel_ends_it_and_a_program_that_goes_away_does_not() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let image = some_image(60 << 20);
+    let (ended, drive) = write_image("canceled", &image, |mut s| {
+        // Once its ends are cleared.
+        while !matches!(proto::read_from_vdm(&mut s).unwrap(), FromVdm::Progress { done: 1.., .. }) {}
+        s.write_all(&proto::CANCEL).unwrap();
+        while proto::read_from_vdm(&mut s).is_ok() {}
+    });
+    assert_eq!(ended, Ended::Canceled);
+    assert!(drive[..1 << 20].iter().all(|b| *b == 0), "it looks empty");
+    let (told, tells) = std::sync::mpsc::channel();
+    let early = move |mut s: UnixStream| {
+        s.write_all(&proto::CANCEL).unwrap();
+        told.send(()).unwrap();
+        while proto::read_from_vdm(&mut s).is_ok() {}
+    };
+    let (ended, drive) = write_image_when("early", &image, early, || tells.recv().unwrap());
+    assert_eq!(ended, Ended::NotBegun);
+    assert!(drive.iter().all(|b| *b == 1), "nothing was changed");
+    assert_eq!(write_image("left", &image, drop).0, Ended::Written);
+    assert_eq!(write_image("chatter", &image, |mut s| drop(s.write_all(&[9; 64]))).0, Ended::Written);
+}
+
+/// What the process that takes the image makes of it, for one of 5000 bytes.
+fn taken(send: impl FnOnce(&UnixStream)) -> (u8, bool) {
+    let ((program, its), (first, ours)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vdm"));
+    c.args([run::TAKE_IMAGE, "5000"]).stdin(OwnedFd::from(its)).stdout(OwnedFd::from(ours));
+    let mut child = c.spawn().unwrap();
+    // This side's copies of the other ends.
+    drop(c);
+    send(&program);
+    drop(program);
+    let (mut word, mut files) = ([0], Default::default());
+    sock::recv_with_fds(&first, &mut word, &mut files, 4).unwrap();
+    child.wait().unwrap();
+    (word[0], files.len() == 1)
+}
+
+#[test]
+fn only_a_plain_readable_file_of_the_right_size_is_taken() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (file, other) = (Image::new("taken", 5000), Image::new("taken-other", 5001));
+    let hand = |files: &[&File]| {
+        let fds: Vec<i32> = files.iter().map(|f| f.as_raw_fd()).collect();
+        taken(|s| sock::send_all(s, &[run::HERE], &fds).unwrap())
+    };
+    let no = |e: Ended| (e.code() as u8, false);
+    let (good, larger) = (File::open(&file.0).unwrap(), File::open(&other.0).unwrap());
+    assert_eq!(hand(&[&good]), (run::HERE, true));
+    assert_eq!(hand(&[&larger]), no(Ended::ImageChanged));
+    assert_eq!(hand(&[&good, &good]), no(Ended::NoImage), "two files");
+    assert_eq!(hand(&[]), no(Ended::NoImage), "none");
+    assert_eq!(hand(&[&OpenOptions::new().write(true).open(&file.0).unwrap()]), no(Ended::NoImage), "not for reading");
+    assert_eq!(hand(&[&File::open("/tmp").unwrap()]), no(Ended::NoImage), "a folder");
+    assert_eq!(hand(&[&File::open("/dev/zero").unwrap()]), no(Ended::NoImage), "a device");
+    // A pipe is on no mount.
+    assert_eq!(hand(&[&File::from(sock::pipe().unwrap().0)]), no(Ended::ImageAway));
+    assert_eq!(taken(|mut s| s.write_all(&proto::CANCEL).unwrap()), no(Ended::NotBegun));
+    assert_eq!(taken(|_| {}), no(Ended::NoImage), "it went away");
 }

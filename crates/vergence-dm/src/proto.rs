@@ -29,6 +29,17 @@
 //!
 //!   program -> vdm  Hello { Elevate }, Act { words }   the action and its arguments
 //!   vdm -> program  Error { why }?, Done { ok, wait }   the outcome
+//!
+//! An image to be written to a drive has more between the yes and the outcome
+//! (disks/run.rs):
+//!
+//!   vdm -> program  HandOver                           the open file is wanted now
+//!   program -> vdm  one byte (1), the file beside it   the only one that is no frame
+//!   vdm -> program  Progress { step, done }            how far it is, in bytes
+//!   program -> vdm  Cancel                             any time until the last step
+//!
+//! To the server meanwhile:
+//!
 //!   vdm -> server   Ask { id, what, who }              show the prompt
 //!                   Withdrawn { id }                   it ended (answered, timed out)
 //!   server -> vdm   Hello { Elevate }, Answering { id }, then the conversation
@@ -130,6 +141,13 @@ pub enum FromVdm {
     PowerKey,
     /// The answer to IsSshd.
     Sshd(bool),
+    /// The program is to send the image it asked to have written, open.
+    HandOver,
+    /// How far the writing of it is.
+    Progress {
+        step: crate::disks::Step,
+        done: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -175,7 +193,12 @@ mod kind {
     pub const WITHDRAWN: u8 = 22;
     pub const POWER_KEY: u8 = 23;
     pub const SSHD: u8 = 24;
+    pub const HAND_OVER: u8 = 25;
+    pub const PROGRESS: u8 = 26;
 }
+
+/// A Cancel as it is sent.
+pub const CANCEL: [u8; 3] = [0, 1, kind::CANCEL];
 
 /// Text from PAM as it may be shown: no control characters, at most
 /// [`MAX_TEXT`] bytes, cut at a character.
@@ -324,15 +347,15 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
                 && matches!(words[0].as_str(), "login-wallpaper.set" | "vpn.add")
                 && words[1].starts_with('/');
             // An erase ends with the new volume's name, which may be empty or
-            // have spaces and letters of any alphabet; Erase::parse checks it.
-            let checked = match words.as_slice() {
-                [erase, .., name] if erase == "disks.erase" && words.len() == 6 && !name.contains(char::is_control) => {
-                    &words[..5]
-                }
-                all => all,
-            };
+            // have spaces and letters of any alphabet, and an image with its
+            // file's; Erase::parse and WriteImage::parse check them.
+            let image = words[0] == crate::disks::WRITE;
+            let named =
+                (image || words[0] == crate::disks::ERASE) && words.len() == 6 && !words[5].contains(char::is_control);
+            let checked = if named { &words[..5] } else { &words[..] };
+            let most = if image { 512 } else { 256 };
             let fits =
-                if names_a_file { ok(&words[0]) } else { len <= 256 && words.len() <= 8 && checked.iter().all(ok) };
+                if names_a_file { ok(&words[0]) } else { len <= most && words.len() <= 8 && checked.iter().all(ok) };
             if !fits {
                 return Err(ProtoError::Bad("act"));
             }
@@ -408,6 +431,12 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
         }
         FromVdm::LockNow => header(w, kind::LOCK_NOW, 0)?,
         FromVdm::PowerKey => header(w, kind::POWER_KEY, 0)?,
+        FromVdm::HandOver => header(w, kind::HAND_OVER, 0)?,
+        FromVdm::Progress { step, done } => {
+            header(w, kind::PROGRESS, 9)?;
+            w.write_all(&[*step as u8])?;
+            w.write_all(&done.to_be_bytes())?;
+        }
         FromVdm::Sshd(yes) => {
             header(w, kind::SSHD, 1)?;
             w.write_all(&[u8::from(*yes)])?;
@@ -447,6 +476,11 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
         }
         (kind::LOCK_NOW, []) => Ok(FromVdm::LockNow),
         (kind::POWER_KEY, []) => Ok(FromVdm::PowerKey),
+        (kind::HAND_OVER, []) => Ok(FromVdm::HandOver),
+        (kind::PROGRESS, [step, done @ ..]) if done.len() == 8 => Ok(FromVdm::Progress {
+            step: crate::disks::Step::from_number(*step).ok_or(ProtoError::Bad("step"))?,
+            done: done.iter().fold(0, |n, x| n << 8 | u64::from(*x)),
+        }),
         (kind::SSHD, [yes @ (0 | 1)]) => Ok(FromVdm::Sshd(*yes == 1)),
         (kind::ASK, b) if b.len() >= 18 => {
             let id = u128::from_be_bytes(b[..16].try_into().map_err(|_| ProtoError::Bad("ask"))?);
@@ -574,11 +608,28 @@ mod tests {
             assert_eq!(read, words);
             assert!(crate::elevate::Action::parse(&read).is_ok(), "{name}");
         }
+        // An image's: as long as a file's name can be.
+        let long = "é".repeat(127);
+        let words: Vec<String> =
+            ["disks.write", "sdb", "41", "32010928128", "1200000000", &long].map(String::from).into();
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::Act(words.clone())).unwrap();
+        assert!(matches!(read_to_vdm(&mut Cursor::new(b)).unwrap(), ToVdm::Act(w) if w == words));
+        for m in [FromVdm::HandOver, FromVdm::Progress { step: crate::disks::Step::Checking, done: 1 << 40 }] {
+            let mut b = Vec::new();
+            send_from_vdm(&mut b, &m).unwrap();
+            assert_eq!(read_from_vdm(&mut Cursor::new(b)).unwrap(), m);
+        }
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::Cancel).unwrap();
+        assert_eq!(b, CANCEL);
         for bad in [
             ["disks.erase", "s db", "41", "32010928128", "exfat", "A"],
             ["disks.erase", "sdb", "41", "32010928128", "", "A"],
             ["disks.erase", "sdb", "41", "32010928128", "exfat", "a\nb"],
             ["disks.other", "sdb", "41", "32010928128", "exfat", "A B"],
+            ["disks.write", "sdb", "41", "32010928128", "9 9", "a.iso"],
+            ["disks.write", "sdb", "41", "32010928128", "99", "a\nb.iso"],
         ] {
             let mut b = Vec::new();
             send_to_vdm(&mut b, &ToVdm::Act(bad.map(String::from).into())).unwrap();
