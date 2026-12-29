@@ -48,12 +48,12 @@ pub(crate) struct Free {
     /// Being read now, and asked for again since.
     asked: HashSet<PathBuf>,
     again: HashSet<PathBuf>,
-    /// Another number than the last time, not drawn yet.
+    /// It reads otherwise than the last time, and is not drawn yet.
     changed: bool,
 }
 
-/// How soon it is read again after it changed: what is being written has more
-/// to come, and nothing tells of that.
+/// How often it is read while files are written, and how long after the last
+/// is told of. Never for a new number alone: on a disk in use there always is one.
 pub(crate) const FREE_AGAIN: Duration = Duration::from_secs(3);
 
 impl Free {
@@ -69,7 +69,7 @@ impl Free {
         let before = self.of(dir);
         self.disks.insert(dir.to_path_buf(), disk);
         self.bytes.insert(disk, free);
-        self.changed |= before != Some(free);
+        self.changed |= before.map(files::size_words) != Some(files::size_words(free));
     }
 }
 
@@ -238,6 +238,11 @@ mod tests {
         assert!(std::mem::take(&mut f.changed));
         f.told(b, Some(1), Some(400));
         assert!(!f.changed, "the same again");
+        f.told(b, Some(1), Some(400_000_000));
+        assert!(std::mem::take(&mut f.changed));
+        f.told(b, Some(1), Some(400_004_096));
+        assert!(!f.changed, "it reads the same");
+        f.told(b, Some(1), Some(400));
         assert_eq!((f.of(a), f.of(b), f.of(c)), (Some(400), Some(400), Some(9)));
         // Another stick in its place, and one that is gone.
         f.told(a, Some(3), Some(700));
