@@ -1007,7 +1007,8 @@ fn a_disk_that_does_not_answer() {
             let mut p = PollFd { fd: ended, events: 1, revents: 0 };
             // SAFETY: one pollfd we own.
             if unsafe { poll(&mut p, 1, 0) } > 0 {
-                return true;
+                // It may have been put there since it was looked at.
+                return fs::read(&at).is_ok_and(|b| b == file);
             }
         }
         false

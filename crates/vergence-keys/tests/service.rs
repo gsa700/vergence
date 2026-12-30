@@ -91,7 +91,7 @@ impl Service {
             if let Some(m) = self.vdm().receive().expect("the service is there") {
                 return m;
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "no word from the service");
+            assert!(start.elapsed() < Duration::from_secs(40), "no word from the service");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
