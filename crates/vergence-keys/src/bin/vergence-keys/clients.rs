@@ -11,6 +11,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{SystemTime, UNIX_EPOCH};
+use vergence_dm::elevate::entry_shown;
 use vergence_dm::keys::window::{self, Edit, Entry, FromService, Incoming, Part, Put, ToService};
 use vergence_dm::keys::{self, About, Ask, Message, Purpose, Refusal, State, Want, now};
 use vergence_dm::secret::Wiping;
@@ -165,12 +166,17 @@ fn line(e: &vergence_keys::Entry) -> Entry {
     }
 }
 
-/// What the prompt calls an entry: with its user name where another has its name.
+/// What the prompt calls an entry: with more than its name where another would
+/// be shown by the same one.
 fn about(store: &Store, e: &vergence_keys::Entry) -> About {
-    let name = |e: &vergence_keys::Entry| e.text(tag::NAME).unwrap_or_default().trim().to_lowercase();
+    let shown = |e: &vergence_keys::Entry, t| entry_shown(e.text(t).unwrap_or_default()).trim().to_lowercase();
     let text = |t| e.text(t).unwrap_or_default().to_string();
-    let twice = store.entries().iter().any(|o| o.id != e.id && name(o) == name(e));
-    About { name: text(tag::NAME), user: twice.then(|| text(tag::USER)), ..About::default() }
+    let same = |o: &&vergence_keys::Entry, t| shown(o, t) == shown(e, t);
+    let twins: Vec<_> = store.entries().iter().filter(|o| o.id != e.id && same(o, tag::NAME)).collect();
+    // The prompt has words for a missing user name, and none for a missing address.
+    let place = twins.iter().any(|o| same(o, tag::USER)) && e.has(tag::PLACE);
+    let more = if place { tag::PLACE } else { tag::USER };
+    About { name: text(tag::NAME), user: (!twins.is_empty()).then(|| text(more)), ..About::default() }
 }
 
 /// The entry as the window saw it when it made this change: gone, or changed

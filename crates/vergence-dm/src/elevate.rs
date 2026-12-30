@@ -329,8 +329,8 @@ impl Action {
             Action::Keys { purpose, about } => {
                 // The person's own words, but a program could have put them there.
                 let quoted = |t: &str, none: &str| {
-                    let t = shown_name(t);
-                    if t.trim().is_empty() { none.into() } else { format!("\u{201c}{}\u{201d}", shortened(&t, 60)) }
+                    let t = entry_shown(t);
+                    if t.trim().is_empty() { none.into() } else { format!("\u{201c}{t}\u{201d}") }
                 };
                 let mut entry = quoted(&about.name, "an entry without a name");
                 if let Some(user) = &about.user {
@@ -450,6 +450,12 @@ impl Action {
 /// and paragraph separators, private-use characters and noncharacters.
 fn valid_path(p: &str) -> bool {
     p.starts_with('/') && p.len() <= 4096 && !p.chars().any(|c| c.is_control() || deceptive(c))
+}
+
+/// An entry's name, or another text of it, as the prompt shows it. Whoever
+/// tells entries apart has to compare these: two long names can shorten to one.
+pub fn entry_shown(text: &str) -> String {
+    shortened(&shown_name(crate::keys::cut(text, crate::keys::WANT_NAME)), 60)
 }
 
 /// A character that is invisible, reorders text or breaks lines in a prompt.

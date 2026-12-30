@@ -185,7 +185,8 @@ pub struct Want {
 pub struct About {
     pub part: Part,
     pub name: String,
-    /// The user name, where another entry has the same name.
+    /// Where the prompt would show another entry by the same name: the user
+    /// name, or the address if that is the same too.
     pub user: Option<String>,
     /// For [Purpose::Alter]: the name, address and user name it is to have
     /// from now on, each where it is another than now.
