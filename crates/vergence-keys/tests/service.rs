@@ -448,6 +448,27 @@ fn a_secret_under_another_name_takes_a_yes() {
 }
 
 #[test]
+fn entries_the_prompt_would_show_alike_are_told_apart() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, mut w) = s.open();
+    let long = |middle: &str| format!("{}{middle}{}", "Example ".repeat(5), " of the north".repeat(4));
+    let mut put = |name: String, user: &str, place: &str| {
+        add(&mut w, Put { name, user: user.into(), place: place.into(), ..shop("a") })
+    };
+    let (a, b) = (put(long("one"), "me", "a.example"), put(long("two"), "you", "a.example"));
+    let (c, d) = (put("Mail".into(), "me", "c.example"), put("mail".into(), "me", "d.example"));
+    let alone = put("Alone".into(), "me", "c.example");
+    for (id, more) in [(a, Some("me")), (b, Some("you")), (c, Some("c.example")), (d, Some("d.example")), (alone, None)]
+    {
+        w.say(9, &SHOW(id)).unwrap();
+        let want = s.want();
+        assert_eq!(want.about.user.as_deref(), more);
+        s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Declined, wait: 0 }).unwrap();
+        w.read().unwrap();
+    }
+}
+
+#[test]
 fn a_yes_that_comes_with_the_lock_gives_nothing() {
     let s = Service::start(Some(QUICK));
     let (desk, mut w) = s.open();
