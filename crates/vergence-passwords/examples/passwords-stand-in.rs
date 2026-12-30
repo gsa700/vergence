@@ -7,15 +7,15 @@
 //! With `seen` the window is no private one: it is in pictures.
 //!
 //! A word written to SOCKET.say changes how the store is: open, closed, none,
-//! other. What the window asks for is written to SOCKET.asked, a line each.
+//! other, machine, damaged. What the window asks for is written to SOCKET.asked, a line each.
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use vergence_dm::keys::State;
-use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Put, ToService, kind};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Older, Put, ToService, kind};
+use vergence_dm::keys::{Purpose, State};
 use vergence_dm::secret::Wiping;
 
 type Kept = Vec<(Entry, String, String)>;
@@ -54,6 +54,11 @@ fn entries() -> Kept {
     ]
     .map(|e| (e.clone(), "tulip-Harbor-52-quiet".into(), if e.has_note { note.into() } else { String::new() }))
     .to_vec()
+}
+
+fn older() -> Vec<Older> {
+    let at = |counter, key, hours: u64| Older { counter, key_id: [key; 16], saved_at: seconds() - hours * 60 * 60 };
+    vec![at(9, 1, 0), at(8, 1, 24), at(7, 2, 17 * 24)]
 }
 
 fn put(kept: &mut Kept, p: Put) -> Id {
@@ -124,8 +129,18 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                 let (_, password, note) = kept.iter().find(|(e, ..)| e.id == id).cloned().unwrap();
                 FromService::Secret { password: Wiping(password.into()), note: Wiping(note.into()) }
             }
-            ToService::SetUp(_) => {
-                kept.clear();
+            ToService::Older => FromService::Older { now: [1; 16], all: older() },
+            ToService::Back(_) => {
+                std::thread::sleep(Duration::from_millis(700));
+                kept = entries();
+                kept.truncate(3);
+                *state.lock().unwrap() = State::Open;
+                FromService::Done(None)
+            }
+            ToService::SetUp(p) => {
+                if p == Purpose::Make {
+                    kept.clear();
+                }
                 *state.lock().unwrap() = State::Open;
                 FromService::Done(None)
             }
@@ -144,6 +159,7 @@ fn state(word: &str) -> Option<State> {
         "closed" => State::Closed,
         "none" => State::None,
         "other" => State::OtherPassword,
+        "machine" => State::OtherMachine,
         "damaged" => State::Damaged,
         _ => return None,
     })

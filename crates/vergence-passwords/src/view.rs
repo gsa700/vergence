@@ -2,7 +2,7 @@
 
 use crate::Msg;
 use crate::made::{LONGEST, SHORTEST};
-use crate::model::{Form, Model, Page, Typed, web_link};
+use crate::model::{Form, Model, Page, Typed, web_link, when as when_exactly};
 use std::time::{Duration, Instant, SystemTime};
 use vergence_dm::keys::State;
 use vergence_dm::keys::window::{Entry, kind};
@@ -57,6 +57,9 @@ fn title(words: &str) -> E {
 }
 
 pub fn view(m: &Model, t: &Theme) -> E {
+    if let Some(b) = &m.back {
+        return back(m, b.chosen, t);
+    }
     if m.page() != Page::List {
         return alone(m);
     }
@@ -305,8 +308,79 @@ fn form(f: &Form, t: &Theme) -> Vec<E> {
     all
 }
 
+/// The older copies, one of them to go back to.
+fn back(m: &Model, chosen: usize, t: &Theme) -> E {
+    let mut all = vec![title("Go back to an older copy")];
+    let copies = m.older.as_deref().unwrap_or_default();
+    let words = match &m.older {
+        Some(o) if o.is_empty() => "There is no older copy yet. One is kept each time something is changed.",
+        _ => {
+            "A copy is kept each time something is changed. The one you have now is kept too, so you can come back to it."
+        }
+    };
+    all.push(label(words).dim().wrap().width(Length::FILL));
+    if !copies.is_empty() {
+        let lines = copies.iter().enumerate().map(|(i, c)| {
+            let mut words = match i {
+                0 => "Before the last change".to_string(),
+                1 => "Two changes ago".into(),
+                2 => "Three changes ago".into(),
+                n => format!("{} changes ago", n + 1),
+            };
+            if c.other_key {
+                words += ". Needs the recovery key you had then";
+            }
+            let at = when_exactly(c.at);
+            let name = format!("{at}. {words}");
+            let one = button(column(vec![label(at), label(words).size(11.0).dim()]).spacing(1.0).width(Length::FILL))
+                .look(if i == chosen { ButtonLook::Selected } else { ButtonLook::Plain })
+                .padding(Padding::hv(6.0, 10.0))
+                .on_press(Msg::OldCopy(i))
+                .width(Length::FILL)
+                .name(name);
+            panel(one).padding(Padding::hv(5.0, 0.0)).width(Length::FILL)
+        });
+        all.push(card(t, lines.collect()));
+    }
+    let said = if m.asking() {
+        "Waiting for your answer…"
+    } else if !m.note.is_empty() {
+        &m.note
+    } else if copies.is_empty() {
+        ""
+    } else {
+        "Your login password is asked for."
+    };
+    let go = button(label("Go Back…")).look(ButtonLook::Accent).name("Go Back…");
+    let free = !m.asking() && chosen < copies.len();
+    let buttons = vec![
+        small(said),
+        press("Cancel", (!m.asking()).then_some(Msg::Cancel)),
+        if free { go.on_press(Msg::GoBack) } else { go },
+    ];
+    all.push(row(buttons).spacing(8.0).align(Align::Center).width(Length::FILL));
+    scroll(
+        panel(column(all).spacing(14.0).width(Length::FILL))
+            .padding(Padding { top: 18.0 + t.top, bottom: 22.0, left: 22.0, right: 22.0 })
+            .width(Length::FILL),
+    )
+    .width(Length::FILL)
+    .height(Length::FILL)
+}
+
 /// A page with one thing to say, and one to do at most.
 fn alone(m: &Model) -> E {
+    let newest = m.older.as_ref().map(|o| o.first().map(|c| when_exactly(c.at)));
+    let damaged = match &newest {
+        None => "The file is damaged. It was left as it is.".to_string(),
+        Some(None) => "The file is damaged, and there is no older copy of it here. It was left as it is.".into(),
+        Some(Some(at)) => {
+            format!(
+                "The file is damaged. It was left as it is. Older copies of it are on this computer, the newest: {at}."
+            )
+        }
+    };
+    let damaged = [damaged.as_str()];
     let (title, words, go): (&str, &[&str], &str) = match m.page() {
         Page::Waiting | Page::List => return space(),
         Page::NoService => (
@@ -345,11 +419,9 @@ fn alone(m: &Model) -> E {
         ),
         Page::Store(State::OtherMachine) => (
             "These passwords are from another computer",
-            &[
-                "Only the recovery key opens them here, and this version cannot use it for that yet. Nothing in the file \
-               was changed.",
-            ],
-            "",
+            &["Your recovery key opens them here. From then on they open with your login password, and the recovery \
+               key stays the same."],
+            "Open with Recovery Key…",
         ),
         Page::Store(State::TooNew) => (
             "A newer version keeps these passwords",
@@ -358,8 +430,8 @@ fn alone(m: &Model) -> E {
         ),
         Page::Store(State::Damaged) => (
             "Your passwords could not be read",
-            &["The file is damaged, and so are the copies kept of it. They were left as they are."],
-            "",
+            &damaged,
+            if matches!(newest, Some(Some(_))) { "Go Back…" } else { "" },
         ),
         Page::Store(State::Trouble) => (
             "Your passwords could not be opened",
@@ -372,15 +444,17 @@ fn alone(m: &Model) -> E {
             "Open…",
         ),
     };
+    let other_way = m.can_go_back() && m.page() != Page::Store(State::Damaged);
+    let also = if other_way { "Or go back to an older copy, from the File menu." } else { "" };
     let mut all = vec![label(title).size(20.0).weight(700).wrap().align(Align::Center).width(Length::FILL)];
     all.extend(words.iter().map(|w| label(*w).dim().wrap().align(Align::Center).width(Length::FILL)));
     if !go.is_empty() {
         let b = button(label(go)).look(ButtonLook::Accent).name(go);
         all.push(if m.asking() { b } else { b.on_press(Msg::Go) });
         let said = if m.asking() { "Waiting for your answer…" } else { &m.note };
-        all.push(small(said).align(Align::Center));
-    } else if !m.note.is_empty() {
-        all.push(small(&m.note).align(Align::Center));
+        all.push(small(if said.is_empty() { also } else { said }).align(Align::Center));
+    } else if !m.note.is_empty() || !also.is_empty() {
+        all.push(small(if m.note.is_empty() { also } else { &m.note }).align(Align::Center));
     }
     let middle = column(all).spacing(16.0).align(Align::Center).width(Length::Fixed(460.0));
     panel(middle).align_x(Align::Center).align_y(Align::Center).padding(20.0).width(Length::FILL).height(Length::FILL)

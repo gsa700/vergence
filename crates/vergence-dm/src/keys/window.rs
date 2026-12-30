@@ -160,8 +160,12 @@ pub enum FromService {
         why: Refusal,
         wait: u16,
     },
-    /// The newest first.
-    Older(Vec<Older>),
+    /// The newest first, and the key id of the store's own file, or zeros
+    /// where that cannot be told: another one takes another recovery key.
+    Older {
+        now: [u8; 16],
+        all: Vec<Older>,
+    },
 }
 
 #[derive(Debug)]
@@ -458,8 +462,9 @@ impl FromService {
                 w.raw(&wait.to_le_bytes());
                 w.done()
             }
-            FromService::Older(all) => {
-                let mut w = Writer::new(7, number, 1 + 32 * all.len());
+            FromService::Older { now, all } => {
+                let mut w = Writer::new(7, number, 17 + 32 * all.len());
+                w.raw(now);
                 w.raw(&[all.len() as u8]);
                 all.iter().for_each(|o| w.older(o));
                 w.done()
@@ -502,7 +507,10 @@ impl FromService {
                 why: Refusal::from_byte(r.byte()?).ok_or(Bad::Kind)?,
                 wait: u16::from_le_bytes(r.array()?),
             },
-            7 => FromService::Older((0..r.byte()?).map(|_| r.older()).collect::<Result<_, _>>()?),
+            7 => FromService::Older {
+                now: r.array()?,
+                all: (0..r.byte()?).map(|_| r.older()).collect::<Result<_, _>>()?,
+            },
             _ => return Err(Bad::Kind),
         };
         r.end()?;
@@ -658,8 +666,8 @@ mod tests {
             FromService::Done(Some([4; 16])),
             FromService::Secret { password: Wiping(b"p".to_vec()), note: Wiping::default() },
             FromService::Refused { why: Refusal::Wait, wait: 300 },
-            FromService::Older(vec![]),
-            FromService::Older(vec![older(3), older(2)]),
+            FromService::Older { now: [0; 16], all: vec![] },
+            FromService::Older { now: [3; 16], all: vec![older(3), older(2)] },
         ]
     }
 

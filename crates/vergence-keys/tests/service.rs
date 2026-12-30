@@ -774,7 +774,7 @@ fn named(name: &str) -> Put {
 }
 
 fn older(w: &mut Link) -> Vec<Older> {
-    let FromService::Older(all) = ask(w, 90, ToService::Older) else { panic!() };
+    let FromService::Older { all, .. } = ask(w, 90, ToService::Older) else { panic!() };
     all
 }
 

@@ -283,9 +283,90 @@ fn making_a_store_outlives_the_changes_it_brings() {
     b.list(&[]);
     b.state(State::OtherPassword);
     b.m.go();
-    let (n, ToService::SetUp(Purpose::Change)) = b.one() else { panic!() };
+    let [(_, ToService::Older), (n, ToService::SetUp(Purpose::Change))] = b.heard()[..] else { panic!() };
     b.says(n, FromService::Refused { why: Refusal::NoPassword, wait: 0 });
     assert!(b.m.note.contains("no password") && !b.m.asking());
+}
+
+fn older(counter: u64, key: u8) -> Older {
+    Older { counter, key_id: [key; 16], saved_at: 1_700_000_000 + counter }
+}
+
+#[test]
+fn a_damaged_store_leads_back() {
+    let mut b = Bench::new();
+    b.state(State::Damaged);
+    let (n, ToService::Older) = b.one() else { panic!() };
+    // Nothing to go back to is known of yet.
+    b.m.go();
+    assert!(b.m.back.is_none() && b.heard().is_empty());
+    let list = FromService::Older { now: [0; 16], all: vec![older(5, 1), older(4, 2)] };
+    b.says(n, list.clone());
+    b.m.go();
+    let (n, ToService::Older) = b.one() else { panic!() };
+    b.says(n, list);
+    // Which key the damaged one had is not known, so nothing is said of keys.
+    assert!(b.m.back.is_some() && b.m.older.as_ref().unwrap().iter().all(|c| !c.other_key));
+    b.m.choose_copy(1);
+    b.m.go_back();
+    b.m.go_back();
+    let (n, ToService::Back(which)) = b.one() else { panic!() };
+    assert_eq!(which, older(4, 2));
+    // It moved on: said, and asked again.
+    b.says(n, FromService::Refused { why: Refusal::Gone, wait: 0 });
+    let (n, ToService::Older) = b.one() else { panic!() };
+    assert!(b.m.back.is_some() && b.m.note.contains("not there any more"));
+    b.says(n, FromService::Older { now: [0; 16], all: vec![older(5, 1)] });
+    b.m.go_back();
+    assert!(b.heard().is_empty(), "the one that was chosen is gone");
+    b.m.choose_copy(0);
+    b.m.go_back();
+    let (n, ToService::Back(_)) = b.one() else { panic!() };
+    // Open before vdm's last word: the answer is still taken.
+    b.state(State::Open);
+    assert!(b.m.back.is_none());
+    b.list(&two());
+    b.says(n, FromService::Done(None));
+    assert!(b.m.note.starts_with("These are your passwords as they were") && !b.m.note.contains("recovery key"));
+    b.list(&two());
+    // The other way round: said once it is open.
+    b.state(State::OtherMachine);
+    b.m.go();
+    let (n, ToService::SetUp(Purpose::Recover)) = b.heard().pop().unwrap() else { panic!() };
+    b.says(n, FromService::Done(None));
+    b.state(State::Open);
+    assert!(b.m.note.contains("stays the same"), "{}", b.m.note);
+    b.list(&two());
+}
+
+#[test]
+fn back_from_the_open_list_and_a_new_key() {
+    let mut b = Bench::open(&two());
+    b.m.open_back();
+    let (n, ToService::Older) = b.one() else { panic!() };
+    b.says(n, FromService::Older { now: [1; 16], all: vec![older(5, 1), older(4, 2)] });
+    assert!(!b.m.can_go_back() && !b.m.can_make_key());
+    b.m.choose_copy(1);
+    b.m.go_back();
+    let (n, ToService::Back(_)) = b.one() else { panic!() };
+    b.says(n, FromService::Done(None));
+    assert!(b.m.back.is_none() && b.m.note.contains("recovery key you had then"));
+    b.list(&two()[..1]);
+    assert_eq!(b.m.list.len(), 1);
+    b.m.new_key();
+    let (n, ToService::SetUp(Purpose::NewKey)) = b.one() else { panic!() };
+    assert!(b.m.asking() && !b.m.can_go_back());
+    b.says(n, FromService::Done(None));
+    assert!(b.m.note.contains("new recovery key"));
+    // What is being typed is not to be lost to it.
+    b.m.add();
+    b.m.open_back();
+    b.m.new_key();
+    assert!(b.m.back.is_none() && b.heard().is_empty());
+    // From another machine: the one button.
+    b.state(State::OtherMachine);
+    b.m.go();
+    assert!(matches!(b.heard()[..], [(_, ToService::Older), (_, ToService::SetUp(Purpose::Recover))]));
 }
 
 #[test]

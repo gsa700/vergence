@@ -3,7 +3,7 @@
 # that is marked a secret, one added, changed and removed, what was typed asked
 # about, and what the window says when the store is not open. What it shows of a
 # secret is in no tree. Pictures: main, shown, add, edit, remove, closed, first,
-# other. Then once as it is installed: private, with nothing of it to be seen.
+# other, machine, damaged, back. Then once as it is installed: private, with nothing of it to be seen.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     s=$HEADLESS/keys; rm -f "$s"*
@@ -89,6 +89,20 @@ scenario() {
     sleep 0.3; picture Passwords closed >/dev/null
     store other; wait_for 5 has 'login password was changed'; sleep 0.3; picture Passwords other >/dev/null
     check "$(yes_if "has 'button \"Go On…\"'")" "a changed login password: what to do"
+    store machine; wait_for 5 has 'from another computer'; wait_for 5 has 'from the File menu'
+    sleep 0.3; picture Passwords machine >/dev/null
+    check "$(yes_if "has 'button \"Open with Recovery Key…\"' && has 'from the File menu'")" "another computer's: the recovery key, or an older copy"
+    store damaged; wait_for 5 has 'button "Go Back…"'; sleep 0.3; picture Passwords damaged >/dev/null
+    check "$(yes_if "has 'the newest: Today'")" "a damaged file: an older copy is offered"
+    press 'Go Back…'; wait_for 5 has 'Go back to an older copy'; wait_for 5 has 'Before the last change'
+    sleep 0.3; picture Passwords back >/dev/null
+    check "$(yes_if "has 'Two changes ago' && has 'Three changes ago. Needs the recovery key you had then'")" "the copies there are"
+    vctl key Escape >/dev/null; wait_for 5 has 'could not be read'
+    check "$(yes_if "has 'could not be read'")" "Escape leaves them"
+    press 'Go Back…'; wait_for 5 has 'Before the last change'; press 'Go Back…'
+    check "$(yes_if "wait_for 2 has 'Waiting for your answer'")" "going back waits for the person"
+    wait_for 5 has 'as they were'
+    check "$(yes_if "asked 'Back(Older { counter: 9' && has 'as they were' && has 'Example Bank' && lacks 'Example Shop'")" "and then it is as it was"
     store none; wait_for 5 has 'Keep your passwords here'; sleep 0.3; picture Passwords first >/dev/null
     press 'Start…'; wait_for 5 has 'No passwords yet'
     check "$(yes_if "asked 'SetUp(Make)' && has 'No passwords yet'")" "Start makes a store"

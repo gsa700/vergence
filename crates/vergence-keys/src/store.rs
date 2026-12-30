@@ -426,6 +426,11 @@ impl Store {
 }
 
 impl Dir {
+    /// The key id of the file in the store's place, if there is a header.
+    pub fn key_id(&self) -> Option<[u8; 16]> {
+        other(self, 0).map(|h| h.key_id)
+    }
+
     /// The older versions, the newest first. Not one that is the store of now
     /// over again: a change of keys leaves a copy there.
     pub fn older(&self) -> Vec<Older> {

@@ -46,6 +46,9 @@ enum Msg {
     Hide,
     /// The one button of a page that has nothing else.
     Go,
+    /// One of the older copies.
+    OldCopy(usize),
+    GoBack,
     Form(model::Typed),
     Cancel,
     Save,
@@ -197,7 +200,11 @@ impl Program for Passwords {
     }
 
     fn bar_row(&self) -> Option<BarRow> {
-        Some(if self.model.page() == Page::List { BarRow::title().from(view::SIDEBAR) } else { BarRow::title() })
+        Some(if self.model.page() == Page::List && self.model.back.is_none() {
+            BarRow::title().from(view::SIDEBAR)
+        } else {
+            BarRow::title()
+        })
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
@@ -305,6 +312,9 @@ impl Program for Passwords {
             Msg::Hide => self.model.hide(),
             Msg::Go => self.model.go(),
             Msg::Form(typed) => self.model.typed(typed),
+            Msg::OldCopy(i) => self.model.choose_copy(i),
+            Msg::GoBack => self.model.go_back(),
+            Msg::Cancel if self.model.back.is_some() => self.model.leave_back(),
             Msg::Cancel => self.leave_form(window),
             Msg::Save => self.model.save(),
         }
@@ -313,10 +323,16 @@ impl Program for Passwords {
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, .. } = input else { return false };
-        if self.model.form.is_none() {
+        if self.model.back.is_some() {
+            // One that is asked about has the prompt to say no in.
+            if !self.model.asking() {
+                self.model.leave_back();
+            }
+        } else if self.model.form.is_some() {
+            self.leave_form(window);
+        } else {
             return false;
         }
-        self.leave_form(window);
         self.follow(window);
         true
     }
@@ -334,12 +350,14 @@ impl Program for Passwords {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        let list = self.model.page() == Page::List;
+        let list = self.model.page() == Page::List && self.model.back.is_none();
         Some((
             false,
             vec![
                 C::role(1, Role::About),
                 C::own(2, "File", "New Password", "Ctrl+N").enabled(list && !self.model.read_only).featured(),
+                C::own(5, "File", "Go Back…", "").enabled(self.model.can_go_back()),
+                C::own(6, "File", "New Recovery Key…", "").enabled(self.model.can_make_key()),
                 C::role(3, Role::Find).enabled(list),
                 C::role(4, Role::CloseWindow),
             ],
@@ -349,12 +367,20 @@ impl Program for Passwords {
     fn command(&mut self, id: u32, window: &mut Window) {
         match id {
             1 => vergence_widgets::about::open_vergence_about(),
-            2 if self.model.page() == Page::List => self.update(Msg::Add, window),
+            2 if self.model.page() == Page::List && self.model.back.is_none() => self.update(Msg::Add, window),
             3 => {
                 self.find = true;
                 window.redraw();
             }
             4 if self.close_asked(window) => window.close(),
+            5 | 6 => {
+                if id == 5 {
+                    self.model.open_back()
+                } else {
+                    self.model.new_key()
+                }
+                self.follow(window);
+            }
             _ => {}
         }
     }

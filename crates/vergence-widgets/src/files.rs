@@ -1154,19 +1154,35 @@ pub fn when(t: SystemTime) -> String {
     when_with(t, SystemTime::now(), clock_24h())
 }
 
+fn clock(l: &Local, h24: bool) -> String {
+    if h24 {
+        format!("{:02}:{:02}", l.hour, l.min)
+    } else {
+        format!("{}:{:02} {}", (l.hour + 11).rem_euclid(12) + 1, l.min, if l.hour < 12 { "AM" } else { "PM" })
+    }
+}
+
+/// [`when`] with the time of day for every day: "Nov 3, 9:12 AM".
+pub fn when_exactly(t: SystemTime) -> String {
+    when_exactly_with(t, SystemTime::now(), clock_24h())
+}
+
+fn when_exactly_with(t: SystemTime, now: SystemTime, h24: bool) -> String {
+    let words = when_with(t, now, h24);
+    let secs = t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    match local(secs) {
+        Some(l) if !words.contains(':') => format!("{words}, {}", clock(&l, h24)),
+        _ => words,
+    }
+}
+
 /// [`when`] at a given now and clock (tested without the desktop's file).
 pub fn when_with(t: SystemTime, now: SystemTime, h24: bool) -> String {
     let secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let (Some(at), Some(today)) = (local(secs(t)), local(secs(now))) else { return String::new() };
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let day = |d: &Local| (d.year, d.yday);
-    let time = |l: &Local| {
-        if h24 {
-            format!("{:02}:{:02}", l.hour, l.min)
-        } else {
-            format!("{}:{:02} {}", (l.hour + 11).rem_euclid(12) + 1, l.min, if l.hour < 12 { "AM" } else { "PM" })
-        }
-    };
+    let time = |l: &Local| clock(l, h24);
     let month = MONTHS[at.month.clamp(0, 11) as usize];
     if day(&at) == day(&today) {
         format!("Today {}", time(&at))
@@ -1641,6 +1657,8 @@ mod tests {
         let w = when_with(old, noon, false);
         assert!(w.ends_with(&format!(", {}", o.year)), "{w}");
         assert!(when_with(old, noon, true).starts_with(&format!("{}-", o.year)));
+        assert_eq!(when_exactly_with(old, noon, false), format!("{w}, {}", clock(&o, false)));
+        assert_eq!(when_exactly_with(y, noon, false), when_with(y, noon, false), "it has its time");
     }
 
     #[test]

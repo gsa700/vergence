@@ -385,7 +385,12 @@ impl Service {
                         }
                         Ok(Some(FromService::Done(None)))
                     }
-                    ToService::Older => self.older().map(|o| Some(FromService::Older(o.iter().map(told).collect()))),
+                    ToService::Older => self
+                        .with_dir(|d| FromService::Older {
+                            now: d.key_id().unwrap_or_default(),
+                            all: d.older().iter().map(told).collect(),
+                        })
+                        .map(Some),
                     ToService::Back(o) => self.ask_back(to, process, &o),
                     ToService::Hello(_) => return self.gone(fd),
                 };
@@ -440,13 +445,13 @@ impl Service {
         self.store.as_ref().filter(|_| self.rules.usable()).ok_or(Refusal::Closed)
     }
 
-    fn older(&self) -> Result<Vec<Older>, Refusal> {
+    fn with_dir<T>(&self, look: impl FnOnce(&Dir) -> T) -> Result<T, Refusal> {
         if !self.rules.desk_unlocked() {
             return Err(Refusal::Closed);
         }
         match &self.store {
-            Some(s) => Ok(s.dir().older()),
-            None => Dir::open(&self.folder).map(|d| d.older()).map_err(|e| refusal(&e)),
+            Some(s) => Ok(look(s.dir())),
+            None => Dir::open(&self.folder).map(|d| look(&d)).map_err(|e| refusal(&e)),
         }
     }
 
@@ -457,7 +462,7 @@ impl Service {
         which: &window::Older,
     ) -> Result<Option<FromService>, Refusal> {
         self.may_set_up(Purpose::Back)?;
-        let which = self.older()?.into_iter().find(|o| told(o) == *which).ok_or(Refusal::Gone)?;
+        let which = self.with_dir(Dir::older)?.into_iter().find(|o| told(o) == *which).ok_or(Refusal::Gone)?;
         let about = About { at: which.saved_at, ..About::default() };
         self.want(to, process, Purpose::Back, about, What::Back(which), SET_UP)
     }

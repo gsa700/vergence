@@ -361,7 +361,7 @@ impl Action {
                         "Open the saved passwords from another computer. Your recovery key is asked for next".into()
                     }
                     Purpose::Back => {
-                        let at = moment(about.at).map_or("an unknown time".into(), |t| t);
+                        let at = moment(about.at).unwrap_or("an unknown time".into());
                         format!("Go back to your saved passwords as they were on {at}. What you have now is kept too")
                     }
                     Purpose::NewKey => "Make a new recovery key for your saved passwords. The one you have will not \

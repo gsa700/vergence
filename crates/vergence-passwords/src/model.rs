@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
-use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Part, Put, ToService, kind};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Older, Part, Put, ToService, kind};
 use vergence_dm::keys::{Purpose, Refusal, State};
 use vergence_dm::secret::Wiping;
 use vergence_widgets::{AreaOptions, TextDoc};
@@ -40,8 +40,25 @@ enum Asked {
     List,
     Put,
     Remove,
-    SetUp,
+    SetUp(Purpose),
+    /// Which older copies there are.
+    Older,
+    Back(OldCopy),
     Secret(Id, Purpose),
+}
+
+/// An older copy of the store.
+#[derive(Clone, Copy)]
+pub struct OldCopy {
+    which: Older,
+    pub at: u64,
+    /// It is from before the keys were changed.
+    pub other_key: bool,
+}
+
+/// The page to go back from.
+pub struct Back {
+    pub chosen: usize,
 }
 
 /// An entry's secrets, for a while.
@@ -277,8 +294,13 @@ pub struct Model {
     pub search: String,
     pub shown: Option<Shown>,
     pub form: Option<Form>,
+    /// The older copies, the newest first, once they are known.
+    pub older: Option<Vec<OldCopy>>,
+    pub back: Option<Back>,
     /// The last thing that happened, in a line.
     pub note: String,
+    /// The same, for the list that comes once the store is said to be open.
+    note_open: String,
     copied: Copied,
     /// vdm is asked to open the store.
     unlocking: bool,
@@ -301,7 +323,10 @@ impl Model {
             search: String::new(),
             shown: None,
             form: None,
+            older: None,
+            back: None,
             note: String::new(),
+            note_open: String::new(),
             copied: Copied::No,
             unlocking: false,
         }
@@ -322,7 +347,7 @@ impl Model {
 
     /// The person is asked something at the prompt.
     pub fn asking(&self) -> bool {
-        self.unlocking || self.asked.values().any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp))
+        self.unlocking || self.asked.values().any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_)))
     }
 
     /// A form's answer is on its way.
@@ -353,7 +378,9 @@ impl Model {
         self.list.clear();
         self.listed = false;
         self.coming = Coming::default();
-        self.asked.retain(|_, a| matches!(a, Asked::SetUp));
+        self.older = None;
+        self.back = None;
+        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_)));
         self.search.clear();
     }
 
@@ -405,8 +432,18 @@ impl Model {
                     self.forget();
                 }
                 self.page = if open { Page::List } else { Page::Store(state) };
-                if open {
-                    self.fetch();
+                let kept = std::mem::take(&mut self.note_open);
+                match state {
+                    State::Open => {
+                        if !kept.is_empty() {
+                            self.note = kept;
+                        }
+                        self.fetch();
+                    }
+                    State::None | State::Closed => {}
+                    // Each may be damage that looks like something else, so
+                    // each has this way out.
+                    _ => self.ask_older(),
                 }
             }
             (FromService::Page { counter, from, of, entries }, Some(Asked::List)) if number == self.coming.number => {
@@ -440,6 +477,34 @@ impl Model {
                 self.shown = None;
                 self.note = "Saved.".into();
                 self.fetch();
+            }
+            (FromService::Older { now, all }, Some(Asked::Older)) => {
+                let copy = |which: Older| OldCopy {
+                    which,
+                    at: which.saved_at,
+                    other_key: now != [0; 16] && which.key_id != now,
+                };
+                self.older = Some(all.into_iter().map(copy).collect());
+            }
+            (FromService::Done(_), Some(Asked::Back(copy))) => {
+                self.back = None;
+                self.shown = None;
+                let mut words = format!("These are your passwords as they were: {}.", when(copy.at));
+                if copy.other_key {
+                    words += " The recovery key you had then is the one to keep.";
+                }
+                self.say_open(words);
+                if self.page == Page::List {
+                    self.fetch();
+                }
+            }
+            (FromService::Done(_), Some(Asked::SetUp(Purpose::Recover))) => {
+                self.say_open("They open with your login password here from now on. Your recovery key stays the same.".into());
+            }
+            (FromService::Done(_), Some(Asked::SetUp(Purpose::NewKey))) => {
+                self.note =
+                    "Your new recovery key opens them from now on. A backup made before still opens with the old one."
+                        .into();
             }
             (FromService::Done(_), Some(Asked::Remove)) => {
                 self.shown = None;
@@ -485,12 +550,84 @@ impl Model {
                 }
             }
             // It closed meanwhile, which is said on its own.
-            Asked::List => {}
+            Asked::List | Asked::Older => {}
+            // They have moved on since the list was made.
+            Asked::Back(_) if why == Refusal::Gone => {
+                self.note = "That copy is not there any more.".into();
+                self.ask_older();
+            }
             _ => self.note = words,
         }
         if why == Refusal::Gone && self.page == Page::List {
             self.fetch();
         }
+    }
+
+    /// What is said on the list. The answer and the store's new state come in
+    /// either order, and a new state clears what was said before it.
+    fn say_open(&mut self, words: String) {
+        if self.page == Page::List {
+            self.note = words;
+        } else {
+            self.note_open = words;
+        }
+    }
+
+    fn ask_older(&mut self) {
+        self.send(&ToService::Older, Asked::Older);
+    }
+
+    /// Whether there may be a copy to go back to, for the menu.
+    pub fn can_go_back(&self) -> bool {
+        let there = match self.page {
+            Page::List => true,
+            Page::Store(_) => self.older.as_ref().is_some_and(|o| !o.is_empty()),
+            _ => false,
+        };
+        there && self.form.is_none() && self.back.is_none() && !self.asking()
+    }
+
+    pub fn open_back(&mut self) {
+        if self.can_go_back() {
+            self.note.clear();
+            self.shown = None;
+            self.back = Some(Back { chosen: 0 });
+            self.ask_older();
+        }
+    }
+
+    pub fn choose_copy(&mut self, i: usize) {
+        if let Some(b) = self.back.as_mut() {
+            b.chosen = i;
+        }
+    }
+
+    pub fn leave_back(&mut self) {
+        self.back = None;
+        self.note.clear();
+    }
+
+    pub fn go_back(&mut self) {
+        let chosen = self.back.as_ref().and_then(|b| self.older.as_ref()?.get(b.chosen)).copied();
+        if let Some(copy) = chosen.filter(|_| !self.asking()) {
+            self.note.clear();
+            self.send(&ToService::Back(copy.which), Asked::Back(copy));
+        }
+    }
+
+    pub fn can_make_key(&self) -> bool {
+        self.page == Page::List && !self.read_only && self.form.is_none() && self.back.is_none() && !self.asking()
+    }
+
+    pub fn new_key(&mut self) {
+        if self.can_make_key() {
+            self.set_up(Purpose::NewKey);
+        }
+    }
+
+    fn set_up(&mut self, purpose: Purpose) {
+        self.note.clear();
+        self.send(&ToService::SetUp(purpose), Asked::SetUp(purpose));
     }
 
     fn fetch(&mut self) {
@@ -609,12 +746,10 @@ impl Model {
         }
         self.note.clear();
         match self.page {
-            Page::Store(State::None) => {
-                self.send(&ToService::SetUp(Purpose::Make), Asked::SetUp);
-            }
-            Page::Store(State::OtherPassword) => {
-                self.send(&ToService::SetUp(Purpose::Change), Asked::SetUp);
-            }
+            Page::Store(State::None) => self.set_up(Purpose::Make),
+            Page::Store(State::OtherPassword) => self.set_up(Purpose::Change),
+            Page::Store(State::OtherMachine) => self.set_up(Purpose::Recover),
+            Page::Store(State::Damaged) => self.open_back(),
             Page::Store(State::Closed | State::Trouble) => {
                 self.unlocking = true;
                 self.effects.push(Effect::Unlock);
@@ -638,6 +773,12 @@ impl Model {
             _ => {}
         }
     }
+}
+
+/// A copy's time, as the pages say it.
+pub fn when(secs: u64) -> String {
+    let at = std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs));
+    at.map_or("an unknown time".into(), vergence_widgets::files::when_exactly)
 }
 
 /// Websites, computers, the rest.
@@ -666,6 +807,7 @@ fn refusal(why: Refusal, wait: u16) -> String {
         Refusal::Gone => "This entry is not there any more, or was changed meanwhile.",
         Refusal::ReadOnly => "A newer version wrote this file: it can be read here, and not changed.",
         Refusal::TooBig => "There is no room for more in the file.",
+        Refusal::Damaged => "That file is damaged. It was left as it is.",
         Refusal::Trouble => "It did not work. The system's log says why.",
     };
     if wait > 0 { format!("{words} Ask again in {wait} seconds.") } else { words.into() }

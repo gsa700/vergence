@@ -255,6 +255,49 @@ check "and does" is 1000 "Some(Open)"
 window $P $NEW show
 check "with what was in it" eval '[ "$SAID" = "secret the-secret" ]'
 
+# The ways back in.
+PAPER=$(cat /tmp/paper)
+window $P $NEW rehtona
+check "(another entry)" eval '[[ $SAID = Done* ]]'
+window $P $NEW back
+check "back to the copy before that" eval '[[ $SAID = Done* ]] && [[ $(cat /tmp/asked-1000) = "Passwords: Go back to your saved passwords as they were on "*"202"* ]]'
+window $P $NEW list
+check "which has the one entry" eval '[[ $SAID = *"of: 1,"* ]]'
+window $P $NEW,$NEW new-key
+check "another recovery key" eval '[[ $SAID = Done* ]] && [ "$(cat /tmp/paper)" != "$PAPER" ]'
+PAPER=$(cat /tmp/paper); REPAP=$(rev <<<$PAPER)
+window $P $NEW older
+check "and no copy is left that opens with the old one" eval '[[ $SAID = *"all: []"* ]]'
+# This machine's key damaged, as after a disk's fault.
+tell desk-1000 quit
+head -c 7 /dev/urandom >$KEY
+for i in $(seq 100); do echo hello >/ctl/greeter; read -r -t 1 SAID </ctl/greeter-said && break; done
+login $NEW; appears 1000; tell desk-1000 unlocked
+check "a damaged machine's key: the store is as another machine's" is 1000 "Some(OtherMachine)"
+check "the damaged one is set aside, and another is there" eval '[ "$(stat -c %s $KEY.damaged-1)" = 7 ] && [ "$(stat -c "%u %a %s" $KEY)" = "0 600 32" ]'
+window $P $NEW,$NEW,00000-00000,give-up recover
+check "another word than the recovery key opens nothing" eval '[[ $SAID != Done* ]] && is 1000 "Some(OtherMachine)"'
+rest
+window $P $NEW,$NEW,$PAPER recover
+check "the recovery key opens it" eval '[[ $SAID = Done* ]] && is 1000 "Some(Open)"'
+check "and vdm never had it" eval 'SAID=$($LOOK search $DAEMON $REPAP); [ "$SAID" = "not found" ]'
+tell desk-1000 locked; tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
+check "from then on the login password does" is 1000 "Some(Open)"
+window $P $NEW,$NEW,$PAPER back
+check "back to the copy from before, by its recovery key" eval '[[ $SAID = Done* ]] && is 1000 "Some(Open)"'
+# The store's file damaged.
+tell desk-1000 locked
+SIZE=$(stat -c %s $KEYS/store); printf X | dd of=$KEYS/store bs=1 seek=$((SIZE - 1)) conv=notrunc 2>/dev/null
+SUM=$(sha256sum <$KEYS/store)
+tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
+check "a damaged file is said to be" is 1000 "Some(Damaged)"
+window $P $NEW,$NEW,$PAPER back
+check "and an older copy takes its place" eval '[[ $SAID = Done* ]] && is 1000 "Some(Open)"'
+window $P $NEW show
+check "with what was in it" eval '[ "$SAID" = "secret the-secret" ]'
+check "the damaged file is kept" eval '[ -n "$SUM" ] && [ "$(sha256sum <$KEYS/store)" != "$SUM" ] && sha256sum $KEYS/* | grep -q "^${SUM%% *}"'
+check "no recovery key is in the log" eval '! grep -q "$PAPER" /tmp/vdm.log'
+
 cat /tmp/vdm.log
 check "no password in the log" eval '! grep -q "horse\|other-pass" /tmp/vdm.log'
 say over
