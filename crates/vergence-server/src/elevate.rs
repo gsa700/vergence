@@ -7,6 +7,10 @@
 //! the elevate socket). It says what is asked, in vdm's words, and which
 //! program asks, as the kernel named it to vdm. Escape or Cancel declines;
 //! Enter or Allow answers. The lock, if it comes on, is in front of it.
+//!
+//! After the yes vdm may go on with pages of its own (vergence_dm::keys::run):
+//! a recovery key to be written down is shown here and nowhere else, so no
+//! program has it. The prompt is in no screenshot and no recording.
 
 use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
@@ -32,7 +36,11 @@ use vergence_dm::proto::{self, Service, ToVdm};
 use vergence_dm::secret::Secret;
 use vergence_scene::{Color, Point as ScenePoint, Rect as SceneRect, Scene};
 
-use crate::{Server, decor::SceneElement, lock::Heard};
+use crate::{
+    Server,
+    decor::SceneElement,
+    lock::{Heard, Page},
+};
 
 /// What vdm asked to show.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +57,8 @@ pub struct Elevate {
     prompt: String,
     echo: bool,
     message: Option<(String, bool)>,
+    /// What it says after the yes, in place of the question.
+    page: Option<Page>,
     talk: Option<std::sync::mpsc::Sender<Option<Secret>>>,
     /// How many conversations there were: the number of the one going on.
     talks: u64,
@@ -68,6 +78,13 @@ pub struct Elevate {
     shown_at: Option<Instant>,
     /// The window that had the keyboard, given it back when it closes.
     before: Option<crate::win::Win>,
+}
+
+impl Elevate {
+    /// A page with nothing to type.
+    fn only_read(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.key.is_some())
+    }
 }
 
 /// How long the prompt takes nothing after it comes up.
@@ -101,7 +118,8 @@ impl Server {
                     }
                     self.elevate.heard = Some(tx);
                 }
-                tracing::info!("elevate: {who} asks: {what}");
+                // Not what for: it may name one of the person's saved passwords.
+                tracing::info!("elevate: {who} asks");
                 self.close_menu();
                 self.launcher_close();
                 self.session_dialog_close();
@@ -142,6 +160,7 @@ impl Server {
                 e.prompt = "Password".into();
                 e.echo = false;
                 e.message = None;
+                e.page = None;
                 e.talk = None;
                 e.asked = false;
                 e.submit = false;
@@ -157,6 +176,7 @@ impl Server {
         let e = &mut self.elevate;
         e.ask = None;
         e.field = None;
+        e.page = None;
         if let Some(t) = e.talk.take() {
             let _ = t.send(None);
         }
@@ -202,6 +222,9 @@ impl Server {
             // Tab goes round the password, Cancel and Allow; Enter (and
             // Space on a button) does the one with the keyboard. In the
             // password Enter allows, as in any password field.
+            k::KEY_Tab | k::KEY_ISO_Left_Tab if self.elevate.only_read() => {
+                self.elevate.focus = 3 - self.elevate.focus;
+            }
             k::KEY_Tab => self.elevate.focus = (self.elevate.focus + 1) % 3,
             k::KEY_ISO_Left_Tab => self.elevate.focus = (self.elevate.focus + 2) % 3,
             k::KEY_Left | k::KEY_Right | k::KEY_KP_Left | k::KEY_KP_Right if self.elevate.focus != 0 => {
@@ -212,7 +235,7 @@ impl Server {
             }
             k::KEY_space if self.elevate.focus == 2 => self.elevate_submit(),
             k::KEY_Return | k::KEY_KP_Enter => self.elevate_submit(),
-            _ if self.elevate_pause_left() > 0 => {}
+            _ if self.elevate_pause_left() > 0 || self.elevate.only_read() => {}
             k::KEY_BackSpace => {
                 if let Some(f) = self.elevate.field.as_mut() {
                     f.pop_char();
@@ -248,6 +271,11 @@ impl Server {
 
     fn elevate_submit(&mut self) {
         if self.elevate_pause_left() > 0 || self.elevate.waiting {
+            return;
+        }
+        // A page has its question already: nothing typed is no answer to it.
+        let e = &self.elevate;
+        if e.page.is_some() && !e.only_read() && e.field.as_ref().is_none_or(Secret::is_empty) {
             return;
         }
         if self.elevate.talk.is_none() {
@@ -302,12 +330,30 @@ impl Server {
                 e.asked = true;
                 self.elevate_answer();
             }
+            Heard::Page(page) => {
+                let e = &mut self.elevate;
+                e.echo = page.echo;
+                e.field = Secret::new();
+                e.message = None;
+                e.submit = false;
+                e.waiting = false;
+                e.asked = true;
+                e.focus = 0;
+                if page.key.is_some() {
+                    // The Enter of the page before must not take the key away.
+                    e.focus = 2;
+                    e.shown_at = Some(Instant::now());
+                }
+                e.page = Some(page);
+            }
             Heard::Info(t) => self.elevate.message = Some((t, false)),
             Heard::Error(t) => self.elevate.message = Some((t, true)),
             Heard::Done { ok: true, .. } => {
                 tracing::info!("elevate: allowed");
                 return self.elevate_close();
             }
+            // Nothing to try again: vdm says why to who asked.
+            Heard::Done { ok: false, .. } if self.elevate.page.is_some() => return self.elevate_close(),
             Heard::Done { ok: false, wait } => {
                 let e = &mut self.elevate;
                 e.talk = None;
@@ -388,159 +434,39 @@ impl Server {
         let light = self.light_style();
         let accent = self.accent();
         let paused = self.elevate_pause_left();
+        let accent = [accent.r, accent.g, accent.b];
         let e = &self.elevate;
-        let ask = e.ask.clone()?;
-        let dots = e.field.as_ref().map_or(0, |f| f.chars());
-        let shown =
-            if e.echo { e.field.as_ref().map(|f| String::from_utf8_lossy(f.as_bytes()).into_owned()) } else { None };
-        let (prompt, message, waiting) = (e.prompt.clone(), e.message.clone(), e.waiting);
+        let ask = e.ask.as_ref()?;
+        let (title, what, label) = match &e.page {
+            Some(p) => (p.title.clone(), p.words.clone(), p.label.clone()),
+            None => (
+                format!("{} asks for permission", ask.who),
+                ask.what.clone(),
+                format!("{}, to allow it", if e.prompt.is_empty() { "Password" } else { &e.prompt }),
+            ),
+        };
+        let drawn = Drawn {
+            title,
+            what,
+            label,
+            recovery: e.page.as_ref().and_then(|p| p.key.clone()),
+            yes: if e.page.is_some() { "Continue" } else { "Allow" },
+            dots: e.field.as_ref().map_or(0, |f| f.chars()),
+            shown: e.field.as_ref().filter(|_| e.echo).map(|f| String::from_utf8_lossy(f.as_bytes()).into_owned()),
+            message: e.message.clone(),
+            waiting: e.waiting,
+            paused,
+            focus: e.focus,
+            light,
+            accent,
+        };
         let mut hsh = std::collections::hash_map::DefaultHasher::new();
-        let focus = e.focus;
-        (&ask, dots, &shown, &prompt, &message, waiting, paused, light, scale.to_bits(), accent.r, accent.g, accent.b)
-            .hash(&mut hsh);
-        focus.hash(&mut hsh);
+        (&drawn, scale.to_bits()).hash(&mut hsh);
         let key = hsh.finish();
         if self.elevate.picture.as_ref().map(|(k, ..)| *k) != Some(key) {
-            let s = vergence_look::shelf_look(light);
-            let ink = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
-            let face = fonts.face("sans-serif", 400, false)?;
-            let bold = fonts.face("sans-serif", 600, false).unwrap_or(face);
-            // What is asked, wrapped to the panel.
-            let pad = 22.0f32;
-            let mut lines: Vec<String> = Vec::new();
-            for word in ask.what.split_whitespace() {
-                match lines.last_mut() {
-                    Some(l) if fonts.layout(face, 13.5, &format!("{l} {word}")).1 <= W - 2.0 * pad => {
-                        l.push(' ');
-                        l.push_str(word);
-                    }
-                    _ => lines.push(word.to_string()),
-                }
-            }
-            let what_top = 58.0f32;
-            let field_top = what_top + lines.len() as f32 * 19.0 + 30.0;
-            let h = field_top + 120.0;
-            let mut scene = Scene::new(W, h);
-            scene.fill_rounded(SceneRect::new(0.0, 0.0, W, h), vergence_look::RADIUS * 2.0, ink(s.menu));
-            scene.stroke(SceneRect::new(0.0, 0.0, W, h), vergence_look::RADIUS * 2.0, vergence_look::EDGE, ink(s.edge));
-            let m = fonts.metrics(bold, 16.0);
-            vergence_render::text(
-                &mut scene,
-                fonts,
-                bold,
-                16.0,
-                ink(s.menu_ink),
-                ScenePoint::new(pad, (22.0 + m.ascent).round()),
-                &format!("{} asks for permission", ask.who),
-            );
-            let m = fonts.metrics(face, 13.5);
-            for (i, l) in lines.iter().enumerate() {
-                vergence_render::text(
-                    &mut scene,
-                    fonts,
-                    face,
-                    13.5,
-                    ink(s.menu_ink),
-                    ScenePoint::new(pad, (what_top + i as f32 * 19.0 + m.ascent).round()),
-                    l,
-                );
-            }
-            let m = fonts.metrics(face, 12.0);
-            vergence_render::text(
-                &mut scene,
-                fonts,
-                face,
-                12.0,
-                ink(s.menu_ink_off),
-                ScenePoint::new(pad, (field_top - 18.0 + m.ascent).round()),
-                &format!("{prompt}, to allow it (an administrator's own):"),
-            );
-            let field = SceneRect::new(pad, field_top, W - 2.0 * pad, 32.0);
-            scene.fill_rounded(
-                field,
-                vergence_look::RADIUS,
-                if paused > 0 { Color::rgba(s.field.0, s.field.1, s.field.2, 110) } else { ink(s.field) },
-            );
-            scene.stroke(
-                field,
-                vergence_look::RADIUS,
-                vergence_look::EDGE,
-                if paused > 0 || focus != 0 { ink(s.edge) } else { accent },
-            );
-            match &shown {
-                Some(t) => {
-                    let m = fonts.metrics(face, 14.0);
-                    vergence_render::text(
-                        &mut scene,
-                        fonts,
-                        face,
-                        14.0,
-                        ink(s.menu_ink),
-                        ScenePoint::new(
-                            field.x + 12.0,
-                            (field.y + (field.h - m.ascent - m.descent) / 2.0 + m.ascent).round(),
-                        ),
-                        t,
-                    );
-                }
-                None => {
-                    for i in 0..dots.min(28) {
-                        scene.fill_rounded(
-                            SceneRect::new(field.x + 14.0 + i as f32 * 12.0, field.y + field.h / 2.0 - 4.0, 8.0, 8.0),
-                            4.0,
-                            ink(s.menu_ink),
-                        );
-                    }
-                }
-            }
-            let (msg, bad) = match (&message, waiting) {
-                _ if paused > 0 => (format!("Try again in {paused} s"), true),
-                (_, true) => ("Checking…".to_string(), false),
-                (Some((m, bad)), _) => (m.clone(), *bad),
-                (None, _) => (String::new(), false),
-            };
-            let m = fonts.metrics(face, 12.0);
-            vergence_render::text(
-                &mut scene,
-                fonts,
-                face,
-                12.0,
-                if bad { Color::rgb(0xd9, 0x3f, 0x3f) } else { ink(s.menu_ink_off) },
-                ScenePoint::new(pad, (field_top + 44.0 + m.ascent).round()),
-                &msg,
-            );
-            // Cancel and Allow, Allow the default (Enter), at the bottom right.
-            let (bw, bh, gap) = (104.0f32, 32.0f32, 10.0f32);
-            let row_y = h - pad - bh;
-            for (i, label) in ["Cancel", "Allow"].iter().enumerate() {
-                let r = SceneRect::new(W - pad - 2.0 * bw - gap + i as f32 * (bw + gap), row_y, bw, bh);
-                let (ground, text) =
-                    if i == 1 { (accent, Color::rgb(0xff, 0xff, 0xff)) } else { (ink(s.tile), ink(s.tile_ink)) };
-                scene.fill_rounded(r, vergence_look::RADIUS, ground);
-                if focus as usize == i + 1 {
-                    scene.stroke(
-                        SceneRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0),
-                        vergence_look::RADIUS + 2.0,
-                        2.0,
-                        ink(s.menu_ink),
-                    );
-                }
-                let lw = fonts.layout(face, 13.5, label).1;
-                let lm = fonts.metrics(face, 13.5);
-                vergence_render::text(
-                    &mut scene,
-                    fonts,
-                    face,
-                    13.5,
-                    text,
-                    ScenePoint::new(
-                        (r.x + (r.w - lw) / 2.0).round(),
-                        (r.y + (r.h - lm.ascent - lm.descent) / 2.0 + lm.ascent).round(),
-                    ),
-                    label,
-                );
-            }
+            let scene = drawn.scene(fonts)?;
+            let h = scene.height;
             let p = vergence_render::Cpu::new().render(&scene, fonts, scale as f32, Color::rgba(0, 0, 0, 0)).ok()?;
             let buffer = MemoryRenderBuffer::from_slice(
                 &p.data,
@@ -580,6 +506,193 @@ impl Server {
     }
 }
 
+/// What the panel shows, whole: the same again needs no new picture.
+#[derive(Hash)]
+struct Drawn {
+    title: String,
+    what: String,
+    label: String,
+    /// The recovery key, in the field's place.
+    recovery: Option<proto::ShownKey>,
+    yes: &'static str,
+    /// What is typed: how much of it, or itself where that is wanted.
+    dots: usize,
+    shown: Option<String>,
+    message: Option<(String, bool)>,
+    waiting: bool,
+    paused: u64,
+    focus: u8,
+    light: bool,
+    accent: [u8; 3],
+}
+
+impl Drawn {
+    fn accent(&self) -> Color {
+        let [r, g, b] = self.accent;
+        Color::rgb(r, g, b)
+    }
+
+    fn scene(&self, fonts: &mut vergence_text::Fonts) -> Option<Scene> {
+        let Drawn { title, what, label, recovery, yes, dots, shown, message, .. } = self;
+        let (waiting, paused, focus, light, dots) = (self.waiting, self.paused, self.focus, self.light, *dots);
+        let s = vergence_look::shelf_look(light);
+        let ink = |c: vergence_look::Rgb| Color::rgb(c.0, c.1, c.2);
+        let face = fonts.face("sans-serif", 400, false)?;
+        let bold = fonts.face("sans-serif", 600, false).unwrap_or(face);
+        // What is asked, wrapped to the panel.
+        let pad = 22.0f32;
+        let mut lines: Vec<String> = Vec::new();
+        for word in what.split_whitespace() {
+            match lines.last_mut() {
+                Some(l) if fonts.layout(face, 13.5, &format!("{l} {word}")).1 <= W - 2.0 * pad => {
+                    l.push(' ');
+                    l.push_str(word);
+                }
+                _ => lines.push(word.to_string()),
+            }
+        }
+        let what_top = 58.0f32;
+        let field_top = what_top + lines.len() as f32 * 19.0 + 30.0;
+        // The key takes the field's place, in two lines.
+        let h = field_top + if recovery.is_some() { 134.0 } else { 120.0 };
+        let mut scene = Scene::new(W, h);
+        scene.fill_rounded(SceneRect::new(0.0, 0.0, W, h), vergence_look::RADIUS * 2.0, ink(s.menu));
+        scene.stroke(SceneRect::new(0.0, 0.0, W, h), vergence_look::RADIUS * 2.0, vergence_look::EDGE, ink(s.edge));
+        let m = fonts.metrics(bold, 16.0);
+        vergence_render::text(
+            &mut scene,
+            fonts,
+            bold,
+            16.0,
+            ink(s.menu_ink),
+            ScenePoint::new(pad, (22.0 + m.ascent).round()),
+            title,
+        );
+        let m = fonts.metrics(face, 13.5);
+        for (i, l) in lines.iter().enumerate() {
+            vergence_render::text(
+                &mut scene,
+                fonts,
+                face,
+                13.5,
+                ink(s.menu_ink),
+                ScenePoint::new(pad, (what_top + i as f32 * 19.0 + m.ascent).round()),
+                l,
+            );
+        }
+        if let Some(key) = recovery {
+            // Letters of one width, in two lines of three groups.
+            let mono = fonts.face("monospace", 400, false).unwrap_or(face);
+            let groups: Vec<&str> = key.text().split('-').collect();
+            let m = fonts.metrics(mono, 20.0);
+            for (i, row) in groups.chunks(3).enumerate() {
+                let row = row.join("-");
+                let w = fonts.layout(mono, 20.0, &row).1;
+                let y = field_top - 12.0 + i as f32 * 33.0 + m.ascent;
+                let at = ScenePoint::new(((W - w) / 2.0).round(), y.round());
+                vergence_render::text(&mut scene, fonts, mono, 20.0, ink(s.menu_ink), at, &row);
+            }
+        } else {
+            let m = fonts.metrics(face, 12.0);
+            vergence_render::text(
+                &mut scene,
+                fonts,
+                face,
+                12.0,
+                ink(s.menu_ink_off),
+                ScenePoint::new(pad, (field_top - 18.0 + m.ascent).round()),
+                &format!("{label}:"),
+            );
+            let field = SceneRect::new(pad, field_top, W - 2.0 * pad, 32.0);
+            scene.fill_rounded(
+                field,
+                vergence_look::RADIUS,
+                if paused > 0 { Color::rgba(s.field.0, s.field.1, s.field.2, 110) } else { ink(s.field) },
+            );
+            scene.stroke(
+                field,
+                vergence_look::RADIUS,
+                vergence_look::EDGE,
+                if paused > 0 || focus != 0 { ink(s.edge) } else { self.accent() },
+            );
+            match shown {
+                Some(t) => {
+                    let m = fonts.metrics(face, 14.0);
+                    vergence_render::text(
+                        &mut scene,
+                        fonts,
+                        face,
+                        14.0,
+                        ink(s.menu_ink),
+                        ScenePoint::new(
+                            field.x + 12.0,
+                            (field.y + (field.h - m.ascent - m.descent) / 2.0 + m.ascent).round(),
+                        ),
+                        t,
+                    );
+                }
+                None => {
+                    for i in 0..dots.min(28) {
+                        scene.fill_rounded(
+                            SceneRect::new(field.x + 14.0 + i as f32 * 12.0, field.y + field.h / 2.0 - 4.0, 8.0, 8.0),
+                            4.0,
+                            ink(s.menu_ink),
+                        );
+                    }
+                }
+            }
+        }
+        let (msg, bad) = match (message, waiting) {
+            _ if paused > 0 => (format!("Try again in {paused} s"), true),
+            (_, true) => ("Checking…".to_string(), false),
+            (Some((m, bad)), _) => (m.clone(), *bad),
+            (None, _) => (String::new(), false),
+        };
+        let m = fonts.metrics(face, 12.0);
+        vergence_render::text(
+            &mut scene,
+            fonts,
+            face,
+            12.0,
+            if bad { Color::rgb(0xd9, 0x3f, 0x3f) } else { ink(s.menu_ink_off) },
+            ScenePoint::new(pad, (h - 76.0 + m.ascent).round()),
+            &msg,
+        );
+        // Cancel and Allow, Allow the default (Enter), at the bottom right.
+        let (bw, bh, gap) = (104.0f32, 32.0f32, 10.0f32);
+        let row_y = h - pad - bh;
+        for (i, label) in ["Cancel", *yes].iter().enumerate() {
+            let r = SceneRect::new(W - pad - 2.0 * bw - gap + i as f32 * (bw + gap), row_y, bw, bh);
+            let (ground, text) =
+                if i == 1 { (self.accent(), Color::rgb(0xff, 0xff, 0xff)) } else { (ink(s.tile), ink(s.tile_ink)) };
+            scene.fill_rounded(r, vergence_look::RADIUS, ground);
+            if focus as usize == i + 1 {
+                scene.stroke(
+                    SceneRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0),
+                    vergence_look::RADIUS + 2.0,
+                    2.0,
+                    ink(s.menu_ink),
+                );
+            }
+            let lw = fonts.layout(face, 13.5, label).1;
+            let lm = fonts.metrics(face, 13.5);
+            vergence_render::text(
+                &mut scene,
+                fonts,
+                face,
+                13.5,
+                text,
+                ScenePoint::new(
+                    (r.x + (r.w - lw) / 2.0).round(),
+                    (r.y + (r.h - lm.ascent - lm.descent) / 2.0 + lm.ascent).round(),
+                ),
+                label,
+            );
+        }
+        Some(scene)
+    }
+}
+
 /// Tell vdm the person said no to prompt `id` (in a thread: vdm answers nothing).
 fn decline(id: u128) {
     let _ = std::thread::Builder::new().name("elevate-no".into()).spawn(move || {
@@ -588,4 +701,65 @@ fn decline(id: u128) {
             let _ = proto::send_to_vdm(&mut s, &ToVdm::Decline(id));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(title: &str, what: &str, label: &str) -> Drawn {
+        Drawn {
+            title: title.into(),
+            what: what.into(),
+            label: label.into(),
+            recovery: None,
+            yes: "Continue",
+            dots: 0,
+            shown: None,
+            message: None,
+            waiting: false,
+            paused: 0,
+            focus: 0,
+            light: false,
+            accent: [0x3d, 0x7e, 0xff],
+        }
+    }
+
+    /// Every page has its room. The prompt is in no screenshot, so this is
+    /// where to see it: VERGENCE_PICTURES names a folder for the pictures.
+    #[test]
+    fn pages_drawn() {
+        let mut fonts = vergence_text::Fonts::system();
+        let words = "Keep it on paper, away from this computer. It opens your passwords without your login password. \
+                     It is shown only now, and nobody can find it for you later. Next, you type it once, so a slip of \
+                     the pen shows now.";
+        let key = "K7QMX-2XWP4-9RTDC-H4VN8-C6JYW-3GKSA";
+        let ask = Drawn {
+            yes: "Allow",
+            dots: 9,
+            ..page("Passwords asks for permission", "Show the password of “Example Shop”", "Password, to allow it")
+        };
+        let mut write = page("Write down your recovery key", words, "");
+        write.recovery = proto::ShownKey::new(key.as_bytes());
+        write.focus = 2;
+        assert!(write.recovery.is_some());
+        let mut back = page("Type your recovery key", "From the paper.", "Recovery key");
+        back.shown = Some(key.into());
+        for (name, mut p) in [("ask", ask), ("write", write), ("back", back)] {
+            for light in [false, true] {
+                p.light = light;
+                let Some(scene) = p.scene(&mut fonts) else { return eprintln!("no fonts here: not drawn") };
+                let picture =
+                    vergence_render::Cpu::new().render(&scene, &mut fonts, 2.0, Color::rgba(0, 0, 0, 0)).unwrap();
+                assert_eq!((picture.width, picture.height), (2 * W as u32, (2.0 * scene.height) as u32));
+                if let Some(to) = std::env::var_os("VERGENCE_PICTURES") {
+                    let name = format!("elevate-{name}-{}.png", if light { "light" } else { "dark" });
+                    let file = std::fs::File::create(std::path::Path::new(&to).join(name)).unwrap();
+                    let mut enc = png::Encoder::new(file, picture.width, picture.height);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.write_header().unwrap().write_image_data(&picture.data).unwrap();
+                }
+            }
+        }
+    }
 }

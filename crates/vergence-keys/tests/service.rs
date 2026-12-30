@@ -12,8 +12,10 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vergence_dm::keys::{self, Ask, Channel, Message, State, Yes, now};
-use vergence_keys::{Hardening, Key, RecoveryKey, Store};
+use vergence_dm::keys::window::{Edit, FromService, Link, Part, Put, ToService};
+use vergence_dm::keys::{self, Ask, Channel, Message, Purpose, Refusal, Shown, State, Want, Yes, now};
+use vergence_dm::secret::Wiping;
+use vergence_keys::{Hardening, Key, RecoveryKey, Store, Unlock};
 
 unsafe extern "C" {
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
@@ -125,6 +127,50 @@ impl Service {
     fn desk(&self) -> UnixStream {
         self.vdm().send(&Message::Desk(std::process::id())).unwrap();
         UnixStream::connect(self.socket()).unwrap()
+    }
+
+    /// A window, once vdm has said that it is one; what it is told first.
+    fn window(&self) -> (Link, State) {
+        let mut w = Link::connect(&self.socket()).unwrap();
+        w.stream().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let Message::Look { number, process } = self.hear() else { panic!() };
+        assert_eq!(process, std::process::id());
+        self.vdm().send(&Message::Looked { number, window: true }).unwrap();
+        assert_eq!(w.read().unwrap(), (0, FromService::Hello(1)));
+        let (0, FromService::State { state, read_only: false }) = w.read().unwrap() else { panic!() };
+        (w, state)
+    }
+
+    fn want(&self) -> Want {
+        let Message::Want(w) = self.hear() else { panic!() };
+        w
+    }
+
+    /// An open store, the desk that keeps it so, and a window.
+    fn open(&self) -> (UnixStream, Link) {
+        let desk = self.desk();
+        keys::ask(&desk, Ask::Unlocked).unwrap();
+        self.yes(&[PASSWORD]);
+        self.until(State::Open);
+        let (w, state) = self.window();
+        assert_eq!(state, State::Open);
+        (desk, w)
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.home.join(".local/share/vergence/keys")
+    }
+
+    /// vdm's yes to making a store: this end of the line to the service, where
+    /// the login password has been said.
+    fn talk(&self, number: u64, password: &[u8]) -> Channel {
+        let (ours, theirs) = keys::channel().unwrap();
+        self.vdm().send(&Message::Talk { number, line: theirs }).unwrap();
+        let mut y = Yes::new(now()).unwrap();
+        y.account_mut().copy_from_slice(&ACCOUNT);
+        y.push(password);
+        ours.send(&Message::Yes(y)).unwrap();
+        ours
     }
 
     /// Waits for the end, and says whether it was a clean one.
@@ -265,6 +311,346 @@ fn shut_in() {
     assert!(std::fs::read_dir(of("fd")).is_err(), "its descriptors can be seen");
 }
 
+fn ask(w: &mut Link, n: u32, m: ToService) -> FromService {
+    w.say(n, &m).unwrap();
+    loop {
+        match w.read().unwrap() {
+            (got, m) if got == n => return m,
+            (0, FromService::State { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn shop(password: &str) -> Put {
+    Put {
+        kind: 1,
+        name: "Example Shop".into(),
+        place: "https://shop.example".into(),
+        user: "someone".into(),
+        password: Edit::Set(Wiping(password.as_bytes().to_vec())),
+        ..Put::default()
+    }
+}
+
+fn add(w: &mut Link, p: Put) -> [u8; 16] {
+    let FromService::Done(Some(id)) = ask(w, 90, ToService::Put(p)) else { panic!() };
+    id
+}
+
+fn refused(why: Refusal) -> FromService {
+    FromService::Refused { why, wait: 0 }
+}
+
+fn list(w: &mut Link) -> Vec<keys::window::Entry> {
+    let mut all = Vec::new();
+    loop {
+        let FromService::Page { from, of, entries, .. } = ask(w, 91, ToService::List(all.len() as u32)) else {
+            panic!()
+        };
+        assert_eq!(from as usize, all.len());
+        all.extend(entries);
+        if all.len() == of as usize {
+            return all;
+        }
+    }
+}
+
+const SHOW: fn([u8; 16]) -> ToService = |id| ToService::Secret { id, part: Part::Password, purpose: Purpose::Show };
+
+#[test]
+fn entries_put_changed_and_removed() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, mut w) = s.open();
+    assert!(list(&mut w).is_empty());
+    let id = add(&mut w, shop("first"));
+    for n in 0..400 {
+        add(&mut w, Put { name: format!("{n} {}", "x".repeat(200)), ..shop("p") });
+    }
+    let all = list(&mut w);
+    assert_eq!(all.len(), 401);
+    let e = &all[0];
+    assert_eq!((e.id, e.name.as_str(), e.user.as_str()), (id, "Example Shop", "someone"));
+    assert!(e.has_password && !e.has_note && e.made > 0 && e.changed >= e.made && e.used == 0);
+    // Changed without its password being known; the kind too.
+    let p =
+        Put { id: Some(id), kind: 2, name: "Shop".into(), note: Edit::Set(Wiping(b"n".to_vec())), ..Put::default() };
+    assert_eq!(ask(&mut w, 1, ToService::Put(p)), FromService::Done(Some(id)));
+    let e = &list(&mut w)[0];
+    assert_eq!((e.kind, e.name.as_str(), e.place.as_str(), e.has_password, e.has_note), (2, "Shop", "", true, true));
+    let nobody = Put { id: Some([1; 16]), ..shop("x") };
+    assert_eq!(ask(&mut w, 2, ToService::Put(nobody)), refused(Refusal::Gone));
+    assert_eq!(ask(&mut w, 3, ToService::Remove(id)), FromService::Done(None));
+    assert_eq!(ask(&mut w, 4, ToService::Remove(id)), refused(Refusal::Gone));
+    assert_eq!(list(&mut w).len(), 400);
+    // Another program is not a window, and a closed store has nothing to say.
+    assert!(s.vdm().receive().unwrap().is_none(), "none of this asks the person");
+    s.vdm().send(&Message::Close).unwrap();
+    assert!(matches!(s.hear(), Message::Closed));
+    assert_eq!(w.read().unwrap(), (0, FromService::State { state: State::Closed, read_only: false }));
+    assert_eq!(ask(&mut w, 5, ToService::List(0)), refused(Refusal::Closed));
+    assert_eq!(ask(&mut w, 6, ToService::Put(shop("x"))), refused(Refusal::Closed));
+}
+
+#[test]
+fn a_secret_takes_a_yes_each_time() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    let id = add(&mut w, shop("the secret"));
+    let secret = |n| (n, FromService::Secret { password: Wiping(b"the secret".to_vec()), note: Wiping::default() });
+    w.say(1, &SHOW(id)).unwrap();
+    let want = s.want();
+    assert_eq!((want.purpose, want.name.as_str(), want.process), (Purpose::Show, "Example Shop", std::process::id()));
+    // Another of the same window's, and another window's, meanwhile.
+    assert_eq!(ask(&mut w, 2, SHOW(id)), refused(Refusal::Busy));
+    let (mut other, _) = s.window();
+    assert_eq!(ask(&mut other, 2, SHOW(id)), refused(Refusal::Busy));
+    s.vdm().send(&Message::Granted(want.number.wrapping_add(1))).unwrap();
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(w.read().unwrap(), secret(1));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert!(list(&mut w)[0].used > 0, "and nothing before it: once is once");
+    assert_eq!(list(&mut other).len(), 1);
+    // A no, with its reason.
+    w.say(3, &ToService::Secret { id, part: Part::Password, purpose: Purpose::Copy }).unwrap();
+    let want = s.want();
+    assert_eq!(want.purpose, Purpose::Copy);
+    s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Declined, wait: 10 }).unwrap();
+    assert_eq!(w.read().unwrap(), (3, FromService::Refused { why: Refusal::Declined, wait: 10 }));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    // Renamed while the prompt named it: not what the person said yes to.
+    w.say(4, &SHOW(id)).unwrap();
+    let want = s.want();
+    let renamed = Put { id: Some(id), name: "Another".into(), password: Edit::Keep, ..shop("") };
+    assert_eq!(ask(&mut other, 5, ToService::Put(renamed)), FromService::Done(Some(id)));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(w.read().unwrap(), (4, refused(Refusal::Gone)));
+    // No such secret: the person is not asked.
+    assert_eq!(
+        ask(&mut w, 6, ToService::Secret { id, part: Part::Note, purpose: Purpose::Show }),
+        refused(Refusal::Gone)
+    );
+    // Given up; vdm is told, and a yes that comes after gives nothing.
+    w.say(7, &SHOW(id)).unwrap();
+    let want = s.want();
+    w.say(8, &ToService::Cancel).unwrap();
+    assert_eq!(w.read().unwrap(), (7, refused(Refusal::Declined)));
+    assert_eq!(w.read().unwrap(), (8, FromService::Done(None)));
+    assert!(matches!(s.hear(), Message::Drop(n) if n == want.number));
+    assert_eq!(ask(&mut w, 9, SHOW(id)), refused(Refusal::Busy), "until vdm has answered");
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    // The window goes; the next one gets nothing of its.
+    w.say(10, &SHOW(id)).unwrap();
+    let want = s.want();
+    drop(w);
+    assert!(matches!(s.hear(), Message::Drop(n) if n == want.number));
+    let (mut w, _) = s.window();
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(list(&mut w).len(), 1);
+    // A lock while the prompt is up.
+    w.say(11, &SHOW(id)).unwrap();
+    let want = s.want();
+    keys::ask(&desk, Ask::Locked).unwrap();
+    assert_eq!(w.read().unwrap(), (11, refused(Refusal::Closed)));
+    assert!(matches!(s.hear(), Message::Drop(n) if n == want.number));
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(list(&mut w).len(), 1, "a yes from before the lock");
+}
+
+#[test]
+fn only_the_installed_window() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, _w) = s.open();
+    let mut w = Link::connect(&s.socket()).unwrap();
+    w.say(1, &ToService::List(0)).unwrap();
+    let Message::Look { number, .. } = s.hear() else { panic!() };
+    // Not answered before vdm has.
+    w.stream().set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    assert!(w.read().is_err());
+    s.vdm().send(&Message::Looked { number: number + 1, window: true }).unwrap();
+    assert!(w.read().is_err(), "an answer about another");
+    s.vdm().send(&Message::Looked { number, window: false }).unwrap();
+    w.stream().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(w.read().unwrap(), (0, refused(Refusal::NotHere)));
+    assert!(w.read().is_err());
+    // Many at once: vdm is asked about one at a time.
+    let mut many: Vec<Link> = (0..5).map(|_| Link::connect(&s.socket()).unwrap()).collect();
+    for _ in 0..5 {
+        let Message::Look { number, .. } = s.hear() else { panic!() };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(s.vdm().receive().unwrap().is_none());
+        s.vdm().send(&Message::Looked { number, window: true }).unwrap();
+    }
+    for w in &mut many {
+        assert_eq!(w.read().unwrap(), (0, FromService::Hello(1)));
+    }
+    // Before it says hello; another version is told which this is.
+    let mut w = Link::connect(&s.socket()).unwrap();
+    drop(s.hear());
+    let mut raw = UnixStream::connect(s.socket()).unwrap();
+    raw.write_all(&ToService::List(0).to_bytes(1)).unwrap();
+    assert_eq!(raw.read(&mut [0; 9]).unwrap_or(0), 0);
+    let mut raw = UnixStream::connect(s.socket()).unwrap();
+    raw.write_all(&ToService::Hello(9).to_bytes(0)).unwrap();
+    let mut got = Vec::new();
+    let _ = raw.read_to_end(&mut got);
+    assert_eq!(got, FromService::Hello(1).to_bytes(0).to_vec());
+    w.stream().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    assert!(w.read().is_err());
+}
+
+/// One that asks and never reads holds nobody up, and a store that closes
+/// leaves no secret waiting for it.
+#[test]
+fn a_window_that_does_not_read() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, mut w) = s.open();
+    for n in 0..300 {
+        add(&mut w, Put { name: format!("{n}"), place: "p".repeat(1000), ..shop("p") });
+    }
+    let (mut idle, _) = s.window();
+    idle.stream().set_nonblocking(true).unwrap();
+    let start = Instant::now();
+    let mut said = 0;
+    while start.elapsed() < Duration::from_secs(2) && idle.say(said, &ToService::List(0)).is_ok() {
+        said += 1;
+    }
+    let start = Instant::now();
+    assert_eq!(list(&mut w).len(), 300);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_store_made_in_the_prompt() {
+    let s = Service::start(None);
+    let desk = s.desk();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    let (mut w, state) = s.window();
+    assert_eq!(state, State::None);
+    let made = || std::fs::read_dir(s.folder()).unwrap().count() > 0;
+    assert_eq!(ask(&mut w, 1, ToService::SetUp(Purpose::Change)), refused(Refusal::Gone));
+    // Given up at the paper: nothing was made.
+    w.say(2, &ToService::SetUp(Purpose::Make)).unwrap();
+    let want = s.want();
+    assert_eq!((want.purpose, want.name.as_str()), (Purpose::Make, ""));
+    let next = |line: &Channel| line.wait(Duration::from_secs(20)).unwrap().expect("a word");
+    let line = s.talk(want.number, PASSWORD);
+    let Message::Paper(first) = next(&line) else { panic!() };
+    line.send(&Message::Failed(Refusal::Declined)).unwrap();
+    drop(line);
+    s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Trouble, wait: 0 }).unwrap();
+    assert_eq!(w.read().unwrap(), (2, refused(Refusal::Declined)), "the reason is the line's");
+    assert!(!made());
+    // Locked at the paper: the same, and the line ends at once.
+    w.say(3, &ToService::SetUp(Purpose::Make)).unwrap();
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Paper(_)));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    assert_eq!(w.read().unwrap(), (3, refused(Refusal::Closed)));
+    assert!(line.wait(Duration::from_secs(5)).is_err());
+    assert!(matches!(s.hear(), Message::Drop(n) if n == want.number));
+    s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Closed, wait: 0 }).unwrap();
+    assert_eq!(ask(&mut w, 4, ToService::SetUp(Purpose::Make)), refused(Refusal::Closed), "nobody at the desk");
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    assert!(!made());
+    // Made, after a slip of the pen.
+    w.say(5, &ToService::SetUp(Purpose::Make)).unwrap();
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    let Message::Paper(paper) = next(&line) else { panic!() };
+    assert_ne!(paper.0.as_bytes(), first.0.as_bytes(), "another key each time");
+    line.send(&Message::Typed(first)).unwrap();
+    assert!(matches!(next(&line), Message::Again));
+    assert!(!made() && s.state() == State::None);
+    let text = String::from_utf8(paper.0.as_bytes().to_vec()).unwrap().to_lowercase().replace('-', " ");
+    line.send(&Message::Typed(Shown::new(text.as_bytes()).unwrap())).unwrap();
+    assert!(matches!(next(&line), Message::Made));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    s.until(State::Open);
+    let mut said = [w.read().unwrap(), w.read().unwrap()];
+    said.sort_by_key(|(n, _)| *n);
+    let open = FromService::State { state: State::Open, read_only: false };
+    assert_eq!(said, [(0, open), (5, FromService::Done(None))]);
+    add(&mut w, shop("kept"));
+    assert_eq!(ask(&mut w, 6, ToService::SetUp(Purpose::Make)), refused(Refusal::Exists));
+    // It opens with the login password, and with the paper.
+    keys::ask(&desk, Ask::Locked).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    let key = RecoveryKey::parse(paper.0.as_bytes()).unwrap();
+    s.vdm().send(&Message::Close).unwrap();
+    assert!(matches!(s.hear(), Message::Closed));
+    assert_eq!(Store::open(&s.folder(), Unlock::Recovery(&key)).unwrap().entries().len(), 1);
+}
+
+#[test]
+fn the_login_password_was_changed() {
+    const NEW: &[u8] = b"battery staple";
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    add(&mut w, shop("kept"));
+    let again = |password: &[u8], state| {
+        keys::ask(&desk, Ask::Locked).unwrap();
+        assert_ne!(s.state(), State::Open);
+        keys::ask(&desk, Ask::Unlocked).unwrap();
+        s.state();
+        s.yes(&[password]);
+        s.until(state);
+    };
+    again(NEW, State::OtherPassword);
+    let next = |line: &Channel| line.wait(Duration::from_secs(20)).unwrap().expect("a word");
+    let typed = |line: &Channel, t: &[u8]| line.send(&Message::Typed(Shown::new(t).unwrap())).unwrap();
+    // By the old password: a new recovery key.
+    let say = |w: &mut Link, n| {
+        w.say(n, &ToService::SetUp(Purpose::Change)).unwrap();
+        let want = s.want();
+        assert_eq!(want.purpose, Purpose::Change);
+        want.number
+    };
+    let done = |w: &mut Link, n, number| {
+        s.vdm().send(&Message::Granted(number)).unwrap();
+        while !matches!(w.read().unwrap(), (got, FromService::Done(None)) if got == n) {}
+        s.until(State::Open);
+        assert_eq!(list(w).len(), 1);
+    };
+    let number = say(&mut w, 1);
+    let line = s.talk(number, NEW);
+    assert!(matches!(next(&line), Message::Old));
+    typed(&line, b"not this");
+    assert!(matches!(next(&line), Message::Again));
+    typed(&line, PASSWORD);
+    let Message::Paper(paper) = next(&line) else { panic!() };
+    assert_eq!(s.state(), State::OtherPassword, "nothing is written yet");
+    typed(&line, paper.0.as_bytes());
+    assert!(matches!(next(&line), Message::Made));
+    done(&mut w, 1, number);
+    again(PASSWORD, State::OtherPassword);
+    again(NEW, State::Open);
+    // By that recovery key, which stays the one there is.
+    again(PASSWORD, State::OtherPassword);
+    let number = say(&mut w, 2);
+    let line = s.talk(number, PASSWORD);
+    assert!(matches!(next(&line), Message::Old));
+    typed(&line, RecoveryKey::random().unwrap().to_text().unwrap().to_vec().as_slice());
+    assert!(matches!(next(&line), Message::Again));
+    typed(&line, paper.0.as_bytes());
+    assert!(matches!(next(&line), Message::Made));
+    done(&mut w, 2, number);
+    again(PASSWORD, State::Open);
+    s.vdm().send(&Message::Close).unwrap();
+    while !matches!(s.hear(), Message::Closed) {}
+    let key = RecoveryKey::parse(paper.0.as_bytes()).unwrap();
+    assert!(Store::open(&s.folder(), Unlock::Recovery(&key)).is_ok());
+}
+
 #[test]
 fn nonsense_on_the_socket() {
     let s = Service::start(Some(QUICK));
@@ -275,6 +661,37 @@ fn nonsense_on_the_socket() {
         let mut c = UnixStream::connect(s.socket()).unwrap();
         let _ = c.write_all(&data);
     }
+    // The window's words, broken in every way. First the end of what was sent
+    // above: some of it said, as this process, that the desk is locked.
+    std::thread::sleep(Duration::from_millis(300));
+    let (_desk, mut w) = s.open();
+    let id = add(&mut w, shop("p"));
+    let good = [ToService::List(0), ToService::Put(shop("x")), ToService::Remove([1; 16]), ToService::Cancel, SHOW(id)];
+    for _ in 0..vergence_fuzz::iters(300) {
+        let mut data = good[rng.below(good.len())].to_bytes(7)[1..].to_vec();
+        for _ in 0..=rng.below(3) {
+            vergence_fuzz::mutate_once(&mut rng, &mut data);
+        }
+        // Not a display server's, which could close the store.
+        data.insert(0, keys::window::MARK);
+        vergence_fuzz::trying("keys-window-socket", &data);
+        let (mut c, _) = s.window();
+        let _ = c.stream().write_all(&data);
+        // Read to the end of it, or for a moment.
+        let _ = c.say(8, &ToService::Cancel);
+        c.stream().set_read_timeout(Some(Duration::from_millis(3))).unwrap();
+        while c.read().is_ok() {}
+        drop(c);
+        std::thread::sleep(Duration::from_millis(1));
+        while let Some(m) = s.vdm().receive().unwrap() {
+            if let Message::Want(w) = m {
+                s.vdm().send(&Message::Refused { number: w.number, why: Refusal::Declined, wait: 0 }).unwrap();
+            }
+        }
+    }
+    assert!(!list(&mut w).is_empty());
+    s.vdm().send(&Message::Close).unwrap();
+    while !matches!(s.hear(), Message::Closed) {}
     // Another version: let go, not answered.
     let mut c = UnixStream::connect(s.socket()).unwrap();
     c.write_all(&[keys::VERSION + 1, 1]).unwrap();

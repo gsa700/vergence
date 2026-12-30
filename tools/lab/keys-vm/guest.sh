@@ -73,9 +73,70 @@ worker
 check "the login's process forgot the password" search $W
 check "vdm never had it" search $DAEMON
 
-check "a store is made" eval 'SAID=$($LOOK create /home/tester $PW 2>&1); [ "$SAID" = made ]'
-check "it is closed" is 1000 "Some(Closed)"
+# The window, and what it asks the person for. WINDOW ANSWERS WORDS.
+P=/usr/bin/vergence-passwords
+window() { tell desk-1000 "window $*"; }
+asked() { [ "$(cat /tmp/asked-1000 2>/dev/null)" = "$1" ]; }
+KEYS=/home/tester/.local/share/vergence/keys
+# The empty file it takes its lock on may be there.
+nothing_made() { local l=$(ls -A $KEYS 2>&1 | grep -vx lock); [ -z "$l" ] || { SAID="$SAID; in the folder: $l"; false; }; }
+# A no makes the next request wait.
+rest() { sleep 11; }
+window $P $PW make
+check "nothing is made while the desk is locked" eval '[[ $SAID = *Closed* ]]'
 check "the desk says unlocked" says "Some(true)" desk-1000 unlocked
+window /usr/bin/another $PW make
+check "a program that is not the window is refused" eval '[[ $SAID = *NotHere* ]]'
+SAID=$(as 1000 $P window make)
+check "and the window started outside the session" eval '[[ $SAID = *NotHere* ]]'
+check "and nothing of it reached a prompt" eval '[ ! -e /tmp/asked-1000 ]'
+window $P $PW,not-the-same make
+check "another word than PAM took makes no store" eval '[[ $SAID = *Declined* ]] && nothing_made'
+check "the prompt said what for" eval '[[ $(cat /tmp/asked-1000) = "Passwords: Start keeping passwords"* ]]'
+window $P $PW,$PW,,give-up make
+check "given up at the recovery key: no store" eval '[[ $SAID = *Declined* ]] && nothing_made && is 1000 "Some(None)"'
+window $P decline make
+check "declined: no store, and a wait" eval '[[ $SAID = *Declined*wait:\ 10* ]] && nothing_made'
+window $P $PW make
+check "the next one has to wait" eval '[[ $SAID = *Wait* ]]'
+rest
+# A login by a PIN, a touch: PAM's yes without the password.
+cp /etc/pam.d/vdm-elevate /tmp/elevate
+echo "auth required pam_permit.so" >/etc/pam.d/vdm-elevate; grep -v ^auth /tmp/elevate >>/etc/pam.d/vdm-elevate
+window $P $PW make
+check "a login that asked for no password makes none" eval '[[ $SAID = *NoPassword* ]] && nothing_made'
+cp /tmp/elevate /etc/pam.d/vdm-elevate
+window $P $PW,$PW,,slip make
+check "a store is made, after a slip of the pen" eval '[[ $SAID = Done* ]] && ! nothing_made'
+check "and it is open" is 1000 "Some(Open)"
+PAPER=$(cat /tmp/paper); REPAP=$(rev <<<$PAPER)
+check "the recovery key is in no log" eval '[ ${#PAPER} = 35 ] && ! grep -q "$PAPER" /tmp/vdm.log'
+check "vdm never had it" eval 'SAID=$($LOOK search $DAEMON $REPAP); [ "$SAID" = "not found" ]'
+service 1000; check "the service forgot the password" search $S
+window $P $PW make
+check "never over one that is there" eval '[[ $SAID = *Exists* ]]'
+window $P $PW terces-eht
+check "an entry is put, and asks nobody" eval '[[ $SAID = Done* ]]'
+window $P $PW show
+check "it is shown after a yes" eval '[ "$SAID" = "secret the-secret" ]'
+check "the prompt named it" asked "Passwords: Show the password of “Example Shop”"
+window $P $PW copy
+check "and copied" eval '[ "$SAID" = "secret the-secret" ] && asked "Passwords: Copy the password of “Example Shop”"'
+window /usr/bin/another $PW show
+check "another program gets nothing" eval '[[ $SAID != *secret* ]]'
+window $P decline show
+check "declined: nothing" eval '[[ $SAID = *Declined*wait:\ 10* ]]'
+rest
+window $P wrong,$PW show & sleep 3
+# A wrong password leaves the prompt up; the window goes, and so does it.
+rm -f /tmp/withdrawn-1000
+for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = $P ] && kill -9 ${p#/proc/}; done
+wait %%
+check "a window that is killed takes its prompt along" eval 'for i in $(seq 50); do [ -e /tmp/withdrawn-1000 ] && break; sleep 0.1; done; [ -e /tmp/withdrawn-1000 ]'
+check "no name of an entry is in the log" eval '! grep -q "Example\|the-secret" /tmp/vdm.log'
+tell desk-1000 locked
+check "it is closed" is 1000 "Some(Closed)"
+tell desk-1000 unlocked
 check "that alone opens nothing" stays_closed 1000
 check "an unlock with the password" says yes desk-1000 "unlock $PW"
 check "opens it" is 1000 "Some(Open)"
@@ -176,6 +237,14 @@ check "and the store opens with the old one" is 1000 "Some(Open)"
 worker; check "nothing of it is left in the login's process" search $W
 tell desk-1000 locked; tell desk-1000 "unlock new-horse-battery-3"; tell desk-1000 unlocked
 check "the new one does not open it, and that is said" is 1000 "Some(OtherPassword)"
+NEW=new-horse-battery-3
+window $P $NEW,$NEW,$PW change
+check "with the old one, it opens with the new one from now on" eval '[[ $SAID = Done* ]] && is 1000 "Some(Open)"'
+check "under a new recovery key" eval '[ "$(cat /tmp/paper)" != "$PAPER" ]'
+tell desk-1000 locked; tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
+check "and does" is 1000 "Some(Open)"
+window $P $NEW show
+check "with what was in it" eval '[ "$SAID" = "secret the-secret" ]'
 
 cat /tmp/vdm.log
 check "no password in the log" eval '! grep -q "horse\|other-pass" /tmp/vdm.log'

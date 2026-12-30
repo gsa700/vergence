@@ -74,7 +74,8 @@ fn main() {
                 | FromVdm::PowerKey
                 | FromVdm::Sshd(_)
                 | FromVdm::HandOver
-                | FromVdm::Progress { .. },
+                | FromVdm::Progress { .. }
+                | FromVdm::Page { .. },
             ) => {
                 eprintln!("vdm-try: vdm sent a session's message on the unlock socket");
                 std::process::exit(2);

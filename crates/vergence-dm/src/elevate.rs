@@ -3,6 +3,7 @@
 //! arguments checked here, and said in words for the prompt. Nothing a
 //! program sends reaches a shell or names a path.
 
+use crate::keys::Purpose;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -47,6 +48,13 @@ pub enum Action {
     /// The asker's saved passwords opened with the password typed at the
     /// prompt (keys.rs), when they are closed and something needs one.
     KeysOpen,
+    /// What the Passwords window asks through the service (keys.rs), never a
+    /// program by itself: one secret shown or copied, of the entry with this
+    /// name; a store made; or opened with the new login password.
+    Keys {
+        purpose: crate::keys::Purpose,
+        name: String,
+    },
     /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
     /// as the person who asks and checked whole before the prompt
     /// ([`Action::with_file`] fills `read`), so the prompt says where the
@@ -317,6 +325,23 @@ impl Action {
                 format!("Make {sh} your login shell, from your next login")
             }
             Action::KeysOpen => "Open your saved passwords".into(),
+            Action::Keys { purpose, name } => {
+                // The name is the person's own words, but a program could have put it there.
+                let name = shown_name(name);
+                let entry = if name.trim().is_empty() {
+                    "an entry without a name".into()
+                } else {
+                    format!("\u{201c}{}\u{201d}", shortened(&name, 60))
+                };
+                match purpose {
+                    Purpose::Show => format!("Show the password of {entry}"),
+                    Purpose::Copy => format!("Copy the password of {entry}"),
+                    Purpose::Make => {
+                        "Start keeping passwords on this computer. You will get a recovery key to write down".into()
+                    }
+                    Purpose::Change => "Open your saved passwords with your new login password from now on".into(),
+                }
+            }
             // What the tunnel is comes from the file as vdm read it, never
             // from the asking program; the path as the login picture's.
             Action::VpnAdd { path, read } => {
@@ -368,6 +393,12 @@ impl Action {
             Action::WallpapersRemove(_) => "wallpapers.remove",
             Action::LoginShell(_) => "login-shell.set",
             Action::KeysOpen => "keys.open",
+            Action::Keys { purpose, .. } => match purpose {
+                Purpose::Show => "keys.show",
+                Purpose::Copy => "keys.copy",
+                Purpose::Make => "keys.make",
+                Purpose::Change => "keys.change",
+            },
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
             Action::Disk { job, .. } => job.action(),
@@ -378,7 +409,7 @@ impl Action {
     /// alone: it changes or opens only what is the asker's own, as chsh lets
     /// anyone with their own password.
     pub fn own_account_only(&self) -> bool {
-        matches!(self, Action::LoginShell(_) | Action::KeysOpen)
+        matches!(self, Action::LoginShell(_) | Action::KeysOpen | Action::Keys { .. })
     }
 }
 
@@ -524,9 +555,20 @@ pub fn program_shown(pid: u32) -> String {
             "System Monitor".into()
         }
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-disks") => "Disks".into(),
+        Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == PASSWORDS) => "Passwords".into(),
         Some(p) => format!("A program ({})", crate::proto::clean(&p.display().to_string())),
         None => format!("A program (process {pid})"),
     }
+}
+
+/// The Passwords window's program.
+pub const PASSWORDS: &str = "vergence-passwords";
+
+/// Whether a process of this person's runs the installed Passwords window
+/// (root's file).
+pub fn is_passwords(pid: u32, uid: u32) -> bool {
+    vergence_sysinfo::procs::identity(pid).is_some_and(|i| i.uid == uid)
+        && program_path(pid).is_some_and(|p| installed_by_root(&p) && p.file_name().is_some_and(|n| n == PASSWORDS))
 }
 
 /// Whether a process runs the installed vergence-server (root's file).
@@ -638,6 +680,24 @@ mod tests {
         assert!(a.own_account_only() && a.refused_now().is_none());
         assert_eq!((a.name(), a.logged().as_str()), ("keys.open", "keys.open"));
         assert!(Action::parse(&w(&["keys.open", "of someone else"])).is_err());
+    }
+
+    /// Only the service asks these, and the prompt says which entry.
+    #[test]
+    fn a_secret_is_asked_for_by_name() {
+        for name in ["keys.show", "keys.copy", "keys.make", "keys.change"] {
+            assert!(Action::parse(&w(&[name])).is_err() && Action::parse(&w(&[name, "x"])).is_err());
+        }
+        let keys = |purpose, name: &str| Action::Keys { purpose, name: name.into() };
+        let a = keys(Purpose::Copy, "Example Shop");
+        assert_eq!(a.describe(), "Copy the password of \u{201c}Example Shop\u{201d}");
+        assert!(a.own_account_only() && a.refused_now().is_none());
+        assert_eq!((a.name(), a.logged().as_str()), ("keys.copy", "keys.copy"), "the name is not logged");
+        let odd = keys(Purpose::Show, "a\u{201d} \u{202e}b\n").describe();
+        assert_eq!(odd, "Show the password of \u{201c}a\u{fffd} \u{fffd}b \u{201d}");
+        assert!(keys(Purpose::Show, " ").describe().ends_with("an entry without a name"));
+        assert!(keys(Purpose::Show, &"x".repeat(256)).describe().chars().count() < 90);
+        assert!(!is_passwords(std::process::id(), crate::sys::euid()));
     }
 
     #[test]

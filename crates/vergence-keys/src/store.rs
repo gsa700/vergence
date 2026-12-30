@@ -214,6 +214,14 @@ impl Store {
         Ok(id)
     }
 
+    /// What an entry is for. False when there is no such entry.
+    pub fn set_kind(&mut self, id: &Id, kind: u16) -> Result<bool, Error> {
+        self.writable()?;
+        let Some(entry) = self.body.entries.iter_mut().find(|e| e.id == *id) else { return Ok(false) };
+        entry.kind = kind;
+        Ok(true)
+    }
+
     /// Sets a field; one whose tag says so is sealed. False when there is no
     /// such entry.
     pub fn set(&mut self, id: &Id, tag: u16, value: &[u8]) -> Result<bool, Error> {
@@ -251,6 +259,21 @@ impl Store {
         let before = self.body.entries.len();
         self.body.entries.retain(|e| e.id != *id);
         Ok(self.body.entries.len() != before)
+    }
+
+    /// Changes the store and saves it, or leaves it as it was: what the file does
+    /// not have, the open store does not show.
+    pub fn with<T>(&mut self, what: Save, change: impl FnOnce(&mut Store) -> Result<T, Error>) -> Result<T, Error> {
+        let (before, counter) = (self.body.clone(), self.header.counter);
+        let result = change(self).and_then(|t| match self.save(what) {
+            // Written; only the last flush failed.
+            Err(_) if self.header.counter != counter => Ok(t),
+            r => r.map(|()| t),
+        });
+        if result.is_err() {
+            self.body = before;
+        }
+        result
     }
 
     /// Writes the store. After an error the file is the old one or, when only

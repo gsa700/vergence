@@ -52,12 +52,23 @@ use vergence_scene::{Color, Point as ScenePoint, Rect as SceneRect, Scene};
 
 use crate::{Server, decor::SceneElement, win::Win};
 
+/// One page of a prompt in vdm's own words. With a key it is only read.
+pub(crate) struct Page {
+    pub title: String,
+    pub words: String,
+    pub label: String,
+    pub echo: bool,
+    pub key: Option<proto::ShownKey>,
+}
+
 /// What the thread talking to vdm heard.
 pub(crate) enum Heard {
     Prompt {
         echo: bool,
         text: String,
     },
+    /// vdm's own words after a yes: another page of the prompt (elevate.rs).
+    Page(Page),
     Info(String),
     Error(String),
     Done {
@@ -310,11 +321,19 @@ pub(crate) fn converse(
     }
     loop {
         match proto::read_from_vdm(&mut s) {
-            Ok(FromVdm::Prompt { echo, text }) => {
-                if say(Heard::Prompt { echo, text }).is_err() {
+            Ok(asks @ (FromVdm::Prompt { .. } | FromVdm::Page { .. })) => {
+                let (h, limit) = match asks {
+                    FromVdm::Page { title, words, label, echo, key } => {
+                        let page = Page { title, words, label, echo, key };
+                        (Heard::Page(page), Duration::from_secs(proto::PAGE_SECONDS))
+                    }
+                    FromVdm::Prompt { echo, text } => (Heard::Prompt { echo, text }, ANSWER_LIMIT),
+                    _ => return,
+                };
+                if say(h).is_err() {
                     return;
                 }
-                match answers.recv_timeout(ANSWER_LIMIT) {
+                match answers.recv_timeout(limit) {
                     Ok(Some(secret)) => {
                         if proto::send_to_vdm(&mut s, &ToVdm::Answer(secret)).is_err() {
                             let _ = say(Heard::Gone("vdm closed the connection".into()));
@@ -898,7 +917,12 @@ impl Server {
             }
             Heard::Info(t) => self.lock.message = Some((t, false)),
             Heard::Error(t) => self.lock.message = Some((t, true)),
-            Heard::LockNow | Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::PowerKey | Heard::Said(..) => {}
+            Heard::LockNow
+            | Heard::Ask { .. }
+            | Heard::Page(_)
+            | Heard::Withdrawn(_)
+            | Heard::PowerKey
+            | Heard::Said(..) => {}
             Heard::Done { ok: true, .. } => return self.unlock_now(),
             Heard::Done { ok: false, wait } => {
                 self.lock.talk = None;

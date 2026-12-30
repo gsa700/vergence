@@ -48,7 +48,8 @@ impl Rules {
         self.open.is_some()
     }
 
-    fn desk_unlocked(&self) -> bool {
+    /// Every desk there is, and there is one, is unlocked.
+    pub fn desk_unlocked(&self) -> bool {
         let mut named = self.desks.iter().filter(|d| d.named).peekable();
         named.peek().is_some() && named.all(|d| d.unlocked == Some(true))
     }
