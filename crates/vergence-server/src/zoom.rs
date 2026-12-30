@@ -396,7 +396,7 @@ impl Server {
             return Vec::new();
         }
         let Some(n) = w.native() else { return Vec::new() };
-        let Some((focus, _, nodes)) = n.meaning() else { return Vec::new() };
+        let Some((focus, _, nodes)) = n.meaning_here() else { return Vec::new() };
         let Some(node) = nodes.iter().find(|m| m.id == focus && focus != 0) else { return Vec::new() };
         let Some(geo) = self.space.element_geometry(w) else { return Vec::new() };
         let (ww, wh) = (geo.size.w as f64, geo.size.h as f64);

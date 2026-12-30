@@ -93,6 +93,18 @@ pub const COPY_FILES_LIST: &str = "x-vergence-files/list";
 /// Beside them: they were cut, not copied. Not a kind to paste.
 pub const COPY_FILES_CUT: &str = "x-vergence-files/cut";
 
+/// Among the kinds of a copy: it is a secret (a password). The name other
+/// password programs use, so theirs count too, and clipboard managers know
+/// ours. Its content is the word "secret". The server names such a copy to no
+/// remote viewer and lets go of it after [`SECRET_STAYS`], or when the session
+/// locks (bus v81).
+pub const COPY_SECRET: &str = "x-kde-passwordManagerHint";
+/// Among the kinds told to a program whose secret copy was not taken (it had
+/// no keyboard): the others are what is on the clipboard instead (bus v81).
+pub const COPY_REFUSED: &str = "x-vergence-copy-refused";
+/// How long a secret copy stays on the clipboard, in seconds.
+pub const SECRET_STAYS: u64 = 60;
+
 /// Whether a kind is between the desktop and its own programs: never told to a
 /// Wayland or X11 program, nor taken from one, nor from a page. One of them
 /// may be sandboxed: it would read the files it was only to be told the names
@@ -1059,6 +1071,14 @@ pub enum WinRequest {
         kind: u8,
         why: String,
     },
+    /// This window shows what no picture of the screen may hold (version 81):
+    /// a plain ground stands in its place in screenshots, recordings, shared
+    /// screens and small pictures of windows, and its meaning tree is not kept,
+    /// so no agent reads it. A remote viewer sees it: that is the person.
+    Private {
+        window: u32,
+        on: bool,
+    },
 }
 
 /// [`WinRequest::Hold`]'s kinds.
@@ -1067,6 +1087,8 @@ pub const HOLD_MACHINE: u8 = 1;
 pub const HOLD_SCREENS: u8 = 2;
 /// The bus version that brought holds.
 pub const HOLDS: u32 = 71;
+/// The bus version that brought private windows and secret copies.
+pub const PRIVATE: u32 = 81;
 /// The longest reason a hold keeps.
 pub const MAX_HOLD_WHY: usize = 200;
 
@@ -1117,6 +1139,7 @@ impl WinRequest {
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
             WinRequest::Answers { .. } => 70,
             WinRequest::Hold { .. } => HOLDS,
+            WinRequest::Private { .. } => PRIVATE,
             WinRequest::Bar { bar: Bar::Row { middle: Middle::Named { .. }, .. }, .. } => 72,
             WinRequest::Bar { bar: Bar::Row { middle: Middle::Tools(_), .. }, .. } => 68,
             WinRequest::Bar { bar: Bar::Row { height, .. }, .. } if *height != 0 => 68,
@@ -1977,6 +2000,7 @@ pub(crate) mod op {
     pub const ANSWERS: u16 = 154;
     pub const HOLD: u16 = 155;
     pub const HAND: u16 = 156;
+    pub const PRIVATE: u16 = 157;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -2629,6 +2653,11 @@ impl WinRequest {
                 e.u32(*window).u8(*kind).str(why);
                 e
             }
+            WinRequest::Private { window, on } => {
+                let mut e = Encoder::frame(op::PRIVATE);
+                e.u32(*window).bool(*on);
+                e
+            }
             WinRequest::CaptureBar { window } => {
                 let mut e = Encoder::frame(op::CAPTURE_BAR);
                 e.u32(*window);
@@ -2898,6 +2927,7 @@ impl WinRequest {
             op::ACTIVATE => WinRequest::Activate { window: d.u32()? },
             op::CAPTURE_BAR => WinRequest::CaptureBar { window: d.u32()? },
             op::ATTENTION => WinRequest::Attention { window: d.u32()? },
+            op::PRIVATE => WinRequest::Private { window: d.u32()?, on: d.bool()? },
             op::ANSWERS => {
                 WinRequest::Answers { window: d.u32()?, from: d.u32()?, through: d.u32()?, moving: d.bool()? }
             }
@@ -3964,6 +3994,7 @@ mod tests {
             WinRequest::Answers { window: 1, from: 0, through: 0, moving: true },
             WinRequest::Hold { window: 1, kind: HOLD_SCREENS, why: "playing a video".into() },
             WinRequest::Hold { window: 1, kind: HOLD_NONE, why: String::new() },
+            WinRequest::Private { window: 1, on: true },
             WinRequest::Bar { window: 1, bar: Bar::Plain },
             WinRequest::Bar { window: 1, bar: Bar::Brand { buttons: vec![], look: None } },
             WinRequest::Bar {

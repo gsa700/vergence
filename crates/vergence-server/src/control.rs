@@ -897,6 +897,10 @@ impl Server {
                     },
                     Some("check") => {
                         let Some(i) = id(1) else { return usage.into() };
+                        // It is saved as a viewer sees it, a private window too.
+                        if crate::native::any_private() && !crate::headless() {
+                            return "remote: a private window is open".into();
+                        }
                         let frame = match crate::drm::remote_pull(self, i) {
                             Some(Ok(f)) => f,
                             Some(Err(e)) => return format!("remote: {e}"),

@@ -264,7 +264,7 @@ impl Program for Ask {
             max: (0.0, 0.0),
             alone: self.apart,
             frosted: false,
-            glass: 0.0,
+            ..Default::default()
         }
     }
 }

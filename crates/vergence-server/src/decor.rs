@@ -540,6 +540,10 @@ pub(crate) fn embed_elements(
     pictures_at: f64,
 ) -> Vec<SceneElement> {
     let mut out = Vec::new();
+    // What fills a private window's regions is as private: its mask covers them.
+    if host.masked() {
+        return out;
+    }
     for r in host.regions().iter().rev() {
         let Some(w) = r.joined.as_ref() else { continue };
         if r.rect.size.w <= 0 || r.rect.size.h <= 0 {
@@ -1876,21 +1880,24 @@ impl Server {
                         (light, frosted, alerts.clone(), front_frosted, rounded, dragged, edited.clone(), root),
                     );
                     let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
-                    let picture = d.bars.entry(scale.to_bits()).or_insert_with(|| BarPicture {
-                        key: (
-                            String::new(),
-                            -1,
-                            false,
-                            None,
-                            String::new(),
-                            Vec::new(),
-                            0,
-                            None,
-                            (false, false, Vec::new(), false, false, None, Vec::new(), false),
-                        ),
-                        buffer: MemoryRenderBuffer::new(Fourcc::Abgr8888, (1, 1), 1, Transform::Normal, None),
-                        px: (1, 1),
-                    });
+                    // (A picture that leaves the window out has a bar of its own, or
+                    // each would be made anew after the other, for ever.)
+                    let picture =
+                        d.bars.entry(scale.to_bits() ^ crate::native::masks() as u64).or_insert_with(|| BarPicture {
+                            key: (
+                                String::new(),
+                                -1,
+                                false,
+                                None,
+                                String::new(),
+                                Vec::new(),
+                                0,
+                                None,
+                                (false, false, Vec::new(), false, false, None, Vec::new(), false),
+                            ),
+                            buffer: MemoryRenderBuffer::new(Fourcc::Abgr8888, (1, 1), 1, Transform::Normal, None),
+                            px: (1, 1),
+                        });
                     if picture.key != key && width > 0 {
                         let face = fonts.face("sans-serif", 400, false);
                         let mut scene = vergence_scene::Scene::new(width as f32, f.title.size.h as f32);

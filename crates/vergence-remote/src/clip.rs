@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::proto::{Error, Fields};
+pub use vergence_protocol::window::COPY_SECRET as SECRET;
 use vergence_protocol::window::{COPY_ELSEWHERE, COPY_FILES, COPY_FILES_CUT, COPY_FILES_LIST, COPY_MARK};
 
 /// The most of the contents in one message.
@@ -119,6 +120,11 @@ impl Files {
 /// The mark among the kinds on a clipboard.
 pub fn copy_mark(kinds: &[String]) -> Option<u64> {
     kinds.iter().find_map(|k| u64::from_str_radix(k.strip_prefix(COPY_MARK)?, 16).ok())
+}
+
+/// Whether what is copied is a secret, which stays on its own computer.
+pub fn secret(kinds: &[String]) -> bool {
+    kinds.iter().any(|k| k == SECRET)
 }
 
 /// A mark for a copy that has none yet; and a ticket, which nobody may guess

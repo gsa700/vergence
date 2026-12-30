@@ -83,7 +83,7 @@ impl Program for Dialog {
             max: (0.0, 0.0),
             alone: false,
             frosted: false,
-            glass: 0.0,
+            ..Default::default()
         }
     }
 }
@@ -115,7 +115,7 @@ impl Program for Palette {
             max: (0.0, 0.0),
             alone: false,
             frosted: false,
-            glass: 0.0,
+            ..Default::default()
         }
     }
 }

@@ -265,11 +265,16 @@
 //!
 //! Version 80: one that failed tried again ([`crate::transfers::AGAIN`]): its
 //! program offers it, and [`ServerMsg::Transfers`] says at its end for which.
+//!
+//! Version 81: a private window ([`crate::window::WinRequest::Private`]): left
+//! out of pictures of the screen and of what agents read. And a copy marked
+//! secret ([`crate::window::COPY_SECRET`]) stays on this computer and goes
+//! after a minute, or when the session locks.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 80;
+pub const VERSION: u32 = 81;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

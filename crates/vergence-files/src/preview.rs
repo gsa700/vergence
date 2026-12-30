@@ -838,7 +838,7 @@ impl Program for Peek {
             max: (0.0, 0.0),
             alone: false,
             frosted: true,
-            glass: 0.0,
+            ..Default::default()
         }
     }
 

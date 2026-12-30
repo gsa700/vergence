@@ -664,6 +664,7 @@ impl Server {
     pub fn curtain_to_lock(&mut self) {
         self.lock.curtain = false;
         self.passwords_tell();
+        self.secret_goes();
         self.session_ui_close();
         self.pointer_image.status = CursorImageStatus::default_named();
         self.tell_seen();
@@ -711,6 +712,7 @@ impl Server {
         // Behind the curtain the window keeps it: only the remote viewer's
         // keys reach it (the seat sends the desk's to the lock).
         self.lock.before = self.keyboard_window();
+        self.secret_goes();
         if !keep_keyboard {
             self.remote_clip_lock();
             if let Some(k) = self.seat.get_keyboard() {

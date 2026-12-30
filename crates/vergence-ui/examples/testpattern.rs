@@ -12,7 +12,9 @@
 //! renderer (VERGENCE_RENDER=cpu) can be compared pixel for pixel (headless
 //! milestone 1, step 4). `--title T` names the window (to tell two apart).
 //! `--clips` adds a shape in the corners of three rounded clips, which the
-//! GPU renderer refuses.
+//! GPU renderer refuses. `--private` makes it a private window; in any,
+//! the key p turns that on and off, and it says "pattern words" to whoever may
+//! read it.
 //!
 //!     cargo build --release -p vergence-ui --example testpattern
 //!     vctl spawn ~/src/vergence/target/release/examples/testpattern --size 580 420
@@ -32,6 +34,8 @@ struct Pattern {
     rich: bool,
     clips: bool,
     title: String,
+    private: bool,
+    told: Option<bool>,
 }
 
 impl App for Pattern {
@@ -41,6 +45,38 @@ impl App for Pattern {
 
     fn app_id(&self) -> String {
         "vergence-testpattern".into()
+    }
+
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style { private: self.private, ..Default::default() }
+    }
+
+    fn input(&mut self, input: &vergence_ui::Input, window: &mut vergence_ui::Window) {
+        if matches!(input, vergence_ui::Input::Key { text: Some(t), pressed: true, .. } if t == "p") {
+            self.private = !self.private;
+            window.redraw();
+        }
+    }
+
+    // Said again once what may be read of it has changed.
+    fn meaning(&mut self) -> Option<vergence_ui::MeaningTree> {
+        (self.told != Some(self.private)).then(|| {
+            self.told = Some(self.private);
+            let node = vergence_ui::MeaningNode {
+                id: 1,
+                role: "text".into(),
+                name: "pattern words".into(),
+                parent: 0,
+                value: None,
+                states: Vec::new(),
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 20.0,
+                items: Vec::new(),
+            };
+            vergence_ui::MeaningTree { focus: 0, caret: None, nodes: vec![node] }
+        })
     }
 
     fn scene(&mut self, f: &Frame, fonts: &mut Fonts) -> Scene {
@@ -115,7 +151,8 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .cloned()
         .unwrap_or_else(|| "Test pattern".into());
-    if let Err(e) = vergence_ui::run(&mut Pattern { rich, clips, title }, size) {
+    let private = args.iter().any(|a| a == "--private");
+    if let Err(e) = vergence_ui::run(&mut Pattern { rich, clips, title, private, told: None }, size) {
         eprintln!("testpattern: {e}");
         std::process::exit(1);
     }

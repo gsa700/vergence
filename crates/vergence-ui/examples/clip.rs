@@ -2,6 +2,8 @@
 //! (338-remote-clipboard): `clip FOLDER`. The keys, in it:
 //!
 //!   t, i   FOLDER/copy.txt is copied, as text; FOLDER/copy.png, as a picture
+//!   s, r   copy.txt is copied as a secret; the same, two seconds from now
+//!   d      other text is copied, and at once copy.txt as a secret
 //!   v, p   the clipboard's text pasted to FOLDER/pasted.txt; its picture to
 //!          FOLDER/pasted.png (each whole once it is there; empty: nothing came)
 //!
@@ -55,10 +57,20 @@ impl App for Clip {
                 self.copied = "copy.png";
                 window.offer(vec![PICTURE.into()]);
             }
+            "s" => window.copy_secret(&std::fs::read_to_string(self.dir.join("copy.txt")).unwrap_or_default()),
+            "r" => window.wake_after(1, std::time::Duration::from_secs(2)),
+            "d" => {
+                window.copy("something before it");
+                window.copy_secret(&std::fs::read_to_string(self.dir.join("copy.txt")).unwrap_or_default());
+            }
             "v" => window.paste_as(TEXT),
             "p" => window.paste_as(PICTURE),
             _ => {}
         }
+    }
+
+    fn timer(&mut self, _: u64, window: &mut Window) {
+        window.copy_secret("refused, if another window has the keyboard");
     }
 
     fn clipboard(&mut self, kinds: &[String], _: &mut Window) {

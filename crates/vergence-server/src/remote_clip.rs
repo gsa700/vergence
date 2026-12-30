@@ -226,6 +226,9 @@ impl Server {
 
     /// The clipboard as `kind`, to be read.
     fn remote_clip_read(&mut self, kind: &str) -> Option<OwnedFd> {
+        if self.clipboard_secret() {
+            return None;
+        }
         let (read, write) = vergence_protocol::sock::pipe().ok()?;
         self.selection_into(SelectionTarget::Clipboard, kind.to_string(), write).ok()?;
         Some(read)
@@ -249,7 +252,8 @@ impl Server {
     /// The clipboard changed: each viewer that shares hears what is on it,
     /// but the one it is from.
     pub fn remote_clip_changed(&mut self) {
-        let kinds = self.clipboard_kinds();
+        // A secret is not named: a viewer hears that there is nothing.
+        let kinds = if self.clipboard_secret() { &[] } else { self.clipboard_kinds() };
         let (text, picture) = (What::Text.best(kinds).is_some(), What::Picture.best(kinds).is_some());
         let (files, copy) = (Files::of(kinds), clip::copy_mark(kinds).unwrap_or_default());
         let from = self.remote.clip_from;

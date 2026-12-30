@@ -1219,7 +1219,7 @@ impl Program for ArtPicker {
             max: (0.0, 0.0),
             alone: false,
             frosted: false,
-            glass: 0.0,
+            ..Default::default()
         }
     }
 }

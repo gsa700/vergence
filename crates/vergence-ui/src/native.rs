@@ -36,7 +36,10 @@ use vergence_protocol::{
     commands::fit_commands,
     shm::{ShmFile, read_shared},
     sock,
-    window::{Buffer, Fd, MAX_NODES, MAX_STATES, Node, Plane, SHM_ARGB8888, SHM_XRGB8888, WinEvent, WinRequest},
+    window::{
+        Buffer, COPY_REFUSED, COPY_SECRET, Fd, MAX_NODES, MAX_STATES, Node, Plane, SHM_ARGB8888, SHM_XRGB8888,
+        WinEvent, WinRequest,
+    },
 };
 use vergence_render::{Cpu, Gpu, GpuBuffer, GpuError, Order, Target, pixel_size};
 use vergence_scene::{Color, Scene};
@@ -199,6 +202,8 @@ struct Native<'a> {
     copied_last: Option<Arc<str>>,
     /// The other kinds `copied_last` was put there in ([`Window::copy_with`]).
     copied_more: Option<(Vec<String>, crate::Giver)>,
+    /// What the last secret took the place of, to be put back should the server refuse it.
+    before_secret: Option<(Option<Arc<str>>, Option<(Vec<String>, crate::Giver)>, Option<u32>)>,
     /// The same three for the primary selection (bus v61): its kinds, the
     /// text our windows selected, and whether the offer echoing it is due.
     primary_kinds: Vec<String>,
@@ -290,6 +295,9 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
     if under_bar {
         client.send(&ClientMsg::Window(WinRequest::UnderBar { window: 1 })).map_err(client_error)?;
     }
+    if app_style.private {
+        client.send(&ClientMsg::Window(WinRequest::Private { window: 1, on: true })).map_err(client_error)?;
+    }
     if let Some(r) = style_request(app_style, 1) {
         client.send(&ClientMsg::Window(r)).map_err(client_error)?;
     }
@@ -322,6 +330,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         own_offer_due: false,
         copied_last: None,
         copied_more: None,
+        before_secret: None,
         primary_kinds: Vec::new(),
         primary: None,
         own_primary_due: false,
@@ -589,6 +598,14 @@ impl<'a> Native<'a> {
                 }
                 Command::Copy(text) => self.copy(text, None)?,
                 Command::CopyWith(text, kinds, give) => self.copy(text, Some((kinds, give)))?,
+                Command::CopySecret(text) => {
+                    if self.client.speaks(vergence_protocol::window::PRIVATE) {
+                        let give: crate::Giver = Arc::new(|_, pipe| crate::send_selection("secret".into(), pipe));
+                        let before = (self.copied_last.take(), self.copied_more.take(), self.offered);
+                        self.copy(text, Some((vec![COPY_SECRET.into()], give)))?;
+                        self.before_secret = Some(before);
+                    }
+                }
                 Command::Offer(kinds) if kinds.is_empty() && self.offered != Some(id) => {}
                 Command::Offer(kinds) => {
                     self.offered = (!kinds.is_empty()).then_some(id);
@@ -655,6 +672,7 @@ impl<'a> Native<'a> {
         self.copied_last = Some(text.clone());
         self.copied = Some(text);
         self.copied_more = more;
+        self.before_secret = None;
         self.own_offer_due = true;
         self.offered = None;
         Ok(())
@@ -848,6 +866,9 @@ impl<'a> Native<'a> {
                         // does, the server takes it for a dialog (no window memory).
                         let style = self.windows[i].app.get().style();
                         self.windows[i].style = Some(style);
+                        if style.private {
+                            self.send(WinRequest::Private { window, on: true })?;
+                        }
                         if style.glass > 0.0 {
                             self.send(WinRequest::Glass { window, height: style.glass })?;
                         }
@@ -1052,11 +1073,29 @@ impl<'a> Native<'a> {
                 }
                 self.key(window, key, pressed, false)?;
             }
-            WinEvent::ClipboardOffer { kinds } => {
-                // The offer that follows our own copy keeps it; any other means
-                // someone else has the clipboard now.
-                if !std::mem::take(&mut self.own_offer_due) {
-                    self.copied = None;
+            WinEvent::ClipboardOffer { mut kinds } => {
+                let secret = |kinds: &[String]| kinds.iter().any(|k| k == COPY_SECRET);
+                let ours = self.copied_more.as_ref().is_some_and(|(k, _)| secret(k));
+                let told = kinds.len();
+                kinds.retain(|k| k != COPY_REFUSED);
+                let refused = kinds.len() != told;
+                if ours && self.own_offer_due && !refused && !secret(&kinds) {
+                    // On its way before our secret was there: ours is still to come.
+                } else {
+                    // The offer that follows our own copy keeps it; any other means
+                    // someone else has the clipboard now.
+                    if !std::mem::take(&mut self.own_offer_due) {
+                        self.copied = None;
+                    }
+                    // A secret of ours that is there no more (its time is up, or it
+                    // was refused) is not kept here either.
+                    if ours && (refused || !secret(&kinds)) {
+                        (self.copied, self.copied_last, self.copied_more) = (None, None, None);
+                        if refused && let Some(b) = self.before_secret.take() {
+                            (self.copied_last, self.copied_more, self.offered) = b;
+                        }
+                    }
+                    self.before_secret = None;
                 }
                 self.clip_kinds =
                     kinds.into_iter().take(crate::MAX_KINDS).filter(|k| k.len() <= crate::MAX_KIND_NAME).collect();
@@ -1501,6 +1540,12 @@ impl<'a> Native<'a> {
             let w = &self.windows[i];
             crate::framelog::log(id, frame.number, w.moving, w.owed.is_some(), &scene);
         }
+        // Private from this picture on: said before the server has it.
+        let private = self.windows[i].app.get().style().private;
+        if private && self.windows[i].style.is_some_and(|told| !told.private) {
+            self.send(WinRequest::Private { window: id, on: true })?;
+            self.windows[i].style.as_mut().unwrap().private = true;
+        }
         let background = self.windows[i].app.get().background();
         let (pw, ph) = pixel_size(&scene, frame.scale).map_err(other)?;
         // The server draws the scene (bus v30; the server and the apps always
@@ -1637,6 +1682,9 @@ impl<'a> Native<'a> {
         let style = self.windows[i].app.get().style();
         if let Some(told) = self.windows[i].style.filter(|s| *s != style) {
             self.windows[i].style = Some(style);
+            if told.private != style.private {
+                self.send(WinRequest::Private { window: id, on: style.private })?;
+            }
             if told.glass != style.glass {
                 self.send(WinRequest::Glass { window: id, height: style.glass })?;
             }
