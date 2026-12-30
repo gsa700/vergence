@@ -203,6 +203,7 @@ enum Message {
     /// About: the summary to the clipboard; System Monitor.
     CopySummary,
     OpenHardware,
+    OpenPasswords,
     /// The Wi-Fi page (wifi.rs).
     Wifi(wifi::WifiMsg),
     /// The Bluetooth page (bluetooth.rs).
@@ -1013,6 +1014,11 @@ impl App {
                 if let Err(e) = std::process::Command::new("vergence-hw").spawn() {
                     // Said on the page (APP-30).
                     self.status = vergence_widgets::words::not_started("System Monitor", &e);
+                }
+            }
+            Message::OpenPasswords => {
+                if let Err(e) = std::process::Command::new("vergence-passwords").spawn() {
+                    self.status = vergence_widgets::words::not_started("Passwords", &e);
                 }
             }
             Message::Wifi(m) => self.wifi_handle(m),

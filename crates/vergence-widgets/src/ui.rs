@@ -995,7 +995,13 @@ impl<M: Clone> Ui<M> {
         };
         l.run(root, Rect::new(0.0, 0.0, width, height), &mut nodes);
         self.lazy = l.built.into_iter().map(|(id, lo, hi)| (id, (lo, hi))).collect();
-        let before: HashSet<Id> = self.nodes.iter().map(|n| n.id).collect();
+        // The fields alone: a field in the place of a label that was there is new.
+        let before: HashSet<Id> = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.what, What::Field { .. } | What::Area { .. }))
+            .map(|n| n.id)
+            .collect();
         let marked: HashSet<Id> = self.nodes.iter().filter(|n| n.reveal).map(|n| n.id).collect();
         self.nodes = nodes;
         self.size = (width, height);
@@ -2020,7 +2026,8 @@ impl<M: Clone> Ui<M> {
     /// selection: none when nothing is selected, and never a secret's.
     fn primary_text(&self, id: Id) -> Option<String> {
         if let Some(doc) = self.area_doc(id) {
-            let text = doc.borrow().selected_text();
+            let doc = doc.borrow();
+            let text = if doc.options().untold { String::new() } else { doc.selected_text() };
             return (!text.is_empty()).then_some(text);
         }
         let i = self.index(id)?;
@@ -3934,7 +3941,7 @@ impl<M: Clone> Ui<M> {
                         ring(scene, thumb, THUMB / 2.0);
                     }
                 }
-                What::Field { placeholder, secret, on_input, size, baseline, bare, search, .. } => {
+                What::Field { placeholder, secret, seen, on_input, size, baseline, bare, search, .. } => {
                     let focused = self.focus == Some(n.id);
                     let usable = on_input.is_some();
                     // A place to type, as it reads at a glance: roomy, a little
@@ -3971,8 +3978,11 @@ impl<M: Clone> Ui<M> {
                     if let Some(f) = face(fonts, 400) {
                         let state = self.fields.get(&n.id);
                         let now_text = state.map_or("", |s| s.text.as_str());
-                        let shown_text: String =
-                            if *secret { "\u{2022}".repeat(now_text.chars().count()) } else { now_text.to_string() };
+                        let shown_text: String = if *secret && !*seen {
+                            "\u{2022}".repeat(now_text.chars().count())
+                        } else {
+                            now_text.to_string()
+                        };
                         // Where each character boundary falls: a glyph for each character.
                         let (runs, total) = fonts.layout(f, *size, &shown_text);
                         let xs: Vec<f32> = runs.iter().flat_map(|run| run.glyphs.iter().map(|g| g.x)).collect();
@@ -4316,8 +4326,13 @@ impl<M: Clone> Ui<M> {
                 }
             };
             let m = match &n.what {
-                What::Label { lines, .. } if !parent_in_button => {
-                    let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+                What::Label { lines, untold, .. } if !parent_in_button => {
+                    let text = if *untold {
+                        states.insert(0, "secret");
+                        String::new()
+                    } else {
+                        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")
+                    };
                     mk("label", named(text), None, states)
                 }
                 What::Button { on_press, look, .. } => {
@@ -4397,7 +4412,11 @@ impl<M: Clone> Ui<M> {
                     if !d.options().editable {
                         states.insert(0, "read-only");
                     }
-                    mk("text area", named(String::new()), Some(d.meaning_value()), states)
+                    if d.options().untold {
+                        states.insert(0, "secret");
+                    }
+                    let value = (!d.options().untold).then(|| d.meaning_value());
+                    mk("text area", named(String::new()), value, states)
                         .map(|m| Meaning { scroll: d.scroll_bar().map(|b| b.percent()), ..m })
                 }
                 _ => None,
@@ -4423,7 +4442,7 @@ impl<M: Clone> Ui<M> {
         };
         let mut words = Vec::new();
         for n in self.nodes[i + 1..].iter().take_while(|n| under(n.parent)) {
-            if let What::Label { lines, .. } = &n.what {
+            if let What::Label { lines, untold: false, .. } = &n.what {
                 words.extend(lines.iter().map(|l| l.text.clone()));
             }
         }

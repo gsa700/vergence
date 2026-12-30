@@ -1,0 +1,108 @@
+# The Passwords window over a stand-in for its service (invented entries, a yes to
+# every question): the list, an entry shown for a while and then not, a copy
+# that is marked a secret, one added, changed and removed, what was typed asked
+# about, and what the window says when the store is not open. What it shows of a
+# secret is in no tree. Pictures: main, shown, add, edit, remove, closed, first,
+# other. Then once as it is installed: private, with nothing of it to be seen.
+scenario() {
+    headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
+    s=$HEADLESS/keys; rm -f "$s"*
+    has() { app_tree vergence-passwords | grep -qF -- "$1"; }
+    lacks() { ! has "$1"; }
+    asked() { grep -qF -- "$1" "$s.asked"; }
+    win() { vctl windows | grep "native \"${1:-Passwords}\" \"vergence-passwords\"" | head -1 | cut -d' ' -f1; }
+    node() { vctl tree "$1" | grep -F "$2" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
+    press() { # press <button> [window's title]
+        w=$(win "${2:-Passwords}")
+        vctl act "$w" "$(node "$w" "button \"$1\"")" press >/dev/null
+    }
+    store() { echo "$1" >"$s.new"; mv "$s.new" "$s.say"; }
+
+    # Something to paste with, and to tell what is on the clipboard.
+    a=$HEADLESS/clip; rm -rf "$a"; mkdir -p "$a"; echo other >"$a/copy.txt"
+    vctl spawn "$TARGET/examples/clip $a" >/dev/null; wait_for 8 win_up clip
+    secret() { grep -q x-kde-passwordManagerHint "$a/kinds" 2>/dev/null; }
+    no_secret() { ! secret; }
+
+    vctl spawn "$TARGET/examples/passwords-stand-in $s open seen" >/dev/null
+    wait_for 10 win_up vergence-passwords || { check 0 "the window opened"; return; }
+    wait_for 5 has 'Wi-Fi at the cabin'
+    check "$(yes_if "has 'Websites' && has 'Computers' && has 'Example Bank' && has 'Wi-Fi at the cabin'")" "the list, in its groups"
+    press 'Example Shop'; wait_for 5 has 'https://shop.example'
+    check "$(yes_if "has 'https://shop.example' && has 'Hidden. Show opens it with the password.'")" "an entry, its secrets hidden"
+    sleep 0.5; picture Passwords main >/dev/null
+    press Show
+    check "$(yes_if "wait_for 2 has 'Waiting for your answer'")" "Show waits for the person"
+    wait_for 5 has 'Hidden again in'
+    check "$(yes_if "has 'Hidden again in' && asked 'part: Both, purpose: Show'")" "then it is shown, for a while"
+    sleep 0.3; picture Passwords shown >/dev/null
+    vctl tree >"$OUT/shown-tree.txt"
+    check "$(yes_if "! grep -qE 'tulip|40 118' '$OUT/shown-tree.txt' && has 'label \"Password\"'")" "and its words are in no tree"
+    press 'Example Bank'; wait_for 5 has 'https://bank.example'; press 'Example Shop'; wait_for 5 has 'https://shop.example'
+    check "$(yes_if "lacks 'Hidden again in'")" "another chosen: hidden"
+    press Show; wait_for 5 has 'Hidden again in'
+    began=$(date +%s); wait_for 40 lacks 'Hidden again in'; took=$(($(date +%s) - began))
+    check "$(yes_if "[ $took -ge 27 ] && [ $took -le 33 ]")" "by itself after 30 seconds ($took)"
+    vctl focus "$(win)" >/dev/null; sleep 0.4
+    press Show; wait_for 5 has 'Hidden again in'
+    press 'Copy Password'
+    check "$(yes_if "wait_for 5 has 'Copied.' && has 'button \"Hide\"'")" "copied while it is shown: said, and still shown"
+    vctl minimize "$(win)" >/dev/null; sleep 0.6; vctl restore >/dev/null; sleep 0.6
+    check "$(yes_if "lacks 'button \"Hide\"'")" "minimized: hidden"
+
+    vctl focus "$(win)" >/dev/null; sleep 0.4
+    press 'Copy Password'; wait_for 5 has 'Copied.'
+    check "$(yes_if "wait_for 5 secret && has 'It leaves the clipboard'")" "copied, and marked a secret"
+    vctl focus "$(app_index clip)" >/dev/null; sleep 0.4
+    rm -f "$a/pasted.txt"; vctl key v >/dev/null; wait_for 5 test -s "$a/pasted.txt"
+    check "$(yes_if "grep -qx 'tulip-Harbor-52-quiet' '$a/pasted.txt'")" "and pasted elsewhere"
+    vctl key t >/dev/null
+    check "$(yes_if "wait_for 5 no_secret && wait_for 5 lacks 'Copied.'")" "something else copied: the window says no more"
+    vctl focus "$(win)" >/dev/null; sleep 0.4
+    press 'Copy User Name'; sleep 0.6
+    check "$(yes_if "no_secret")" "a user name is no secret"
+
+    press Add; wait_for 5 has 'The password made for you'
+    vctl type 'library' >/dev/null; sleep 0.5; picture Passwords add >/dev/null
+    check "$(yes_if "has 'text field \"Name\" = \"library\"' && ! app_tree vergence-passwords | grep 'text field \"Password\"' | grep -q '= '")" "a new one: typed into, its password told to nobody"
+    vctl key Escape >/dev/null; wait_for 5 has 'Discard the new entry?'
+    check "$(yes_if "has 'Discard the new entry?'")" "Escape asks before what was typed goes"
+    press 'Keep editing' Discard; sleep 0.5
+    press Save; wait_for 5 has 'Saved.'
+    check "$(yes_if "asked 'put library' && has 'button \"library\"' && has 'Saved.'")" "saved, and chosen"
+    press Edit; wait_for 5 has 'button "Replace Password"'
+    sleep 0.3; picture Passwords edit >/dev/null
+    check "$(yes_if "has 'button \"Replace Password\"' && lacks 'The password made for you'")" "changed: the password stays as it is"
+    press Cancel; wait_for 5 has 'button "Remove…"'
+    press 'Remove…'; wait_for 5 has 'Remove “library”?'
+    sleep 0.5; shot MEM-1 remove >/dev/null
+    check "$(yes_if "! vctl windows | grep -q library")" "its name in no window's title"
+    press Remove Remove; wait_for 5 lacks 'button "library"'
+    check "$(yes_if "asked Remove && lacks 'button \"library\"'")" "removed, after a question"
+
+    press Add; wait_for 5 has 'The password made for you'; vctl type 'lost' >/dev/null; sleep 0.4
+    press Cancel; wait_for 5 win Discard
+    check "$(yes_if "[ -n '$(win Discard)' ]")" "a question is up"
+    store closed; wait_for 5 has 'Your passwords are closed'
+    check "$(yes_if "[ -z '$(win Discard)' ]")" "and goes with what it asked about"
+    check "$(yes_if "has 'Your passwords are closed' && has 'was not saved' && lacks 'Example Bank'")" "it closes: nothing is left, and it says what was lost"
+    sleep 0.3; picture Passwords closed >/dev/null
+    store other; wait_for 5 has 'login password was changed'; sleep 0.3; picture Passwords other >/dev/null
+    check "$(yes_if "has 'button \"Go On…\"'")" "a changed login password: what to do"
+    store none; wait_for 5 has 'Keep your passwords here'; sleep 0.3; picture Passwords first >/dev/null
+    press 'Start…'; wait_for 5 has 'No passwords yet'
+    check "$(yes_if "asked 'SetUp(Make)' && has 'No passwords yet'")" "Start makes a store"
+    spstop -f "$TARGET/examples/passwords-stand-in"
+
+    vctl spawn "$TARGET/examples/passwords-stand-in $s open" >/dev/null
+    wait_for 10 win_up vergence-passwords; wait_for 5 asked 'List(0)'; sleep 1
+    picture Passwords private >/dev/null
+    check "$(yes_if "lacks 'Example Bank'")" "as it is installed, its words are in no tree"
+    n=$(python3 -c "
+import sys
+sys.path.insert(0, '$ROOT/tools/display-suite')
+import region
+w, h, bpp, rows = region.read('$OUT/private.png')
+print(len({bytes(r[x:x + 3]) for r in rows for x in range(0, w * bpp, bpp)}))")
+    check "$(yes_if "[ '${n:-99}' = 1 ]")" "and its picture is one color ($n)"
+}

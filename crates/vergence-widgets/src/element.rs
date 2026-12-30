@@ -205,6 +205,8 @@ pub(crate) struct Label {
     pub middle: bool,
     /// Cut, it shows its whole text while the pointer rests on it.
     pub tip: bool,
+    /// Shown, and told to nobody ([`Element::untold`]).
+    pub untold: bool,
 }
 
 /// What a [drawing] is told of the pointer or a finger, in its own
@@ -393,6 +395,8 @@ pub(crate) enum Kind<M> {
         value: String,
         placeholder: String,
         secret: bool,
+        /// A secret all the same, but shown ([`Element::untold`]).
+        seen: bool,
         autofocus: bool,
         on_input: Option<Box<dyn Fn(String) -> M>>,
         on_submit: Option<M>,
@@ -553,19 +557,22 @@ impl<M: 'static> Element<M> {
                 }),
                 on_release: one(on_release),
             },
-            Kind::Field { value, placeholder, secret, autofocus, on_input, on_submit, bare, search } => Kind::Field {
-                value,
-                placeholder,
-                secret,
-                autofocus,
-                on_input: on_input.map(|g| {
-                    let f = f.clone();
-                    Box::new(move |t| f(g(t))) as Box<dyn Fn(String) -> N>
-                }),
-                on_submit: one(on_submit),
-                bare,
-                search,
-            },
+            Kind::Field { value, placeholder, secret, seen, autofocus, on_input, on_submit, bare, search } => {
+                Kind::Field {
+                    value,
+                    placeholder,
+                    secret,
+                    seen,
+                    autofocus,
+                    on_input: on_input.map(|g| {
+                        let f = f.clone();
+                        Box::new(move |t| f(g(t))) as Box<dyn Fn(String) -> N>
+                    }),
+                    on_submit: one(on_submit),
+                    bare,
+                    search,
+                }
+            }
             Kind::Choice { options, selected, placeholder, on_select, least } => Kind::Choice {
                 options,
                 selected,
@@ -1168,6 +1175,19 @@ impl<M> Element<M> {
         self
     }
 
+    /// A label or a field with a secret in plain sight: drawn as any other,
+    /// and otherwise a [secret](Element::secret). Nothing of it is copied,
+    /// told to an agent, or looked up in the dictionary. (A text area's:
+    /// [`crate::AreaOptions::untold`].)
+    pub fn untold(mut self) -> Self {
+        match &mut self.kind {
+            Kind::Label(l) => l.untold = true,
+            Kind::Field { secret, seen, .. } => (*secret, *seen) = (true, true),
+            _ => {}
+        }
+        self
+    }
+
     /// A field that takes the keyboard when it first appears (a password
     /// asked for in a page): typing goes there without a click first.
     pub fn autofocus(mut self) -> Self {
@@ -1237,6 +1257,7 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
             elide: false,
             middle: false,
             tip: false,
+            untold: false,
         }),
         Length::Shrink,
         Length::Shrink,
@@ -1396,6 +1417,7 @@ pub fn field<M>(value: impl Into<String>, on_input: impl Fn(String) -> M + 'stat
             value: value.into(),
             placeholder: String::new(),
             secret: false,
+            seen: false,
             autofocus: false,
             on_input: Some(Box::new(on_input)),
             on_submit: None,

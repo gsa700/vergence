@@ -5,27 +5,63 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use vergence_dm::keys::{self, Ask};
+use vergence_dm::keys::window::{Edit, FromService, Link, Part, Put, ToService};
+use vergence_dm::keys::{self, Ask, Purpose};
 use vergence_dm::proto::{self, FromVdm, Service, ToVdm};
-use vergence_dm::secret::Secret;
+use vergence_dm::secret::{Secret, Wiping};
 use vergence_dm::{elevate, paths, sys};
 
 /// A conversation, each prompt answered: "New" and "Retype" with the last
-/// answer, others with the first.
+/// answer, others with the first. vdm's own pages: the login password with the
+/// second where there is one, the old one with the third, and the recovery key as it
+/// was shown, or "slip" where the last answer says so, once.
 fn converse(socket: &str, first: &[ToVdm], answers: &[&str]) -> String {
     let Ok(mut s) = UnixStream::connect(socket) else { return "no vdm".into() };
     if first.iter().any(|m| proto::send_to_vdm(&mut s, m).is_err()) {
         return "cut off".into();
     }
     let mut said = String::new();
+    let (mut paper, mut slips) = (String::new(), answers.last() == Some(&"slip"));
+    let secret = |t: &str| {
+        let mut secret = Secret::new().unwrap();
+        secret.push_str(t);
+        ToVdm::Answer(secret)
+    };
     loop {
         match proto::read_from_vdm(&mut s) {
+            Ok(FromVdm::Page { key: Some(key), .. }) => {
+                if answers.last() == Some(&"give-up") {
+                    let _ = proto::send_to_vdm(&mut s, &ToVdm::Cancel);
+                    continue;
+                }
+                // Read here, never by the window.
+                paper = key.text().to_string();
+                std::fs::write("/tmp/paper", &paper).unwrap();
+                let _ = proto::send_to_vdm(&mut s, &secret(""));
+            }
+            Ok(FromVdm::Page { title, .. }) => {
+                let a = match title.as_str() {
+                    "Type your recovery key" if std::mem::take(&mut slips) => "00000-00000",
+                    "Type your recovery key" => &paper,
+                    "Your old login password" => answers.get(2).unwrap_or(&""),
+                    _ => answers.get(1).or(answers.first()).unwrap_or(&""),
+                };
+                let _ = proto::send_to_vdm(&mut s, &secret(a));
+            }
             Ok(FromVdm::Prompt { text, .. }) => {
+                // Closed with Escape while the password is checked: vdm hears it first.
+                if answers.last() == Some(&"escape")
+                    && let Some(ToVdm::Answering(id)) = first.last()
+                {
+                    let mut s = UnixStream::connect(socket).unwrap();
+                    for m in [hello(Service::Elevate), ToVdm::Decline(*id)] {
+                        proto::send_to_vdm(&mut s, &m).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
                 let new = text.starts_with("New") || text.starts_with("Retype");
                 let a = if new { answers.last() } else { answers.first() };
-                let mut secret = Secret::new().unwrap();
-                secret.push_str(a.unwrap_or(&""));
-                let _ = proto::send_to_vdm(&mut s, &ToVdm::Answer(secret));
+                let _ = proto::send_to_vdm(&mut s, &secret(a.unwrap_or(&"")));
             }
             Ok(FromVdm::Done { ok, .. }) => return format!("{} {said}", if ok { "yes" } else { "no" }),
             Ok(FromVdm::Info(t) | FromVdm::Error(t)) => said += &t,
@@ -54,18 +90,33 @@ fn hello(service: Service) -> ToVdm {
 }
 
 /// Registered with vdm, as the display server is: locks when told, and
-/// answers a prompt with the password it was given for that.
+/// answers a prompt with what it was given for that: words with commas between, or
+/// "decline", or "wait" to leave it unanswered. What was asked is kept in /tmp/asked.
 fn register(answer: Arc<Mutex<String>>) -> String {
     let Ok(mut s) = UnixStream::connect(paths::SESSION_SOCKET) else { return "no vdm".into() };
     std::thread::spawn(move || {
         while let Ok(m) = proto::read_from_vdm(&mut s) {
             match m {
                 FromVdm::LockNow => drop(proto::send_to_vdm(&mut s, &ToVdm::Presented)),
-                FromVdm::Ask { id, .. } => {
+                FromVdm::Ask { id, what, who } => {
                     let a = answer.lock().unwrap().clone();
-                    std::thread::spawn(move || {
-                        converse(paths::ELEVATE_SOCKET, &[hello(Service::Elevate), ToVdm::Answering(id)], &[&a])
+                    std::fs::write(format!("/tmp/asked-{}", sys::euid()), format!("{who}: {what}")).unwrap();
+                    std::thread::spawn(move || match a.as_str() {
+                        "wait" => {}
+                        "decline" => {
+                            let mut s = UnixStream::connect(paths::ELEVATE_SOCKET).unwrap();
+                            for m in [hello(Service::Elevate), ToVdm::Decline(id)] {
+                                proto::send_to_vdm(&mut s, &m).unwrap();
+                            }
+                        }
+                        a => {
+                            let a: Vec<&str> = a.split(',').collect();
+                            converse(paths::ELEVATE_SOCKET, &[hello(Service::Elevate), ToVdm::Answering(id)], &a);
+                        }
                     });
+                }
+                FromVdm::Withdrawn(_) => {
+                    let _ = std::fs::write(format!("/tmp/withdrawn-{}", sys::euid()), "");
                 }
                 _ => {}
             }
@@ -108,9 +159,73 @@ fn desk() {
             let o = std::process::Command::new("/proc/self/exe").arg("ask").args(words).output().unwrap();
             String::from_utf8_lossy(&o.stdout).into_owned()
         }
+        // The Passwords window, below this one too: PROGRAM is it, or is not.
+        ["window", program, answers, words @ ..] => {
+            *answer.lock().unwrap() = answers.to_string();
+            let o = std::process::Command::new(program).arg("window").args(words).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        }
         ["quit"] => "bye".into(),
         _ => "what?".into(),
     });
+}
+
+/// The window's words to the service, one after the other; the last answer.
+fn window(words: &[&str]) -> std::io::Result<String> {
+    let mut link = Link::connect(&keys::socket(sys::euid()))?;
+    link.stream().set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+    let read = |link: &mut Link| {
+        loop {
+            match link.read()? {
+                (0, FromService::State { .. }) => {}
+                (_, FromService::Secret { password, .. }) => {
+                    return Ok(format!("secret {}", String::from_utf8_lossy(&password)));
+                }
+                (_, m) => return std::io::Result::Ok(format!("{m:?}")),
+            }
+        }
+    };
+    let mut said = read(&mut link)?;
+    if said.starts_with("Refused") {
+        return Ok(said);
+    }
+    for word in words {
+        let first = |link: &mut Link| -> std::io::Result<_> {
+            link.say(1, &ToService::List(0))?;
+            loop {
+                if let (1, FromService::Page { entries, .. }) = link.read()? {
+                    return Ok(entries.first().map_or(([9; 16], 0), |e| (e.id, e.changed)));
+                }
+            }
+        };
+        let named = word.strip_prefix("name=");
+        let there = named.is_some() || matches!(*word, "show" | "copy");
+        let (part, (id, changed)) = (Part::Password, if there { first(&mut link)? } else { ([0; 16], 0) });
+        let m = match *word {
+            "make" => ToService::SetUp(Purpose::Make),
+            "change" => ToService::SetUp(Purpose::Change),
+            "list" => ToService::List(0),
+            "show" => ToService::Secret { id, part, purpose: Purpose::Show },
+            "copy" => ToService::Secret { id, part, purpose: Purpose::Copy },
+            _ if named.is_some() => ToService::Put(Put {
+                id: Some(id),
+                changed,
+                kind: 1,
+                name: named.unwrap_or_default().into(),
+                ..Put::default()
+            }),
+            // Backwards: what it is told is in its arguments, which others can read.
+            word => ToService::Put(Put {
+                kind: 1,
+                name: "Example Shop".into(),
+                password: Edit::Set(Wiping(word.bytes().rev().collect())),
+                ..Put::default()
+            }),
+        };
+        link.say(2, &m)?;
+        said = read(&mut link)?;
+    }
+    Ok(said)
 }
 
 /// Whether a process has the word in memory it can write.
@@ -153,18 +268,9 @@ fn main() {
             })
         }
         ["session"] => desk(),
+        ["window", words @ ..] => println!("{}", window(words).unwrap_or_else(|e| format!("cut off: {e}"))),
         ["ask", words @ ..] => println!("{:?}", elevate::request(words)),
         ["state", uid] => println!("{:?}", keys::state(&keys::socket(uid.parse().unwrap()))),
-        // The store step 3's window will make: as the person, with the machine's key.
-        ["create", home, password] => {
-            let key = std::fs::read(Path::new(paths::STATE_DIR).join("keys/1000")).unwrap();
-            sys::drop_to(1000, 1000, &[1000]).unwrap();
-            let folder = Path::new(home).join(".local/share/vergence/keys");
-            let account = vergence_keys::Key::from_slice(&key).unwrap().unwrap();
-            let paper = vergence_keys::RecoveryKey::random().unwrap();
-            vergence_keys::Store::create(&folder, password.as_bytes(), &account, &paper, Default::default()).unwrap();
-            println!("made");
-        }
         // Not the word itself: it would be in this list of arguments.
         ["search", pid, reversed] => {
             let word: Vec<u8> = reversed.bytes().rev().collect();

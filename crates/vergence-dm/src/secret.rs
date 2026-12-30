@@ -78,6 +78,34 @@ impl Secret {
     }
 }
 
+/// Bytes of any length, wiped when dropped: a message with a secret in it. Not
+/// locked, so for what passes through and not for what is kept.
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
+pub struct Wiping(pub Vec<u8>);
+
+impl Drop for Wiping {
+    fn drop(&mut self) {
+        for b in &mut self.0 {
+            // SAFETY: a byte we own; volatile, so it is not left out.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl std::ops::Deref for Wiping {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Wiping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

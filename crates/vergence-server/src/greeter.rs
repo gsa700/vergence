@@ -440,7 +440,12 @@ impl Server {
                 g.waiting = false;
                 g.asked = false;
             }
-            Heard::LockNow | Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::PowerKey | Heard::Said(..) => {}
+            Heard::LockNow
+            | Heard::Ask { .. }
+            | Heard::Page(_)
+            | Heard::Withdrawn(_)
+            | Heard::PowerKey
+            | Heard::Said(..) => {}
         }
         self.redraw_all();
     }

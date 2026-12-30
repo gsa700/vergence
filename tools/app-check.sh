@@ -47,7 +47,7 @@ case "$SLOT" in *[!A-Za-z0-9]*) echo "app-check.sh: VERGENCE_SUITE_SLOT takes le
 SESSIONS=$HOME/.cache/vergence-headless${SLOT:+-$SLOT}
 [ -n "$SLOT" ] && [ -z "${VERGENCE_HEADLESS_DIR:-}" ] && export VERGENCE_HEADLESS_DIR="$SESSIONS"
 APPS="vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks
-vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-player"
+vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-player vergence-passwords"
 [ $# -gt 0 ] && APPS="$*"
 
 if [ -z "${TARGET:-}" ]; then

@@ -30,6 +30,8 @@ pub struct Ask {
     others: Vec<String>,
     /// A window of its own, holding nothing ([`Ask::apart`]).
     apart: bool,
+    /// It names what its window keeps from screenshots ([`Ask::private`]).
+    private: bool,
     front: Front,
     answer: Option<Box<dyn Fn(Said)>>,
     told: bool,
@@ -44,6 +46,8 @@ pub struct Front(std::rc::Rc<std::cell::RefCell<FrontState>>);
 struct FrontState {
     done: bool,
     wanted: bool,
+    /// What it asks about is gone ([`Front::close`]).
+    over: bool,
     waker: Option<crate::Waker>,
 }
 
@@ -54,8 +58,17 @@ impl Front {
 
     /// Asks the window to come forward.
     pub fn bring(&self) {
+        self.want(|f| f.wanted = true);
+    }
+
+    /// Closes the window, with the safe answer: what it asks about is gone.
+    pub fn close(&self) {
+        self.want(|f| f.over = true);
+    }
+
+    fn want(&self, what: impl FnOnce(&mut FrontState)) {
         let mut f = self.0.borrow_mut();
-        f.wanted = true;
+        what(&mut f);
         if let Some(w) = &f.waker {
             w.wake();
         }
@@ -89,6 +102,7 @@ impl Ask {
             save: None,
             others: Vec::new(),
             apart: false,
+            private: false,
             front: Front::default(),
             answer: None,
             told: false,
@@ -116,6 +130,15 @@ impl Ask {
     /// other window).
     pub fn apart(mut self) -> Ask {
         self.apart = true;
+        self
+    }
+
+    /// Private, as the window that asks is ([`vergence_ui::Style::private`]):
+    /// a dialog is not so by itself. Its title is `title`, not the question:
+    /// titles are in lists of windows and in the server's log.
+    pub fn private(mut self, title: &str, on: bool) -> Ask {
+        self.title = title.into();
+        self.private = on;
         self
     }
 
@@ -190,7 +213,14 @@ impl Program for Ask {
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
-        if std::mem::take(&mut self.front.0.borrow_mut().wanted) {
+        let (wanted, over) = {
+            let mut f = self.front.0.borrow_mut();
+            (std::mem::take(&mut f.wanted), f.over)
+        };
+        if over {
+            self.tell(Said::Stay);
+            window.close();
+        } else if wanted {
             window.activate();
         }
         false
@@ -264,6 +294,7 @@ impl Program for Ask {
             max: (0.0, 0.0),
             alone: self.apart,
             frosted: false,
+            private: self.private,
             ..Default::default()
         }
     }

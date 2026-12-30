@@ -20,8 +20,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WORK = Path.home() / ".cache/vergence-lab/keys-vm"
 TOOLS = """bash cat ls mkdir mkfifo mount sleep chmod grep sed tr tail setsid setpriv kill mknod readlink seq stat
- date chown rm""".split()
-LIMIT = 400
+ date chown rm rev cp""".split()
+LIMIT = 500
 
 
 def memory_disk(vdm, keys, example):
@@ -54,6 +54,9 @@ def memory_disk(vdm, keys, example):
     # As installed: nobody but root may read it, so nobody can attach to it.
     program(keys, "/usr/libexec/vergence/vergence-keys", 0o711)
     program(example, "/usr/bin/vergence-server")
+    # The window as it is installed, and a program that is not it.
+    program(example, "/usr/bin/vergence-passwords", 0o711)
+    program(example, "/usr/bin/another")
     for m in ("permit", "unix"):
         program(f"/usr/lib/security/pam_{m}.so", f"/usr/lib/security/pam_{m}.so")
     checked = "".join(f"{k} required pam_unix.so\n" for k in ("auth", "account", "password"))

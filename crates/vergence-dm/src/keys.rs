@@ -9,18 +9,33 @@
 //! the store stays closed**, never that a login or an unlock fails.
 //!
 //! The channel keeps messages whole (SOCK_SEQPACKET). The first byte of each is
-//! [VERSION]: an update can leave an older vdm beside a newer service.
+//! [CHANNEL]: an update can leave an older vdm beside a newer service.
+//!
+//! What the Passwords window says to the service is in [window]. A secret it asks
+//! for takes vdm's yes, each time: the service sends a [Want], vdm asks the
+//! person, and sends the number back. Making a store, and changing its password,
+//! have a line of their own between the check's process and the service
+//! ([Message::Talk]), so vdm itself never holds what was typed nor the recovery key.
 
+use crate::secret::{self, Secret};
 use crate::sys::LockedPage;
+use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use vergence_protocol::sock;
+use window::Part;
 
 pub mod run;
+pub mod window;
 
+/// The socket's version for a display server's words and the state.
 pub const VERSION: u8 = 1;
+/// The private channel's. Apart from the socket's: a display server from before
+/// an update still has to be heard when it says that it locked.
+const CHANNEL: u8 = 2;
 
 /// Where each person's socket is, by uid: root's folder, so nobody can put
 /// another in its place.
@@ -44,7 +59,6 @@ pub const ANSWERS: usize = 3;
 unsafe extern "C" {
     fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut [c_int; 2]) -> c_int;
     fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
-    fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
     fn clock_gettime(clock: c_int, ts: *mut [i64; 2]) -> c_int;
 }
 
@@ -54,19 +68,16 @@ const SOCK_SEQPACKET: c_int = 5;
 mod n {
     use std::ffi::c_int;
     pub const SOCK_CLOEXEC: c_int = 0o2000000;
-    pub const MSG_DONTWAIT: c_int = 0x40;
+    pub const SOCK_NONBLOCK: c_int = 0o4000;
     pub const MSG_NOSIGNAL: c_int = 0x4000;
-    pub const MSG_TRUNC: c_int = 0x20;
     pub const CLOCK_BOOTTIME: c_int = 7;
 }
 #[cfg(not(target_os = "linux"))]
 mod n {
     use std::ffi::c_int;
     pub const SOCK_CLOEXEC: c_int = 0x1000_0000;
-    pub const MSG_DONTWAIT: c_int = 0x80;
+    pub const SOCK_NONBLOCK: c_int = 0x2000_0000;
     pub const MSG_NOSIGNAL: c_int = 0x2_0000;
-    /// Not a flag for recv here: a message that fills the page is refused instead.
-    pub const MSG_TRUNC: c_int = 0;
     pub const CLOCK_BOOTTIME: c_int = 5;
 }
 
@@ -81,10 +92,11 @@ pub fn now() -> u64 {
 }
 
 /// The two ends of a new channel, both closed when another program is run.
+/// Neither ever waits.
 pub fn channel() -> io::Result<(Channel, Channel)> {
     let mut fds = [0; 2];
     // SAFETY: an array of two we own.
-    if unsafe { socketpair(AF_UNIX, SOCK_SEQPACKET | n::SOCK_CLOEXEC, 0, &mut fds) } != 0 {
+    if unsafe { socketpair(AF_UNIX, SOCK_SEQPACKET | n::SOCK_CLOEXEC | n::SOCK_NONBLOCK, 0, &mut fds) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: two new descriptors nobody else has.
@@ -92,6 +104,7 @@ pub fn channel() -> io::Result<(Channel, Channel)> {
 }
 
 /// One end of the channel.
+#[derive(Debug)]
 pub struct Channel(OwnedFd);
 
 impl AsRawFd for Channel {
@@ -111,11 +124,147 @@ mod kind {
     pub const DESK: u8 = 2;
     pub const DESK_GONE: u8 = 3;
     pub const CLOSE: u8 = 4;
+    pub const LOOKED: u8 = 5;
+    pub const GRANTED: u8 = 6;
+    pub const REFUSED: u8 = 7;
+    pub const TALK: u8 = 8;
     pub const READY: u8 = 16;
     pub const CLOSED: u8 = 17;
+    pub const LOOK: u8 = 18;
+    pub const WANT: u8 = 19;
+    pub const DROP: u8 = 20;
+    pub const TYPED: u8 = 32;
+    pub const PAPER: u8 = 33;
+    pub const OLD: u8 = 34;
+    pub const AGAIN: u8 = 35;
+    pub const MADE: u8 = 36;
+    pub const FAILED: u8 = 37;
 }
 
-/// What comes down the channel, and the service's two answers.
+/// What a person's yes is asked for. The number is the message's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Purpose {
+    Show = 1,
+    Copy = 2,
+    /// A store made.
+    Make = 3,
+    /// The store opened with the new login password from now on.
+    Change = 4,
+    /// An entry under another name, address or user name, with the secrets it has. Asked,
+    /// or a secret would soon be asked for under a name that is not its own.
+    Alter = 5,
+}
+
+impl Purpose {
+    pub fn from_byte(b: u8) -> Option<Purpose> {
+        [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter]
+            .into_iter()
+            .find(|p| *p as u8 == b)
+    }
+
+    /// Set up in the prompt itself, over a line of its own.
+    pub fn sets_up(self) -> bool {
+        matches!(self, Purpose::Make | Purpose::Change)
+    }
+}
+
+/// One request for the person's yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Want {
+    pub number: u64,
+    pub purpose: Purpose,
+    /// The process at the other end of the connection that asked.
+    pub process: u32,
+    pub about: About,
+}
+
+/// Which entry a [Want] is about, for the words of the prompt. Nothing where a
+/// store is made or changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    pub part: Part,
+    pub name: String,
+    /// The user name, where another entry has the same name.
+    pub user: Option<String>,
+    /// For [Purpose::Alter]: the name, address and user name it is to have
+    /// from now on, each where it is another than now.
+    pub new: [Option<String>; 3],
+}
+
+/// The longest text of an entry in a [Want], in bytes: the prompt shows less.
+pub const WANT_NAME: usize = 256;
+
+impl About {
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut b = vec![self.part as u8];
+        for t in [Some(&self.name), self.user.as_ref()].into_iter().chain(self.new.iter().map(Option::as_ref)) {
+            b.push(u8::from(t.is_some()));
+            let t = cut(t.map_or("", String::as_str), WANT_NAME);
+            b.extend((t.len() as u16).to_le_bytes());
+            b.extend(t.as_bytes());
+        }
+        b
+    }
+
+    fn parse(b: &[u8]) -> Option<About> {
+        let (part, mut rest) = b.split_first()?;
+        let mut next = || {
+            let ([there, a, b], tail) = rest.split_first_chunk::<3>()?;
+            let (t, tail) = tail.split_at_checked(u16::from_le_bytes([*a, *b]).into())?;
+            rest = tail;
+            let t = std::str::from_utf8(t).ok().filter(|t| t.len() <= WANT_NAME)?;
+            Some((*there == 1).then(|| t.to_string()))
+        };
+        let about =
+            About { part: Part::from_byte(*part)?, name: next()??, user: next()?, new: [next()?, next()?, next()?] };
+        rest.is_empty().then_some(about)
+    }
+}
+
+/// Why something was not done, as the window is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Refusal {
+    Declined = 1,
+    /// Nobody answered the prompt.
+    NoAnswer = 2,
+    /// After a wrong password or a declined prompt: so many seconds more.
+    Wait = 3,
+    /// Another request is waiting for its answer.
+    Busy = 4,
+    /// Not the installed window, or not at this machine.
+    NotHere = 5,
+    /// The login asked for no password.
+    NoPassword = 6,
+    /// The store is closed, or was closed meanwhile.
+    Closed = 7,
+    /// There is a store already.
+    Exists = 8,
+    /// It could not be written.
+    NotSaved = 9,
+    /// The entry is not there, or is not the one it was.
+    Gone = 10,
+    /// This version can only read the store.
+    ReadOnly = 11,
+    TooBig = 12,
+    /// It could not be done for another reason, which is in the log.
+    Trouble = 13,
+}
+
+impl Refusal {
+    pub fn from_byte(b: u8) -> Option<Refusal> {
+        use Refusal::*;
+        let all = [
+            Declined, NoAnswer, Wait, Busy, NotHere, NoPassword, Closed, Exists, NotSaved, Gone, ReadOnly, TooBig,
+            Trouble,
+        ];
+        all.into_iter().find(|r| *r as u8 == b)
+    }
+}
+
+/// What comes down the channel, the service's answers and what it asks, and
+/// what goes over a [Message::Talk]'s line.
 #[derive(Debug)]
 pub enum Message {
     /// PAM said yes.
@@ -125,8 +274,61 @@ pub enum Message {
     DeskGone(u32),
     /// Wipe the key, and say [Message::Closed].
     Close,
+    /// Whether that process is the installed window at this machine.
+    Looked {
+        number: u64,
+        window: bool,
+    },
+    /// The person said yes to the request, once.
+    Granted(u64),
+    Refused {
+        number: u64,
+        why: Refusal,
+        wait: u16,
+    },
+    /// The person answered the prompt of a request that is set up there: the
+    /// line to the check's process. Its first word, once PAM has agreed, is a
+    /// [Message::Yes] with the login password alone. Its end is the end of it.
+    Talk {
+        number: u64,
+        line: Channel,
+    },
     Ready,
     Closed,
+    /// Whether this process, which connected, is the installed window.
+    Look {
+        number: u64,
+        process: u32,
+    },
+    Want(Want),
+    /// Nobody waits for that request any more. It is still answered.
+    Drop(u64),
+    /// On the line, to the service: what the person typed.
+    Typed(Shown),
+    /// From the service: show this recovery key, and have it typed back.
+    Paper(Shown),
+    /// Ask for the old login password, or the recovery key.
+    Old,
+    /// What was typed is not right; the same once more.
+    Again,
+    Made,
+    Failed(Refusal),
+}
+
+/// A [Secret] in a message, which says nothing of it when printed.
+pub struct Shown(pub Secret);
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
+impl Shown {
+    pub fn new(bytes: &[u8]) -> Option<Shown> {
+        let mut s = Secret::new()?;
+        s.push(bytes).then_some(Shown(s))
+    }
 }
 
 /// What was typed for a check PAM said yes to, with the account's key: in one
@@ -156,7 +358,7 @@ impl Yes {
     pub fn new(began: u64) -> Option<Yes> {
         let mut page = LockedPage::new()?;
         let b = page.bytes_mut();
-        b[0] = VERSION;
+        b[0] = CHANNEL;
         b[1] = kind::YES;
         b[BEGAN..ACCOUNT].copy_from_slice(&began.to_le_bytes());
         Some(Yes { page, len: FIRST })
@@ -224,23 +426,50 @@ impl Yes {
 impl Channel {
     /// Sends now or not at all.
     pub fn send(&self, m: &Message) -> io::Result<()> {
-        let with = |kind: u8, process: u32| {
-            let p = process.to_le_bytes();
-            [VERSION, kind, p[0], p[1], p[2], p[3]]
-        };
+        let one = |kind: u8, rest: &[&[u8]]| self.send_bytes(&[&[CHANNEL, kind], &rest.concat()[..]].concat());
         match m {
             Message::Yes(y) => self.send_bytes(&y.page.bytes()[..y.len]),
-            Message::Desk(p) => self.send_bytes(&with(kind::DESK, *p)),
-            Message::DeskGone(p) => self.send_bytes(&with(kind::DESK_GONE, *p)),
-            Message::Close => self.send_bytes(&[VERSION, kind::CLOSE]),
-            Message::Ready => self.send_bytes(&[VERSION, kind::READY]),
-            Message::Closed => self.send_bytes(&[VERSION, kind::CLOSED]),
+            Message::Desk(p) => one(kind::DESK, &[&p.to_le_bytes()]),
+            Message::DeskGone(p) => one(kind::DESK_GONE, &[&p.to_le_bytes()]),
+            Message::Close => one(kind::CLOSE, &[]),
+            Message::Looked { number, window } => one(kind::LOOKED, &[&number.to_le_bytes(), &[u8::from(*window)]]),
+            Message::Granted(n) => one(kind::GRANTED, &[&n.to_le_bytes()]),
+            Message::Refused { number, why, wait } => {
+                one(kind::REFUSED, &[&number.to_le_bytes(), &[*why as u8], &wait.to_le_bytes()])
+            }
+            Message::Talk { number, line } => {
+                let b = [&[CHANNEL, kind::TALK][..], &number.to_le_bytes()].concat();
+                let sent = sock::send_with_fds(&self.stream(), &b, &[line.as_raw_fd()])?;
+                if sent == b.len() { Ok(()) } else { Err(io::Error::other("cut short")) }
+            }
+            Message::Ready => one(kind::READY, &[]),
+            Message::Closed => one(kind::CLOSED, &[]),
+            Message::Look { number, process } => one(kind::LOOK, &[&number.to_le_bytes(), &process.to_le_bytes()]),
+            Message::Want(w) => {
+                let (number, process) = (w.number.to_le_bytes(), w.process.to_le_bytes());
+                one(kind::WANT, &[&number, &process, &[w.purpose as u8], &w.about.to_bytes()])
+            }
+            Message::Drop(n) => one(kind::DROP, &[&n.to_le_bytes()]),
+            Message::Typed(s) => self.send_secret(kind::TYPED, s),
+            Message::Paper(s) => self.send_secret(kind::PAPER, s),
+            Message::Old => one(kind::OLD, &[]),
+            Message::Again => one(kind::AGAIN, &[]),
+            Message::Made => one(kind::MADE, &[]),
+            Message::Failed(why) => one(kind::FAILED, &[&[*why as u8]]),
         }
+    }
+
+    fn send_secret(&self, kind: u8, s: &Shown) -> io::Result<()> {
+        let mut page = LockedPage::new().ok_or_else(|| io::Error::other("no memory"))?;
+        let (b, len) = (page.bytes_mut(), 2 + s.0.len());
+        b[..2].copy_from_slice(&[CHANNEL, kind]);
+        b[2..len].copy_from_slice(s.0.as_bytes());
+        self.send_bytes(&page.bytes()[..len])
     }
 
     fn send_bytes(&self, b: &[u8]) -> io::Result<()> {
         // SAFETY: the slice with its own length.
-        let n = unsafe { send(self.as_raw_fd(), b.as_ptr().cast(), b.len(), n::MSG_DONTWAIT | n::MSG_NOSIGNAL) };
+        let n = unsafe { send(self.as_raw_fd(), b.as_ptr().cast(), b.len(), n::MSG_NOSIGNAL) };
         match n {
             n if n < 0 => Err(io::Error::last_os_error()),
             n if n as usize != b.len() => Err(io::Error::other("cut short")),
@@ -248,42 +477,91 @@ impl Channel {
         }
     }
 
+    /// The same socket, for the calls that pass a descriptor; not closed by it.
+    fn stream(&self) -> std::mem::ManuallyDrop<UnixStream> {
+        // SAFETY: an open socket of ours, which outlives the borrow and is not closed twice.
+        std::mem::ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(self.as_raw_fd()) })
+    }
+
     /// The next message, or None when there is none now. The other end gone, a
     /// message cut short or not understood: an error, and the channel is done.
     pub fn receive(&self) -> io::Result<Option<Message>> {
         let mut page = LockedPage::new().ok_or_else(|| io::Error::other("no memory"))?;
-        let room = page.bytes_mut();
-        let most = room.len();
-        // SAFETY: a page we own, with its length.
-        let got = unsafe { recv(self.as_raw_fd(), room.as_mut_ptr().cast(), most, n::MSG_DONTWAIT | n::MSG_TRUNC) };
-        if got < 0 {
-            let e = io::Error::last_os_error();
-            return match e.kind() {
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
-                _ => Err(e),
-            };
-        }
-        let len = got as usize;
+        let mut beside = VecDeque::new();
+        let len = match sock::recv_with_fds(&self.stream(), page.bytes_mut(), &mut beside, 1) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        };
         if len == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "not a message of this version");
-        if len >= most || page.bytes()[0] != VERSION {
+        // One that fills the page may have been longer.
+        if len < 2 || len >= page.bytes().len() || page.bytes()[0] != CHANNEL {
             return Err(bad());
         }
-        let b = page.bytes();
-        let process = || (len == 6).then(|| u32::from_le_bytes([b[2], b[3], b[4], b[5]]));
-        let m = match b[1] {
-            kind::YES => return Yes::parse(page, len).map(|y| Some(Message::Yes(y))).ok_or_else(bad),
-            kind::DESK => process().map(Message::Desk),
-            kind::DESK_GONE => process().map(Message::DeskGone),
-            kind::CLOSE if len == 2 => Some(Message::Close),
-            kind::READY if len == 2 => Some(Message::Ready),
-            kind::CLOSED if len == 2 => Some(Message::Closed),
-            _ => None,
-        };
-        m.map(Some).ok_or_else(bad)
+        if page.bytes()[1] == kind::YES {
+            return Yes::parse(page, len).map(|y| Some(Message::Yes(y))).ok_or_else(bad);
+        }
+        let (kind, body) = (page.bytes()[1], &page.bytes()[2..len]);
+        parse(kind, body, beside.pop_front()).map(Some).ok_or_else(bad)
     }
+
+    /// The next message, waited for that long: None when none came.
+    pub fn wait(&self, most: std::time::Duration) -> io::Result<Option<Message>> {
+        sock::poll_readable(&[Some(self.as_raw_fd())], Some(most))?;
+        self.receive()
+    }
+}
+
+fn parse(kind: u8, body: &[u8], beside: Option<OwnedFd>) -> Option<Message> {
+    let process = || body.try_into().ok().map(u32::from_le_bytes);
+    let number = |b: &[u8]| b.try_into().ok().map(u64::from_le_bytes);
+    let secret = || (body.len() <= secret::MAX).then(|| Shown::new(body))?;
+    match (kind, body) {
+        (kind::DESK, _) => process().map(Message::Desk),
+        (kind::DESK_GONE, _) => process().map(Message::DeskGone),
+        (kind::CLOSE, []) => Some(Message::Close),
+        (kind::LOOKED, [n @ .., window @ (0 | 1)]) => {
+            Some(Message::Looked { number: number(n)?, window: *window == 1 })
+        }
+        (kind::GRANTED, n) => number(n).map(Message::Granted),
+        (kind::REFUSED, [n @ .., why, a, b]) => Some(Message::Refused {
+            number: number(n)?,
+            why: Refusal::from_byte(*why)?,
+            wait: u16::from_le_bytes([*a, *b]),
+        }),
+        (kind::TALK, n) => Some(Message::Talk { number: number(n)?, line: Channel(beside?) }),
+        (kind::READY, []) => Some(Message::Ready),
+        (kind::CLOSED, []) => Some(Message::Closed),
+        (kind::LOOK, b) if b.len() == 12 => {
+            Some(Message::Look { number: number(&b[..8])?, process: u32::from_le_bytes(b[8..].try_into().ok()?) })
+        }
+        (kind::WANT, b) if b.len() > 13 => Some(Message::Want(Want {
+            number: number(&b[..8])?,
+            process: u32::from_le_bytes(b[8..12].try_into().ok()?),
+            purpose: Purpose::from_byte(b[12])?,
+            about: About::parse(&b[13..])?,
+        })),
+        (kind::DROP, n) => number(n).map(Message::Drop),
+        (kind::TYPED, _) => secret().map(Message::Typed),
+        (kind::PAPER, _) => secret().map(Message::Paper),
+        (kind::OLD, []) => Some(Message::Old),
+        (kind::AGAIN, []) => Some(Message::Again),
+        (kind::MADE, []) => Some(Message::Made),
+        (kind::FAILED, [why]) => Refusal::from_byte(*why).map(Message::Failed),
+        _ => None,
+    }
+}
+
+/// The text's first bytes, whole characters.
+pub(crate) fn cut(text: &str, most: usize) -> &str {
+    let mut end = text.len().min(most);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// How the store is.
@@ -313,7 +591,7 @@ impl State {
 }
 
 /// What a program of the person's asks on the socket. Each is two bytes, the
-/// version and the kind; entries come with a later version.
+/// version and the kind. The window's own words begin with another byte ([window::MARK]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Ask {
@@ -384,6 +662,54 @@ mod tests {
         assert!(b.receive().is_err());
     }
 
+    #[test]
+    fn requests_and_a_line_of_their_own() {
+        let (a, b) = channel().unwrap();
+        let said = |m: Message| {
+            let before = format!("{m:?}");
+            a.send(&m).unwrap();
+            assert_eq!(format!("{:?}", b.receive().unwrap().unwrap()), before);
+        };
+        for number in [0, u64::MAX] {
+            said(Message::Look { number, process: 70_000 });
+            said(Message::Looked { number, window: true });
+            said(Message::Granted(number));
+            said(Message::Drop(number));
+            said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
+            for purpose in [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter] {
+                let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
+                let mut about = About { part, name: "Example Shop é".into(), ..About::default() };
+                said(Message::Want(Want { number, purpose, process: 7, about: about.clone() }));
+                (about.user, about.new) = (Some(String::new()), [Some("a".into()), None, Some(String::new())]);
+                said(Message::Want(Want { number, purpose, process: 7, about }));
+            }
+        }
+        [Message::Old, Message::Again, Message::Made, Message::Failed(Refusal::NotSaved)].into_iter().for_each(said);
+        // A long name is cut at a character.
+        let name = "é".repeat(WANT_NAME);
+        let about =
+            About { part: Part::Note, name: name.clone(), user: None, new: [(); 3].map(|()| Some(name.clone())) };
+        let whole = about.to_bytes();
+        a.send(&Message::Want(Want { number: 1, purpose: Purpose::Alter, process: 1, about })).unwrap();
+        let Ok(Some(Message::Want(w))) = b.receive() else { panic!() };
+        let short = "é".repeat(WANT_NAME / 2);
+        assert!(w.about.name == short && w.about.new.iter().all(|t| t.as_ref() == Some(&short)));
+        assert!((0..whole.len()).all(|n| About::parse(&whole[..n]).is_none()), "cut short");
+        assert!(About::parse(&[&whole[..], &[0]].concat()).is_none());
+        // The line that goes with a yes works from the other side.
+        let (ours, theirs) = channel().unwrap();
+        a.send(&Message::Talk { number: 9, line: theirs }).unwrap();
+        let Some(Message::Talk { number: 9, line }) = b.receive().unwrap() else { panic!() };
+        ours.send(&Message::Typed(Shown::new(b"typed").unwrap())).unwrap();
+        assert!(matches!(line.receive(), Ok(Some(Message::Typed(s))) if s.0.as_bytes() == b"typed"));
+        assert!(line.receive().unwrap().is_none());
+        drop(ours);
+        assert!(line.receive().is_err());
+        // One without its line is not one.
+        a.send_bytes(&[&[CHANNEL, kind::TALK][..], &[0; 8]].concat()).unwrap();
+        assert!(b.receive().is_err());
+    }
+
     /// Nobody reads: the sender is told, at once.
     #[test]
     fn a_full_queue_never_waits() {
@@ -404,6 +730,9 @@ mod tests {
         for _ in 0..vergence_fuzz::iters(20_000) {
             let len = if rng.one_in(3) { good.len() } else { rng.below(80) + 1 };
             let mut data = good[..len.min(good.len())].to_vec();
+            if rng.one_in(2) {
+                data[1.min(len - 1)] = rng.below(40) as u8;
+            }
             for _ in 0..rng.below(4) {
                 vergence_fuzz::mutate_once(&mut rng, &mut data);
             }
@@ -417,7 +746,7 @@ mod tests {
             }
         }
         // Longer than a page: refused, not cut.
-        a.send_bytes(&[VERSION; 5000]).unwrap();
+        a.send_bytes(&[CHANNEL; 5000]).unwrap();
         assert!(b.receive().is_err());
     }
 }

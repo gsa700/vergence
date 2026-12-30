@@ -1,0 +1,16 @@
+[package]
+name = "vergence-passwords"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Passwords: the window to the saved passwords"
+
+# The project's own: a window on the toolkit. The store, its cryptography and
+# libsodium are the service's (vergence-keys); none of it is in this process.
+[dependencies]
+# What the window and the service say to each other.
+vergence-dm.workspace = true
+vergence-protocol.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true

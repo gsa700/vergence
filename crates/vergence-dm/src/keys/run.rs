@@ -4,14 +4,16 @@
 //! Nothing here waits on a service, and nothing that goes wrong here reaches a
 //! login or an unlock: the store stays closed, and it is said in the log.
 
-use super::{ACCOUNT_KEY, Channel, Message, Yes, channel, socket};
+use super::{ACCOUNT_KEY, Channel, Message, Purpose, Refusal, Shown, Yes, channel, socket};
+use crate::proto::{self, FromVdm, ShownKey, ToVdm};
+use crate::secret::Secret;
 use crate::{paths, sys};
 use std::collections::HashMap;
 use std::ffi::c_int;
 use std::io::{self, Error, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -61,6 +63,8 @@ struct Alive {
     owed: u32,
     /// The display servers it was told of.
     desks: Vec<u32>,
+    /// What it wants of vdm, not looked at yet.
+    said: Vec<Message>,
 }
 
 struct Run {
@@ -99,6 +103,7 @@ impl Alive {
             let Some(c) = &self.channel else { return };
             match c.receive() {
                 Ok(Some(Message::Closed)) => self.owed = self.owed.saturating_sub(1),
+                Ok(Some(m @ (Message::Look { .. } | Message::Want(_) | Message::Drop(_)))) => self.said.push(m),
                 Ok(Some(_)) => {}
                 Ok(None) => return,
                 Err(_) => return self.end(),
@@ -261,6 +266,26 @@ impl Services {
         self.runs.get(&uid)?.alive.as_ref()?.channel.as_ref()
     }
 
+    /// The person's service, by its process.
+    pub fn process(&self, uid: u32) -> Option<c_int> {
+        self.runs.get(&uid)?.alive.as_ref().map(|a| a.pid)
+    }
+
+    /// The channels, to wait for a word on.
+    pub fn channels(&self) -> impl Iterator<Item = c_int> {
+        self.runs.values().filter_map(|r| Some(r.alive.as_ref()?.channel.as_ref()?.as_raw_fd()))
+    }
+
+    /// What the services asked since the last time: whose, and which process.
+    pub fn said(&mut self) -> Vec<(u32, c_int, Message)> {
+        let of = |(uid, r): (&u32, &mut Run)| {
+            let (uid, a) = (*uid, r.alive.as_mut()?);
+            let pid = a.pid;
+            Some(std::mem::take(&mut a.said).into_iter().map(move |m| (uid, pid, m)))
+        };
+        self.runs.iter_mut().filter_map(of).flatten().collect()
+    }
+
     /// Before sleep, first: every store is told to close. What a login typed
     /// and no service has read yet goes too.
     pub fn close(&mut self) {
@@ -388,6 +413,7 @@ fn launch(program: &Path, r: &mut Run) -> io::Result<Alive> {
         asked: false,
         owed: 0,
         desks: Vec::new(),
+        said: Vec::new(),
     })
 }
 
@@ -445,6 +471,122 @@ pub fn deliver(channel: &Channel, uid: u32, typed: Option<Yes>, changed: bool) -
     Ok(true)
 }
 
+/// How long making a store may take, from the yes on: the key is written down
+/// meanwhile.
+pub const SET_UP_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// And one page of it. The server gives up a little sooner.
+const PAGE_LIMIT: Duration = Duration::from_secs(proto::PAGE_SECONDS + 30);
+/// How long the service may work at one thing: hardening, twice, on a slow
+/// machine. Long, since what is given up here may still be done there; the
+/// server waits 150 seconds for the next page.
+const WORK_LIMIT: Duration = Duration::from_secs(140);
+/// How often the login password may be mistyped after it was right for PAM.
+const TRIES: usize = 5;
+
+/// A page of the prompt, and what the person typed there. None: they gave
+/// up, or the service has (the store was closed: the screen locked).
+fn ask(server: &mut UnixStream, line: &Channel, page: &FromVdm) -> Option<Secret> {
+    proto::send_from_vdm(server, page).ok()?;
+    let both = [Some(server.as_raw_fd()), Some(line.as_raw_fd())];
+    let ready = vergence_protocol::sock::poll_readable(&both, Some(PAGE_LIMIT)).ok()?;
+    // The service has nothing to say now, so it is the end of it.
+    if ready[1] || !ready[0] {
+        return None;
+    }
+    match proto::read_to_vdm(server) {
+        Ok(ToVdm::Answer(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// In a check's own process, after PAM's yes: a store made, or opened with the
+/// new login password from now on, in the prompt and in vdm's words. The
+/// service does it at the other end of the line; the window has no part in it.
+///
+/// PAM may have asked for a PIN, a code or a touch. So the login password is
+/// asked for by name, and used only if it is one of the hidden answers PAM took:
+/// nothing else becomes what the store opens with.
+pub fn set_up(server: &mut UnixStream, line: &Channel, uid: u32, typed: Option<Yes>, purpose: Purpose) -> bool {
+    match try_set_up(server, line, uid, typed, purpose) {
+        Ok(()) => true,
+        Err(why) => {
+            let _ = line.send(&Message::Failed(why));
+            false
+        }
+    }
+}
+
+fn try_set_up(
+    server: &mut UnixStream,
+    line: &Channel,
+    uid: u32,
+    typed: Option<Yes>,
+    purpose: Purpose,
+) -> Result<(), Refusal> {
+    let typed = typed.filter(|y| y.answers().next().is_some()).ok_or(Refusal::NoPassword)?;
+    let _ = server.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut ask = |title: &str, words: &str, label: &str, key: Option<ShownKey>, echo| {
+        let page = FromVdm::Page { title: title.into(), words: words.into(), label: label.into(), echo, key };
+        ask(server, line, &page).ok_or(Refusal::Declined)
+    };
+    let mut words = "It is what your saved passwords open with, so it has to be the right one.";
+    let mut yes = Yes::new(typed.began()).ok_or(Refusal::Trouble)?;
+    read_account_key(&account_keys(), uid, yes.account_mut()).map_err(|_| Refusal::Trouble)?;
+    for tries in 1.. {
+        let title = match purpose {
+            Purpose::Change => "Your new login password, once more",
+            _ => "Your login password, once more",
+        };
+        let again = ask(title, words, "Login password", None, false)?;
+        if typed.answers().any(|a| a == again.as_bytes()) {
+            yes.push(again.as_bytes());
+            break;
+        }
+        if tries == TRIES {
+            return Err(Refusal::Declined);
+        }
+        words = "That is not the login password you gave before. Type that one.";
+    }
+    drop(typed);
+    line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
+    let mut again = false;
+    // The recovery key, while it is to be typed back.
+    let mut paper: Option<Shown> = None;
+    loop {
+        match line.wait(WORK_LIMIT) {
+            Ok(Some(Message::Made)) => return Ok(()),
+            Ok(Some(Message::Failed(why))) => return Err(why),
+            Ok(Some(Message::Old)) => {}
+            Ok(Some(Message::Paper(key))) => (paper, again) = (Some(key), false),
+            Ok(Some(Message::Again)) => again = true,
+            Ok(_) => return Err(Refusal::Trouble),
+            Err(_) => return Err(Refusal::Closed),
+        }
+        let typed = if let Some(key) = &paper {
+            let words = if again {
+                "What you typed is not this key. Compare what you wrote down with it, letter by letter. Next, you type it again."
+            } else {
+                "Keep it on paper, away from this computer. It opens your passwords without your login password. It is \
+                 shown only now, and nobody can find it for you later. Next, you type it once, so a slip of the pen \
+                 shows now."
+            };
+            let key = ShownKey::new(key.0.as_bytes()).ok_or(Refusal::Trouble)?;
+            ask("Write down your recovery key", words, "", Some(key), false)?;
+            let words = "From the paper. Small letters will do, and the dashes can be left out.";
+            // Seen as it is typed: thirty characters, and the paper beside them.
+            ask("Type your recovery key", words, "Recovery key", None, true)?
+        } else {
+            let words = if again {
+                "That opens nothing. Type the login password you had before, or your recovery key."
+            } else {
+                "Your passwords still open with that one. If you no longer know it, type your recovery key here."
+            };
+            ask("Your old login password", words, "Old password, or recovery key", None, false)?
+        };
+        line.send(&Message::Typed(Shown(typed))).map_err(|_| Refusal::Closed)?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +601,7 @@ mod tests {
             asked: false,
             owed: 2,
             desks: Vec::new(),
+            said: Vec::new(),
         };
         (a, child)
     }

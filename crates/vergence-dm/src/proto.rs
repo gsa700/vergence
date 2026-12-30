@@ -45,6 +45,11 @@
 //!   server -> vdm   Hello { Elevate }, Answering { id }, then the conversation
 //!                   Hello { Elevate }, Decline { id }  the person said no
 //!
+//! After its yes, a check that makes a store of passwords goes on in vdm's own words
+//! (keys/run.rs), each page answered as a Prompt is:
+//!
+//!   vdm -> server   Page { title, words, label, echo, key }   key: the recovery key, to be shown
+//!
 //! The elevate socket also takes a question of the server's (sshd.rs):
 //!
 //!   server -> vdm   Hello { Elevate }, IsSshd { .. }   is that process the system's sshd?
@@ -61,6 +66,9 @@ pub const VERSION: u8 = 1;
 pub const SLEEP_LIMIT: u64 = 5;
 /// The largest frame either side sends or takes, kind and body.
 pub const MAX_FRAME: usize = 2048;
+/// How long the server waits for the answer to a Page: a key is written down
+/// meanwhile.
+pub const PAGE_SECONDS: u64 = 600;
 /// The longest text in a Prompt, Info or Error (longer is cut at a character).
 pub const MAX_TEXT: usize = 512;
 
@@ -134,6 +142,16 @@ pub enum FromVdm {
         what: String,
         who: String,
     },
+    /// Another page of the prompt that is up, and a question like a Prompt:
+    /// what it says, what is to be typed, and whether that is shown. One with
+    /// a key has nothing to type: it is read, and answered with nothing.
+    Page {
+        title: String,
+        words: String,
+        label: String,
+        echo: bool,
+        key: Option<ShownKey>,
+    },
     /// Prompt `id` is over: close it.
     Withdrawn(u128),
     /// The power button was pressed where the server cannot see it as a key
@@ -148,6 +166,36 @@ pub enum FromVdm {
         step: crate::disks::Step,
         done: u64,
     },
+}
+
+/// A recovery key on its way to the screen.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShownKey(pub crate::secret::Wiping);
+
+impl ShownKey {
+    /// Letters, digits and dashes alone.
+    pub fn new(bytes: &[u8]) -> Option<ShownKey> {
+        let fits = !bytes.is_empty()
+            && bytes.len() <= 64
+            && bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'-');
+        fits.then(|| ShownKey(crate::secret::Wiping(bytes.to_vec())))
+    }
+
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl std::hash::Hash for ShownKey {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.text().hash(h);
+    }
+}
+
+impl std::fmt::Debug for ShownKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a recovery key")
+    }
 }
 
 #[derive(Debug)]
@@ -195,6 +243,7 @@ mod kind {
     pub const SSHD: u8 = 24;
     pub const HAND_OVER: u8 = 25;
     pub const PROGRESS: u8 = 26;
+    pub const PAGE: u8 = 27;
 }
 
 /// A Cancel as it is sent.
@@ -449,6 +498,17 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
             w.write_all(what.as_bytes())?;
             w.write_all(who.as_bytes())?;
         }
+        FromVdm::Page { title, words, label, echo, key } => {
+            let texts = [clean(title), clean(words), clean(label)];
+            let key: &[u8] = key.as_ref().map_or(&[], |k| &k.0);
+            header(w, kind::PAGE, 1 + texts.iter().map(|t| 2 + t.len()).sum::<usize>() + key.len())?;
+            w.write_all(&[u8::from(*echo)])?;
+            for t in &texts {
+                w.write_all(&(t.len() as u16).to_be_bytes())?;
+                w.write_all(t.as_bytes())?;
+            }
+            w.write_all(key)?;
+        }
         FromVdm::Withdrawn(id) => {
             header(w, kind::WITHDRAWN, 16)?;
             w.write_all(&id.to_be_bytes())?;
@@ -460,14 +520,15 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
 /// The client's side: the next message from vdm.
 pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
     let (k, len) = read_header(r)?;
-    let b = read_body(r, len)?;
+    // A page may have a key in it.
+    let b = crate::secret::Wiping(read_body(r, len)?);
     let text = |b: &[u8]| -> Result<String, ProtoError> {
         if b.len() > MAX_TEXT {
             return Err(ProtoError::Bad("text too long"));
         }
         std::str::from_utf8(b).map(clean).map_err(|_| ProtoError::Bad("text"))
     };
-    match (k, b.as_slice()) {
+    match (k, &b[..]) {
         (kind::PROMPT, [echo @ (0 | 1), rest @ ..]) => Ok(FromVdm::Prompt { echo: *echo == 1, text: text(rest)? }),
         (kind::INFO, rest) => Ok(FromVdm::Info(text(rest)?)),
         (kind::ERROR, rest) => Ok(FromVdm::Error(text(rest)?)),
@@ -491,6 +552,22 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
             }
             Ok(FromVdm::Ask { id, what: text(&rest[..n])?, who: text(&rest[n..])? })
         }
+        (kind::PAGE, [echo @ (0 | 1), rest @ ..]) => {
+            let mut rest = rest;
+            let mut part = || {
+                let (len, tail) = rest.split_first_chunk::<2>().ok_or(ProtoError::Bad("page"))?;
+                let (t, tail) =
+                    tail.split_at_checked(u16::from_be_bytes(*len).into()).ok_or(ProtoError::Bad("page"))?;
+                rest = tail;
+                text(t)
+            };
+            let (title, words, label) = (part()?, part()?, part()?);
+            let key = match rest {
+                [] => None,
+                k => Some(ShownKey::new(k).ok_or(ProtoError::Bad("key"))?),
+            };
+            Ok(FromVdm::Page { title, words, label, echo: *echo == 1, key })
+        }
         (kind::WITHDRAWN, b) if b.len() == 16 => {
             Ok(FromVdm::Withdrawn(u128::from_be_bytes(b.try_into().map_err(|_| ProtoError::Bad("withdrawn"))?)))
         }
@@ -513,6 +590,20 @@ mod tests {
             FromVdm::Done { ok: true, wait: 0 },
             FromVdm::Done { ok: false, wait: 64 },
             FromVdm::LockNow,
+            FromVdm::Page {
+                title: "One more".into(),
+                words: "Type it".into(),
+                label: "Password".into(),
+                echo: false,
+                key: None,
+            },
+            FromVdm::Page {
+                title: "The key".into(),
+                words: "Write this down".into(),
+                label: String::new(),
+                echo: true,
+                key: ShownKey::new(b"7K2QF-9XWMB-31HTD"),
+            },
             FromVdm::Ask {
                 id: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
                 what: "Turn on automatic login for alice".into(),

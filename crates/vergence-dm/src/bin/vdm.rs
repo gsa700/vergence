@@ -442,15 +442,9 @@ impl Conversation for Relay {
 /// the answer to the client (with the pause that follows a "no") is the
 /// parent's to send, which alone keeps the pauses. An unlock's Hello is read
 /// here; a login's was read by the parent (it had to know the account).
-/// `keys`: the person's saved passwords, to be opened by a yes; UNOPENED is a
-/// yes that did not reach them.
-fn check(
-    mut stream: UnixStream,
-    name: &str,
-    service: &str,
-    hello_read: bool,
-    keys: Option<(&keys::Channel, u32)>,
-) -> c_int {
+/// `then`: what a yes is for beyond itself; UNOPENED and UNMADE are a yes that
+/// did not bring it about.
+fn check(mut stream: UnixStream, name: &str, service: &str, hello_read: bool, then: Then) -> c_int {
     if !hello_read {
         match proto::read_to_vdm(&mut stream) {
             Ok(ToVdm::Hello { version: proto::VERSION, service: proto::Service::Unlock }) => {}
@@ -458,13 +452,26 @@ fn check(
             Ok(_) | Err(ProtoError::Bad(_)) | Err(ProtoError::Io(_)) => return 3,
         }
     }
-    let typed = keys.map(|_| Typed::default());
+    let typed = (!matches!(then, Then::Nothing)).then(Typed::default);
     let mut relay = Relay { stream, answered: false, typed: typed.clone() };
     let outcome = pam::authenticate(service, name, &mut relay);
     match outcome {
-        Outcome::Yes => match keys {
-            Some((channel, uid)) if !hand_over(channel, uid, typed, false) => UNOPENED,
-            _ => 0,
+        Outcome::Yes => match then {
+            Then::Open(channel, uid) => {
+                if hand_over(channel, uid, typed, false) {
+                    0
+                } else {
+                    UNOPENED
+                }
+            }
+            Then::SetUp(line, uid, purpose) => {
+                // Writing a key down takes longer than typing a password.
+                // SAFETY: this process's own limit.
+                unsafe { alarm(keys::run::SET_UP_LIMIT.as_secs() as c_uint) };
+                let typed = typed.and_then(|t| t.borrow_mut().take());
+                if keys::run::set_up(&mut relay.stream, &line, uid, typed, purpose) { 0 } else { UNMADE }
+            }
+            Then::Nothing => 0,
         },
         Outcome::No => 1,
         Outcome::GivenUp if relay.answered => 1,
@@ -475,6 +482,17 @@ fn check(
 
 /// check()'s answer for a yes that opened no saved passwords.
 const UNOPENED: c_int = 5;
+/// For one after which no store was made, or its password not changed.
+const UNMADE: c_int = 6;
+
+/// What a check does after PAM's yes, in its own process.
+enum Then<'a> {
+    Nothing,
+    /// What was typed opens the person's saved passwords.
+    Open(&'a keys::Channel, u32),
+    /// A store is made, or its password changed, in the prompt.
+    SetUp(keys::Channel, u32, keys::Purpose),
+}
 
 /// What was typed, to the person's saved passwords, after PAM's yes. Whether
 /// it went; that it did not is never the check's failure.
@@ -1306,11 +1324,107 @@ struct Elevation {
     action: vergence_dm::elevate::Action,
     /// The asking program's name, from the kernel's pid.
     who: String,
-    /// The asking program, told the outcome at the end.
-    program: UnixStream,
+    /// Told the outcome at the end.
+    asker: Asker,
     /// The PAM check running for it: its worker and the server's connection.
     checking: Option<(c_int, UnixStream)>,
+    /// Declined while that ran: over when it ends, whatever PAM says.
+    given_up: bool,
     since: std::time::Instant,
+}
+
+/// Who asks for an action.
+enum Asker {
+    Program(UnixStream),
+    /// The person's saved passwords' service, for the window: the request's
+    /// number and the service's process.
+    Keys {
+        number: u64,
+        service: c_int,
+        /// It says that nobody waits for it any more.
+        dropped: bool,
+    },
+}
+
+impl Asker {
+    fn fd(&self) -> Option<c_int> {
+        if let Asker::Program(p) = self { Some(p.as_raw_fd()) } else { None }
+    }
+
+    fn gone(&self, uid: u32, services: &keys::run::Services) -> bool {
+        match self {
+            Asker::Program(p) => sys::hung_up(p),
+            Asker::Keys { service, dropped, .. } => *dropped || services.process(uid) != Some(*service),
+        }
+    }
+
+    /// The outcome; for the window a no has its reason, and how long to wait.
+    fn finish(
+        self,
+        uid: u32,
+        services: &keys::run::Services,
+        outcome: Result<String, String>,
+        (why, wait): (keys::Refusal, u64),
+    ) {
+        match self {
+            Asker::Program(p) => finish(p, outcome),
+            // The number alone: what was typed stayed with the check.
+            Asker::Keys { number, service, .. } if services.process(uid) == Some(service) => {
+                let wait = wait.min(u16::MAX.into()) as u16;
+                let said = if outcome.is_ok() {
+                    keys::Message::Granted(number)
+                } else {
+                    keys::Message::Refused { number, why, wait }
+                };
+                if let Some(c) = services.hand(uid) {
+                    let _ = c.send(&said);
+                }
+            }
+            Asker::Keys { .. } => {}
+        }
+    }
+}
+
+/// Seconds a person's requests wait after they said no: 10, and longer each
+/// time in a row.
+fn wait_declined(declined: &HashMap<u32, (std::time::Instant, u32)>, uid: u32) -> u64 {
+    declined
+        .get(&uid)
+        .map_or(0, |(t, n)| (10u64 << (n.saturating_sub(1)).min(5)).min(300).saturating_sub(t.elapsed().as_secs()))
+}
+
+fn said_no(declined: &mut HashMap<u32, (std::time::Instant, u32)>, uid: u32) {
+    let n = declined.get(&uid).map_or(0, |d| d.1);
+    declined.insert(uid, (std::time::Instant::now(), n + 1));
+}
+
+/// Whether a process was started from the person's own session at the machine:
+/// below its server, or below the worker vdm runs it in (finding 3).
+fn at_machine(
+    sessions: &[(u32, UnixStream)],
+    session_pids: &HashMap<c_int, u32>,
+    logins: &HashMap<c_int, LoginRun>,
+    uid: u32,
+    pid: u32,
+) -> bool {
+    let ancestors: Vec<u32> = sessions
+        .iter()
+        .filter(|(u, _)| *u == uid)
+        .filter_map(|(_, st)| session_pids.get(&st.as_raw_fd()).copied())
+        .chain(logins.iter().filter(|(_, l)| l.uid == uid && l.yes).map(|(p, _)| *p as u32))
+        .collect();
+    !ancestors.is_empty() && vergence_dm::elevate::descends_from(pid, &ancestors)
+}
+
+/// To every server of the person's (finding 5: not only the last to register).
+/// Whether one took it.
+fn tell_servers(sessions: &mut [(u32, UnixStream)], uid: u32, m: &FromVdm) -> bool {
+    let mut sent = false;
+    for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
+        let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
+        sent |= proto::send_from_vdm(st, m).is_ok();
+    }
+    sent
 }
 
 /// How long a prompt waits for its answer.
@@ -1396,6 +1510,8 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
         Action::WallpapersInstall(n) => wallpapers_job(*n, true),
         // Its check sent them the password.
         Action::KeysOpen => Ok("your saved passwords are opening".into()),
+        // The service does it, told by the request's number.
+        Action::Keys { .. } => Ok("allowed".into()),
         Action::LoginShell(sh) => {
             let a = asker.ok_or("no such account")?;
             let path = vergence_dm::elevate::login_shell_path(sh).ok_or_else(|| format!("{sh} is not installed"))?;
@@ -2269,7 +2385,7 @@ fn main() {
             ours.extend(
                 elevations
                     .iter()
-                    .flat_map(|e| [Some(e.program.as_raw_fd()), e.checking.as_ref().map(|(_, s)| s.as_raw_fd())])
+                    .flat_map(|e| [e.asker.fd(), e.checking.as_ref().map(|(_, s)| s.as_raw_fd())])
                     .flatten(),
             );
             ours.extend(services.fds());
@@ -2335,16 +2451,33 @@ fn main() {
                 let (_, mut server) = elevations[i].checking.take().expect("checking");
                 let _ = server.set_write_timeout(Some(Duration::from_secs(1)));
                 let uid = elevations[i].uid;
-                if code == 0 || code == UNOPENED {
+                if code == 0 && elevations[i].given_up && !elevations[i].action.done_in_the_check() {
+                    // The password was right, but the prompt was closed while it was checked.
+                    pauses.succeeded(uid);
+                    let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: false, wait: 0 });
+                    let e = elevations.remove(i);
+                    log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
+                    said_no(&mut declined, uid);
+                    let no = Err(vergence_dm::elevate::DECLINED.into());
+                    let wait = wait_declined(&declined, uid);
+                    e.asker.finish(uid, &services, no, (keys::Refusal::Declined, wait));
+                } else if code == 0 || code == UNOPENED {
                     pauses.succeeded(uid);
                     declined.remove(&uid);
                     let e = elevations.remove(i);
                     let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: true, wait: 0 });
-                    if let vergence_dm::elevate::Action::Disk { job, .. } = &e.action {
-                        let words = format!("elevation: {} by {} through {}", e.action.logged(), e.name, e.who);
-                        erase_begins(job, e.program, words);
-                        continue;
-                    }
+                    let e = match e {
+                        Elevation {
+                            action: vergence_dm::elevate::Action::Disk { ref job, .. },
+                            asker: Asker::Program(program),
+                            ..
+                        } => {
+                            let words = format!("elevation: {} by {} through {}", e.action.logged(), e.name, e.who);
+                            erase_begins(job, program, words);
+                            continue;
+                        }
+                        e => e,
+                    };
                     let asker = account(&e.name).filter(|a| a.uid == e.uid);
                     let outcome = match &e.action {
                         vergence_dm::elevate::Action::KeysOpen if code == UNOPENED => {
@@ -2362,7 +2495,21 @@ fn main() {
                             Err(m) => format!("failed: {m}"),
                         }
                     ));
-                    finish(e.program, outcome);
+                    // After the server's answer: the keyboard is the window's again.
+                    e.asker.finish(uid, &services, outcome, (keys::Refusal::Trouble, 0));
+                } else if code == UNMADE || code != 1 && elevations[i].action.sets_up() {
+                    // Not done, or its process ended in the middle: over either
+                    // way, since the prompt has no page to go on from.
+                    if code == UNMADE {
+                        pauses.succeeded(uid);
+                        declined.remove(&uid);
+                    }
+                    let e = elevations.remove(i);
+                    log(&format!("elevation: {} by {} through {}: not done", e.action.logged(), e.name, e.who));
+                    let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: false, wait: 0 });
+                    tell_servers(&mut sessions, uid, &FromVdm::Withdrawn(e.id));
+                    // The service knows why, and says it.
+                    e.asker.finish(uid, &services, Err("not done".into()), (keys::Refusal::Trouble, 0));
                 } else {
                     if code == 1 {
                         pauses.failed(uid);
@@ -2382,6 +2529,14 @@ fn main() {
                         &mut server,
                         &FromVdm::Done { ok: false, wait: wait.min(u16::MAX as u64) as u16 },
                     );
+                    if elevations[i].given_up {
+                        let e = elevations.remove(i);
+                        log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
+                        said_no(&mut declined, uid);
+                        let wait = wait.max(wait_declined(&declined, uid));
+                        let no = Err(vergence_dm::elevate::DECLINED.into());
+                        e.asker.finish(uid, &services, no, (keys::Refusal::Declined, wait));
+                    }
                 }
                 continue;
             }
@@ -2479,9 +2634,13 @@ fn main() {
         }
         let first_session = fds.len();
         fds.extend(sessions.iter().map(|(_, s)| PollFd { fd: s.as_raw_fd(), events: 1, revents: 0 }));
+        let registered = first_session..fds.len();
+        // What the saved passwords' services ask is heard at once.
+        fds.extend(services.channels().map(|fd| PollFd { fd, events: 1, revents: 0 }));
         // SAFETY: pollfds we own. A check running: look again in 50 ms, so its
         // answer goes out as soon as it ends; none: a second's wait.
         let wait = if running.is_empty()
+            && elevations.iter().all(|e| e.checking.is_none())
             && greeter_run.next.is_none()
             && greeter_run.back_to.is_none()
             && logins.values().all(|l| l.yes && l.keys.is_none())
@@ -2533,7 +2692,7 @@ fn main() {
         }
         // A registered server that went away (or said something out of turn):
         // dropped.
-        let gone: Vec<usize> = fds[first_session..]
+        let gone: Vec<usize> = fds[registered]
             .iter()
             .enumerate()
             .filter(|(_, f)| f.revents != 0)
@@ -2597,6 +2756,81 @@ fn main() {
         services.keep(&here);
         services.tick();
         services.desks(&desks, vergence_dm::elevate::is_server);
+        // What they ask, for the Passwords window.
+        for (uid, service, m) in services.said() {
+            let tell = |m| {
+                if let Some(c) = services.hand(uid) {
+                    let _ = c.send(&m);
+                }
+            };
+            match m {
+                keys::Message::Look { number, process } => {
+                    let window = vergence_dm::elevate::is_passwords(process, uid)
+                        && at_machine(&sessions, &session_pids, &logins, uid, process);
+                    tell(keys::Message::Looked { number, window });
+                }
+                keys::Message::Drop(n) => {
+                    let of_it = |e: &&mut Elevation| {
+                        e.uid == uid && matches!(e.asker, Asker::Keys { number, .. } if number == n)
+                    };
+                    if let Some(e) = elevations.iter_mut().find(of_it) {
+                        // Over at once, or when its check ends; the prompt goes now.
+                        let id = e.id;
+                        if let Asker::Keys { dropped, .. } = &mut e.asker {
+                            *dropped = true;
+                        }
+                        tell_servers(&mut sessions, uid, &FromVdm::Withdrawn(id));
+                    }
+                }
+                keys::Message::Want(w) => {
+                    use keys::Refusal;
+                    let person = user_name(uid).and_then(|n| account(&n)).filter(|a| may_log_in(a.uid, &a.shell));
+                    let pause = wait_declined(&declined, uid).max(pauses.wait(uid));
+                    let no = |why, wait: u64| {
+                        let wait = wait.min(u16::MAX.into()) as u16;
+                        tell(keys::Message::Refused { number: w.number, why, wait });
+                    };
+                    let Some(person) = person.filter(|_| {
+                        // The installed window alone, whatever the service says.
+                        vergence_dm::elevate::is_passwords(w.process, uid)
+                            && at_machine(&sessions, &session_pids, &logins, uid, w.process)
+                    }) else {
+                        no(Refusal::NotHere, 0);
+                        continue;
+                    };
+                    if elevations.iter().any(|e| e.uid == uid) {
+                        no(Refusal::Busy, 0);
+                    } else if pause > 0 {
+                        no(Refusal::Wait, pause);
+                    } else if !paths::pam_service_exists(paths::ELEVATE_SERVICE) {
+                        log(&format!("{}/{} is missing", paths::PAM_DIRS[0], paths::ELEVATE_SERVICE));
+                        no(Refusal::Trouble, 0);
+                    } else {
+                        let id = vergence_dm::elevate::random_id();
+                        let action = vergence_dm::elevate::Action::Keys { purpose: w.purpose, about: w.about };
+                        let who = vergence_dm::elevate::program_shown(w.process);
+                        let ask = FromVdm::Ask { id, what: action.describe(), who: who.clone() };
+                        if tell_servers(&mut sessions, uid, &ask) {
+                            log(&format!("elevation: {who} asks for {} ({})", action.name(), person.name));
+                            elevations.push(Elevation {
+                                id,
+                                uid,
+                                name: person.name,
+                                action,
+                                who,
+                                asker: Asker::Keys { number: w.number, service, dropped: false },
+                                checking: None,
+                                given_up: false,
+                                since: std::time::Instant::now(),
+                            });
+                        } else {
+                            no(Refusal::Trouble, 0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         // Root's: lock every session before sleeping.
         if let Ok((mut s, _)) = control.accept() {
             let _ = s.set_nonblocking(false);
@@ -2921,18 +3155,16 @@ fn main() {
                 e.who,
                 ELEVATION_LIMIT.as_secs()
             ));
-            let n = declined.get(&e.uid).map_or(0, |d| d.1);
-            declined.insert(e.uid, (std::time::Instant::now(), n + 1));
-            for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == e.uid) {
-                let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
-                let _ = proto::send_from_vdm(st, &FromVdm::Withdrawn(e.id));
-            }
-            finish(e.program, Err("no answer at the prompt".into()));
+            said_no(&mut declined, e.uid);
+            tell_servers(&mut sessions, e.uid, &FromVdm::Withdrawn(e.id));
+            let wait = wait_declined(&declined, e.uid);
+            let no = Err("no answer at the prompt".into());
+            e.asker.finish(e.uid, &services, no, (keys::Refusal::NoAnswer, wait));
         }
         // A request whose program went away, or whose person has no session
         // left, is over (finding 7): it is not carried out for no one.
         while let Some(i) = elevations.iter().position(|e| {
-            e.checking.is_none() && (sys::hung_up(&e.program) || !sessions.iter().any(|(u, _)| *u == e.uid))
+            e.checking.is_none() && (e.asker.gone(e.uid, &services) || !sessions.iter().any(|(u, _)| *u == e.uid))
         }) {
             let e = elevations.remove(i);
             log(&format!(
@@ -2941,9 +3173,10 @@ fn main() {
                 e.name,
                 e.who
             ));
-            for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == e.uid) {
-                let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
-                let _ = proto::send_from_vdm(st, &FromVdm::Withdrawn(e.id));
+            tell_servers(&mut sessions, e.uid, &FromVdm::Withdrawn(e.id));
+            // The service keeps the request's place until it is answered.
+            if matches!(e.asker, Asker::Keys { .. }) {
+                e.asker.finish(e.uid, &services, Err(String::new()), (keys::Refusal::Closed, 0));
             }
         }
         // Elevation (elevation milestone 1): a program asking for a
@@ -2967,19 +3200,9 @@ fn main() {
                 (Ok(ToVdm::Act(words)), Some(uid), Some(pid)) => {
                     let acct = user_name(uid).and_then(|n| account(&n));
                     let action = vergence_dm::elevate::Action::parse(&words);
-                    // Started from the person's own session at the machine: below
-                    // its server, or below the worker vdm runs it in (finding 3).
-                    let ancestors: Vec<u32> = sessions
-                        .iter()
-                        .filter(|(u, _)| *u == uid)
-                        .filter_map(|(_, st)| session_pids.get(&st.as_raw_fd()).copied())
-                        .chain(logins.iter().filter(|(_, l)| l.uid == uid && l.yes).map(|(p, _)| *p as u32))
-                        .collect();
-                    let at_console = !ancestors.is_empty() && vergence_dm::elevate::descends_from(pid, &ancestors);
+                    let at_console = at_machine(&sessions, &session_pids, &logins, uid, pid);
                     let pam_file = paths::pam_service_exists(paths::ELEVATE_SERVICE);
-                    let wait_declined = declined.get(&uid).map_or(0, |(t, n)| {
-                        (10u64 << (n.saturating_sub(1)).min(5)).min(300).saturating_sub(t.elapsed().as_secs())
-                    });
+                    let wait_declined = wait_declined(&declined, uid);
                     match (acct, action) {
                         (_, Err(why)) => refuse_with(c, &why),
                         (None, _) => refuse_with(c, "no such account"),
@@ -3028,17 +3251,8 @@ fn main() {
                             Ok(action) => {
                                 let id = vergence_dm::elevate::random_id();
                                 let what = action.describe();
-                                // Every server of the person's (finding 5: not only the last to register).
-                                let mut sent = false;
-                                for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
-                                    let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
-                                    sent |= proto::send_from_vdm(
-                                        st,
-                                        &FromVdm::Ask { id, what: what.clone(), who: who.clone() },
-                                    )
-                                    .is_ok();
-                                }
-                                if sent {
+                                let ask = FromVdm::Ask { id, what, who: who.clone() };
+                                if tell_servers(&mut sessions, uid, &ask) {
                                     log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
                                     elevations.push(Elevation {
                                         id,
@@ -3046,8 +3260,9 @@ fn main() {
                                         name: a.name,
                                         action,
                                         who,
-                                        program: c,
+                                        asker: Asker::Program(c),
                                         checking: None,
+                                        given_up: false,
                                         since: std::time::Instant::now(),
                                     });
                                 } else {
@@ -3063,7 +3278,7 @@ fn main() {
                 {
                     let elevation_fds: Vec<c_int> = elevations
                         .iter()
-                        .flat_map(|e| [Some(e.program.as_raw_fd()), e.checking.as_ref().map(|(_, st)| st.as_raw_fd())])
+                        .flat_map(|e| [e.asker.fd(), e.checking.as_ref().map(|(_, st)| st.as_raw_fd())])
                         .flatten()
                         .collect();
                     match elevations.iter_mut().find(|e| e.id == id && e.uid == uid && e.checking.is_none()) {
@@ -3102,6 +3317,21 @@ fn main() {
                                 ours.extend(logins.values().flat_map(LoginRun::keys_fds));
                                 // This prompt alone opens the saved passwords; another's yes must not.
                                 let opens = matches!(e.action, vergence_dm::elevate::Action::KeysOpen);
+                                // Making a store: the check and the service talk over a line of
+                                // their own, so nothing of it passes through here.
+                                let mut line = None;
+                                let mut sets_up = false;
+                                if let vergence_dm::elevate::Action::Keys { purpose, .. } = &e.action
+                                    && purpose.sets_up()
+                                    && let Asker::Keys { number, .. } = &e.asker
+                                {
+                                    sets_up = true;
+                                    line = keys::channel().ok().and_then(|(ours, theirs)| {
+                                        let talk = keys::Message::Talk { number: *number, line: theirs };
+                                        services.hand(uid)?.send(&talk).ok()?;
+                                        Some((ours, *purpose))
+                                    });
+                                }
                                 let vdm = std::process::id();
                                 // SAFETY: vdm is single-threaded; the child runs check() and exits.
                                 let pid = unsafe { fork() };
@@ -3109,20 +3339,27 @@ fn main() {
                                     let channel = services.hand(uid).filter(|_| opens);
                                     let keep = [theirs.as_raw_fd(), channel.map_or(-1, |c| c.as_raw_fd())];
                                     sys::close_fds(&ours, &keep);
+                                    let then = match (channel, line) {
+                                        (Some(c), _) => Then::Open(c, uid),
+                                        (None, Some((line, purpose))) => Then::SetUp(line, uid, purpose),
+                                        _ => Then::Nothing,
+                                    };
                                     reset_sigterm();
                                     // SAFETY: the check's own limit.
                                     unsafe { alarm(TIME_LIMIT) };
                                     // It holds a service's channel: not longer than vdm does.
-                                    if channel.is_some() && !sys::end_with_parent(vdm) {
+                                    if !matches!(then, Then::Nothing) && !sys::end_with_parent(vdm) {
                                         // SAFETY: as below.
                                         unsafe { _exit(3) };
                                     }
-                                    let mut code =
-                                        check(theirs, &name, paths::ELEVATE_SERVICE, true, channel.map(|c| (c, uid)));
                                     // The service went while the prompt was up.
-                                    if code == 0 && opens && channel.is_none() {
-                                        code = UNOPENED;
-                                    }
+                                    let unopened = opens && channel.is_none();
+                                    let unmade = sets_up && !matches!(then, Then::SetUp(..));
+                                    let code = match check(theirs, &name, paths::ELEVATE_SERVICE, true, then) {
+                                        0 if unopened => UNOPENED,
+                                        0 if unmade => UNMADE,
+                                        code => code,
+                                    };
                                     // SAFETY: leave without running the parent's exit handlers.
                                     unsafe { _exit(code) };
                                 }
@@ -3144,13 +3381,17 @@ fn main() {
                 (Ok(ToVdm::Decline(id)), Some(uid), Some(pid))
                     if sys::on_console(pid) && vergence_dm::elevate::is_server(pid) =>
                 {
-                    if let Some(i) = elevations.iter().position(|e| e.id == id && e.uid == uid && e.checking.is_none())
+                    if let Some(e) = elevations.iter_mut().find(|e| e.id == id && e.uid == uid && e.checking.is_some())
                     {
+                        // Its check ends with the conversation, which the server closes too.
+                        e.given_up = true;
+                    } else if let Some(i) = elevations.iter().position(|e| e.id == id && e.uid == uid) {
                         let e = elevations.remove(i);
                         log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
-                        let n = declined.get(&uid).map_or(0, |d| d.1);
-                        declined.insert(uid, (std::time::Instant::now(), n + 1));
-                        finish(e.program, Err(vergence_dm::elevate::DECLINED.into()));
+                        said_no(&mut declined, uid);
+                        let no = Err(vergence_dm::elevate::DECLINED.into());
+                        let wait = wait_declined(&declined, uid);
+                        e.asker.finish(uid, &services, no, (keys::Refusal::Declined, wait));
                     }
                 }
                 // The server asks whether a Vergence Remote connection came
@@ -3346,7 +3587,7 @@ fn main() {
                 // SAFETY: as below.
                 unsafe { _exit(3) };
             }
-            let code = check(stream, &name, &service, false, channel.map(|c| (c, uid)));
+            let code = check(stream, &name, &service, false, channel.map_or(Then::Nothing, |c| Then::Open(c, uid)));
             // SAFETY: leave without running the parent's exit handlers.
             unsafe { _exit(code) };
         }

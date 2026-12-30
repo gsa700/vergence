@@ -309,6 +309,14 @@ pub fn no_core_files() {
     unsafe { setrlimit(4, &zero) };
 }
 
+/// Whether a debugger was there before it could be refused. Linux says so in
+/// /proc; where it does not, it is taken as one. FreeBSD ends a trace itself.
+pub fn traced() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let tracer = status.lines().find_map(|l| l.strip_prefix("TracerPid:")).map(str::trim);
+    cfg!(target_os = "linux") && tracer != Some("0")
+}
+
 /// No debugger of the same user may attach to this process (threat model
 /// T6, review I1): PR_SET_DUMPABLE 0 on Linux (also hides `/proc/<pid>/mem`
 /// from the user); on FreeBSD procctl PROC_TRACE_CTL with

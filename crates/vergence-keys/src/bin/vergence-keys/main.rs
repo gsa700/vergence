@@ -4,25 +4,29 @@
 //! It is started with two descriptors (vergence_dm::keys): the socket the
 //! person's programs connect to, already listening, and vdm's channel, which
 //! brings what was typed once PAM has said yes. When the channel ends, so does
-//! this. When the store may be used is [vergence_keys::rules]' to say; this
-//! does the waiting, and wipes.
+//! this. When the store may be used is [vergence_keys::rules]' to say, and what
+//! waits for the person's yes [vergence_keys::requests]'; this does the waiting,
+//! and wipes. The Passwords window is served in `clients`, and a store made or
+//! its password changed in `set_up`.
 
+mod clients;
 mod confine;
+mod set_up;
 
-use std::collections::HashMap;
+use clients::{Client, What};
+use set_up::{Got, Job, SetUp};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
-use vergence_dm::keys::{self, Ask, Channel, Message, State, Yes, now};
+use vergence_dm::keys::{self, Channel, Message, Refusal, State, now};
 use vergence_dm::sys;
+use vergence_keys::requests::Requests;
 use vergence_keys::rules::Rules;
-use vergence_keys::{Error, Key, Store, Unlock};
-
-/// Programs connected at once; more are turned away.
-const CLIENTS: usize = 64;
+use vergence_keys::{Error, Store};
 
 fn main() {
     // First of all: no debugger, no core file, also none piped to a program.
@@ -37,7 +41,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    if traced() {
+    if sys::traced() {
         return Err("a debugger is attached".into());
     }
     let (listener, vdm) = given().ok_or("vdm starts this, with its two sockets")?;
@@ -61,13 +65,20 @@ fn run() -> Result<(), String> {
         rules: Rules::default(),
         store: None,
         trying: None,
-        next: None,
+        jobs: VecDeque::new(),
+        set_up: None,
+        refused: None,
         failed: None,
         clients: HashMap::new(),
+        connections: 0,
+        looking: None,
+        looks: 0,
+        requests: Requests::new(u64::from_le_bytes(vergence_keys::crypto::random_array().map_err(|e| e.to_string())?)),
         owed: 0,
+        vdm,
     };
-    let _ = vdm.send(&Message::Ready);
-    service.serve(&listener, &vdm);
+    let _ = service.vdm.send(&Message::Ready);
+    service.serve(&listener);
     Ok(())
 }
 
@@ -86,12 +97,6 @@ fn given() -> Option<(UnixListener, Channel)> {
     unsafe {
         Some((UnixListener::from_raw_fd(keys::LISTENER_FD), Channel::from(OwnedFd::from_raw_fd(keys::CHANNEL_FD))))
     }
-}
-
-/// Whether a debugger was there before we could refuse it (Linux).
-fn traced() -> bool {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status.lines().filter_map(|l| l.strip_prefix("TracerPid:")).any(|p| p.trim() != "0")
 }
 
 /// Everything out of swap, Argon2's working memory too. vdm raises the limit
@@ -113,36 +118,39 @@ fn lock_memory() {
     }
 }
 
-/// One try at the store, on a thread of its own: hardening takes a while, and
-/// a lock has to be heard meanwhile.
+/// Work on the store, on a thread of its own: hardening takes a while, and a
+/// lock has to be heard meanwhile. One at a time: two would fight over the
+/// store's lock.
 struct Try {
     began: u64,
-    result: Receiver<Result<Store, Error>>,
+    opens: bool,
+    result: Receiver<Result<Got, Error>>,
     /// Ends when the thread does, however it does.
     ended: io::PipeReader,
-}
-
-struct Client {
-    stream: UnixStream,
-    process: Option<u32>,
-    /// It spoke as a desk.
-    desk: bool,
-    /// Half a request.
-    half: Option<u8>,
 }
 
 struct Service {
     uid: u32,
     folder: PathBuf,
+    vdm: Channel,
     rules: Rules,
     store: Option<Store>,
     trying: Option<Try>,
-    /// The newest yes that waits for that try to end: two would fight over the
-    /// store's lock.
-    next: Option<Yes>,
+    /// What waits for that to end; of the yeses that open the store, the newest alone.
+    jobs: VecDeque<Job>,
+    /// A store being made, or its password changed, in the prompt.
+    set_up: Option<SetUp>,
+    /// Why the last of those came to nothing, for when vdm says that it is over.
+    refused: Option<(u64, Refusal)>,
     /// Why the last try failed.
     failed: Option<State>,
     clients: HashMap<RawFd, Client>,
+    /// How many there were: the newest one's number.
+    connections: u64,
+    /// The look vdm was asked for, and at which connection's process.
+    looking: Option<(u64, u64)>,
+    looks: u64,
+    requests: Requests<What>,
     /// How many times vdm asked to close and was not told yet.
     owed: u32,
 }
@@ -154,53 +162,73 @@ struct PollFd {
     revents: i16,
 }
 
+const READ: i16 = 1;
+const WRITE: i16 = 4;
+
 impl Service {
-    fn serve(&mut self, listener: &UnixListener, vdm: &Channel) {
+    fn serve(&mut self, listener: &UnixListener) {
         unsafe extern "C" {
             fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
         }
         loop {
-            let mut fds: Vec<PollFd> = [vdm.as_raw_fd(), listener.as_raw_fd()]
+            let others = [self.trying.as_ref().map(|t| t.ended.as_raw_fd()), self.set_up.as_ref().map(SetUp::fd)];
+            let mut fds: Vec<PollFd> = [self.vdm.as_raw_fd(), listener.as_raw_fd()]
                 .into_iter()
-                .chain(self.trying.as_ref().map(|t| t.ended.as_raw_fd()))
-                .chain(self.clients.keys().copied())
-                .map(|fd| PollFd { fd, events: 1, revents: 0 })
+                .chain(others.into_iter().flatten())
+                .map(|fd| PollFd { fd, events: READ, revents: 0 })
+                .chain(self.clients.iter().map(|(fd, c)| PollFd { fd: *fd, events: c.events(), revents: 0 }))
                 .collect();
-            let wait = self.rules.next().map_or(-1, |t| (t.saturating_sub(now()) / 1_000_000 + 1).min(60_000) as c_int);
+            let next = [self.rules.next(), self.requests.next(), self.slowest()].into_iter().flatten().min();
+            let wait = next.map_or(-1, |t| (t.saturating_sub(now()) / 1_000_000 + 1).min(60_000) as c_int);
             // SAFETY: pollfds we own, as many as we pass.
             unsafe { poll(fds.as_mut_ptr(), fds.len() as u64, wait) };
             // vdm first: a Close before anything a program asks.
+            let mut granted = Vec::new();
             loop {
-                match vdm.receive() {
-                    Ok(Some(m)) => self.vdm_said(m, vdm),
+                match self.vdm.receive() {
+                    // Not before the desks have spoken: one may have locked.
+                    Ok(Some(Message::Granted(number))) => granted.push(number),
+                    Ok(Some(m)) => self.vdm_said(m),
                     Ok(None) => break,
                     // vdm is gone, or not one we understand.
                     Err(_) => return self.close(),
                 }
             }
-            // Desks next: a lock before anything a program asks.
-            let mut ready: Vec<RawFd> = fds.iter().filter(|f| f.revents != 0).map(|f| f.fd).collect();
-            ready.sort_by_key(|fd| !self.clients.get(fd).is_some_and(|c| c.desk));
-            for fd in ready {
-                if self.clients.contains_key(&fd) {
-                    self.client_said(fd);
-                }
+            // Desks next, each asked whatever poll said, since vdm was heard
+            // after it: a lock before a yes, and before anything a program asks.
+            let desks: Vec<RawFd> = self.clients.iter().filter(|(_, c)| c.desk).map(|(fd, _)| *fd).collect();
+            desks.into_iter().for_each(|fd| self.client_ready(fd, READ));
+            granted.into_iter().for_each(|number| self.granted(number));
+            for f in fds.iter().filter(|f| f.revents != 0) {
+                self.client_ready(f.fd, f.revents);
             }
-            self.end_try(vdm);
+            self.set_up_said();
+            self.end_try();
             if self.rules.late(now()) {
                 self.close();
             }
+            if let Some(e) = self.requests.late(now()) {
+                self.given_up(e, Refusal::NoAnswer);
+            }
+            self.let_go_of_the_slow();
             while let Ok((stream, _)) = listener.accept() {
                 self.connected(stream);
             }
+            self.tell_state();
         }
     }
 
-    /// Wipes the key, and draws the line for every yes before now.
+    /// Wipes the key, and draws the line for every yes before now. What waits
+    /// for the person's yes is over, and so is a store being made.
     fn close(&mut self) {
         self.rules.close(now());
         self.store = None;
-        self.next = None;
+        self.jobs.clear();
+        self.set_up = None;
+        if let Some(e) = self.requests.close() {
+            self.given_up(e, Refusal::Closed);
+        }
+        self.wipe_answers();
     }
 
     fn close_if(&mut self, close: bool) {
@@ -209,13 +237,13 @@ impl Service {
         }
     }
 
-    fn vdm_said(&mut self, m: Message, vdm: &Channel) {
+    fn vdm_said(&mut self, m: Message) {
         match m {
             Message::Yes(y) => {
                 if !self.rules.open() && self.rules.yes(y.began()) {
                     self.failed = None;
-                    self.next = Some(y);
-                    self.start_try();
+                    self.jobs.retain(|j| !matches!(j, Job::Open(_)));
+                    self.start(Job::Open(y));
                 }
             }
             Message::Desk(p) => self.rules.desk_named(p),
@@ -226,61 +254,82 @@ impl Service {
             Message::Close => {
                 self.close();
                 self.owed += 1;
-                self.say_closed(vdm);
+                self.say_closed();
             }
-            Message::Ready | Message::Closed => {}
+            Message::Looked { number, window } => self.looked(number, window),
+            Message::Refused { number, why, wait } => {
+                // The line's last word came before this one, and says why.
+                self.set_up_said();
+                self.refused(number, why, wait);
+            }
+            Message::Talk { number, line } => self.begin_set_up(number, line),
+            // Its own words, or a line's.
+            _ => {}
         }
     }
 
     /// Not while a try is going on: it holds what was typed, and the machine
     /// may sleep on this word.
-    fn say_closed(&mut self, vdm: &Channel) {
+    fn say_closed(&mut self) {
         if self.trying.is_none() {
             for _ in 0..std::mem::take(&mut self.owed) {
-                let _ = vdm.send(&Message::Closed);
+                let _ = self.vdm.send(&Message::Closed);
             }
         }
     }
 
-    fn start_try(&mut self) {
+    fn start(&mut self, job: Job) {
+        self.jobs.push_back(job);
+        self.start_next();
+    }
+
+    fn start_next(&mut self) {
         if self.trying.is_some() {
             return;
         }
-        let Some(yes) = self.next.take() else { return };
-        let began = yes.began();
+        let Some(job) = self.jobs.pop_front() else { return };
+        let (began, opens) = (job.began(), matches!(job, Job::Open(_)));
         let folder = self.folder.clone();
         let (tell, result) = channel();
         // A pipe: the filter refuses new sockets, pairs too.
-        let Ok((ended, end)) = io::pipe() else {
-            self.failed = Some(State::Trouble);
-            self.rules.tried(began, false, now());
-            return;
-        };
-        let started = std::thread::Builder::new().spawn(move || {
-            let _end = end;
-            let _ = tell.send(try_open(&folder, &yes));
+        let started = io::pipe().and_then(|(ended, end)| {
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let _end = end;
+                    let _ = tell.send(job.work(&folder));
+                })
+                .map(|_| ended)
         });
-        if started.is_ok() {
-            self.trying = Some(Try { began, result, ended });
-        } else {
-            self.failed = Some(State::Trouble);
-            self.rules.tried(began, false, now());
+        match started {
+            Ok(ended) => self.trying = Some(Try { began, opens, result, ended }),
+            Err(e) => self.tried(began, opens, Some(Err(e.into()))),
         }
     }
 
-    fn end_try(&mut self, vdm: &Channel) {
+    fn end_try(&mut self) {
         use std::sync::mpsc::TryRecvError;
         let Some(t) = &self.trying else { return };
-        let (began, result) = match t.result.try_recv() {
-            Ok(r) => (t.began, Some(r)),
-            Err(TryRecvError::Disconnected) => (t.began, None),
+        let (began, opens) = (t.began, t.opens);
+        let result = match t.result.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => return,
         };
         self.trying = None;
+        self.tried(began, opens, result);
+        self.say_closed();
+        self.start_next();
+    }
+
+    /// What came of a job; None where its thread died.
+    fn tried(&mut self, began: u64, opens: bool, result: Option<Result<Got, Error>>) {
+        if !opens {
+            return self.set_up_tried(began, result);
+        }
         let opened = matches!(result, Some(Ok(_)));
         let keep = self.rules.tried(began, opened, now());
         match result {
-            Some(Ok(store)) if keep => self.store = Some(store),
+            Some(Ok(Got::Store(store))) if keep => self.store = Some(store),
             // Closed meanwhile: wiped as it is dropped.
             Some(Ok(_)) => {}
             Some(Err(e)) => {
@@ -298,8 +347,6 @@ impl Service {
             }
             None => self.failed = Some(State::Trouble),
         }
-        self.say_closed(vdm);
-        self.start_try();
     }
 
     fn state(&self) -> State {
@@ -311,81 +358,4 @@ impl Service {
         }
         self.failed.unwrap_or(State::Closed)
     }
-
-    fn connected(&mut self, stream: UnixStream) {
-        if sys::peer_uid(&stream) != Some(self.uid)
-            || self.clients.len() >= CLIENTS
-            || stream.set_nonblocking(true).is_err()
-        {
-            return;
-        }
-        let process = sys::peer_pid(&stream);
-        self.clients.insert(stream.as_raw_fd(), Client { stream, process, desk: false, half: None });
-    }
-
-    fn client_said(&mut self, fd: RawFd) {
-        let mut room = [0u8; 64];
-        let Some(c) = self.clients.get_mut(&fd) else { return };
-        let got = match c.stream.read(&mut room) {
-            Ok(0) => return self.gone(fd),
-            Ok(n) => n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return,
-            Err(_) => return self.gone(fd),
-        };
-        for b in &room[..got] {
-            let Some(c) = self.clients.get_mut(&fd) else { return };
-            let Some(version) = c.half.take() else {
-                c.half = Some(*b);
-                continue;
-            };
-            match Ask::from_bytes([version, *b]) {
-                Some(a) => self.asked(fd, a),
-                None => return self.gone(fd),
-            }
-        }
-    }
-
-    fn asked(&mut self, fd: RawFd, a: Ask) {
-        let state = self.state();
-        let Some(c) = self.clients.get_mut(&fd) else { return };
-        match (a, c.process) {
-            (Ask::State, _) => {
-                // One that does not read its answers is let go.
-                if (&c.stream).write_all(&[keys::VERSION, state as u8]).is_err() {
-                    self.gone(fd);
-                }
-            }
-            (Ask::Locked | Ask::Unlocked, Some(process)) => {
-                c.desk = true;
-                let close = self.rules.desk_said(process, a == Ask::Unlocked);
-                self.close_if(close);
-            }
-            (Ask::Locked | Ask::Unlocked, None) => self.gone(fd),
-            (Ask::Close, _) => self.close(),
-        }
-    }
-
-    fn gone(&mut self, fd: RawFd) {
-        let Some(c) = self.clients.remove(&fd) else { return };
-        // The last connection of that desk, or it has another.
-        if let Some(p) = c.process.filter(|_| c.desk)
-            && !self.clients.values().any(|o| o.desk && o.process == Some(p))
-        {
-            let close = self.rules.desk_silent(p);
-            self.close_if(close);
-        }
-    }
-}
-
-/// Each hidden answer in turn: which one was the password is not known.
-fn try_open(folder: &std::path::Path, yes: &Yes) -> Result<Store, Error> {
-    let account = Key::from_slice(yes.account())?.ok_or(Error::OtherMachine)?;
-    let mut result = Err(Error::WrongPassword);
-    for password in yes.answers() {
-        result = Store::open(folder, Unlock::Password { password, account: &account });
-        if !matches!(result, Err(Error::WrongPassword)) {
-            break;
-        }
-    }
-    result
 }

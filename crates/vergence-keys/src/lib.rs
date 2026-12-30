@@ -7,6 +7,7 @@
 //! - `disk`: the files, replaced so that a whole store is there at every moment.
 //! - [`store`]: a store made, opened, changed and saved.
 //! - [`rules`]: when the open store may be used.
+//! - [`requests`]: what waits for the person's yes.
 //!
 //! The file opens with the login password **and** a key the machine keeps, or
 //! with the recovery key alone. A copied file by itself therefore tests no guess
@@ -17,6 +18,7 @@ pub mod crypto;
 mod disk;
 mod header;
 pub mod recovery;
+pub mod requests;
 pub mod rules;
 pub mod store;
 

@@ -22,6 +22,11 @@ impl RecoveryKey {
         Ok(RecoveryKey(Key::random()?))
     }
 
+    /// Whether the two are the same key.
+    pub fn same(&self, other: &RecoveryKey) -> bool {
+        self.0.bytes() == other.0.bytes()
+    }
+
     /// As it is written down, ASCII, with dashes between the groups.
     pub fn to_text(&self) -> Result<Locked, Error> {
         let mut bits = Locked::new(BYTES)?;

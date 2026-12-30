@@ -43,13 +43,8 @@ pub mod tag {
     pub(crate) const KNOWN: [u16; 9] = [NAME, PLACE, USER, MADE, CHANGED, USED, KEYS_SINCE, PASSWORD, NOTE];
 }
 
-/// What an entry is for. The numbers are in people's files.
-pub mod kind {
-    pub const WEB: u16 = 1;
-    pub const MACHINE: u16 = 2;
-    pub const KEY_PASSPHRASE: u16 = 3;
-    pub const NOTE: u16 = 4;
-}
+/// What an entry is for.
+pub use vergence_dm::keys::window::kind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {

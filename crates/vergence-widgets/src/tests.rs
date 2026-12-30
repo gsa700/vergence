@@ -424,6 +424,10 @@ fn a_field_that_asks_for_the_keyboard_gets_it_when_it_appears() {
     assert_ne!(ui.focused(), Some(id));
     ui.layout(with_field(), 300.0, 100.0, &mut Fixed, 13.0);
     assert_ne!(ui.focused(), Some(id));
+    // In the place of something else, it is new there.
+    let mut ui = laid(column(vec![two_buttons(), label("Password")]), 300.0, 100.0);
+    ui.layout(with_field(), 300.0, 100.0, &mut Fixed, 13.0);
+    assert!(ui.focused().is_some());
 }
 
 #[test]
@@ -793,6 +797,39 @@ fn typing_into_a_field() {
     assert_eq!(chord(&mut ui, 'c', true).copy, None);
     let m = ui.meaning();
     assert_eq!((m[1].value.clone(), m[1].states.clone()), (None, vec!["secret", "focused"]));
+}
+
+#[test]
+fn a_secret_in_plain_sight() {
+    let doc = TextDoc::new("the note");
+    let options = AreaOptions { untold: true, ..doc.borrow().options().clone() };
+    doc.borrow_mut().set_options(options);
+    let page = column(vec![
+        label("tulip-Harbor").untold().name("Password"),
+        label("quiet-52").untold(),
+        button(label("lamp").untold()).on_press(Msg::A).name("Show"),
+        field("hunter2", Msg::Text).untold().name("New password"),
+        text_area(&doc).name("Note"),
+    ]);
+    let mut ui = laid(page, 300.0, 300.0);
+    let told = ui.meaning_text();
+    for word in ["tulip", "quiet", "lamp", "hunter2", "the note"] {
+        assert!(!told.contains(word), "{word} in {told}");
+    }
+    assert!(told.contains("label \"Password\" [secret]"), "{told}");
+    // Chosen whole, and still copied neither by a key nor for a middle click.
+    let f = bounds(&ui, "New password");
+    let area = bounds(&ui, "Note");
+    for r in [f, area] {
+        click(&mut ui, r.x + 5.0, r.y + 5.0);
+        let all = chord(&mut ui, 'a', true);
+        assert_eq!((all.copy, all.select.filter(|t| !t.is_empty())), (None, None));
+        for c in ['c', 'x'] {
+            let r = chord(&mut ui, c, true);
+            assert_eq!((r.copy, r.messages.len()), (None, 0));
+        }
+    }
+    assert_eq!(doc.borrow().text(), "the note");
 }
 
 #[test]

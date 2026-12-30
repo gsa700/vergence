@@ -120,7 +120,7 @@ impl App {
             ("System", vec![
                 ("Energy".into(), Page::Energy, Icon::Energy, "energy power sleep screens off idle"),
                 ("Date & Time".into(), Page::DateTime, Icon::Clock, "date time clock zone timezone 24 hour am pm calendar"),
-                ("Lock Screen".into(), Page::LockScreen, Icon::Lock, "lock screen password idle sleep super l security"),
+                ("Lock Screen".into(), Page::LockScreen, Icon::Lock, "lock screen password passwords saved idle sleep super l security"),
                 ("Login".into(), Page::Login, Icon::Lock, "login log in automatic autologin login screen boot password vdm"),
                 ("Session".into(), Page::Session, Icon::Apps, "session restore reopen restart start apps windows documents place page remember forget log out"),
                 ("Shell".into(), Page::Shell, Icon::Shell, "shell terminal zsh bash prompt theme color colors history aliases alias login editor editors vi emacs keys completion fortune"),
