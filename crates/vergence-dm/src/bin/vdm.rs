@@ -2311,8 +2311,10 @@ fn main() {
     let mut declined: HashMap<u32, (std::time::Instant, u32)> = HashMap::new();
     let mut withdrawn = Withdrawn::default();
     // Connections that have said nothing yet.
-    let mut asking = arrivals::Arrivals::new(arrivals::request);
-    let mut asking_power = arrivals::Arrivals::new(arrivals::line);
+    let mut asking = arrivals::Arrivals::new(arrivals::request, vergence_dm::elevate::is_server);
+    let mut asking_power = arrivals::Arrivals::new(arrivals::line, vergence_dm::elevate::is_server);
+    // Registered servers that began to say something, and since when.
+    let mut half: HashMap<c_int, std::time::Instant> = HashMap::new();
     // Each registered server's pid, by its connection's descriptor (an
     // asker must run below one of its person's: finding 3).
     let mut session_pids: HashMap<c_int, u32> = HashMap::new();
@@ -2710,7 +2712,9 @@ fn main() {
             fds.push(PollFd { fd: d.as_raw_fd(), events: 1, revents: 0 });
         }
         let first_session = fds.len();
-        fds.extend(sessions.iter().map(|(_, s)| PollFd { fd: s.as_raw_fd(), events: 1, revents: 0 }));
+        half.retain(|fd, _| sessions.iter().any(|(_, s)| s.as_raw_fd() == *fd));
+        let events = |fd| if half.contains_key(&fd) { 0 } else { 1 };
+        fds.extend(sessions.iter().map(|(_, s)| s.as_raw_fd()).map(|fd| PollFd { fd, events: events(fd), revents: 0 }));
         let registered = first_session..fds.len();
         // What the saved passwords' services ask is heard at once.
         fds.extend(services.channels().map(|fd| PollFd { fd, events: 1, revents: 0 }));
@@ -2727,7 +2731,8 @@ fn main() {
         } else {
             50
         };
-        let wait = if asking.is_empty() && asking_power.is_empty() { wait } else { arrivals::LOOK_AGAIN };
+        let wait = asking_power.look_again(asking.look_again(wait));
+        let wait = if half.is_empty() { wait } else { wait.min(arrivals::LOOK_AGAIN) };
         unsafe { poll(fds.as_mut_ptr(), fds.len() as u64, wait) };
         // devd's lines: the power button pressed, while the key is the
         // session's, goes to every registered server (FreeBSD).
@@ -2773,12 +2778,21 @@ fn main() {
         let gone: Vec<usize> = fds[registered]
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.revents != 0)
-            .map(|(i, _)| i)
-            .filter(|&i| {
+            .filter(|(_, f)| f.revents != 0 || half.contains_key(&f.fd))
+            .map(|(i, f)| (i, f.fd))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter(|&(i, fd)| {
                 let s = &sessions[i].1;
-                !hear_session(s, std::time::Instant::now() + Duration::from_secs(1))
+                // Not all of it yet: nobody waits for the rest.
+                if arrivals::ready(s, arrivals::said) == Some(false) {
+                    let since = half.entry(fd).or_insert_with(std::time::Instant::now);
+                    return since.elapsed() > Duration::from_secs(1);
+                }
+                half.remove(&fd);
+                !hear_session(s, std::time::Instant::now() + Duration::from_millis(100))
             })
+            .map(|(i, _)| i)
             .collect();
         for i in gone.into_iter().rev() {
             sessions.remove(i);
@@ -3491,7 +3505,9 @@ fn main() {
                     let what = vergence_dm::elevate::program_path(pid)
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| format!("process {pid}"));
-                    log(&format!("elevation: an answer from {what}, not the display server at the console: refused"));
+                    log_refused(&format!(
+                        "elevation: an answer from {what}, not the display server at the console: refused"
+                    ));
                     refuse_with(c, "only the display server at the machine answers a prompt");
                 }
                 _ => {}

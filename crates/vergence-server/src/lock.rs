@@ -776,7 +776,6 @@ impl Server {
             crate::drm::remote_end_all(self);
         }
         self.lock.on = false;
-        self.elevate_unlocks();
         self.lock.talk = None;
         self.lock.field = None;
         self.lock.picture = None;
@@ -789,6 +788,7 @@ impl Server {
         if let Some(w) = self.lock.before.take().filter(smithay::utils::IsAlive::alive) {
             self.focus_window(&w, SERIAL_COUNTER.next_serial());
         }
+        self.elevate_unlocks();
         self.passwords_tell();
         // The session's windows can be seen again (bus v42).
         self.tell_seen();

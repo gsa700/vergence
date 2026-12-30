@@ -358,14 +358,19 @@ for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = $P ] && kill -9 ${p#/proc/}; 
 sleep 8
 # Flooded, and a lock all the same.
 service 1000; OLD=$S; rm -f /tmp/enough
-as 1000 /usr/bin/another flood /run/vdm/keys/1000 & as 1000 /usr/bin/another flood /run/vdm/keys/1000 &
-as 1000 /usr/bin/another flood /run/vdm/unlock & as 1000 /usr/bin/another flood /run/vdm/elevate & as 1000 /usr/bin/another flood /run/vdm/session &
+FLOOD=
+for at in keys/1000 keys/1000 unlock elevate session; do as 1000 /usr/bin/another flood /run/vdm/$at & FLOOD="$FLOOD $!"; done
 sleep 3
 seconds tell desk-1000 locked
 sleep 1; 
 seconds tell desk-1000 "unlock $NEW"
 check "and an unlock is answered meanwhile (it took $T ms)" eval '[[ $SAID = yes* ]] && [ $T -lt 4000 ]'
-tell desk-1000 locked; touch /tmp/enough; sleep 1
+# A prompt is answered too, in the middle of it.
+P2=$SAID; tell desk-1000 "ask $NEW login-screen.off"; ASKED=$SAID; SAID=$P2
+check "and a prompt's answer arrives ($ASKED)" eval '[[ $ASKED = *Ok* ]]'
+tell desk-1000 locked; : >/tmp/enough; ENDED=$SAID
+check "(the flood ends)" eval 'for p in $FLOOD; do gone $p || { SAID="$p $(cat /proc/$p/stat /proc/$p/wchan)"; false; } || break; done'
+SAID=$ENDED
 check "flooded from all sides, a lock is heard (it took $T ms)" eval '[ "$SAID" = "Some(true)" ] && [ $T -lt 2000 ]'
 check "it closed" is 1000 "Some(Closed)"
 check "vdm and the service are the ones they were" eval '[ -e /proc/$DAEMON ] && service 1000 && [ $S = $OLD ]'

@@ -34,6 +34,8 @@ scenario() {
     check "$(yes_if "is 'over 1, 0 typed, 1 waits'")" "the next question waits, and has none of it"
     vctl key Return >/dev/null
     check "$(yes_if "is 'asks 2, 0 typed, 0 waits'")" "Enter closes the one, and the next comes up empty"
+    vctl type early >/dev/null
+    check "$(yes_if "is 'asks 2, 0 typed, 0 waits'")" "and takes nothing in its first moment"
     vctl prompt withdraw 2 >/dev/null; vctl type third >/dev/null
     vctl prompt ask 3 Again >/dev/null; vctl prompt withdraw 3 >/dev/null
     check "$(yes_if "is 'over 2, 0 typed, 0 waits'")" "one withdrawn while it waits never comes"

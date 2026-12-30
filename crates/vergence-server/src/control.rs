@@ -909,8 +909,8 @@ impl Server {
                     Some("check") => {
                         let Some(i) = id(1) else { return usage.into() };
                         // It is saved as a viewer sees it, a private window too.
-                        if !crate::headless() {
-                            return "remote: a view is saved in a headless session only".into();
+                        if !test_session() {
+                            return "remote: a view is saved in a test's session only".into();
                         }
                         let frame = match crate::drm::remote_pull(self, i) {
                             Some(Ok(f)) => f,

@@ -143,30 +143,11 @@ impl Server {
                 // A drag under way is given up: its button's release still
                 // comes through, and would drop it behind the prompt.
                 self.native_drag_cancel();
-                // No program keeps the keyboard or the pointer while it shows,
-                // nor draws its own cursor over it (finding 1: a program's
-                // cursor could have covered the panel's words).
-                self.elevate.before = self.keyboard_window();
-                if let Some(k) = self.seat.get_keyboard() {
-                    k.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+                // Behind the lock nobody sees it, and a viewer behind the
+                // curtain types on: at the unlock then.
+                if !self.lock.on {
+                    self.elevate_takes_the_keyboard();
                 }
-                if let Some(old) = self.input.keyboard_native.take() {
-                    self.native_keyboard_leave(&old);
-                }
-                if let Some(p) = self.seat.get_pointer() {
-                    let pos = self.pointer_location();
-                    p.motion(
-                        self,
-                        None,
-                        &smithay::input::pointer::MotionEvent {
-                            location: pos,
-                            serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                            time: smithay::backend::input::InputTime::now(),
-                        },
-                    );
-                    p.frame(self);
-                }
-                self.pointer_image.status = smithay::input::pointer::CursorImageStatus::default_named();
                 let e = &mut self.elevate;
                 e.shown_at = Some(Instant::now());
                 e.focus = 0;
@@ -191,6 +172,33 @@ impl Server {
             }
             _ => {}
         }
+    }
+
+    fn elevate_takes_the_keyboard(&mut self) {
+        // No program keeps the keyboard or the pointer while it shows,
+        // nor draws its own cursor over it (finding 1: a program's
+        // cursor could have covered the panel's words).
+        self.elevate.before = self.keyboard_window().or(self.elevate.before.take());
+        if let Some(k) = self.seat.get_keyboard() {
+            k.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+        }
+        if let Some(old) = self.input.keyboard_native.take() {
+            self.native_keyboard_leave(&old);
+        }
+        if let Some(p) = self.seat.get_pointer() {
+            let pos = self.pointer_location();
+            p.motion(
+                self,
+                None,
+                &smithay::input::pointer::MotionEvent {
+                    location: pos,
+                    serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+                    time: smithay::backend::input::InputTime::now(),
+                },
+            );
+            p.frame(self);
+        }
+        self.pointer_image.status = smithay::input::pointer::CursorImageStatus::default_named();
     }
 
     /// What was typed, and the conversation it was for, go.
@@ -232,6 +240,9 @@ impl Server {
     /// And unlocks: a prompt behind the lock comes up anew.
     pub(crate) fn elevate_unlocks(&mut self) {
         self.elevate.shown_at = Some(Instant::now());
+        if self.elevate.ask.is_some() {
+            self.elevate_takes_the_keyboard();
+        }
     }
 
     fn elevate_close(&mut self) {
@@ -429,7 +440,10 @@ impl Server {
                 return self.elevate_close();
             }
             // Nothing to try again: vdm says why to who asked.
-            Heard::Done { ok: false, .. } if self.elevate.page.is_some() => return self.elevate_over(),
+            Heard::Done { ok: false, .. } if self.elevate.page.is_some() => {
+                self.elevate.waiting = false;
+                return self.elevate_over();
+            }
             Heard::Done { ok: false, wait } => {
                 let e = &mut self.elevate;
                 e.talk = None;
@@ -548,7 +562,7 @@ impl Server {
     ) -> Option<SceneElement> {
         let light = self.light_style();
         let accent = self.accent();
-        let paused = self.elevate_pause_left();
+        let paused = if self.elevate.over.is_some() { 0 } else { self.elevate_pause_left() };
         let accent = [accent.r, accent.g, accent.b];
         // A recovery key is for the person at the desk, not for whoever looks
         // on from another computer; nor is what is typed of it.

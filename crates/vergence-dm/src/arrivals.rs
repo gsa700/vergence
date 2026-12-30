@@ -28,6 +28,9 @@ pub const LOOK_AGAIN: c_int = 20;
 struct Waiting {
     stream: UnixStream,
     uid: u32,
+    /// The display server's: a prompt's answer goes before anything else, and
+    /// never makes room.
+    first: bool,
     since: Instant,
 }
 
@@ -35,6 +38,24 @@ pub struct Arrivals {
     waiting: Vec<Waiting>,
     /// Whether these bytes are all of the first words.
     whole: fn(&[u8]) -> bool,
+    /// Whether that program goes first.
+    first: fn(u32) -> bool,
+    /// Another could be read already.
+    more: bool,
+}
+
+/// Whether enough is there to be read without waiting: all of it by this
+/// rule's word, or the end of the connection. None: that, with nothing said.
+pub fn ready(stream: &UnixStream, whole: fn(&[u8]) -> bool) -> Option<bool> {
+    // A wrong request is as long as it likes; what counts is at its start.
+    let mut b = [0u8; 4096];
+    // SAFETY: a buffer we own, of that length.
+    let n = unsafe { recv(stream.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), MSG_PEEK | MSG_DONTWAIT) };
+    if n == 0 {
+        return None;
+    }
+    let n = n.max(0) as usize;
+    Some(n == b.len() || whole(&b[..n]))
 }
 
 /// A request on the elevate socket.
@@ -47,13 +68,23 @@ pub fn line(b: &[u8]) -> bool {
     b.contains(&b'\n') || b.len() >= 64
 }
 
+/// What a registered display server says unasked.
+pub fn said(b: &[u8]) -> bool {
+    !matches!(proto::read_to_vdm(&mut &b[..]), Err(proto::ProtoError::Io(_)))
+}
+
 impl Arrivals {
-    pub fn new(whole: fn(&[u8]) -> bool) -> Arrivals {
-        Arrivals { waiting: Vec::new(), whole }
+    pub fn new(whole: fn(&[u8]) -> bool, first: fn(u32) -> bool) -> Arrivals {
+        Arrivals { waiting: Vec::new(), whole, first, more: false }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty()
+    /// How soon to look again, in milliseconds, where that is before `wait`.
+    pub fn look_again(&self, wait: c_int) -> c_int {
+        match () {
+            () if self.more => 0,
+            () if self.waiting.is_empty() => wait,
+            () => wait.min(LOOK_AGAIN),
+        }
     }
 
     pub fn fds(&self) -> impl Iterator<Item = c_int> + '_ {
@@ -67,41 +98,52 @@ impl Arrivals {
         for _ in 0..A_TURN {
             let Ok((stream, _)) = listener.accept() else { break };
             let Some(uid) = crate::sys::peer_uid(&stream) else { continue };
-            let of_one = self.waiting.iter().filter(|w| w.uid == uid).count() >= OF_ONE;
-            if (of_one || self.waiting.len() >= ALL)
-                && let Some(i) = self.waiting.iter().position(|w| !of_one || w.uid == uid)
-            {
-                self.waiting.remove(i);
-            }
-            self.waiting.push(Waiting { stream, uid, since: Instant::now() });
+            let first = crate::sys::peer_pid(&stream).is_some_and(self.first);
+            self.waiting.push(Waiting { stream, uid, first, since: Instant::now() });
         }
-        let mut late = None;
-        let mut ready = None;
-        let mut i = 0;
-        while i < self.waiting.len() && ready.is_none() {
-            let w = &self.waiting[i];
-            // A wrong request is as long as it likes; what counts is at its start.
-            let mut b = [0u8; 4096];
-            // SAFETY: a buffer we own, of that length.
-            let n = unsafe { recv(w.stream.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), MSG_PEEK | MSG_DONTWAIT) };
-            if n == 0 {
-                // Gone without a word.
-                self.waiting.remove(i);
-                continue;
-            }
-            let n = n.max(0) as usize;
-            if n == b.len() || (self.whole)(&b[..n]) {
-                ready = Some(i);
-            } else if w.since.elapsed() >= LIMIT {
-                late.get_or_insert(i);
-            }
-            i += 1;
-        }
+        // Which can be read; those that left without a word go.
+        let whole = self.whole;
+        let mut can = Vec::new();
+        self.waiting.retain(|w| {
+            let r = ready(&w.stream, whole);
+            can.extend(r);
+            r.is_some()
+        });
+        self.make_room(&mut can);
+        let is = |i: &usize| can[*i];
+        let all = 0..self.waiting.len();
+        let ready = all.clone().find(|i| is(i) && self.waiting[*i].first).or(all.clone().find(is));
+        let late = all.clone().find(|i| self.waiting[*i].since.elapsed() >= LIMIT);
+        self.more = all.filter(is).count() > 1;
         let until = Instant::now() + if ready.is_some() { Duration::from_millis(100) } else { Duration::ZERO };
         let stream = self.waiting.remove(ready.or(late)?).stream;
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
         Some((stream, until))
+    }
+
+    /// The oldest of an account's silent ones go where it has too many; where
+    /// there are too many in all, the oldest of the account that has the most.
+    fn make_room(&mut self, can: &mut Vec<bool>) {
+        let of = |w: &[Waiting], uid, silent: bool, can: &[bool]| {
+            w.iter().zip(can).filter(|(w, c)| w.uid == uid && !w.first && !(silent && **c)).count()
+        };
+        let mut i = 0;
+        while i < self.waiting.len() {
+            let w = &self.waiting[i];
+            if !w.first && !can[i] && of(&self.waiting, w.uid, true, can) > OF_ONE {
+                self.waiting.remove(i);
+                can.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        while self.waiting.len() > ALL {
+            let most = self.waiting.iter().map(|w| w.uid).max_by_key(|uid| of(&self.waiting, *uid, false, can));
+            let Some(i) = self.waiting.iter().position(|w| Some(w.uid) == most && !w.first) else { return };
+            self.waiting.remove(i);
+            can.remove(i);
+        }
     }
 }
 
@@ -117,7 +159,7 @@ mod tests {
         let listener = UnixListener::bind(&at).unwrap();
         listener.set_nonblocking(true).unwrap();
         let connect = || UnixStream::connect(&at).unwrap();
-        let mut a = Arrivals::new(line);
+        let mut a = Arrivals::new(line, |_| false);
         let silent = connect();
         let mut half = connect();
         half.write_all(b"sle").unwrap();
@@ -135,12 +177,35 @@ mod tests {
         // The silent one, once its time is up.
         a.waiting[0].since = start - LIMIT;
         let (_, until) = a.next(&listener).unwrap();
-        assert!(until <= Instant::now() && a.is_empty());
+        assert!(until <= Instant::now() && a.waiting.is_empty() && a.look_again(50) == 50);
         // More than may wait: the newest are there.
         let many: Vec<_> = (0..OF_ONE + 3).map(|_| connect()).collect();
         assert!(a.next(&listener).is_none() && a.waiting.len() == OF_ONE);
         (&many[OF_ONE + 2]).write_all(b"x\n").unwrap();
         assert!(a.next(&listener).is_some());
+        // One that has spoken is served, however many come after it.
+        let mut spoke = connect();
+        spoke.write_all(b"off\n").unwrap();
+        let many: Vec<_> = (0..OF_ONE + 6).map(|_| connect()).collect();
+        let (mut s, _) = a.next(&listener).unwrap();
+        s.read_exact(&mut b[..4]).unwrap();
+        assert!(&b[..4] == b"off\n" && many.len() > a.waiting.len());
+        a.waiting.clear();
+        // The display server before those that were there earlier.
+        a.first = |_| true;
+        let mut server = connect();
+        assert!(a.next(&listener).is_none());
+        a.first = |_| false;
+        let mut others: Vec<_> = (0..ALL + 9).map(|_| connect()).collect();
+        others.iter_mut().for_each(|s| s.write_all(b"x\n").unwrap());
+        for _ in 0..8 {
+            a.next(&listener).unwrap();
+        }
+        assert!(a.waiting.len() <= ALL && a.look_again(50) == 0);
+        server.write_all(b"yes\n").unwrap();
+        let (mut s, _) = a.next(&listener).unwrap();
+        s.read_exact(&mut b[..4]).unwrap();
+        assert_eq!(&b[..4], b"yes\n");
         drop(silent);
         let _ = std::fs::remove_file(&at);
     }
