@@ -22,6 +22,7 @@
 //! password lives only in a [`secret`] buffer (locked memory, wiped, no Debug or Display) and is
 //! never logged; a frame is checked against its maximum length before it is read.
 
+pub mod arrivals;
 pub mod bluetooth;
 pub mod brightness;
 pub mod collections;

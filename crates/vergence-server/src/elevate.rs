@@ -72,12 +72,19 @@ pub struct Elevate {
     /// Cancel and Allow, as last drawn.
     buttons: [Rectangle<i32, Logical>; 2],
     dim: Option<(Id, CommitCounter)>,
-    picture: Option<(u64, MemoryRenderBuffer, i32, i32)>,
+    /// The desk's, and what a remote viewer sees.
+    picture: [Option<(u64, MemoryRenderBuffer, i32, i32)>; 2],
     /// When it came up: keys and presses are taken only after a moment
     /// (review finding 4: typing meant for another window ran into it).
     shown_at: Option<Instant>,
     /// The window that had the keyboard, given it back when it closes.
     before: Option<crate::win::Win>,
+    /// The question went away by itself. The panel stays and says so, and takes
+    /// what is still being typed: a password begun for one question must reach
+    /// neither the next one nor the window behind. Since when nobody types.
+    over: Option<Instant>,
+    /// What vdm asks meanwhile, for when that is closed.
+    next: Option<Ask>,
 }
 
 impl Elevate {
@@ -89,6 +96,10 @@ impl Elevate {
 
 /// How long the prompt takes nothing after it comes up.
 const SETTLE: Duration = Duration::from_millis(750);
+
+/// How long a question that is over stays with no key pressed: at an empty
+/// desk it must not be in a remote viewer's way for good.
+const OVER: Duration = Duration::from_secs(10);
 
 const W: f32 = 480.0;
 
@@ -102,6 +113,10 @@ impl Server {
     pub(crate) fn elevate_from_vdm(&mut self, h: Heard) {
         match h {
             Heard::Ask { id, what, who } => {
+                if self.elevate.over.is_some() && self.elevate.next.is_none() {
+                    self.elevate.next = Some(Ask { id, what, who });
+                    return;
+                }
                 if self.elevate.ask.is_some() {
                     // One at a time: vdm keeps it so too; a second is declined.
                     decline(id);
@@ -167,20 +182,64 @@ impl Server {
                 e.waiting = false;
                 self.redraw_all();
             }
-            Heard::Withdrawn(id) if self.elevate.ask.as_ref().is_some_and(|a| a.id == id) => self.elevate_close(),
+            Heard::Withdrawn(id) if self.elevate.next.as_ref().is_some_and(|a| a.id == id) => self.elevate.next = None,
+            Heard::Withdrawn(id) if self.elevate.ask.as_ref().is_some_and(|a| a.id == id) => self.elevate_over(),
+            // An answer on its way says itself what became of it.
+            Heard::Left if self.elevate.ask.is_some() && !self.elevate.waiting => {
+                self.elevate.next = None;
+                self.elevate_over();
+            }
             _ => {}
         }
     }
 
-    fn elevate_close(&mut self) {
+    /// What was typed, and the conversation it was for, go.
+    fn elevate_let_go(&mut self) {
         let e = &mut self.elevate;
-        e.ask = None;
         e.field = None;
         e.page = None;
+        e.message = None;
         if let Some(t) = e.talk.take() {
             let _ = t.send(None);
         }
-        e.picture = None;
+        e.picture = [None, None];
+    }
+
+    /// The question went away, and not by the person's doing.
+    fn elevate_over(&mut self) {
+        // Answered: nobody is typing any more. Or seen by nobody.
+        if self.elevate.waiting || self.lock.on {
+            return self.elevate_close();
+        }
+        self.elevate_let_go();
+        self.elevate.over.get_or_insert_with(Instant::now);
+        self.elevate.focus = 2;
+        self.redraw_all();
+    }
+
+    /// The screen locks: what is half typed goes, and the prompt too if vdm
+    /// has nothing to do with it any more.
+    pub(crate) fn elevate_locks(&mut self) {
+        if self.elevate.over.is_some() {
+            return self.elevate_close();
+        }
+        if let Some(f) = self.elevate.field.as_mut() {
+            f.clear();
+        }
+        self.elevate.picture = [None, None];
+    }
+
+    /// And unlocks: a prompt behind the lock comes up anew.
+    pub(crate) fn elevate_unlocks(&mut self) {
+        self.elevate.shown_at = Some(Instant::now());
+    }
+
+    fn elevate_close(&mut self) {
+        self.elevate_let_go();
+        let e = &mut self.elevate;
+        e.ask = None;
+        e.over = None;
+        let next = e.next.take();
         // The keyboard back where it was.
         if let Some(w) = self.elevate.before.take().filter(smithay::utils::IsAlive::alive)
             && !self.lock.on
@@ -188,6 +247,9 @@ impl Server {
             self.focus_window(&w, smithay::utils::SERIAL_COUNTER.next_serial());
         }
         self.redraw_all();
+        if let Some(Ask { id, what, who }) = next {
+            self.elevate_from_vdm(Heard::Ask { id, what, who });
+        }
     }
 
     /// Still settling: it takes no key or press yet.
@@ -214,6 +276,14 @@ impl Server {
     /// (declines), Enter (answers).
     pub fn elevate_key(&mut self, sym: u32, typed: Option<char>, pressed: bool) {
         use xkbcommon::xkb::keysyms as k;
+        if self.elevate.over.is_some() {
+            // Enter is what ends a password: the last of it is taken here too.
+            if pressed && matches!(sym, k::KEY_Escape | k::KEY_Return | k::KEY_KP_Enter) {
+                return self.elevate_close();
+            }
+            self.elevate.over = Some(Instant::now());
+            return;
+        }
         if !pressed || self.elevate_settling() {
             return;
         }
@@ -257,6 +327,12 @@ impl Server {
 
     /// A press: Cancel or Allow; elsewhere nothing.
     pub fn elevate_press(&mut self, at: Point<f64, Logical>) {
+        if self.elevate.over.is_some() {
+            if self.elevate.buttons[1].to_f64().contains(at) {
+                self.elevate_close();
+            }
+            return;
+        }
         if self.elevate_settling() {
             return;
         }
@@ -353,7 +429,7 @@ impl Server {
                 return self.elevate_close();
             }
             // Nothing to try again: vdm says why to who asked.
-            Heard::Done { ok: false, .. } if self.elevate.page.is_some() => return self.elevate_close(),
+            Heard::Done { ok: false, .. } if self.elevate.page.is_some() => return self.elevate_over(),
             Heard::Done { ok: false, wait } => {
                 let e = &mut self.elevate;
                 e.talk = None;
@@ -371,6 +447,12 @@ impl Server {
             }
             Heard::Gone(why) => {
                 tracing::warn!("elevate: {why}");
+                // vdm, which would say when it is over, may be gone: a recovery
+                // key must not stay on the screen.
+                if self.elevate.page.is_some() {
+                    self.elevate.waiting = false;
+                    return self.elevate_over();
+                }
                 let e = &mut self.elevate;
                 e.talk = None;
                 e.waiting = false;
@@ -387,8 +469,41 @@ impl Server {
         self.redraw_all();
     }
 
+    /// `vctl prompt`: the prompt without vdm, for tests. What it is now is said.
+    pub fn elevate_test(&mut self, words: &[&str]) -> String {
+        let id = |w: &str| w.parse::<u128>().unwrap_or(0);
+        match words {
+            ["ask", n, what @ ..] => {
+                self.elevate_from_vdm(Heard::Ask { id: id(n), what: what.join(" "), who: "Test".into() });
+            }
+            ["left"] => self.elevate_from_vdm(Heard::Left),
+            ["withdraw", n] => self.elevate_from_vdm(Heard::Withdrawn(id(n))),
+            ["key", key] if self.elevate.ask.is_some() => {
+                self.elevate.page = Some(Page {
+                    title: "Write down your recovery key".into(),
+                    words: "Keep it on paper.".into(),
+                    label: String::new(),
+                    key: proto::ShownKey::new(key.as_bytes()),
+                    echo: false,
+                });
+                self.redraw_all();
+            }
+            _ => {}
+        }
+        let e = &self.elevate;
+        let what = match &e.ask {
+            None => "none".into(),
+            Some(a) if e.over.is_some() => format!("over {}", a.id),
+            Some(a) => format!("asks {}", a.id),
+        };
+        format!("{what}, {} typed, {} waits", e.field.as_ref().map_or(0, |f| f.chars()), e.next.is_some() as u8)
+    }
+
     /// Once a second (settings.rs): the pause counting down.
     pub fn elevate_tick(&mut self) {
+        if self.elevate.over.is_some_and(|t| t.elapsed() >= OVER) {
+            return self.elevate_close();
+        }
         if self.elevate.ask.is_some() && self.elevate.pause_until.is_some() {
             if self.elevate_pause_left() == 0 {
                 self.elevate.pause_until = None;
@@ -435,9 +550,21 @@ impl Server {
         let accent = self.accent();
         let paused = self.elevate_pause_left();
         let accent = [accent.r, accent.g, accent.b];
+        // A recovery key is for the person at the desk, not for whoever looks
+        // on from another computer; nor is what is typed of it.
+        let far = self.remote.drawing;
         let e = &self.elevate;
+        let hidden = far && e.only_read();
         let ask = e.ask.as_ref()?;
         let (title, what, label) = match &e.page {
+            _ if e.over.is_some() => (
+                "This question is over".into(),
+                format!("What {} asked went away by itself. Nothing you type now goes anywhere.", ask.who),
+                String::new(),
+            ),
+            Some(p) if hidden => {
+                (p.title.clone(), "It is shown on the computer's own screen only.".into(), String::new())
+            }
             Some(p) => (p.title.clone(), p.words.clone(), p.label.clone()),
             None => (
                 format!("{} asks for permission", ask.who),
@@ -449,10 +576,15 @@ impl Server {
             title,
             what,
             label,
-            recovery: e.page.as_ref().and_then(|p| p.key.clone()),
-            yes: if e.page.is_some() { "Continue" } else { "Allow" },
+            recovery: e.page.as_ref().and_then(|p| p.key.clone()).filter(|_| !far),
+            yes: match () {
+                () if e.over.is_some() => "Close",
+                () if e.page.is_some() => "Continue",
+                () => "Allow",
+            },
+            over: e.over.is_some() || hidden,
             dots: e.field.as_ref().map_or(0, |f| f.chars()),
-            shown: e.field.as_ref().filter(|_| e.echo).map(|f| Wiping(f.as_bytes().to_vec())),
+            shown: e.field.as_ref().filter(|_| e.echo && !far).map(|f| Wiping(f.as_bytes().to_vec())),
             message: e.message.clone(),
             waiting: e.waiting,
             paused,
@@ -463,7 +595,7 @@ impl Server {
         let mut hsh = std::collections::hash_map::DefaultHasher::new();
         (&drawn, scale.to_bits()).hash(&mut hsh);
         let key = hsh.finish();
-        if self.elevate.picture.as_ref().map(|(k, ..)| *k) != Some(key) {
+        if self.elevate.picture[far as usize].as_ref().map(|(k, ..)| *k) != Some(key) {
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let scene = drawn.scene(fonts)?;
             let h = scene.height;
@@ -476,22 +608,25 @@ impl Server {
                 Transform::Normal,
                 None,
             );
-            self.elevate.picture = Some((key, buffer, W as i32, h as i32));
+            self.elevate.picture[far as usize] = Some((key, buffer, W as i32, h as i32));
         }
-        let (_, _, wi, hi) = self.elevate.picture.as_ref()?;
+        let (_, _, wi, hi) = self.elevate.picture[far as usize].as_ref()?;
         let (wi, hi) = (*wi, *hi);
         let at = (out.loc.x + (out.size.w - wi) / 2, out.loc.y + (out.size.h - hi) / 2);
         let (bw, bh, gap, pad) = (104, 32, 10, 22);
         let row_y = at.1 + hi - pad - bh;
-        self.elevate.buttons = [
-            Rectangle::new((at.0 + wi - pad - 2 * bw - gap, row_y).into(), (bw, bh).into()),
-            Rectangle::new((at.0 + wi - pad - bw, row_y).into(), (bw, bh).into()),
-        ];
+        // Pressed at the desk only, where the panel may have another height.
+        if !far {
+            self.elevate.buttons = [
+                Rectangle::new((at.0 + wi - pad - 2 * bw - gap, row_y).into(), (bw, bh).into()),
+                Rectangle::new((at.0 + wi - pad - bw, row_y).into(), (bw, bh).into()),
+            ];
+        }
         let area: Rectangle<i32, Logical> = Rectangle::new(at.into(), (wi, hi).into());
         let a = (area.loc - out.loc).to_f64().to_physical(scale).to_i32_round::<i32>();
         let b = (area.loc + area.size.to_point() - out.loc).to_f64().to_physical(scale).to_i32_round::<i32>();
         let src = Rectangle::<f64, Logical>::from_size(((b.x - a.x) as f64, (b.y - a.y) as f64).into());
-        let buffer = &self.elevate.picture.as_ref()?.1;
+        let buffer = &self.elevate.picture[far as usize].as_ref()?.1;
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             a.to_f64(),
@@ -540,6 +675,8 @@ struct Drawn {
     /// The recovery key, in the field's place.
     recovery: Option<proto::ShownKey>,
     yes: &'static str,
+    /// Nothing to type, and one button.
+    over: bool,
     /// What is typed: how much of it, or itself where that is wanted (a
     /// recovery key, from its paper). Our copy is wiped; the picture of it goes
     /// with the prompt.
@@ -572,7 +709,12 @@ impl Drawn {
         let what_top = 58.0f32;
         let field_top = what_top + lines.len() as f32 * 19.0 + 30.0;
         // The key takes the field's place, in two lines.
-        let h = field_top + if recovery.is_some() { 134.0 } else { 120.0 };
+        let h = field_top
+            + match () {
+                () if self.over => 34.0,
+                () if recovery.is_some() => 134.0,
+                () => 120.0,
+            };
         let mut scene = Scene::new(W, h);
         scene.fill_rounded(SceneRect::new(0.0, 0.0, W, h), vergence_look::RADIUS * 2.0, ink(s.menu));
         scene.stroke(SceneRect::new(0.0, 0.0, W, h), vergence_look::RADIUS * 2.0, vergence_look::EDGE, ink(s.edge));
@@ -610,7 +752,7 @@ impl Drawn {
                 let at = ScenePoint::new(((W - w) / 2.0).round(), y.round());
                 vergence_render::text(&mut scene, fonts, mono, 20.0, ink(s.menu_ink), at, &row);
             }
-        } else {
+        } else if !self.over {
             let m = fonts.metrics(face, 12.0);
             vergence_render::text(
                 &mut scene,
@@ -680,7 +822,7 @@ impl Drawn {
         // Cancel and Allow, Allow the default (Enter), at the bottom right.
         let (bw, bh, gap) = (104.0f32, 32.0f32, 10.0f32);
         let row_y = h - pad - bh;
-        for (i, label) in ["Cancel", *yes].iter().enumerate() {
+        for (i, label) in ["Cancel", *yes].iter().enumerate().skip(self.over.into()) {
             let r = SceneRect::new(W - pad - 2.0 * bw - gap + i as f32 * (bw + gap), row_y, bw, bh);
             let (ground, text) =
                 if i == 1 { (self.accent(), Color::rgb(0xff, 0xff, 0xff)) } else { (ink(s.tile), ink(s.tile_ink)) };
@@ -733,6 +875,7 @@ mod tests {
             label: label.into(),
             recovery: None,
             yes: "Continue",
+            over: false,
             dots: 0,
             shown: None,
             message: None,
@@ -772,7 +915,13 @@ mod tests {
         assert!(write.recovery.is_some());
         let mut back = page("Type your recovery key", "From the paper.", "Recovery key");
         back.shown = Some(Wiping(key.into()));
-        for (name, mut p) in [("ask", ask), ("write", write), ("back", back)] {
+        let mut over = page(
+            "This question is over",
+            "What Passwords asked went away by itself. Nothing you type now goes anywhere.",
+            "",
+        );
+        (over.over, over.yes, over.focus) = (true, "Close", 2);
+        for (name, mut p) in [("ask", ask), ("write", write), ("back", back), ("over", over)] {
             for light in [false, true] {
                 p.light = light;
                 let Some(scene) = p.scene(&mut fonts) else { return eprintln!("no fonts here: not drawn") };

@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 WORK = Path.home() / ".cache/vergence-lab/keys-vm"
 TOOLS = """bash cat ls mkdir mkfifo mount sleep chmod grep sed tr tail setsid setpriv kill mknod readlink seq stat dd sha256sum head
  date chown rm rev cp insmod""".split()
-LIMIT = 500
+LIMIT = 700
 
 
 def memory_disk(vdm, keys, example):

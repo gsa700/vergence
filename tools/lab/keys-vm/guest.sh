@@ -13,7 +13,7 @@ chmod 1777 /tmp
 mkdir -m 777 /ctl
 for f in greeter desk-1000 desk-1001; do mkfifo -m 666 /ctl/$f /ctl/$f-said; chmod 666 /ctl/$f /ctl/$f-said; done
 for n in $(seq 0 12); do [ -e /dev/tty$n ] || mknod /dev/tty$n c 4 $n; done
-chown 1000:1000 /home/tester; chown 1001:1001 /home/other
+chmod 700 /var/lib/vdm; chown 1000:1000 /home/tester; chown 1001:1001 /home/other
 exec 9>/dev/ttyS1
 # Held open here: what a stand-in says just before it goes would be lost otherwise.
 exec 10<>/ctl/greeter-said 11<>/ctl/desk-1000-said 12<>/ctl/desk-1001-said
@@ -142,6 +142,9 @@ rm -f /tmp/withdrawn-1000
 for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = $P ] && kill -9 ${p#/proc/}; done
 wait %%
 check "a window that is killed takes its prompt along" eval 'for i in $(seq 50); do [ -e /tmp/withdrawn-1000 ] && break; sleep 0.1; done; [ -e /tmp/withdrawn-1000 ]'
+window $P $PW show
+check "and another cannot take its place at once" eval '[[ $SAID = *Wait* ]]'
+sleep 4
 check "no name of an entry is in the log" eval '! grep -q "Example\|the-secret" /tmp/vdm.log'
 tell desk-1000 locked
 check "it is closed" is 1000 "Some(Closed)"
@@ -320,6 +323,60 @@ rm -f /tmp/export; rest
 window $P $NEW export
 check "exported" eval '[ "$SAID" = "Exported { entries: 1, partly: 0 }" ] && grep -q "\"the-secret\"" /tmp/export'
 check "for the person alone" test "$(stat -c '%u %a' /tmp/export)" = "1000 600"
+
+# Hostile programs. First that the looks do see something: root may do what they may not.
+service 1000; OLD=$S
+echo "/tmp/core.%p" >/proc/sys/kernel/core_pattern; ulimit -c unlimited
+SAID=$($LOOK attack $S); echo "root could: $SAID"
+check "(the attacks work, for root)" eval '[[ $SAID = *mem,*maps* ]]'
+SAID=$(as 1000 $LOOK attack $S)
+check "a program of the person's reaches nothing of the service" test "$SAID" = nothing
+tell desk-1000 "window /usr/bin/another x attack $S"
+check "nor one started in the session" test "$SAID" = nothing
+SAID=$(as 1001 $LOOK attack $S)
+check "nor someone else's" test "$SAID" = nothing
+check "whose connection is dropped at once" eval 'SAID=$(as 1001 bash -c "$LOOK state 1000"); [ "$SAID" = None ]'
+rm -f /tmp/asked-1000
+tell desk-1000 "window /usr/bin/another decline slip-in $S show"
+check "one that turns into the window is asked about like it" eval '[[ $SAID = *Declined* ]] && asked "Passwords: Show the password of “Example Shop”"'
+rest
+# An older copy put in the store's place while it is open: what is saved next is what is open.
+tell desk-1000 "window $P $NEW back-up"; as 1000 cp $KEYS/store /tmp/earlier
+window $P $NEW rehtona
+as 1000 cp /tmp/earlier $KEYS/store
+window $P $NEW terces-driht
+window $P $NEW list
+check "a file exchanged under the open store costs no entry" eval '[[ $SAID = *"of: 3,"* ]]'
+tell desk-1000 locked; tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"; is 1000 "Some(Open)"
+window $P $NEW list
+check "nor after a lock" eval '[[ $SAID = *"of: 3,"* ]]'
+# Two ask at once: one prompt, and its yes is for its own.
+tell desk-1000 "window-behind $P wait show"; sleep 1
+window $P $NEW copy; FIRST=$SAID
+check "a second request while one waits gets no secret" eval '[[ $FIRST != secret* ]]'
+for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = $P ] && kill -9 ${p#/proc/}; done
+sleep 8
+# Flooded, and a lock all the same.
+service 1000; OLD=$S; rm -f /tmp/enough
+as 1000 /usr/bin/another flood /run/vdm/keys/1000 & as 1000 /usr/bin/another flood /run/vdm/keys/1000 &
+as 1000 /usr/bin/another flood /run/vdm/unlock & as 1000 /usr/bin/another flood /run/vdm/elevate & as 1000 /usr/bin/another flood /run/vdm/session &
+sleep 3
+seconds tell desk-1000 locked
+sleep 1; 
+seconds tell desk-1000 "unlock $NEW"
+check "and an unlock is answered meanwhile (it took $T ms)" eval '[[ $SAID = yes* ]] && [ $T -lt 4000 ]'
+tell desk-1000 locked; touch /tmp/enough; sleep 1
+check "flooded from all sides, a lock is heard (it took $T ms)" eval '[ "$SAID" = "Some(true)" ] && [ $T -lt 2000 ]'
+check "it closed" is 1000 "Some(Closed)"
+check "vdm and the service are the ones they were" eval '[ -e /proc/$DAEMON ] && service 1000 && [ $S = $OLD ]'
+tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
+check "and an unlock opens it again" is 1000 "Some(Open)"
+# Made to fall over by the person's own program: no core of it, and closed.
+as 1000 kill -ABRT $OLD
+check "killed with a core asked for: there is none" eval 'gone $OLD && [ -z "$(ls /tmp/core.* 2>/dev/null)" ]'
+check "and another takes its place, closed" eval 'appears 1000 && is 1000 "Some(Closed)"'
+tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"; YES=$SAID
+check "which an unlock opens too (vdm: $YES)" is 1000 "Some(Open)"
 # On a drive that never answers, and a lock.
 [ -e /fuse.ko* ] && insmod /fuse.ko*
 mkdir /tmp/drive && { $LOOK drive /tmp/drive & }
@@ -327,6 +384,7 @@ for i in $(seq 50); do [ -e /tmp/drive/file ] && break; sleep 0.1; done
 service 1000; OLD=$S
 tell desk-1000 "window-behind $P $NEW hang"
 for i in $(seq 100); do [ -e /tmp/hangs ] && break; sleep 0.1; done
+SAID=$(cat /tmp/behind)
 check "a drive that takes a write and does not answer" eval '[ -e /tmp/hangs ] && [ -e /proc/$OLD ]'
 check "the service goes on meanwhile" is 1000 "Some(Open)"
 check "(what it writes is in its memory)" eval 'SAID=$($LOOK search $OLD terces-eht); [ "$SAID" = found ]'

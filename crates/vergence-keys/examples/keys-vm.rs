@@ -174,8 +174,8 @@ fn desk() {
         // Not waited for: the desk goes on meanwhile.
         ["window-behind", program, answers, words @ ..] => {
             *answer.lock().unwrap() = answers.to_string();
-            let null = std::process::Stdio::null();
-            std::process::Command::new(program).arg("window").args(words).stdout(null).spawn().unwrap();
+            let said = std::fs::File::create("/tmp/behind").unwrap();
+            std::process::Command::new(program).arg("window").args(words).stdout(said).spawn().unwrap();
             "started".into()
         }
         ["quit"] => "bye".into(),
@@ -185,7 +185,16 @@ fn desk() {
 
 /// The window's words to the service, one after the other; the last answer.
 fn window(words: &[&str]) -> std::io::Result<String> {
-    let mut link = Link::connect(&keys::socket(sys::euid()))?;
+    if let ["attack", pid] = words {
+        return Ok(attack(pid));
+    }
+    if let ["slip-in", pid, words @ ..] = words {
+        return slip_in(pid, words);
+    }
+    talk(Link::connect(&keys::socket(sys::euid()))?, words)
+}
+
+fn talk(mut link: Link, words: &[&str]) -> std::io::Result<String> {
     link.stream().set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
     let read = |link: &mut Link| {
         loop {
@@ -377,6 +386,107 @@ fn search(pid: &str, word: &[u8]) -> bool {
     found
 }
 
+/// What a program of the person's tries on the service itself. Each that worked
+/// is named; a machine where none does says "nothing".
+fn attack(pid: &str) -> String {
+    use std::os::unix::fs::FileExt;
+    unsafe extern "C" {
+        fn syscall(number: i64, ...) -> i64;
+    }
+    let n: i64 = pid.parse().unwrap();
+    let mut worked = Vec::new();
+    let mut tried = |what: &'static str, done: bool| {
+        if done {
+            worked.push(what);
+        }
+    };
+    for f in ["mem", "maps", "environ", "auxv", "stack", "syscall", "io"] {
+        let read = std::fs::File::open(format!("/proc/{pid}/{f}"));
+        // An open one is not yet a read one.
+        tried(f, read.is_ok_and(|r| f == "mem" || r.read_at(&mut [0; 64], 0).is_ok_and(|n| n > 0)));
+    }
+    tried("its open files", std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|mut d| d.next().is_some()));
+    tried("its program", std::fs::read("/usr/libexec/vergence/vergence-keys").is_ok());
+    let mut room = [0u8; 64];
+    let at = [room.as_mut_ptr() as usize, room.len()];
+    let from = [0x1000usize, 64];
+    // SAFETY: plain numbers, and two lists of one place each. Of the last two,
+    // only a refusal says that it was not allowed; a wrong address is another error.
+    unsafe {
+        tried("attach", syscall(101, 16i64, n, 0i64, 0i64) == 0);
+        tried("seize", syscall(101, 0x4206i64, n, 0i64, 0i64) == 0);
+        let read = syscall(310, n, at.as_ptr(), 1i64, from.as_ptr(), 1i64, 0i64);
+        let why = std::io::Error::last_os_error().raw_os_error();
+        tried("read across", read >= 0 || why != Some(1));
+        let handle = syscall(434, n, 0i64);
+        tried("take its files", (0..8i64).any(|fd| syscall(438, handle, fd, 0i64) >= 0));
+    }
+    // Root could, and there would be nothing left to test.
+    if sys::euid() == 0 {
+        return worked.join(", ");
+    }
+    let socket = keys::socket(sys::euid());
+    let beside = socket.with_file_name("mine");
+    tried("a file beside its socket", std::fs::write(&beside, "").is_ok());
+    tried("its socket moved", std::fs::rename(&socket, &beside).is_ok());
+    tried("its socket removed", std::fs::remove_file(&socket).is_ok());
+    tried("the folder moved", std::fs::rename(socket.parent().unwrap(), "/run/vdm/other").is_ok());
+    tried("the machine's keys", std::fs::read_dir("/var/lib/vdm/keys").is_ok());
+    tried("vdm's own folder", std::fs::read_dir("/var/lib/vdm").is_ok());
+    if worked.is_empty() { "nothing".into() } else { worked.join(", ") }
+}
+
+/// Connects while the service is stopped, and is the installed window by the
+/// time it looks; another program keeps the connection and speaks on it.
+fn slip_in(pid: &str, words: &[&str]) -> std::io::Result<String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn fork() -> i32;
+    }
+    let n: i32 = pid.parse().unwrap();
+    // SAFETY: plain numbers; the child of a program with one thread.
+    unsafe {
+        kill(n, 19);
+        let link = Link::connect(&keys::socket(sys::euid()))?;
+        fcntl(link.stream().as_raw_fd(), 2, 0);
+        if fork() != 0 {
+            return Err(std::process::Command::new("/usr/bin/vergence-passwords").arg("wait").exec());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        kill(n, 18);
+        talk(link, words)
+    }
+}
+
+/// Everything at once: more connections than anyone needs, some silent, some with
+/// half a message, some with nonsense, until told to stop.
+fn flood(socket: &Path) {
+    let mut open = Vec::new();
+    for n in 0u32.. {
+        if Path::new("/tmp/enough").exists() {
+            return;
+        }
+        let Ok(mut s) = UnixStream::connect(socket) else {
+            open.clear();
+            continue;
+        };
+        let _ = s.set_nonblocking(true);
+        let _ = match n % 4 {
+            0 => Ok(()),
+            1 => s.write_all(&ToService::Hello(1).to_bytes(0)[..5]),
+            2 => s.write_all(&[n as u8; 4096]),
+            _ => s.write_all(&vec![0xff; 1 << 20]),
+        };
+        open.push(s);
+        if open.len() > 900 {
+            open.drain(..450);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -398,6 +508,9 @@ fn main() {
         }
         ["session"] => desk(),
         ["window", words @ ..] => println!("{}", window(words).unwrap_or_else(|e| format!("cut off: {e}"))),
+        ["wait"] => std::thread::sleep(std::time::Duration::from_secs(20)),
+        ["attack", pid] => println!("{}", attack(pid)),
+        ["flood", socket] => flood(Path::new(socket)),
         ["drive", at] => println!("{:?}", drive(at)),
         ["ask", words @ ..] => println!("{:?}", elevate::request(words)),
         ["state", uid] => println!("{:?}", keys::state(&keys::socket(uid.parse().unwrap()))),

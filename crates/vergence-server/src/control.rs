@@ -209,6 +209,11 @@ pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
     (ok && len as usize >= at + 4).then(|| u32::from_ne_bytes(buf[at..at + 4].try_into().unwrap())).filter(|p| *p != 0)
 }
 
+/// A session with no monitors that no person uses.
+fn test_session() -> bool {
+    crate::headless() && !crate::monitorless()
+}
+
 impl Server {
     fn control(&mut self, line: &str) -> String {
         let mut words = line.split_whitespace();
@@ -223,7 +228,11 @@ impl Server {
         }
         // The elevation prompt is answered by the person at the machine only
         // (elevation review, finding 8): no typing or pressing into it.
-        if self.elevating() && matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch") {
+        // In a test's session, which is no person's, it is what is tested.
+        if self.elevating()
+            && !test_session()
+            && matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch" | "hold")
+        {
             return "an elevation prompt is up".into();
         }
         if matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch" | "wheel") {
@@ -238,6 +247,8 @@ impl Server {
                 let dir = shot_dir();
                 format!("shot: next frame of each monitor -> {}/<connector>.png", dir.display())
             }
+            // The password prompt, asked and withdrawn as vdm would: for tests.
+            "prompt" if test_session() => self.elevate_test(&args),
             "windows" => self.describe_windows(),
             "gpus" => self.describe_gpus(),
             // What a GPU hang does to the drawing (a new GL context), on purpose: for tests.
@@ -898,8 +909,8 @@ impl Server {
                     Some("check") => {
                         let Some(i) = id(1) else { return usage.into() };
                         // It is saved as a viewer sees it, a private window too.
-                        if crate::native::any_private() && !crate::headless() {
-                            return "remote: a private window is open".into();
+                        if !crate::headless() {
+                            return "remote: a view is saved in a headless session only".into();
                         }
                         let frame = match crate::drm::remote_pull(self, i) {
                             Some(Ok(f)) => f,

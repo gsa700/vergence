@@ -90,6 +90,8 @@ pub(crate) enum Heard {
     },
     /// vdm: that prompt is over.
     Withdrawn(u128),
+    /// vdm itself went away, and with it whatever it asked.
+    Left,
     /// vdm, on the session socket: the power button was pressed where it is
     /// no key of ours (FreeBSD's ACPI): the session dialog.
     PowerKey,
@@ -274,9 +276,15 @@ fn session(heard: channel::Sender<Heard>, replies: std::sync::mpsc::Receiver<Rep
             }
         }
         *out.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if heard.send(Heard::Left).is_err() {
+            return;
+        }
         std::thread::sleep(Duration::from_secs(2));
     }
 }
+
+/// How long what is typed stays in the field when nobody goes on.
+pub const LEFT: Duration = Duration::from_secs(60);
 
 /// How long a prompt waits for its answer. Less than vdm's IO_LIMIT (90 s,
 /// vdm.rs), so the server, not vdm, ends a conversation nobody is in.
@@ -515,6 +523,7 @@ impl Server {
             }
             self.lock.passwords.away = true;
             self.passwords_tell();
+            self.secret_goes();
             return;
         }
         self.lock_request(why);
@@ -538,6 +547,8 @@ impl Server {
     /// vdm says the machine is about to sleep: lock (or say why not), and
     /// answer once the lock is on every screen.
     fn lock_for_sleep(&mut self) {
+        // With no lock too: its time on the clipboard does not run in sleep.
+        self.secret_goes();
         let reply = |st: &mut Server, r: Reply| {
             if let Some(tx) = st.lock.replies.as_ref() {
                 let _ = tx.send(r);
@@ -731,6 +742,7 @@ impl Server {
         // Behind the curtain the window keeps it: only the remote viewer's
         // keys reach it (the seat sends the desk's to the lock).
         self.lock.before = self.keyboard_window();
+        self.elevate_locks();
         self.secret_goes();
         if !keep_keyboard {
             self.remote_clip_lock();
@@ -764,6 +776,7 @@ impl Server {
             crate::drm::remote_end_all(self);
         }
         self.lock.on = false;
+        self.elevate_unlocks();
         self.lock.talk = None;
         self.lock.field = None;
         self.lock.picture = None;
@@ -837,7 +850,17 @@ impl Server {
     /// Once a second (settings.rs's tick): the pause counts down on the
     /// screen, and when it is over the dialog asks again.
     pub fn lock_tick(&mut self) {
-        if !self.lock.on || self.lock.pause_until.is_none() {
+        if !self.lock.on {
+            return;
+        }
+        // Typed and left without Enter: the next person would only have to press it.
+        if self.energy.last_input.elapsed() > LEFT
+            && let Some(f) = self.lock.field.as_mut().filter(|f| !f.is_empty())
+        {
+            f.clear();
+            self.redraw_all();
+        }
+        if self.lock.pause_until.is_none() {
             return;
         }
         if self.lock_pause_left() == 0 {
@@ -898,7 +921,7 @@ impl Server {
             }
             return;
         }
-        if matches!(h, Heard::Ask { .. } | Heard::Withdrawn(_)) {
+        if matches!(h, Heard::Ask { .. } | Heard::Withdrawn(_) | Heard::Left) {
             return self.elevate_from_vdm(h);
         }
         let Heard::Said(number, h) = h else { return };
@@ -921,6 +944,7 @@ impl Server {
             | Heard::Ask { .. }
             | Heard::Page(_)
             | Heard::Withdrawn(_)
+            | Heard::Left
             | Heard::PowerKey
             | Heard::Said(..) => {}
             Heard::Done { ok: true, .. } => return self.unlock_now(),
@@ -939,7 +963,7 @@ impl Server {
                     self.lock.message = Some(("That was not right. Try again.".into(), true));
                 }
             }
-            // Timed out with nobody there: what is typed stays; the next key
+            // Timed out with nobody there: what is typed stays a while (lock_tick); the next key
             // (or Enter) starts a new conversation, and Enter's answer waits
             // for its prompt.
             Heard::Idle => {
