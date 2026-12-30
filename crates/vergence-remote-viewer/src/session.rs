@@ -409,7 +409,11 @@ impl Viewer {
             ((frame.height - frame.top) * frame.scale).round().max(16.0) as u32,
         );
         if self.session.is_none() {
-            self.session = Some(Session::connect(&self.command, &this_host(), px, frame.scale, self.wake()));
+            // Where this window is seen from, as of now: it changes. (Looking at
+            // this very session is for tests, and goes round by nature.)
+            let from = (!self.view_only).then(vergence_remote::chain::option).flatten();
+            let command: Vec<String> = self.command.iter().cloned().chain(from).collect();
+            self.session = Some(Session::connect(&command, &this_host(), px, frame.scale, self.wake()));
             self.share_clipboard();
             self.want = px;
         } else if px != self.want {

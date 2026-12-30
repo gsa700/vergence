@@ -12,6 +12,7 @@
 //! [`proto::Frame::apply`] (where the viewer meets untrusted input).
 
 pub mod age;
+pub mod chain;
 pub mod client;
 pub mod clip;
 pub mod ear;
