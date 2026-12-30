@@ -52,6 +52,19 @@ scenario() {
     check "$(yes_if "is 'over 6, 0 typed, 0 waits'")" "and one that waited for its turn"
     vctl key Return >/dev/null; sleep 0.3
 
+    # Behind the lock: the window has the keyboard again after the unlock.
+    vctl focus "$(win_index vergence-edit)" >/dev/null; sleep 0.3
+    vctl prompt ask 8 Nobody >/dev/null; vctl prompt withdraw 8 >/dev/null
+    vctl lock now >/dev/null; sleep 0.5; vctl lock test-unlock >/dev/null; sleep 0.5
+    vctl prompt | grep -q none || vctl key Return >/dev/null
+    vctl type lone >/dev/null
+    check "$(yes_if "wait_for 4 wrote afterlone")" "locked while it says that it is over: the keyboard comes back"
+    vctl prompt ask 9 Nobody >/dev/null; vctl lock now >/dev/null; sleep 0.5
+    vctl prompt withdraw 9 >/dev/null
+    check "$(yes_if "wait_for 14 is 'none, 0 typed, 0 waits'")" "one that ends behind the lock is gone"
+    vctl lock test-unlock >/dev/null; sleep 0.5; vctl type ly >/dev/null
+    check "$(yes_if "wait_for 4 wrote afterlonely")" "and the keyboard comes back"
+
     # What pictures there are of it.
     vctl focus "$(win_index vergence-edit)" >/dev/null
     view=$(vctl remote start MEM-1 1920x1080 Control | sed -E 's/remote view ([0-9]+)/\1/')

@@ -2311,8 +2311,8 @@ fn main() {
     let mut declined: HashMap<u32, (std::time::Instant, u32)> = HashMap::new();
     let mut withdrawn = Withdrawn::default();
     // Connections that have said nothing yet.
-    let mut asking = arrivals::Arrivals::new(arrivals::request, vergence_dm::elevate::is_server);
-    let mut asking_power = arrivals::Arrivals::new(arrivals::line, vergence_dm::elevate::is_server);
+    let mut asking = arrivals::Arrivals::new(arrivals::request);
+    let mut asking_power = arrivals::Arrivals::new(arrivals::line);
     // Registered servers that began to say something, and since when.
     let mut half: HashMap<c_int, std::time::Instant> = HashMap::new();
     // Each registered server's pid, by its connection's descriptor (an
@@ -2713,8 +2713,9 @@ fn main() {
         }
         let first_session = fds.len();
         half.retain(|fd, _| sessions.iter().any(|(_, s)| s.as_raw_fd() == *fd));
-        let events = |fd| if half.contains_key(&fd) { 0 } else { 1 };
-        fds.extend(sessions.iter().map(|(_, s)| s.as_raw_fd()).map(|fd| PollFd { fd, events: events(fd), revents: 0 }));
+        // Below zero: not looked at, or one that hung up would end every wait.
+        let looked_at = |fd: c_int| if half.contains_key(&fd) { -1 } else { fd };
+        fds.extend(sessions.iter().map(|(_, s)| PollFd { fd: looked_at(s.as_raw_fd()), events: 1, revents: 0 }));
         let registered = first_session..fds.len();
         // What the saved passwords' services ask is heard at once.
         fds.extend(services.channels().map(|fd| PollFd { fd, events: 1, revents: 0 }));
@@ -2778,8 +2779,8 @@ fn main() {
         let gone: Vec<usize> = fds[registered]
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.revents != 0 || half.contains_key(&f.fd))
-            .map(|(i, f)| (i, f.fd))
+            .filter(|(_, f)| f.revents != 0 || f.fd < 0)
+            .map(|(i, _)| (i, sessions[i].1.as_raw_fd()))
             .collect::<Vec<_>>()
             .into_iter()
             .filter(|&(i, fd)| {
@@ -2795,7 +2796,8 @@ fn main() {
             .map(|(i, _)| i)
             .collect();
         for i in gone.into_iter().rev() {
-            sessions.remove(i);
+            // Its number may be another's before this turn is over.
+            half.remove(&sessions.remove(i).1.as_raw_fd());
         }
         // A server registering: the connection is the registration.
         // Only a server on one of the machine's consoles counts as someone at
@@ -2904,7 +2906,7 @@ fn main() {
                         let what = action.describe();
                         // It would be cut, and the person would say yes to half of it.
                         if what.len() > proto::MAX_TEXT {
-                            no(Refusal::TooBig, 0);
+                            no(Refusal::TooLong, 0);
                             continue;
                         }
                         let ask = FromVdm::Ask { id, what, who: who.clone() };
@@ -3005,7 +3007,11 @@ fn main() {
         // Sleep, Restart, Shut Down (step 6): for root, the login screen
         // when no one is logged in, and anyone with a session here; restart
         // and shut down not while someone else has one (review M2).
-        if let Some((mut s, until)) = asking_power.next(&power) {
+        let registered = |pid: u32| {
+            sessions.iter().any(|(_, s)| session_pids.get(&s.as_raw_fd()) == Some(&pid))
+                && vergence_dm::elevate::is_server(pid)
+        };
+        if let Some((mut s, until)) = asking_power.next(&power, registered) {
             use std::io::{BufRead, BufReader};
             let mut line = String::new();
             // One short line within a second, or nothing (finding 3).
@@ -3280,7 +3286,12 @@ fn main() {
         }
         // Elevation (elevation milestone 1): a program asking for a
         // named action, or the person's server answering or declining.
-        if let Some((mut c, until)) = asking.next(&elevate) {
+        let registered = |pid: u32| {
+            sessions.iter().any(|(_, s)| session_pids.get(&s.as_raw_fd()) == Some(&pid))
+                && vergence_dm::elevate::is_server(pid)
+        };
+        let arrived = asking.next(&elevate, registered);
+        if let Some((mut c, until)) = arrived {
             let (uid, pid) = (sys::peer_uid(&c), sys::peer_pid(&c));
             // Who asks, from the kernel, before anything it sends is read (finding 2).
             let who = pid.map(vergence_dm::elevate::program_shown).unwrap_or_default();
@@ -3350,8 +3361,10 @@ fn main() {
                             Ok(action) => {
                                 let id = vergence_dm::elevate::random_id();
                                 let what = action.describe();
-                                let ask = FromVdm::Ask { id, what, who: who.clone() };
-                                if tell_servers(&mut sessions, uid, &ask) {
+                                let ask = FromVdm::Ask { id, what: what.clone(), who: who.clone() };
+                                if what.len() > proto::MAX_TEXT {
+                                    refuse_with(c, "this is too long to be shown in the question");
+                                } else if tell_servers(&mut sessions, uid, &ask) {
                                     log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
                                     elevations.push(Elevation {
                                         id,

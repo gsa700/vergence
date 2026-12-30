@@ -279,6 +279,28 @@ fn what_was_shown_does_not_stay_in_the_form() {
 }
 
 #[test]
+fn what_is_being_saved_waits_for_the_answer() {
+    let mut b = Bench::open(&two());
+    b.m.pick([1; 16]);
+    b.m.ask_secret(Purpose::Show);
+    let (n, _) = b.one();
+    b.says(n, secret("p", "n"));
+    b.list(&two());
+    b.m.edit();
+    b.m.typed(Typed::Name("another".into()));
+    b.m.save();
+    let (n, _) = b.one();
+    // No timer that ends at once, again and again.
+    assert!(b.m.shown_until().is_none());
+    b.m.hide();
+    assert!(b.m.form.as_ref().unwrap().password.is_some());
+    b.says(n, FromService::Refused { why: Refusal::Declined, wait: 0 });
+    b.m.tick(Instant::now());
+    let f = b.m.form.as_ref().unwrap();
+    assert!(f.password.is_none() && f.note.is_none() && f.name == "another");
+}
+
+#[test]
 fn an_older_store_is_said_to_be_one() {
     let mut b = Bench::open(&two());
     b.state(State::Closed);

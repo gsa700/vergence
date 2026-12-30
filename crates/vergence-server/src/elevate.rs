@@ -252,10 +252,13 @@ impl Server {
         e.over = None;
         let next = e.next.take();
         // The keyboard back where it was.
-        if let Some(w) = self.elevate.before.take().filter(smithay::utils::IsAlive::alive)
-            && !self.lock.on
-        {
-            self.focus_window(&w, smithay::utils::SERIAL_COUNTER.next_serial());
+        if let Some(w) = self.elevate.before.take().filter(smithay::utils::IsAlive::alive) {
+            if !self.lock.on {
+                self.focus_window(&w, smithay::utils::SERIAL_COUNTER.next_serial());
+            } else if self.lock.before.is_none() {
+                // At the unlock.
+                self.lock.before = Some(w);
+            }
         }
         self.redraw_all();
         if let Some(Ask { id, what, who }) = next {

@@ -148,7 +148,7 @@ pub struct Lock {
     waiting: bool,
     pause_until: Option<Instant>,
     /// The window that had the keyboard when it locked.
-    before: Option<Win>,
+    pub before: Option<Win>,
     heard: Option<channel::Sender<Heard>>,
     /// Idle could not lock and has said so once this session.
     told_idle: bool,

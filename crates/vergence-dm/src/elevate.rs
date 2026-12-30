@@ -328,10 +328,7 @@ impl Action {
             Action::KeysOpen => "Open your saved passwords".into(),
             Action::Keys { purpose, about } => {
                 // The person's own words, but a program could have put them there.
-                let quoted = |t: &str, none: &str| {
-                    let t = if t.contains("://") { address_shown(t) } else { entry_shown(t) };
-                    if t.trim().is_empty() { none.into() } else { format!("\u{201c}{t}\u{201d}") }
-                };
+                let quoted = |t: &str, none: &str| in_quotes(&place_shown(t), none);
                 let mut entry = quoted(&about.name, "an entry without a name");
                 if let Some(user) = &about.user {
                     entry += &format!(" ({})", quoted(user, "without a user name"));
@@ -349,7 +346,12 @@ impl Action {
                         let new: Vec<String> = ["name", "address", "user name"]
                             .iter()
                             .zip(&about.new)
-                            .filter_map(|(n, t)| t.as_ref().map(|t| format!("the {n} to {}", quoted(t, "nothing"))))
+                            .filter_map(|(n, t)| {
+                                let t = t.as_ref()?;
+                                // An address by this name, however it is written.
+                                let t = if *n == "address" { address_shown(t) } else { entry_shown(t) };
+                                Some(format!("the {n} to {}", in_quotes(&t, "nothing")))
+                            })
                             .collect();
                         format!("Change {entry}: {}. It keeps its {what}", new.join(", "))
                     }
@@ -511,12 +513,23 @@ pub fn entry_shown(text: &str) -> String {
     shortened(&shown_name(crate::keys::cut(text, crate::keys::WANT_NAME)), 60)
 }
 
+fn in_quotes(shown: &str, none: &str) -> String {
+    if shown.trim().is_empty() { none.into() } else { format!("\u{201c}{shown}\u{201d}") }
+}
+
+/// A text that may be an address and may be a name.
+pub fn place_shown(text: &str) -> String {
+    if text.contains("://") { address_shown(text) } else { entry_shown(text) }
+}
+
 /// The longest computer's name shown, with what stands before it.
 pub const HOST_MOST: usize = 200;
 
 /// An address up to the end of the computer's name.
 pub fn host_of(address: &str) -> &str {
-    let from = address.find("://").map_or(0, |i| i + 3);
+    // Browsers take any number of either slash there for two.
+    let after = address.find("://").map_or(0, |i| i + 3);
+    let from = address[after..].find(|c| !matches!(c, '/' | '\\')).map_or(address.len(), |i| after + i);
     let end = address[from..].find(['/', '?', '#', '\\']).map_or(address.len(), |i| from + i);
     &address[..end]
 }
@@ -533,7 +546,7 @@ fn address_shown(address: &str) -> String {
     if whole {
         return host;
     }
-    // The end of it says which page, where there is room for that.
+    // The end of what came says more of the page, where there is room for that.
     let room = 60usize.saturating_sub(host.chars().count() + 2);
     let end: String = all.chars().skip(all.chars().count() - room).collect();
     format!("{host}/\u{2026}{end}")
@@ -542,8 +555,9 @@ fn address_shown(address: &str) -> String {
 /// A character that is invisible, reorders text or breaks lines in a prompt.
 fn deceptive(c: char) -> bool {
     matches!(c as u32,
-        0x00AD | 0x061C | 0x115F | 0x1160 | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F
-        | 0x3164 | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0xE000..=0xF8FF | 0xFDD0..=0xFDEF | 0xF0000..)
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x2028..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
+        | 0xFFF9..=0xFFFB | 0xE000..=0xF8FF | 0xFDD0..=0xFDEF | 0xE0000..=0xE0FFF | 0xF0000..)
         || (c as u32) & 0xFFFE == 0xFFFE
 }
 
@@ -800,6 +814,24 @@ mod tests {
 
     /// Only the service asks these, and the prompt says which entry.
     #[test]
+    fn fuzz_address_shown() {
+        let mut rng = vergence_fuzz::Rng::new(0x686f_7374);
+        let parts =
+            ["https://", "/", "\\", "?", "#", "@", ".", "a", "bank.example", "é", "語", "\u{202e}", "%2f", " ", ":"];
+        for _ in 0..vergence_fuzz::iters(20_000) {
+            let long = rng.below(4) == 0;
+            let mut at = String::new();
+            for _ in 0..rng.below(if long { 120 } else { 14 }) {
+                at += parts[rng.below(parts.len())];
+            }
+            vergence_fuzz::trying("address-shown", at.as_bytes());
+            let (host, shown) = (host_of(&at), address_shown(&at));
+            assert!(at.starts_with(host) && !shown.chars().any(deceptive));
+            assert!(host.len() > HOST_MOST || shown.starts_with(&shown_name(host)), "{at}: {shown}");
+        }
+    }
+
+    #[test]
     fn a_secret_is_asked_for_by_name() {
         for name in ["keys.show", "keys.copy", "keys.make", "keys.change", "keys.alter"] {
             assert!(Action::parse(&w(&[name])).is_err() && Action::parse(&w(&[name, "x"])).is_err());
@@ -829,6 +861,18 @@ mod tests {
         let page = address_shown(&format!("https://example.org/{}/sign-in", "x".repeat(80)));
         assert!(page.starts_with("https://example.org/\u{2026}x") && page.ends_with("/sign-in"), "{page}");
         assert_eq!(address_shown(&host), host);
+        // Whether it says how it is reached or not, and with slashes to spare.
+        let far = "bank.example.".to_string() + &"a".repeat(60) + ".evil.example";
+        let deep = format!("{far}/{}/bank.example/login", "x".repeat(60));
+        let said = says(Purpose::Alter, &About { name: "a".into(), new: [None, Some(deep), None], ..About::default() });
+        assert!(said.contains(&format!("\u{201c}{far}/\u{2026}")), "{said}");
+        for before in ["https:///", "https://\\", "https:////\\/"] {
+            let to = format!("{before}evil.example");
+            let at = format!("{to}/{}/bank.example/login", "x".repeat(80));
+            assert_eq!(host_of(&at), to);
+            assert!(address_shown(&at).starts_with(&format!("{to}/\u{2026}")));
+        }
+        assert_eq!((host_of("https://"), host_of("//evil.example/a")), ("https://", "//evil.example"));
         assert_eq!(host_of("https://bank.example@other.example?x/y"), "https://bank.example@other.example");
         assert!(keys(Purpose::Show, " ").describe().ends_with("an entry without a name"));
         assert!(keys(Purpose::Show, &"x".repeat(256)).describe().chars().count() < 90);

@@ -38,10 +38,10 @@ pub struct Arrivals {
     waiting: Vec<Waiting>,
     /// Whether these bytes are all of the first words.
     whole: fn(&[u8]) -> bool,
-    /// Whether that program goes first.
-    first: fn(u32) -> bool,
     /// Another could be read already.
     more: bool,
+    /// The last one given went first: another's turn, where there is one.
+    was_first: bool,
 }
 
 /// Whether enough is there to be read without waiting: all of it by this
@@ -74,8 +74,8 @@ pub fn said(b: &[u8]) -> bool {
 }
 
 impl Arrivals {
-    pub fn new(whole: fn(&[u8]) -> bool, first: fn(u32) -> bool) -> Arrivals {
-        Arrivals { waiting: Vec::new(), whole, first, more: false }
+    pub fn new(whole: fn(&[u8]) -> bool) -> Arrivals {
+        Arrivals { waiting: Vec::new(), whole, more: false, was_first: false }
     }
 
     /// How soon to look again, in milliseconds, where that is before `wait`.
@@ -93,12 +93,15 @@ impl Arrivals {
 
     /// Takes those that connected (the listener does not wait), and gives one
     /// that can be read without waiting, with the time that may take. One that
-    /// took too long comes too, with none.
-    pub fn next(&mut self, listener: &UnixListener) -> Option<(UnixStream, Instant)> {
+    /// took too long comes too, with none. `first`: whether that program is a
+    /// registered display server.
+    pub fn next(&mut self, listener: &UnixListener, first: impl Fn(u32) -> bool) -> Option<(UnixStream, Instant)> {
         for _ in 0..A_TURN {
             let Ok((stream, _)) = listener.accept() else { break };
             let Some(uid) = crate::sys::peer_uid(&stream) else { continue };
-            let first = crate::sys::peer_pid(&stream).is_some_and(self.first);
+            // It has a few open at most: one that has more is not kept from the limits.
+            let has = self.waiting.iter().filter(|w| w.first && w.uid == uid).count();
+            let first = has < OF_ONE && crate::sys::peer_pid(&stream).is_some_and(&first);
             self.waiting.push(Waiting { stream, uid, first, since: Instant::now() });
         }
         // Which can be read; those that left without a word go.
@@ -112,18 +115,21 @@ impl Arrivals {
         self.make_room(&mut can);
         let is = |i: &usize| can[*i];
         let all = 0..self.waiting.len();
-        let ready = all.clone().find(|i| is(i) && self.waiting[*i].first).or(all.clone().find(is));
+        let turn = !self.was_first;
+        let ready = all.clone().find(|i| is(i) && self.waiting[*i].first == turn).or(all.clone().find(is));
         let late = all.clone().find(|i| self.waiting[*i].since.elapsed() >= LIMIT);
         self.more = all.filter(is).count() > 1;
         let until = Instant::now() + if ready.is_some() { Duration::from_millis(100) } else { Duration::ZERO };
-        let stream = self.waiting.remove(ready.or(late)?).stream;
+        let Waiting { stream, first, .. } = self.waiting.remove(ready.or(late)?);
+        self.was_first = first;
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
         Some((stream, until))
     }
 
     /// The oldest of an account's silent ones go where it has too many; where
-    /// there are too many in all, the oldest of the account that has the most.
+    /// there are too many in all, one of the account that has the most, a silent
+    /// one if there is one.
     fn make_room(&mut self, can: &mut Vec<bool>) {
         let of = |w: &[Waiting], uid, silent: bool, can: &[bool]| {
             w.iter().zip(can).filter(|(w, c)| w.uid == uid && !w.first && !(silent && **c)).count()
@@ -140,7 +146,9 @@ impl Arrivals {
         }
         while self.waiting.len() > ALL {
             let most = self.waiting.iter().map(|w| w.uid).max_by_key(|uid| of(&self.waiting, *uid, false, can));
-            let Some(i) = self.waiting.iter().position(|w| Some(w.uid) == most && !w.first) else { return };
+            let of_it = |i: &usize| Some(self.waiting[*i].uid) == most && !self.waiting[*i].first;
+            let mut all = (0..self.waiting.len()).filter(of_it);
+            let Some(i) = all.clone().find(|i| !can[*i]).or(all.next()) else { return };
             self.waiting.remove(i);
             can.remove(i);
         }
@@ -159,53 +167,67 @@ mod tests {
         let listener = UnixListener::bind(&at).unwrap();
         listener.set_nonblocking(true).unwrap();
         let connect = || UnixStream::connect(&at).unwrap();
-        let mut a = Arrivals::new(line, |_| false);
+        let mut a = Arrivals::new(line);
         let silent = connect();
         let mut half = connect();
         half.write_all(b"sle").unwrap();
         drop(connect());
-        assert!(a.next(&listener).is_none() && a.waiting.len() == 2, "one is gone already");
+        assert!(a.next(&listener, |_| false).is_none() && a.waiting.len() == 2, "one is gone already");
         let mut whole = connect();
         whole.write_all(b"sleep\n").unwrap();
         let start = Instant::now();
-        let (mut s, until) = a.next(&listener).unwrap();
+        let (mut s, until) = a.next(&listener, |_| false).unwrap();
         let mut b = [0; 6];
         s.read_exact(&mut b).unwrap();
         assert!(&b == b"sleep\n" && until > start && start.elapsed() < Duration::from_millis(100));
         half.write_all(b"ep\n").unwrap();
-        assert!(a.next(&listener).is_some() && a.next(&listener).is_none());
+        assert!(a.next(&listener, |_| false).is_some() && a.next(&listener, |_| false).is_none());
         // The silent one, once its time is up.
         a.waiting[0].since = start - LIMIT;
-        let (_, until) = a.next(&listener).unwrap();
+        let (_, until) = a.next(&listener, |_| false).unwrap();
         assert!(until <= Instant::now() && a.waiting.is_empty() && a.look_again(50) == 50);
         // More than may wait: the newest are there.
         let many: Vec<_> = (0..OF_ONE + 3).map(|_| connect()).collect();
-        assert!(a.next(&listener).is_none() && a.waiting.len() == OF_ONE);
+        assert!(a.next(&listener, |_| false).is_none() && a.waiting.len() == OF_ONE);
         (&many[OF_ONE + 2]).write_all(b"x\n").unwrap();
-        assert!(a.next(&listener).is_some());
+        assert!(a.next(&listener, |_| false).is_some());
         // One that has spoken is served, however many come after it.
         let mut spoke = connect();
         spoke.write_all(b"off\n").unwrap();
         let many: Vec<_> = (0..OF_ONE + 6).map(|_| connect()).collect();
-        let (mut s, _) = a.next(&listener).unwrap();
+        let (mut s, _) = a.next(&listener, |_| false).unwrap();
         s.read_exact(&mut b[..4]).unwrap();
         assert!(&b[..4] == b"off\n" && many.len() > a.waiting.len());
         a.waiting.clear();
         // The display server before those that were there earlier.
-        a.first = |_| true;
         let mut server = connect();
-        assert!(a.next(&listener).is_none());
-        a.first = |_| false;
+        assert!(a.next(&listener, |_| true).is_none());
         let mut others: Vec<_> = (0..ALL + 9).map(|_| connect()).collect();
         others.iter_mut().for_each(|s| s.write_all(b"x\n").unwrap());
         for _ in 0..8 {
-            a.next(&listener).unwrap();
+            a.next(&listener, |_| false).unwrap();
         }
         assert!(a.waiting.len() <= ALL && a.look_again(50) == 0);
         server.write_all(b"yes\n").unwrap();
-        let (mut s, _) = a.next(&listener).unwrap();
+        let (mut s, _) = a.next(&listener, |_| false).unwrap();
         s.read_exact(&mut b[..4]).unwrap();
         assert_eq!(&b[..4], b"yes\n");
+        // One that says it is a display server, again and again: no more than
+        // others may have, and the others have their turn.
+        a.waiting.clear();
+        let mut other = connect();
+        assert!(a.next(&listener, |_| false).is_none());
+        other.write_all(b"off\n").unwrap();
+        let mut many: Vec<_> = (0..ALL + 40).map(|_| connect()).collect();
+        many.iter_mut().for_each(|s| s.write_all(b"yes\n").unwrap());
+        let mut said = Vec::new();
+        for _ in 0..12 {
+            let (mut s, _) = a.next(&listener, |_| true).unwrap();
+            s.read_exact(&mut b[..4]).unwrap();
+            said.push(b[0]);
+            assert!(a.waiting.iter().filter(|w| w.first).count() <= OF_ONE && a.waiting.len() <= ALL);
+        }
+        assert!(said[..2].contains(&b'o'), "{said:?}");
         drop(silent);
         let _ = std::fs::remove_file(&at);
     }

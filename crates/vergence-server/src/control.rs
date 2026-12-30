@@ -223,7 +223,8 @@ impl Server {
         // while idle (a test on an idle machine clicked into nothing).
         // Locked, the control socket takes nothing but a picture of the
         // screens (which show only the lock) and the lock's report (threat model T4).
-        if self.lock.on && !matches!(cmd, "shot" | "lock" | "remote" | "record" | "tiles") {
+        let tested = cmd == "prompt" && test_session();
+        if self.lock.on && !tested && !matches!(cmd, "shot" | "lock" | "remote" | "record" | "tiles") {
             return "locked".into();
         }
         // The elevation prompt is answered by the person at the machine only

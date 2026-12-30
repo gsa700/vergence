@@ -832,6 +832,14 @@ impl Model {
         if why == Refusal::Closed && matches!(asked, Asked::SetUp(p) if keys.contains(p)) {
             words += " If a new recovery key was shown, it is not used.";
         }
+        if why == Refusal::NotKnown {
+            words += match asked {
+                Asked::SetUp(p) if keys.contains(p) => {
+                    " It was changed, or it was not. If a new recovery key was shown, keep it, and the old one too."
+                }
+                _ => " It was saved, or it was not: look once your passwords are open again.",
+            };
+        }
         match asked {
             Asked::Sealed => {
                 self.making = None;
@@ -1150,11 +1158,14 @@ impl Model {
 
     pub fn hide(&mut self) {
         self.shown = None;
-        self.form.iter_mut().filter(|f| !f.saving).for_each(Form::hide);
+        if let Some(f) = &mut self.form {
+            // What is being saved stays until the answer: a no brings the form back.
+            if f.saving { f.until = f.until.map(|_| Instant::now()) } else { f.hide() }
+        }
     }
 
     pub fn shown_until(&self) -> Option<Instant> {
-        self.shown.as_ref().map(|s| s.until).or_else(|| self.form.as_ref()?.until)
+        self.shown.as_ref().map(|s| s.until).or_else(|| self.form.as_ref().filter(|f| !f.saving)?.until)
     }
 
     pub fn tick(&mut self, now: Instant) {
@@ -1330,6 +1341,8 @@ fn refusal(why: Refusal, wait: u16) -> String {
         Refusal::Gone => "This entry is not there any more, or was changed meanwhile.",
         Refusal::ReadOnly => "A newer version wrote this file: it can be read here, and not changed.",
         Refusal::TooBig => "There is no room for more in the file.",
+        Refusal::TooLong => "This is too long to be shown in the question. Shorten it.",
+        Refusal::NotKnown => "The disk did not answer in time.",
         Refusal::Damaged => "That file is damaged. It was left as it is.",
         Refusal::TooNew => "A newer version of Vergence wrote that file. This one cannot open it.",
         Refusal::Trouble => "It did not work. The system's log says why.",

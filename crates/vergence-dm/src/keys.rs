@@ -293,6 +293,10 @@ pub enum Refusal {
     Damaged = 14,
     /// A newer version wrote the file.
     TooNew = 15,
+    /// The prompt could not say all of it.
+    TooLong = 16,
+    /// The disk did not answer in time: it was written, or it was not.
+    NotKnown = 17,
 }
 
 impl Refusal {
@@ -300,7 +304,7 @@ impl Refusal {
         use Refusal::*;
         let all = [
             Declined, NoAnswer, Wait, Busy, NotHere, NoPassword, Closed, Exists, NotSaved, Gone, ReadOnly, TooBig,
-            Trouble, Damaged, TooNew,
+            Trouble, Damaged, TooNew, TooLong, NotKnown,
         ];
         all.into_iter().find(|r| *r as u8 == b)
     }
