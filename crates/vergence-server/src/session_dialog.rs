@@ -9,6 +9,10 @@
 //! Restart and Shut Down (VDM step 6), carried out by vdm: Sleep at once
 //! (the lock comes on first, by vdm's sleep hook); Restart and Shut Down
 //! after the apps have closed as for Log Out, the session's last act.
+//!
+//! In a session with no monitors vdm does none of the three: they are for
+//! someone at the machine. They are drawn faint there, and a press says so at
+//! once, with every app still open. Nor is there a Lock: it has no desk.
 
 use std::hash::{Hash, Hasher};
 
@@ -50,6 +54,30 @@ const BUTTONS: [(Button, &str); 6] = [
     (Button::Cancel, "Cancel"),
     (Button::LogOut, "Log Out"),
 ];
+impl Button {
+    /// Why it does nothing in a session with no monitors, and what does.
+    fn refused(self) -> Option<&'static str> {
+        match self {
+            Button::Sleep => Some("Sleep isn’t available over Remote."),
+            Button::Restart => Some("Restart isn’t available over Remote. Use “sudo reboot” in Terminal."),
+            Button::ShutDown => Some("Shut Down isn’t available over Remote. Use “sudo poweroff” in Terminal."),
+            _ => None,
+        }
+    }
+}
+
+/// The buttons there are, as their places in [`BUTTONS`].
+fn there(monitorless: bool) -> Vec<usize> {
+    (0..BUTTONS.len()).filter(|i| !(monitorless && BUTTONS[*i].0 == Button::Lock)).collect()
+}
+
+/// The next button from `from`, or the one before it, round the ends.
+fn next(there: &[usize], from: usize, back: bool) -> usize {
+    let n = there.len();
+    let at = there.iter().position(|i| *i == from).unwrap_or(n - 1);
+    there[(at + if back { n - 1 } else { 1 }) % n]
+}
+
 /// The default: Log Out.
 const DEFAULT: usize = 5;
 /// The power buttons come first, a gap after them.
@@ -75,6 +103,8 @@ pub struct SessionDialog {
     pub after_exit: Option<vergence_dm::power::Power>,
     /// The button Enter presses (the pointer over one makes it so).
     focus: usize,
+    /// Why the button pressed last did nothing, in place of the line under the heading.
+    said: Option<&'static str>,
     /// Where the panel and its buttons are, as last drawn.
     panel: Rectangle<i32, Logical>,
     buttons: Vec<(usize, Rectangle<i32, Logical>)>,
@@ -95,6 +125,7 @@ impl Server {
         self.drawer_close();
         self.session_dialog.open = true;
         self.session_dialog.focus = DEFAULT;
+        self.session_dialog.said = None;
         tracing::info!("session: the log out dialog");
         self.redraw_all();
     }
@@ -106,6 +137,12 @@ impl Server {
     }
 
     fn session_dialog_do(&mut self, i: usize) {
+        if let Some(why) = BUTTONS.get(i).and_then(|b| b.0.refused()).filter(|_| crate::monitorless()) {
+            tracing::info!("session: {why}");
+            self.session_dialog.focus = i;
+            self.session_dialog.said = Some(why);
+            return self.redraw_all();
+        }
         self.session_dialog_close();
         match BUTTONS.get(i).map(|b| b.0) {
             Some(Button::Lock) => {
@@ -145,7 +182,7 @@ impl Server {
         if !pressed {
             return;
         }
-        let n = BUTTONS.len();
+        let there = there(crate::monitorless());
         let d = &mut self.session_dialog;
         match sym {
             k::KEY_Escape => return self.session_dialog_close(),
@@ -153,8 +190,8 @@ impl Server {
                 let i = d.focus;
                 return self.session_dialog_do(i);
             }
-            k::KEY_Tab | k::KEY_Right => d.focus = (d.focus + 1) % n,
-            k::KEY_ISO_Left_Tab | k::KEY_Left => d.focus = (d.focus + n - 1) % n,
+            k::KEY_Tab | k::KEY_Right => d.focus = next(&there, d.focus, false),
+            k::KEY_ISO_Left_Tab | k::KEY_Left => d.focus = next(&there, d.focus, true),
             _ => return,
         }
         self.redraw_all();
@@ -218,6 +255,8 @@ impl Server {
     ) -> Option<SceneElement> {
         let light = self.light_style();
         let focus = self.session_dialog.focus;
+        let (monitorless, said) = (crate::monitorless(), self.session_dialog.said);
+        let there = there(monitorless);
         let accent = self.accent();
         let at = (out.loc.x + (out.size.w - W) / 2, out.loc.y + (out.size.h - H) / 2);
         let panel: Rectangle<i32, Logical> = Rectangle::new(at.into(), (W, H).into());
@@ -241,7 +280,7 @@ impl Server {
             x += w + BUTTON_GAP;
         }
         let mut x = W - PAD;
-        for i in (POWER_BUTTONS..BUTTONS.len()).rev() {
+        for i in there.into_iter().filter(|i| *i >= POWER_BUTTONS).rev() {
             x -= widths[i];
             local.push((i, x, widths[i]));
             x -= BUTTON_GAP;
@@ -253,7 +292,7 @@ impl Server {
             .map(|(i, x, w)| (*i, Rectangle::new((at.0 + x, at.1 + row_y).into(), (*w, BUTTON_H).into())))
             .collect();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (focus, light, scale.to_bits(), accent.r, accent.g, accent.b).hash(&mut h);
+        (focus, said, light, scale.to_bits(), accent.r, accent.g, accent.b).hash(&mut h);
         let key = h.finish();
         if self.session_dialog.picture.as_ref().map(|(k, _)| *k) != Some(key) {
             let s = vergence_look::shelf_look(light);
@@ -286,9 +325,9 @@ impl Server {
                 fonts,
                 face,
                 TEXT,
-                soft,
+                if said.is_some() { ink(s.menu_ink) } else { soft },
                 ScenePoint::new(PAD as f32, (PAD as f32 + 28.0 + m.ascent).round()),
-                "Your apps will be asked to close first.",
+                said.unwrap_or("Your apps will be asked to close first."),
             );
             // A plain button: the menu's ink, faint, over the panel.
             let plain = Color::rgba(s.menu_ink.0, s.menu_ink.1, s.menu_ink.2, 20);
@@ -298,6 +337,8 @@ impl Server {
                 // Only the default in the accent; the others plain.
                 let (ground, text, f) =
                     if default { (accent, Color::rgb(0xff, 0xff, 0xff), bold) } else { (plain, ink(s.menu_ink), face) };
+                let faint = monitorless && BUTTONS[*i].0.refused().is_some();
+                let text = if faint { ink(s.menu_ink_off) } else { text };
                 scene.fill_rounded(r, 8.0, ground);
                 if *i == focus {
                     scene.stroke(
@@ -349,5 +390,24 @@ impl Server {
         )
         .ok()
         .map(SceneElement::Memory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_go_round_the_buttons_there_are() {
+        let desk = there(false);
+        assert_eq!(desk.len(), BUTTONS.len());
+        assert_eq!((next(&desk, DEFAULT, false), next(&desk, 0, true)), (0, DEFAULT));
+        // No Lock without a desk: passed over both ways.
+        let far = there(true);
+        assert!(far.iter().all(|i| BUTTONS[*i].0 != Button::Lock));
+        let (down, cancel) = (2, 4);
+        assert_eq!((BUTTONS[down].0, BUTTONS[cancel].0), (Button::ShutDown, Button::Cancel));
+        assert_eq!((next(&far, down, false), next(&far, cancel, true)), (cancel, down));
+        assert_eq!((next(&far, DEFAULT, false), next(&far, 0, true)), (0, DEFAULT));
     }
 }

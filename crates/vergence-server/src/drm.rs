@@ -4357,7 +4357,8 @@ pub fn remote_end_all(state: &mut Server) {
 /// The Dockworker's tile while anyone views this computer (principle 8: who
 /// is watching, and the desk can end it): who, which screens, since when,
 /// and End. Taken down when the last view stops. Kept up to date by the
-/// dock's tick.
+/// dock's tick. A session with no monitors has no desk to tell, and its one
+/// viewer is the person using it: there is none until a second one looks.
 pub fn remote_tile(state: &mut Server) {
     use vergence_protocol::tile::{Card, Control, ControlKind, Tile, TileState};
     let views: Vec<(String, String, u64)> = state
@@ -4371,7 +4372,8 @@ pub fn remote_tile(state: &mut Server) {
                 .collect()
         })
         .unwrap_or_default();
-    let Some((who, _, secs)) = views.first().cloned() else {
+    let alone = crate::monitorless() && views.len() == 1;
+    let Some((who, _, secs)) = views.first().filter(|_| !alone).cloned() else {
         state.tile_remove(crate::tiles::Owner::Desktop, "remote");
         return;
     };
