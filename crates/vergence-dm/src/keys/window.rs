@@ -11,8 +11,11 @@
 
 use super::{Purpose, Refusal, State, cut};
 use crate::secret::Wiping;
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use vergence_protocol::sock;
 
 /// Never a version of the display server's words.
 pub const MARK: u8 = 0x57;
@@ -149,6 +152,9 @@ pub enum ToService {
         of: u32,
         put: Put,
     },
+    /// Every entry with its secrets, into the open file that comes beside this:
+    /// a new one, empty and the person's alone. Asks the person.
+    Export,
     /// A part of a backup, one after the other, each once the one before is
     /// answered. The last one asks the person.
     Restore {
@@ -204,6 +210,12 @@ pub enum FromService {
         added: u32,
         here: u32,
         left: u32,
+    },
+    /// So many entries are in the file and on the disk; and of those, how many
+    /// hold more than such a file can say.
+    Exported {
+        entries: u32,
+        partly: u32,
     },
 }
 
@@ -414,6 +426,7 @@ impl ToService {
                 put.write(&mut w);
                 w.done()
             }
+            ToService::Export => Writer::new(14, number, 0).done(),
             ToService::Remove(id) => {
                 let mut w = Writer::new(4, number, 16);
                 w.raw(id);
@@ -482,6 +495,7 @@ impl ToService {
             }
             6 => ToService::SetUp(Purpose::from_byte(r.byte()?).filter(alone).ok_or(Bad::Kind)?),
             7 => ToService::Cancel,
+            14 => ToService::Export,
             8 => ToService::Older,
             9 => ToService::Back(r.older()?),
             10 => ToService::Sealed(u32::from_le_bytes(r.array()?)),
@@ -520,6 +534,11 @@ impl FromService {
             FromService::Added { added, here, left } => {
                 let mut w = Writer::new(9, number, 12);
                 [added, here, left].iter().for_each(|n| w.raw(&n.to_le_bytes()));
+                w.done()
+            }
+            FromService::Exported { entries, partly } => {
+                let mut w = Writer::new(10, number, 8);
+                [entries, partly].iter().for_each(|n| w.raw(&n.to_le_bytes()));
                 w.done()
             }
             FromService::Page { counter, from, of, backed_up, entries } => {
@@ -612,6 +631,10 @@ impl FromService {
                 here: u32::from_le_bytes(r.array()?),
                 left: u32::from_le_bytes(r.array()?),
             },
+            10 => FromService::Exported {
+                entries: u32::from_le_bytes(r.array()?),
+                partly: u32::from_le_bytes(r.array()?),
+            },
             7 => FromService::Older {
                 now: r.array()?,
                 all: (0..r.byte()?).map(|_| r.older()).collect::<Result<_, _>>()?,
@@ -635,6 +658,11 @@ impl Incoming {
     /// With the [MARK] read already.
     pub fn marked() -> Incoming {
         Incoming { head: [MARK, 0, 0, 0, 0], got: 1, body: Wiping::default() }
+    }
+
+    /// Some of a message's body is here, and not all.
+    pub fn partly(&self) -> bool {
+        self.got > self.head.len()
     }
 
     /// Reads once from what has something to read. A whole message's body, or
@@ -669,6 +697,18 @@ impl Incoming {
     }
 }
 
+/// Reads a socket and keeps the open files that come beside the bytes.
+pub struct WithFiles<'a> {
+    pub from: &'a UnixStream,
+    pub files: &'a mut VecDeque<OwnedFd>,
+}
+
+impl Read for WithFiles<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        sock::recv_with_fds(self.from, buf, self.files, sock::MAX_FDS)
+    }
+}
+
 /// The window's end. Reading and writing wait; the socket is one to clone for
 /// a thread that reads.
 pub struct Link {
@@ -690,6 +730,11 @@ impl Link {
 
     pub fn say(&mut self, number: u32, m: &ToService) -> io::Result<()> {
         self.stream.write_all(&m.to_bytes(number))
+    }
+
+    /// With an open file beside it.
+    pub fn hand(&mut self, number: u32, m: &ToService, file: &impl AsRawFd) -> io::Result<()> {
+        sock::send_all(&self.stream, &m.to_bytes(number), &[file.as_raw_fd()])
     }
 
     pub fn read(&mut self) -> io::Result<(u32, FromService)> {
@@ -763,6 +808,7 @@ mod tests {
             ToService::BackedUp,
             ToService::Restore { from: 0, of: 3, bytes: vec![1, 2, 3] },
             ToService::Import { n: 1, of: 2, put: Put { id: None, ..put() } },
+            ToService::Export,
         ]
     }
 
@@ -777,6 +823,7 @@ mod tests {
             FromService::Refused { why: Refusal::Wait, wait: 300 },
             FromService::Sealed { of: 3, bytes: vec![1, 2, 3] },
             FromService::Added { added: 1, here: 2, left: 3 },
+            FromService::Exported { entries: 212, partly: 1 },
             FromService::Older { now: [0; 16], all: vec![] },
             FromService::Older { now: [3; 16], all: vec![older(3), older(2)] },
         ]

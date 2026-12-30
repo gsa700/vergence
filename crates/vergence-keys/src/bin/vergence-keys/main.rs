@@ -11,6 +11,7 @@
 
 mod clients;
 mod confine;
+mod export;
 mod set_up;
 
 use clients::{Client, What};
@@ -75,6 +76,7 @@ fn run() -> Result<(), String> {
         connections: 0,
         looking: None,
         looks: 0,
+        export: None,
         requests: Requests::new(u64::from_le_bytes(vergence_keys::crypto::random_array().map_err(|e| e.to_string())?)),
         owed: 0,
         vdm,
@@ -156,6 +158,8 @@ struct Service {
     /// The look vdm was asked for, and at which connection's process.
     looking: Option<(u64, u64)>,
     looks: u64,
+    /// A file being looked at or written, for an export.
+    export: Option<export::Work>,
     requests: Requests<What>,
     /// How many times vdm asked to close and was not told yet.
     owed: u32,
@@ -177,7 +181,11 @@ impl Service {
             fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
         }
         loop {
-            let others = [self.trying.as_ref().map(|t| t.ended.as_raw_fd()), self.set_up.as_ref().map(SetUp::fd)];
+            let others = [
+                self.trying.as_ref().map(|t| t.ended.as_raw_fd()),
+                self.set_up.as_ref().map(SetUp::fd),
+                self.export.as_ref().map(export::Work::fd),
+            ];
             let mut fds: Vec<PollFd> = [self.vdm.as_raw_fd(), listener.as_raw_fd()]
                 .into_iter()
                 .chain(others.into_iter().flatten())
@@ -197,7 +205,10 @@ impl Service {
                     Ok(Some(m)) => self.vdm_said(m),
                     Ok(None) => break,
                     // vdm is gone, or not one we understand.
-                    Err(_) => return self.close(),
+                    Err(_) => {
+                        self.close();
+                        return self.leave_export();
+                    }
                 }
             }
             // Desks next, each asked whatever poll said, since vdm was heard
@@ -210,6 +221,7 @@ impl Service {
             }
             self.set_up_said();
             self.end_try();
+            self.end_export();
             if self.rules.late(now()) {
                 self.close();
             }
@@ -239,6 +251,7 @@ impl Service {
             }
         }
         self.wipe_answers();
+        self.stop_export(None, Refusal::Closed);
     }
 
     fn close_if(&mut self, close: bool) {

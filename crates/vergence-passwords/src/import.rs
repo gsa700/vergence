@@ -29,6 +29,10 @@ fn id(m: &Metadata) -> [i64; 5] {
 }
 
 impl Source {
+    pub fn of(path: &Path, m: &Metadata) -> Source {
+        Source { path: path.to_path_buf(), id: id(m) }
+    }
+
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
@@ -68,6 +72,8 @@ pub fn read(path: &Path) -> Result<(Source, Found), String> {
 }
 
 fn open(path: &Path) -> std::io::Result<(Source, Wiping)> {
+    // Through a link: the file itself is what is to be deleted later.
+    let path = &fs::canonicalize(path)?;
     let file: File = OpenOptions::new().read(true).custom_flags(NONBLOCK).open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -79,7 +85,7 @@ fn open(path: &Path) -> std::io::Result<(Source, Wiping)> {
     // Room for all of it at once: a buffer that grows leaves copies behind.
     let mut bytes = Wiping(Vec::with_capacity(meta.len() as usize + 1));
     file.take(meta.len()).read_to_end(&mut bytes.0)?;
-    Ok((Source { path: path.to_path_buf(), id: id(&meta) }, bytes))
+    Ok((Source::of(path, &meta), bytes))
 }
 
 const NOT_ONE: &str =
@@ -252,6 +258,8 @@ pub fn parse(bytes: &[u8]) -> Result<Found, String> {
     let (mut empty, mut own) = (0, 0);
     // Where each is that has this site and this user name.
     let mut same: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    let mut named: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut bare: Vec<String> = Vec::new();
     while let Some((line, fields)) = rows.next()? {
         if fields.len() != columns.len() {
             broken.push(format!("line {line}"));
@@ -270,20 +278,27 @@ pub fn parse(bytes: &[u8]) -> Result<Found, String> {
             continue;
         }
         if row.is_empty() {
-            empty += 1;
+            if row.text(Column::Name).is_empty() && place.is_empty() {
+                empty += 1;
+            } else {
+                bare.push(name);
+            }
             continue;
         }
         let Some(p) = row.put(name.clone(), place) else {
             long.push(name);
             continue;
         };
-        if !row.text(Column::Code).is_empty() {
+        if row.all(Column::Code).any(|(_, t)| !t.trim().is_empty()) {
             codes.push(name.clone());
         }
         let at = same.entry((site(&p.place, &p.name), p.user.clone())).or_default();
         let whole = |i: &&usize| {
             let o: &Put = &found.entries[**i];
-            o.password == p.password && o.note == p.note
+            o.password == p.password
+                && o.note == p.note
+                && o.name == p.name
+                && bare_link(&o.place) == bare_link(&p.place)
         };
         if let Some(i) = at.iter().find(whole) {
             // The better address of the two.
@@ -300,7 +315,9 @@ pub fn parse(bytes: &[u8]) -> Result<Found, String> {
         }
         at.push(found.entries.len());
         // The prompt has to tell one from the other.
-        let name = if at.len() > 1 { with_end(&p.name, &format!(" ({})", at.len())) } else { p.name.clone() };
+        let so_named = named.entry((site(&p.place, &p.name), p.user.clone(), p.name.to_lowercase())).or_insert(0);
+        *so_named += 1;
+        let name = if *so_named > 1 { with_end(&p.name, &format!(" ({so_named})")) } else { p.name.clone() };
         found.entries.push(Put { name, ..p });
     }
     let mut left = |names: &[String], one: &str, many: &str, why: &str, only_there: bool| {
@@ -317,6 +334,7 @@ pub fn parse(bytes: &[u8]) -> Result<Found, String> {
         "Codes are not kept yet; the passwords beside them are brought in",
         true,
     );
+    left(&bare, "has no password", "have no password", "Only a name or an address, and nothing to keep", true);
     left(&long, "does not fit", "do not fit", "Too long, or not text of one line", true);
     left(&broken, "row is damaged", "rows are damaged", "Not as many columns as the first line has", true);
     left(
@@ -328,7 +346,7 @@ pub fn parse(bytes: &[u8]) -> Result<Found, String> {
     );
     if empty > 0 {
         let words = plural(empty, "row holds nothing", "rows hold nothing");
-        found.left.push(Left { words, detail: "No user name, no password and no note".into(), only_there: false });
+        found.left.push(Left { words, detail: "Not even a name".into(), only_there: false });
     }
     if own > 0 {
         let words = plural(own, "is the browser's own", "are the browser's own");
@@ -359,7 +377,8 @@ impl Row<'_> {
     }
 
     fn is_empty(&self) -> bool {
-        [Column::User, Column::Password, Column::Note].iter().all(|c| self.all(*c).all(|(_, t)| t.trim().is_empty()))
+        let kept = [Column::User, Column::Password, Column::Note, Column::Other, Column::Code];
+        kept.iter().all(|c| self.all(*c).all(|(_, t)| t.trim().is_empty()))
     }
 
     fn name(&self, place: &str) -> String {
@@ -394,6 +413,15 @@ impl Row<'_> {
         if let Some(i) = place.find(",http") {
             fits &= more(&["Also: ", &place[i + 1..]]);
             place.truncate(i);
+        }
+        // A second column of the same meaning, and a name that is cut or changed.
+        for c in [Column::Name, Column::Place, Column::User, Column::Password] {
+            let mut all = self.all(c).filter(|(_, t)| !t.trim().is_empty());
+            let first = all.next().map_or("", |(_, t)| t.trim());
+            fits &= all.filter(|(_, t)| t.trim() != first).all(|(h, t)| more(&[h, ": ", t]));
+            if c == Column::Name && !first.is_empty() && first != name {
+                fits &= more(&["Name: ", first]);
+            }
         }
         fits &= self.all(Column::Other).filter(|(_, t)| !t.trim().is_empty()).all(|(h, t)| more(&[h, ": ", t]));
         // As it is: a space at its end may be meant.
@@ -450,6 +478,23 @@ fn host(place: &str) -> Option<String> {
     let host = host.rsplit('@').next()?;
     let host = host.strip_prefix("www.").unwrap_or(host);
     (!host.is_empty()).then(|| host.to_string())
+}
+
+/// An address without what makes no other place of it.
+fn bare_link(place: &str) -> String {
+    let rest = place.strip_prefix("https://").or_else(|| place.strip_prefix("http://"));
+    let rest = rest.map_or(place, |r| r.strip_prefix("www.").unwrap_or(r));
+    rest.trim_end_matches('/').to_string()
+}
+
+/// An address to be shown: the password that some have in them is not.
+pub fn shown(place: &str) -> String {
+    let Some((scheme, rest)) = place.split_once("://") else { return place.into() };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rsplit_once('@').and_then(|(who, _)| Some((who, who.split_once(':')?.0))) {
+        Some((who, user)) => format!("{scheme}://{user}:•••{}", &rest[who.len()..]),
+        None => place.into(),
+    }
 }
 
 /// What two entries of one place have the same: its site, or the name where

@@ -312,6 +312,29 @@ check "and has what was in it" eval '[ "$SAID" = "secret the-secret" ]'
 tell desk-1001 "window $P $OTHER,$OTHER,$PAPER restore"
 check "the same once more adds nothing" eval '[[ $SAID = "Added { added: 0, here: 1,"* ]]'
 tell desk-1001 quit
+# Everything in a file.
+window $P decline export
+check "an export: declined, and nothing is written" eval '[[ $SAID = *Declined* ]] && [ -e /tmp/export ] && [ ! -s /tmp/export ]'
+check "and the prompt says what it is" eval '[[ $(cat /tmp/asked-1000) = "Passwords: Write the 1 entry of your saved passwords, unprotected, to a file"* ]]'
+rm -f /tmp/export; rest
+window $P $NEW export
+check "exported" eval '[ "$SAID" = "Exported { entries: 1, partly: 0 }" ] && grep -q "\"the-secret\"" /tmp/export'
+check "for the person alone" test "$(stat -c '%u %a' /tmp/export)" = "1000 600"
+# On a drive that never answers, and a lock.
+[ -e /fuse.ko* ] && insmod /fuse.ko*
+mkdir /tmp/drive && { $LOOK drive /tmp/drive & }
+for i in $(seq 50); do [ -e /tmp/drive/file ] && break; sleep 0.1; done
+service 1000; OLD=$S
+tell desk-1000 "window-behind $P $NEW hang"
+for i in $(seq 100); do [ -e /tmp/hangs ] && break; sleep 0.1; done
+check "a drive that takes a write and does not answer" eval '[ -e /tmp/hangs ] && [ -e /proc/$OLD ]'
+check "the service goes on meanwhile" is 1000 "Some(Open)"
+check "(what it writes is in its memory)" eval 'SAID=$($LOOK search $OLD terces-eht); [ "$SAID" = found ]'
+check "a lock is heard" says "Some(true)" desk-1000 locked
+check "and the passwords are closed" is 1000 "Some(Closed)"
+check "and nothing of them is left in memory" eval 'SAID=$($LOOK search $OLD terces-eht); [ "$SAID" = "not found" ]'
+tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
+check "and they open again, in the same service" eval 'is 1000 "Some(Open)" && service 1000 && [ $S = $OLD ]'
 check "no recovery key is in the log" eval '! grep -q "$PAPER" /tmp/vdm.log'
 
 cat /tmp/vdm.log

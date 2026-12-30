@@ -377,6 +377,17 @@ impl Action {
                              Nothing you have now is changed"
                         )
                     }
+                    // Where to is not said: that would be the window's word.
+                    Purpose::Export => {
+                        let all = match about.count {
+                            1 => "the 1 entry".to_string(),
+                            n => format!("all {n} entries"),
+                        };
+                        format!(
+                            "Write {all} of your saved passwords, unprotected, to a file the Passwords window chose. \
+                             Any program of yours can read it"
+                        )
+                    }
                     Purpose::NewKey => "Make a new recovery key for your saved passwords. The one you have will not \
                                         open them any more, and the older copies on this computer are deleted"
                         .into(),
@@ -444,6 +455,7 @@ impl Action {
                 Purpose::NewKey => "keys.new-key",
                 Purpose::Restore => "keys.restore",
                 Purpose::AddMissing => "keys.add-missing",
+                Purpose::Export => "keys.export",
             },
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
@@ -781,6 +793,9 @@ mod tests {
         // Whatever zone this runs in.
         assert!(back(1_797_076_800).contains(" on Dec 1") && back(1_797_076_800).contains(", 2026, "));
         assert!(back(u64::MAX).contains("an unknown time"));
+        let export = |count| says(Purpose::Export, &About { count, ..About::default() });
+        assert!(export(212).starts_with("Write all 212 entries of your saved passwords, unprotected, to a file"));
+        assert!(export(1).starts_with("Write the 1 entry of"));
         assert!(!is_passwords(std::process::id(), crate::sys::euid()));
     }
 

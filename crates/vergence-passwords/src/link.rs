@@ -3,6 +3,7 @@
 
 use crate::import::{Found, Source};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,8 +26,15 @@ pub enum News {
     Read(Result<Vec<u8>, String>),
     /// Another program's file, as it was read; or what is wrong with it.
     ToImport(Result<(Source, Found), String>),
-    /// That file is deleted, by its name; or why not.
-    Deleted(Result<String, String>),
+    /// That file is deleted; or why not.
+    Deleted(Source, Result<(), String>),
+    /// The file of an export that came to nothing is gone.
+    Discarded,
+    /// The new file for an export; or why there is none.
+    FileMade(PathBuf, Result<File, String>),
+    /// An export is in its file: so many entries, and so many not whole. None:
+    /// the file is not where it was made.
+    Exported(PathBuf, Option<Source>, u32, u32),
     /// vdm's prompt to open the store is over; and what went wrong.
     Unlocked(Option<String>),
 }

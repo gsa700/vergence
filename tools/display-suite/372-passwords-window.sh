@@ -2,7 +2,7 @@
 # every question): the list, an entry shown for a while and then not, a copy
 # that is marked a secret, one added, changed and removed, what was typed asked
 # about, and what the window says when the store is not open. What it shows of a
-# secret is in no tree. Another program's file is looked at, brought in and deleted. Pictures: import, imported, main, shown, add, edit, remove, closed, first,
+# secret is in no tree. Another program's file is looked at, brought in and deleted, and all of them written to one. Pictures: import, imported, export-ask, exported, main, shown, add, edit, remove, closed, first,
 # other, machine, damaged, back. Then once as it is installed: private, with nothing of it to be seen.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -94,6 +94,28 @@ END
     press 'Delete the File…'; wait_for 5 up Delete; sleep 0.4; press Delete Delete; wait_for 5 has 'is deleted'
     check "$(yes_if "[ ! -e '$h/exported.csv' ] && has 'button \"air.example\"' && has 'is deleted'")" "the file is deleted, and they are in the list"
 
+    # And all of them out again, in a file.
+    take_out() {
+        vctl focus "$(win)" >/dev/null; sleep 0.4; vctl key ctrl+shift+e >/dev/null
+        wait_for 5 up Export; sleep 0.4
+    }
+    find "$h" -name all-of-them.csv -delete
+    take_out; picture Export export-ask >/dev/null
+    press 'Choose a File…' Export; wait_for 5 up 'Export Passwords'
+    vctl focus "$(win 'Export Passwords')" >/dev/null; sleep 0.5
+    vctl key ctrl+a >/dev/null; vctl type 'all-of-them.csv' >/dev/null; sleep 0.4; vctl key Return >/dev/null
+    wait_for 5 has '9 entries were exported'; sleep 0.3; picture Passwords exported >/dev/null
+    at=$(find "$h" -name all-of-them.csv)
+    check "$(yes_if "asked Export && [ -s '$at' ] && [ \"\$(stat -c %a '$at')\" = 600 ] && has 'Delete it as soon as'")" "exported to a new file, the person's alone"
+    vctl key Escape >/dev/null; wait_for 5 has 'button "Add"'
+    # A file that is there is not written over.
+    take_out; press 'Choose a File…' Export; wait_for 5 up 'Export Passwords'
+    vctl focus "$(win 'Export Passwords')" >/dev/null; sleep 0.5
+    vctl key ctrl+a >/dev/null; vctl type 'all-of-them.csv' >/dev/null; sleep 0.4; vctl key Return >/dev/null; sleep 0.8
+    press Replace 'Export Passwords'
+    wait_for 5 has 'a file with that name already'
+    check "$(yes_if "has 'a file with that name already' && [ -s '$at' ]")" "never over a file that is there"
+
     press Add; wait_for 5 has 'The password made for you'
     vctl type 'library' >/dev/null; sleep 0.5; picture Passwords add >/dev/null
     check "$(yes_if "has 'text field \"Name\" = \"library\"' && ! app_tree vergence-passwords | grep 'text field \"Password\"' | grep -q '= '")" "a new one: typed into, its password told to nobody"
@@ -143,6 +165,20 @@ END
     store none; wait_for 5 has 'Keep your passwords here'
     press 'Start…'; wait_for 5 has 'No passwords yet'
     check "$(yes_if "asked 'SetUp(Make)' && has 'No passwords yet'")" "Start makes a store"
+    spstop -f "$TARGET/examples/passwords-stand-in"
+
+    # Closed while an export is asked about: its file goes first.
+    vctl spawn "$TARGET/examples/passwords-stand-in $s open seen" >/dev/null
+    wait_for 10 win_up vergence-passwords; wait_for 5 has 'Wi-Fi at the cabin'; sleep 0.5
+    take_out; press 'Choose a File…' Export; wait_for 5 up 'Export Passwords'
+    vctl focus "$(win 'Export Passwords')" >/dev/null; sleep 0.5
+    vctl key ctrl+a >/dev/null; vctl type 'left-behind.csv' >/dev/null; sleep 0.4; vctl key Return >/dev/null
+    wait_for 5 has 'Exporting…'
+    made=$(find "$h" -name left-behind.csv)
+    vctl focus "$(win)" >/dev/null; vctl key ctrl+w >/dev/null
+    closed() { ! up Passwords; }
+    wait_for 5 closed
+    check "$(yes_if "[ -n '$made' ] && [ ! -e '$made' ] && closed")" "closed during an export: its file is gone, and the window too"
     spstop -f "$TARGET/examples/passwords-stand-in"
 
     vctl spawn "$TARGET/examples/passwords-stand-in $s open" >/dev/null

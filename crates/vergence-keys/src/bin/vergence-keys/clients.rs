@@ -5,6 +5,7 @@
 //! No client is waited for. One that does not read its answers is asked nothing
 //! more until it has, and after a while it is let go.
 
+use crate::export::Handed;
 use crate::set_up::Source;
 use crate::{READ, Service, WRITE};
 use std::collections::VecDeque;
@@ -14,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vergence_dm::elevate::entry_shown;
-use vergence_dm::keys::window::{self, Edit, Entry, FromService, Incoming, Part, Put, ToService};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Incoming, Part, Put, ToService, WithFiles};
 use vergence_dm::keys::{self, About, Ask, Message, Purpose, Refusal, State, Want, now};
 use vergence_dm::secret::Wiping;
 use vergence_dm::sys;
@@ -29,7 +30,7 @@ const SECOND: u64 = 1_000_000_000;
 /// How long one may leave its answers unread.
 const UNREAD: u64 = 30 * SECOND;
 /// A request's own end, past vdm's: the prompt's two minutes and the check's two.
-const REQUEST: u64 = 300 * SECOND;
+pub const REQUEST: u64 = 300 * SECOND;
 /// For writing a recovery key down and typing it back.
 const SET_UP: u64 = 35 * 60 * SECOND;
 
@@ -44,6 +45,11 @@ pub enum What {
         name: String,
     },
     SetUp(Purpose),
+    /// All of them, as they were at that count of saves, into that file.
+    Export {
+        file: Handed,
+        counter: u64,
+    },
     /// An entry's new name or address, where its secrets stay.
     Put(Put),
 }
@@ -68,6 +74,8 @@ enum Speaks {
 struct Window {
     check: Check,
     incoming: Incoming,
+    /// The open files that came beside the message being read.
+    files: Vec<Handed>,
     out: VecDeque<Out>,
     /// Since when nothing of it was read.
     waits: Option<Time>,
@@ -286,6 +294,7 @@ impl Service {
                     c.speaks = Speaks::Window(Window {
                         check: Check::No,
                         incoming: Incoming::marked(),
+                        files: Vec::new(),
                         out: VecDeque::new(),
                         waits: None,
                         told: None,
@@ -302,12 +311,27 @@ impl Service {
         }
         if let Speaks::Window(w) = &mut c.speaks {
             // One message each time round: the others have their turn.
-            return match w.incoming.read(&mut c.stream) {
+            // Only the installed window hands files over; from others they are not taken.
+            let read = if w.check == Check::Yes {
+                let mut came = VecDeque::new();
+                let read = w.incoming.read(&mut WithFiles { from: &c.stream, files: &mut came });
+                w.files.extend(came.into_iter().map(Handed::from));
+                read
+            } else {
+                w.incoming.read(&mut c.stream)
+            };
+            return match read {
+                Ok(None) if w.files.len() > 1 => self.gone(fd),
                 Ok(None) => {}
-                Ok(Some(body)) => match ToService::parse(&body) {
-                    Ok((n, m)) => self.window_said(fd, n, m),
-                    Err(_) => self.gone(fd),
-                },
+                Ok(Some(body)) => {
+                    let mut files = std::mem::take(&mut w.files);
+                    match ToService::parse(&body) {
+                        Ok((n, m)) if files.len() == usize::from(m == ToService::Export) => {
+                            self.window_said(fd, n, m, files.pop());
+                        }
+                        _ => self.gone(fd),
+                    }
+                }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 Err(_) => self.gone(fd),
             };
@@ -364,11 +388,12 @@ impl Service {
         if let Some(e) = self.requests.given_up(c.number) {
             self.given_up(e, Refusal::Closed);
         }
+        self.stop_export(Some(c.number), Refusal::Closed);
     }
 
     // The window.
 
-    fn window_said(&mut self, fd: RawFd, n: u32, m: ToService) {
+    fn window_said(&mut self, fd: RawFd, n: u32, m: ToService, file: Option<Handed>) {
         let Some(c) = self.clients.get_mut(&fd) else { return };
         let (number, process) = (c.number, c.process);
         let Some(w) = c.window() else { return };
@@ -394,7 +419,12 @@ impl Service {
                     }
                     ToService::Secret { id, part, purpose } => self.ask_secret(to, process, id, part, purpose),
                     ToService::SetUp(purpose) => self.ask_set_up(to, process, purpose),
+                    ToService::Export => match file {
+                        Some(f) => self.ask_export(to, process, f),
+                        None => return self.gone(fd),
+                    },
                     ToService::Cancel => {
+                        self.stop_export(Some(number), Refusal::Declined);
                         if let Some(e) = self.requests.given_up(number) {
                             if self.set_up.as_ref().is_some_and(|s| s.number == e.number) {
                                 self.set_up = None;
@@ -458,7 +488,7 @@ impl Service {
         self.look_at_the_next();
     }
 
-    fn open_store(&mut self) -> Result<&mut Store, Refusal> {
+    pub fn open_store(&mut self) -> Result<&mut Store, Refusal> {
         self.store.as_mut().filter(|_| self.rules.usable()).ok_or(Refusal::Closed)
     }
 
@@ -659,7 +689,7 @@ impl Service {
         }
     }
 
-    fn want(
+    pub fn want(
         &mut self,
         to: To,
         process: Option<u32>,
@@ -705,6 +735,11 @@ impl Service {
             What::SetUp(_) | What::From(..) => Ok(self.set_up_answer()),
             What::Secret { id, part, name } => self.secret(&id, part, &name),
             What::Put(p) => self.change(|s| put(s, &p)).map(|id| FromService::Done(Some(id))),
+            What::Export { file, counter } => match self.export_granted(to, file, counter) {
+                // Its answer comes once it is written.
+                Ok(()) => return,
+                Err(why) => Err(why),
+            },
         };
         self.answer(to, &answer.unwrap_or_else(|why| FromService::Refused { why, wait: 0 }));
     }
@@ -743,7 +778,7 @@ impl Service {
         Ok(answer)
     }
 
-    fn answer(&mut self, to: To, m: &FromService) {
+    pub fn answer(&mut self, to: To, m: &FromService) {
         let Some((fd, c)) = self.clients.iter_mut().find(|(_, c)| c.number == to.client) else { return };
         let fd = *fd;
         let Some(w) = c.window() else { return };
@@ -774,12 +809,12 @@ impl Service {
     }
 
     /// Secrets nobody has read yet, when the store closes. One already half
-    /// sent goes with its connection.
+    /// sent goes with its connection, and so does half a message to here.
     pub fn wipe_answers(&mut self) {
         let mut cut = Vec::new();
         for (fd, c) in &mut self.clients {
             if let Some(w) = c.window() {
-                if w.out.front().is_some_and(|o| o.secret && o.sent > 0) {
+                if w.out.front().is_some_and(|o| o.secret && o.sent > 0) || w.incoming.partly() {
                     cut.push(*fd);
                 }
                 w.out.retain(|o| !o.secret);
