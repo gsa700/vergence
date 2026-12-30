@@ -146,6 +146,17 @@ fn text_wraps_at_its_width() {
     assert_eq!(m.name, "one two three four");
 }
 
+#[test]
+fn a_word_wider_than_its_line_is_broken() {
+    // 5 across a character: 10 of them on a line of 50.
+    let ui = laid(label("an abcdefghijklmnopqrstuvwxy end").wrap().width(Length::Fixed(50.0)), 300.0, 300.0);
+    // "an", two whole lines of the word, then what is left of it and "end".
+    assert_eq!(ui.meaning()[0].bounds.h, 50.0, "{}", ui.meaning_text());
+    // Where there is no room at all it is left whole.
+    let ui = laid(label("abcdefghij").wrap().width(Length::Fixed(4.0)), 300.0, 300.0);
+    assert_eq!(ui.meaning()[0].bounds.h, 13.0, "{}", ui.meaning_text());
+}
+
 /// Counts how much text a layout measures (the License page regression).
 struct Counting(usize);
 

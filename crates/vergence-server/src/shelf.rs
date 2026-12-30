@@ -1091,6 +1091,11 @@ impl Server {
         }
     }
 
+    /// It was told that it cannot be seen.
+    pub fn told_unseen(&self, w: &Win) -> bool {
+        self.shelf.unseen.contains(w)
+    }
+
     pub fn is_minimized(&self, w: &Win) -> bool {
         self.shelf.minimized.iter().any(|(m, _)| m == w)
     }

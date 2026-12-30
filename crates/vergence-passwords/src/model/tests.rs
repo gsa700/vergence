@@ -545,6 +545,21 @@ fn a_file_is_looked_at_and_then_brought_in() {
     assert!(b.heard().is_empty() && !b.m.can_import() && !b.m.can_back_up() && !b.m.on_list());
     // Left, and nothing was sent.
     b.m.leave_import();
+    assert!(b.heard().is_empty());
+    let i = b.m.import.as_ref().unwrap();
+    assert!(i.left && i.found.entries.iter().all(|p| p.password == Edit::Keep));
+    b.m.import_now();
+    assert!(b.heard().is_empty(), "not from there");
+    // What is said of the file outlasts a lock, and goes with the file.
+    b.state(State::Closed);
+    b.state(State::Open);
+    b.list(&list);
+    let source = b.m.import.as_ref().unwrap().source.clone();
+    b.m.news(News::Deleted(source, Ok(())));
+    assert!(b.m.on_list());
+    b.m.news(a_file(rows));
+    b.m.leave_import();
+    b.m.leave_import();
     assert!(b.m.on_list() && b.heard().is_empty());
     // All of it, one by one, the one that is here already beside it.
     b.m.news(a_file(rows));
@@ -597,6 +612,7 @@ fn an_import_that_does_not_go_through() {
     b.m.news(a_file("Bank,https://bank.example,pat,b\n"));
     b.m.import_now();
     assert!(b.heard().is_empty() && b.m.import.is_some());
+    b.m.leave_import();
     b.m.leave_import();
     b.m.news(News::ToImport(Err("no such file".into())));
     assert!(b.m.on_list() && b.m.note == "no such file");

@@ -3579,7 +3579,7 @@ fn remote_frames(
         state.remote.drawing = !r.record;
         let was_capturing = state.capturing;
         state.capturing = was_capturing || r.record;
-        let masking = crate::native::Masking::when(r.record);
+        let masking = crate::native::Masking::when(r.record || crate::native::veiled());
         // Far away: no pointer drawn (as a screenshot leaves it out).
         // One that is a program's own picture is drawn: it has no shape to tell.
         let named = matches!(state.pointer_image.status, smithay::input::pointer::CursorImageStatus::Named(_));
@@ -3726,6 +3726,9 @@ pub fn remote_start(
     } else {
         want
     };
+    if state.backend.as_ref().is_some_and(|b| b.surfaces.values().any(|s| s.connector == source)) {
+        state.private_put_away();
+    }
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
     let Some((key, s)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));

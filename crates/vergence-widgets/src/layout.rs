@@ -317,7 +317,28 @@ impl Layout<'_> {
                     let mut cur = String::new();
                     let mut cur_w = 0.0;
                     for word in para.split(' ').filter(|w| !w.is_empty()) {
-                        let word_w = self.measure.width(size, l.weight, word);
+                        let mut word = word;
+                        let mut word_w = self.measure.width(size, l.weight, word);
+                        // Too wide for any line (a long address, a password): on lines
+                        // of its own, broken where it fills one.
+                        if word_w > max + 0.5 && max > size {
+                            if !cur.is_empty() {
+                                let done = std::mem::take(&mut cur);
+                                let done_w = self.measure.width(size, l.weight, &done);
+                                lines.push((done, done_w));
+                            }
+                            let (mut start, mut at, mut w) = (0, 0, 0.0);
+                            for c in vergence_text::unicode::clusters(word) {
+                                let one = self.measure.width(size, l.weight, c);
+                                if w + one > max && at > start {
+                                    lines.push((word[start..at].to_string(), w));
+                                    (start, w) = (at, 0.0);
+                                }
+                                at += c.len();
+                                w += one;
+                            }
+                            (word, word_w) = (&word[start..], w);
+                        }
                         let trial_w = if cur.is_empty() { word_w } else { cur_w + space + word_w };
                         if trial_w > max && !cur.is_empty() {
                             let done = std::mem::take(&mut cur);

@@ -295,6 +295,38 @@ struct State {
     /// `mask` stands in its place there, once one was taken.
     private: Option<Counted>,
     mask: Option<MemoryRenderBuffer>,
+    /// What it showed as a remote viewer came is not for that viewer: put
+    /// away first, and its mask seen from afar until then.
+    veil: Option<Veil>,
+}
+
+/// How far a private window is with putting away what it showed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hiding {
+    /// Told to: what comes from it may still be from before.
+    Told,
+    /// It said it has: its next picture is without it.
+    Hidden,
+    /// That one is here, as a scene, and waits to be drawn.
+    Came,
+    /// It is being drawn: the next picture to be done is the one.
+    Drawn,
+}
+
+/// A window veiled from remote viewers, counted for as long as it is.
+struct Veil(Hiding);
+
+impl Veil {
+    fn new(at: Hiding) -> Veil {
+        VEILED.with(|v| v.set(v.get() + 1));
+        Veil(at)
+    }
+}
+
+impl Drop for Veil {
+    fn drop(&mut self) {
+        VEILED.with(|v| v.set(v.get() - 1));
+    }
 }
 
 thread_local! {
@@ -302,6 +334,8 @@ thread_local! {
     static MASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many windows are private now.
     static PRIVATE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of them are veiled from remote viewers.
+    static VEILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A private window, counted for as long as it is one.
@@ -331,6 +365,12 @@ pub fn any_private() -> bool {
     PRIVATE.with(|p| p.get()) > 0
 }
 
+/// Whether a remote viewer sees private windows' masks now: one of them has
+/// yet to put away what it showed as the viewer came.
+pub fn veiled() -> bool {
+    VEILED.with(|v| v.get()) > 0
+}
+
 /// While this lives, private windows give their mask for their picture: held
 /// around whatever draws a picture of the screen or of a window.
 pub struct Masking(bool);
@@ -357,6 +397,13 @@ impl State {
         let nothing = (0, None, Vec::new());
         let own = self.meaning.as_ref().map(|m| if self.private.is_some() { &nothing } else { m });
         with_menu(own, self.menu.as_ref())
+    }
+
+    /// A veiled window's next step, from `at`.
+    fn hiding(&mut self, at: Hiding, next: Hiding) {
+        if let Some(v) = self.veil.as_mut().filter(|v| v.0 == at) {
+            v.0 = next;
+        }
     }
 
     /// A window's state when it is made.
@@ -408,6 +455,7 @@ impl State {
             covers: Vec::new(),
             private: None,
             mask: None,
+            veil: None,
         }
     }
 }
@@ -622,7 +670,7 @@ impl NativeWindow {
     fn empty(&self) {
         let mut st = self.state.lock().unwrap();
         (st.scene, st.picture, st.meaning, st.menu, st.bar) = (None, None, None, None, None);
-        (st.mask, st.private) = (None, None);
+        (st.mask, st.private, st.veil) = (None, None, None);
         st.scene_images.clear();
         st.scene_image_bytes = 0;
         st.picture_damage.clear();
@@ -697,6 +745,7 @@ impl NativeWindow {
         let scene = take_keyed(&mut st.scene_images, &mut st.scene_image_bytes, &bytes, forget)?;
         st.scene = Some(Arc::new(scene));
         st.scenes += 1;
+        st.hiding(Hiding::Hidden, Hiding::Came);
         Ok(())
     }
 
@@ -1236,6 +1285,7 @@ impl Server {
                     return self.bus_end(client);
                 }
                 let n = n.clone();
+                n.state.lock().unwrap().hiding(Hiding::Hidden, Hiding::Drawn);
                 self.latency.picture(client, window, &n.app_id, false);
                 self.native_picture_came(&w, &n, window);
             }
@@ -1396,6 +1446,11 @@ impl Server {
                     let mut s = n.state.lock().unwrap();
                     if on != s.private.is_some() {
                         s.private = on.then(Counted::new);
+                    }
+                    // Said again: what it showed is put away.
+                    s.hiding(Hiding::Told, Hiding::Hidden);
+                    if !on {
+                        s.veil = None;
                     }
                 }
                 self.thumbs.by_window.remove(&w);
@@ -2046,6 +2101,9 @@ impl Server {
         let show = {
             let mut s = n.state.lock().unwrap();
             s.frame_wanted = !std::mem::take(&mut s.frame_early);
+            if s.veil.as_ref().is_some_and(|v| v.0 == Hiding::Drawn) {
+                s.veil = None;
+            }
             let was_shown = std::mem::replace(&mut s.shown, true);
             !was_shown
         };
@@ -2402,7 +2460,35 @@ impl Server {
 
     /// A scene of the window's begins to be drawn: it is owed a frame.
     pub(crate) fn native_scene_begun(&self, n: &NativeWindow) {
-        n.state.lock().unwrap().frame_early = false;
+        let mut s = n.state.lock().unwrap();
+        s.frame_early = false;
+        s.hiding(Hiding::Came, Hiding::Drawn);
+    }
+
+    /// A remote viewer comes: what private windows show is put away first, as
+    /// when they are minimized, and the viewer sees their masks until each has
+    /// drawn itself without it (one that does not answer stays masked). What
+    /// the person shows after that, the viewer sees.
+    pub(crate) fn private_put_away(&mut self) {
+        for w in self.natives.values().cloned().collect::<Vec<Win>>() {
+            let Some(n) = w.native().filter(|n| n.private()) else { continue };
+            // One that cannot be seen has done so already.
+            if self.told_unseen(&w) {
+                continue;
+            }
+            // An older program does not say when it has: its next picture is taken for it.
+            let says = self.client_speaks(n.client, vergence_protocol::window::PRIVATE_SAID_AGAIN);
+            n.state.lock().unwrap().veil = Some(Veil::new(if says { Hiding::Told } else { Hiding::Hidden }));
+            for seen in [false, true] {
+                self.bus_send(
+                    n.client,
+                    vergence_protocol::bus::ServerMsg::Window(vergence_protocol::window::WinEvent::Seen {
+                        window: n.id,
+                        seen,
+                    }),
+                );
+            }
+        }
     }
 
     /// `output` has been drawn: windows on it that wait for a frame hear so,

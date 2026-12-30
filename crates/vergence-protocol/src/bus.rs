@@ -270,11 +270,15 @@
 //! out of pictures of the screen and of what agents read. And a copy marked
 //! secret ([`crate::window::COPY_SECRET`]) stays on this computer and goes
 //! after a minute, or when the session locks.
+//!
+//! Version 82: a private window says that it is one again once it has put away
+//! what it showed ([`crate::window::PRIVATE_SAID_AGAIN`]): a remote viewer
+//! that comes sees nothing of it before.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 81;
+pub const VERSION: u32 = 82;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
