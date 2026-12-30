@@ -61,6 +61,7 @@ pub fn view(m: &Model, t: &Theme) -> E {
     if let Some(i) = m.import.as_ref().filter(|_| m.page() == Page::List) {
         return match i.done {
             Some(n) => imported(m, i, n),
+            None if i.left => not_imported(m, i),
             None => import(m, i, t),
         };
     }
@@ -101,15 +102,15 @@ pub fn view(m: &Model, t: &Theme) -> E {
 }
 
 fn side(m: &Model, t: &Theme) -> E {
-    let mut side: Vec<E> = vec![
-        row(vec![
-            field(m.search.clone(), Msg::Search).search().placeholder("Search").name("Search"),
-            press("Add", (!m.read_only).then_some(Msg::Add)),
-        ])
-        .spacing(8.0)
-        .align(Align::Center)
-        .width(Length::FILL),
-    ];
+    // Over the list, not in it: it is there however far that is scrolled.
+    let top = row(vec![
+        field(m.search.clone(), Msg::Search).search().placeholder("Search").name("Search"),
+        press("Add", (!m.read_only).then_some(Msg::Add)),
+    ])
+    .spacing(8.0)
+    .align(Align::Center)
+    .width(Length::FILL);
+    let mut side: Vec<E> = Vec::new();
     let mut any = false;
     for (heading, entries) in m.sorted() {
         any = true;
@@ -134,7 +135,7 @@ fn side(m: &Model, t: &Theme) -> E {
     if !any && !m.list.is_empty() {
         side.push(panel(label("Nothing found").dim()).padding(Padding::hv(10.0, 10.0)));
     }
-    let mut all = vec![scroll(column(side).spacing(2.0).width(Length::FILL)).height(Length::FILL).name("Entries")];
+    let mut all = vec![top, scroll(column(side).spacing(2.0).width(Length::FILL)).height(Length::FILL).name("Entries")];
     if !m.list.is_empty() {
         all.push(rule());
         all.push(backed_up(m));
@@ -528,14 +529,34 @@ fn imported(m: &Model, i: &Import, n: usize) -> E {
     }
     let mut all = vec![label(title).size(20.0).weight(700).wrap().align(Align::Center).width(Length::FILL)];
     all.extend(words.into_iter().map(|w| label(w).dim().wrap().align(Align::Center).width(Length::FILL)));
-    all.push(
-        row(vec![
-            press("Delete the File…", Some(Msg::DeleteFile)),
-            button(label("Keep It for Now")).look(ButtonLook::Accent).name("Keep It for Now").on_press(Msg::Cancel),
-        ])
-        .spacing(10.0),
-    );
+    all.push(about_the_file());
     said_in_the_middle(m, all)
+}
+
+/// None of them were added; the file is still there.
+fn not_imported(m: &Model, i: &Import) -> E {
+    let mut words =
+        vec![format!("The file “{}” is still there, with passwords in it for anyone to read.", i.source.name())];
+    let only_there = i.fresh().count() + i.found.left.iter().filter(|l| l.only_there).count();
+    if only_there > 0 {
+        words
+            .push("Not all that is in it is kept here. If you delete the file, make sure you do not need that.".into());
+    } else if i.here().next().is_some() {
+        // By site and user name: the passwords themselves were not compared.
+        words.push("It has the same sites and user names as here, but its passwords may be other ones.".into());
+    }
+    let mut all = vec![label("Nothing was imported").size(20.0).weight(700).align(Align::Center).width(Length::FILL)];
+    all.extend(words.into_iter().map(|w| label(w).dim().wrap().align(Align::Center).width(Length::FILL)));
+    all.push(about_the_file());
+    said_in_the_middle(m, all)
+}
+
+fn about_the_file() -> E {
+    row(vec![
+        press("Delete the File…", Some(Msg::DeleteFile)),
+        button(label("Keep It for Now")).look(ButtonLook::Accent).name("Keep It for Now").on_press(Msg::Cancel),
+    ])
+    .spacing(10.0)
 }
 
 /// The prompt is up, or the file is being written.

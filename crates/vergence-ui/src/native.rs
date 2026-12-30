@@ -1178,7 +1178,15 @@ impl<'a> Native<'a> {
                 self.with_window(window, |app, w| app.fullscreen(on, w))?;
             }
             WinEvent::Seen { window, seen } => {
-                self.with_window(window, |app, w| app.seen(seen, w))?;
+                let mut private = false;
+                self.with_window(window, |app, w| {
+                    app.seen(seen, w);
+                    private = app.style().private;
+                })?;
+                // What it showed is put away: pictures from here on are without it.
+                if !seen && private && self.client.speaks(vergence_protocol::window::PRIVATE_SAID_AGAIN) {
+                    self.send(WinRequest::Private { window, on: true })?;
+                }
             }
             // Regions for other programs (bus v49): the toolkit's web view.
             WinEvent::EmbedToken { window, region, token } => {

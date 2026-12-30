@@ -104,6 +104,8 @@ pub struct Import {
     sending: Option<(Vec<Put>, usize)>,
     /// How many were added, once they are.
     pub done: Option<usize>,
+    /// Left without adding any: what is still to be said is that the file is there.
+    pub left: bool,
 }
 
 impl Import {
@@ -122,6 +124,13 @@ impl Import {
 
     pub fn sending(&self) -> bool {
         self.sending.is_some()
+    }
+
+    /// Only the names of what stayed behind are needed from here on.
+    fn no_secrets(&mut self) {
+        for p in &mut self.found.entries {
+            (p.password, p.note) = (Edit::Keep, Edit::Keep);
+        }
     }
 }
 
@@ -549,7 +558,7 @@ impl Model {
         }
         // What is still to be said of a file that was brought in stays: it holds
         // the passwords for anyone to read.
-        if let Some(i) = self.import.take_if(|i| i.done.is_none()) {
+        if let Some(i) = self.import.take_if(|i| i.done.is_none() && !i.left) {
             self.note = if i.sending.is_some_and(|(all, sent)| sent == all.len()) {
                 "The store closed as they were being imported: look whether they are here.".into()
             } else {
@@ -602,8 +611,16 @@ impl Model {
                     self.note.clear();
                     self.shown = None;
                     let here = import::here(&found.entries, &self.list);
-                    self.import =
-                        Some(Import { source, found, here, also: false, all: false, sending: None, done: None });
+                    self.import = Some(Import {
+                        source,
+                        found,
+                        here,
+                        also: false,
+                        all: false,
+                        sending: None,
+                        done: None,
+                        left: false,
+                    });
                 }
                 Ok(_) => {}
                 Err(e) => self.note = e,
@@ -633,7 +650,7 @@ impl Model {
             }
             News::Deleted(source, done) => {
                 let exported = self.exported.as_ref().is_some_and(|e| e.source.as_ref() == Some(&source));
-                let imported = self.import.as_ref().is_some_and(|i| i.done.is_some() && i.source == source);
+                let imported = self.import.as_ref().is_some_and(|i| (i.done.is_some() || i.left) && i.source == source);
                 match done {
                     // Another file's page by now.
                     _ if !exported && !imported => {}
@@ -735,7 +752,7 @@ impl Model {
                     self.listed = true;
                     self.backed_up = backed_up;
                     // It may have changed since the file was looked at.
-                    if let Some(i) = self.import.as_mut().filter(|i| i.done.is_none() && !i.sending()) {
+                    if let Some(i) = self.import.as_mut().filter(|i| i.done.is_none() && !i.left && !i.sending()) {
                         i.here = import::here(&i.found.entries, &self.list);
                     }
                     if self.entry().is_none() {
@@ -1111,7 +1128,8 @@ impl Model {
     }
 
     pub fn import_now(&mut self) {
-        let Some(i) = self.import.as_mut().filter(|i| i.done.is_none() && !i.sending() && i.count() > 0) else {
+        let Some(i) = self.import.as_mut().filter(|i| i.done.is_none() && !i.left && !i.sending() && i.count() > 0)
+        else {
             return;
         };
         let mut all: Vec<Put> = i.fresh().cloned().collect();
@@ -1131,10 +1149,7 @@ impl Model {
         if *sent == of {
             i.done = Some(of);
             i.sending = None;
-            // Only the names of what stayed behind are needed from here on.
-            for p in &mut i.found.entries {
-                (p.password, p.note) = (Edit::Keep, Edit::Keep);
-            }
+            i.no_secrets();
             return self.fetch();
         }
         let m = ToService::Import { n: *sent as u32, of: of as u32, put: std::mem::take(&mut all[*sent]) };
@@ -1142,9 +1157,15 @@ impl Model {
         self.send(&m, Asked::Import);
     }
 
+    /// Nothing is added; but first it is said that the file is still there.
     pub fn leave_import(&mut self) {
-        if self.import.take_if(|i| !i.sending()).is_some() {
-            self.note.clear();
+        let Some(i) = self.import.as_mut().filter(|i| !i.sending()) else { return };
+        self.note.clear();
+        if i.done.is_some() || i.left {
+            self.import = None;
+        } else {
+            i.left = true;
+            i.no_secrets();
         }
     }
 

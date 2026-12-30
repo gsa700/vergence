@@ -1076,7 +1076,12 @@ pub enum WinRequest {
     /// This window shows what no picture of the screen may hold (version 81):
     /// a plain ground stands in its place in screenshots, recordings, shared
     /// screens and small pictures of windows, and its meaning tree is not kept,
-    /// so no agent reads it. A remote viewer sees it: that is the person.
+    /// so no agent reads it. A remote viewer sees it: that is the person. But not
+    /// what it showed as the viewer came: it is then told that it is not seen,
+    /// and at once that it is ([`WinEvent::Seen`]), and the viewer sees the
+    /// plain ground until it has drawn itself anew. From version 82 a program
+    /// says `on` again once it has put away what it showed, so that a picture
+    /// of it on its way meanwhile is not taken for the new one.
     Private {
         window: u32,
         on: bool,
@@ -1089,6 +1094,9 @@ pub const HOLD_MACHINE: u8 = 1;
 pub const HOLD_SCREENS: u8 = 2;
 /// The bus version that brought holds.
 pub const HOLDS: u32 = 71;
+/// The bus version from which [`WinRequest::Private`] is said again when what
+/// the window showed is put away.
+pub const PRIVATE_SAID_AGAIN: u32 = 82;
 /// The bus version that brought private windows and secret copies.
 pub const PRIVATE: u32 = 81;
 /// The longest reason a hold keeps.

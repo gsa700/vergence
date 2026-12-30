@@ -2,7 +2,7 @@
 # every question): the list, an entry shown for a while and then not, a copy
 # that is marked a secret, one added, changed and removed, what was typed asked
 # about, and what the window says when the store is not open. What it shows of a
-# secret is in no tree. Another program's file is looked at, brought in and deleted, and all of them written to one. Pictures: import, imported, export-ask, exported, main, shown, add, edit, remove, closed, first,
+# secret is in no tree. Another program's file is looked at, brought in and deleted, and all of them written to one. Pictures: import, import-left, imported, export-ask, exported, main, shown, add, edit, remove, closed, first,
 # other, machine, damaged, back. Then once as it is installed: private, with nothing of it to be seen.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -87,8 +87,10 @@ END
     import; sleep 0.3; picture Passwords import >/dev/null
     check "$(yes_if "has 'Import 2 passwords?' && has '1 is here already' && has '1 is in the file twice' && ! asked 'import 0'")" "another program's file: looked at first"
     check "$(yes_if "lacks kite-Meadow && lacks ferry-Orchard")" "and no password of it is shown"
+    vctl key Escape >/dev/null; wait_for 5 has 'Nothing was imported'; sleep 0.3; picture Passwords import-left >/dev/null
+    check "$(yes_if "has 'is still there, with passwords in it' && has 'button \"Delete the File…\"' && ! asked 'import 0'")" "left: nothing is added, and the file is said to be there still"
     vctl key Escape >/dev/null; wait_for 5 has 'button "Add"'
-    check "$(yes_if "has 'button \"Add\"' && ! asked 'import 0'")" "left: nothing is added"
+    check "$(yes_if "has 'button \"Add\"' && [ -s '$h/exported.csv' ]")" "left again: the list, and the file as it was"
     import; press Import; wait_for 5 has '2 passwords were added'; sleep 0.3; picture Passwords imported >/dev/null
     check "$(yes_if "asked 'import 1 2 forum.example' && has 'still holds every one of them' && has '1 is here already'")" "added, and what is said of the file"
     press 'Delete the File…'; wait_for 5 up Delete; sleep 0.4; press Delete Delete; wait_for 5 has 'is deleted'
