@@ -402,6 +402,19 @@ limit.
   it, and whatever is not expected closes the store. When it is closed,
   `keys.open` asks for the password at the elevation prompt. A session with no
   monitors has none yet.
+- **What saved passwords do not protect against.** A program that runs as the
+  person can draw a window that looks like Passwords, or put a file of its own
+  where the window's is, and ask: the prompt then names what is wanted, one
+  secret or an export of all of them, and only a yes gives that out. The names,
+  addresses and user names it is told without one, and it can add entries,
+  replace a password, remove an entry or delete the file: against that there
+  is the backup kept elsewhere. It can also ask so often that this person's own
+  prompts are held up, no one else's. Root can read everything.
+  A password that is shown is seen by a viewer of the same screen over Remote;
+  the recovery key is not. The names of entries, which are no secrets here, may
+  stay in the memory of every program they went through. The service is kept out
+  of swap (all of it, or where the system does not let it, the keys alone), but
+  the window and the clipboard are not, so swap should be encrypted.
 - **Elevation:** vdm can carry out a short list of named actions for a
   program after the person approves them in a prompt the server draws
   (`elevate.rs` in both crates).

@@ -524,7 +524,9 @@ fn a_backup_goes_in_parts() {
 }
 
 fn a_file(rows: &str) -> News {
-    let at = std::env::temp_dir().join(format!("vergence-passwords-model-{}-{}", std::process::id(), rows.len()));
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let at = std::env::temp_dir().join(format!("vergence-passwords-model-{}-{n}", std::process::id()));
     std::fs::write(&at, format!("name,url,username,password\n{rows}")).unwrap();
     let read = import::read(&at);
     std::fs::remove_file(&at).unwrap();
@@ -713,5 +715,85 @@ fn only_a_website_is_opened() {
         ("", None),
     ] {
         assert_eq!(web_link(place).as_deref(), link, "{place}");
+    }
+}
+
+#[test]
+fn what_is_not_known_is_still_said_after_it_closed() {
+    let not_known = FromService::Refused { why: Refusal::NotKnown, wait: 0 };
+    let mut b = Bench::open(&two());
+    let ends = |b: &mut Bench, n: u32, m: &FromService, says: &[&str]| {
+        b.says(n, m.clone());
+        b.state(State::Closed);
+        assert!(says.iter().all(|s| b.m.note.contains(s)), "{}", b.m.note);
+        assert!(!b.m.note.contains("othing was") && !b.m.note.contains("was not saved"), "{}", b.m.note);
+        // And once it is open, but not at the next closing.
+        b.state(State::Open);
+        assert!(says.iter().all(|s| b.m.note.contains(s)), "{}", b.m.note);
+        b.list(&two());
+        b.state(State::Closed);
+        assert_eq!(b.m.note, "");
+        b.state(State::Open);
+        b.list(&two());
+    };
+    b.m.new_key();
+    let (n, _) = b.one();
+    ends(&mut b, n, &not_known, &["It was changed, or it was not", "the old one too"]);
+    b.m.new_key();
+    let (n, _) = b.one();
+    ends(&mut b, n, &FromService::Refused { why: Refusal::Closed, wait: 0 }, &["it is not used"]);
+    b.m.news(a_file("Bank,https://bank.example,pat,b\n"));
+    b.m.import_now();
+    let (n, _) = b.one();
+    ends(&mut b, n, &not_known, &["It was saved, or it was not"]);
+    b.m.news(News::Read(Ok(vec![3; 5])));
+    let (n, _) = b.one();
+    ends(&mut b, n, &not_known, &["It was saved, or it was not"]);
+    b.m.open_back();
+    let (n, _) = b.one();
+    b.says(n, FromService::Older { now: [1; 16], all: vec![older(5, 1), older(4, 2)] });
+    b.m.choose_copy(1);
+    b.m.go_back();
+    let (n, _) = b.one();
+    ends(&mut b, n, &not_known, &["both recovery keys"]);
+    // The first of two may be the one that counts.
+    b.state(State::OtherPassword);
+    b.heard();
+    for (why, says) in [(Refusal::NotKnown, "or it was not"), (Refusal::Closed, "from the try before")] {
+        b.m.set_up(Purpose::Change);
+        let (n, _) = b.one();
+        b.says(n, FromService::Refused { why, wait: 0 });
+        b.state(State::Closed);
+        assert!(b.m.note.contains(says) && b.m.note.contains("the old one too"), "{}", b.m.note);
+    }
+    b.state(State::None);
+    b.m.news(News::Read(Ok(vec![3; 5])));
+    let (n, _) = b.one();
+    b.says(n, not_known);
+    assert!(b.m.note.contains("both recovery keys"));
+    // One that did not go through, and then one that did: nothing of the first.
+    for purpose in [Purpose::Make, Purpose::Change, Purpose::StartAgain] {
+        for why in [Refusal::Closed, Refusal::NotKnown] {
+            for state_first in [true, false] {
+                let mut b = Bench::new();
+                b.state(State::None);
+                b.heard();
+                b.m.set_up(purpose);
+                let (n, ToService::SetUp(_)) = b.one() else { panic!() };
+                b.says(n, FromService::Refused { why, wait: 0 });
+                b.state(State::None);
+                assert!(b.m.note.contains("recovery key"));
+                b.m.set_up(purpose);
+                let (n, ToService::SetUp(_)) = b.one() else { panic!() };
+                if state_first {
+                    b.state(State::Open);
+                }
+                b.says(n, FromService::Done(None));
+                if !state_first {
+                    b.state(State::Open);
+                }
+                assert!(!b.m.note.contains("not used") && !b.m.note.contains("or it was not"), "{}", b.m.note);
+            }
+        }
     }
 }

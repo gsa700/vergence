@@ -549,7 +549,8 @@ impl Store {
     }
 
     /// Writes the store. After an error the file is the old one or, when only
-    /// the last flush failed, the new one; both are whole.
+    /// the last flush failed or the disk did not answer ([`Error::NotKnown`]), the
+    /// new one; both are whole.
     pub fn save(&mut self, what: Save) -> Result<(), Error> {
         self.writable()?;
         let keep = match (self.put_back, what) {
@@ -581,7 +582,7 @@ impl Store {
     /// a copy of it in here would open every later store for whoever once
     /// opened this one.
     ///
-    /// An error means nothing changed. False means it changed, but older
+    /// An error means nothing changed, but for [`Error::NotKnown`]. False means it changed, but older
     /// versions that open with the old keys could not all be removed: opening
     /// the store again tries once more.
     pub fn change_keys(&mut self, password: &[u8], account: &Key<32>, paper: Paper) -> Result<bool, Error> {

@@ -255,6 +255,10 @@ impl Service {
                 self.given_up_waiting();
             }
             for f in fds.iter().filter(|f| f.revents != 0) {
+                // A lock was heard meanwhile: it comes first, in the next turn.
+                if self.early.pressed().is_some() {
+                    break;
+                }
                 self.client_ready(f.fd, f.revents);
                 self.given_up_waiting();
             }
@@ -279,7 +283,7 @@ impl Service {
     }
 
     /// A disk that does not answer was waited for until something else was more
-    /// pressing. What the file holds is not known then, and will be read.
+    /// pressing. What the file holds may not be known then, and will be read.
     fn given_up_waiting(&mut self) {
         if self.early.gave_up() {
             eprintln!("vergence-keys: the disk does not answer; closed");

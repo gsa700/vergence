@@ -415,6 +415,11 @@ pub struct Model {
     pub note: String,
     /// The same, for the list that comes once the store is said to be open.
     note_open: String,
+    /// What became of the paper or the file, not cleared by the closing that
+    /// comes right after, and said again once it is open.
+    note_after: String,
+    /// A new recovery key may be the one that counts now.
+    key_not_known: bool,
     copied: Copied,
     /// vdm is asked to open the store.
     unlocking: bool,
@@ -448,6 +453,8 @@ impl Model {
             sending: None,
             note: String::new(),
             note_open: String::new(),
+            note_after: String::new(),
+            key_not_known: false,
             copied: Copied::No,
             unlocking: false,
         }
@@ -514,6 +521,10 @@ impl Model {
 
     /// With an open file beside it.
     fn hand(&mut self, m: &ToService, asked: Asked, file: Option<&File>) -> u32 {
+        // What comes of this is the news then.
+        if matches!(asked, Asked::Put | Asked::Import | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_)) {
+            self.note_after.clear();
+        }
         // 0 is for what nobody asked for.
         self.numbers = self.numbers.checked_add(1).unwrap_or(1);
         // An error shows as the end of the connection, on the thread that reads.
@@ -669,11 +680,19 @@ impl Model {
                 if !open || self.page != Page::List {
                     self.note.clear();
                     self.forget();
+                    // It knows more than what the closing says by itself.
+                    if !self.note_after.is_empty() {
+                        self.note = self.note_after.clone();
+                    }
                 }
                 self.page = if open { Page::List } else { Page::Store(state) };
                 let mut kept = std::mem::take(&mut self.note_open);
                 if older && kept.is_empty() {
                     kept = PUT_BACK.into();
+                    // Both, where there are both.
+                    if open && !self.note_after.is_empty() {
+                        kept = format!("{} {kept}", self.note_after);
+                    }
                 }
                 // Known only by now, where the answer came first.
                 if read_only && kept == RECOVERED {
@@ -681,6 +700,8 @@ impl Model {
                 }
                 match state {
                     State::Open => {
+                        self.note_after.clear();
+                        self.key_not_known = false;
                         if !kept.is_empty() {
                             self.note = kept;
                         }
@@ -831,14 +852,28 @@ impl Model {
         let keys = [Purpose::Make, Purpose::NewKey, Purpose::Change, Purpose::StartAgain];
         if why == Refusal::Closed && matches!(asked, Asked::SetUp(p) if keys.contains(p)) {
             words += " If a new recovery key was shown, it is not used.";
+            if self.key_not_known {
+                words += " The one from the try before it may be: keep that, and the old one too.";
+            }
+            self.note_after = words.clone();
         }
+        let put_back =
+            " It was put back, or it was not. Keep both recovery keys, the one you have now and the one from then.";
         if why == Refusal::NotKnown {
             words += match asked {
                 Asked::SetUp(p) if keys.contains(p) => {
+                    self.key_not_known = true;
                     " It was changed, or it was not. If a new recovery key was shown, keep it, and the old one too."
                 }
-                _ => " It was saved, or it was not: look once your passwords are open again.",
+                Asked::Back(OldCopy { other_key: true, .. }) => put_back,
+                // Where there are some already, it only adds to them.
+                Asked::Restore(_) if self.page != Page::List => put_back,
+                _ => " It was saved, or it was not: look once your passwords are open.",
             };
+            // A backup is made all the same, but for its date in here.
+            if !matches!(asked, Asked::BackedUp) {
+                self.note_after = words.clone();
+            }
         }
         match asked {
             Asked::Sealed => {
@@ -856,7 +891,7 @@ impl Model {
                 if let Some(i) = &mut self.import {
                     i.sending = None;
                 }
-                self.note = format!("Nothing was imported. {words}");
+                self.note = if why == Refusal::NotKnown { words } else { format!("Nothing was imported. {words}") };
             }
             Asked::Export => {
                 self.discard();

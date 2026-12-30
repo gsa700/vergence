@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use vergence_dm::elevate::{HOST_MOST, entry_shown, host_of, place_shown};
+use vergence_dm::elevate::{HOST_MOST, host_of, place_shown};
 use vergence_dm::keys::window::{self, Edit, Entry, FromService, Incoming, Part, Put, ToService, WithFiles};
 use vergence_dm::keys::{self, About, Ask, Message, Purpose, Refusal, State, Want, now};
 use vergence_dm::secret::Wiping;
@@ -203,14 +203,13 @@ fn about(store: &Store, e: &vergence_keys::Entry) -> About {
     let shown = |e: &vergence_keys::Entry, t: u16| {
         // As the eye tells them apart: a space more is none.
         let text = e.text(t).unwrap_or_default();
-        let shown = if t == tag::PLACE { place_shown(text) } else { entry_shown(text) };
-        shown.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        place_shown(text).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     };
     let text = |t| e.text(t).unwrap_or_default().to_string();
-    let same = |o: &&vergence_keys::Entry, t| shown(o, t) == shown(e, t);
-    let twins: Vec<_> = store.entries().iter().filter(|o| o.id != e.id && same(o, tag::NAME)).collect();
+    let (name, user) = (shown(e, tag::NAME), shown(e, tag::USER));
+    let twins: Vec<_> = store.entries().iter().filter(|o| o.id != e.id && shown(o, tag::NAME) == name).collect();
     // The prompt has words for a missing user name, and none for a missing address.
-    let place = twins.iter().any(|o| same(o, tag::USER)) && e.has(tag::PLACE);
+    let place = twins.iter().any(|o| shown(o, tag::USER) == user) && e.has(tag::PLACE);
     let more = if place { tag::PLACE } else { tag::USER };
     About { name: text(tag::NAME), user: (!twins.is_empty()).then(|| text(more)), ..About::default() }
 }

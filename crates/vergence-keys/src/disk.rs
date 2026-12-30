@@ -247,8 +247,9 @@ impl Dir {
         (self.there(0), (1..=LAST_NEWER).any(|v| self.there(v)))
     }
 
-    /// Puts bytes in the store's place. An error means the old store is still there; one
-    /// inside the answer came after the new one took its place.
+    /// Puts bytes in the store's place. An error means the old store is still there,
+    /// but for [`Error::NotKnown`]; one inside the answer came after the new one took
+    /// its place.
     ///
     /// The oldest version goes last, and nothing is written over another:
     /// stopped anywhere, everything that was there still is.

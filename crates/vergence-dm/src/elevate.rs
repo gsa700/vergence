@@ -507,9 +507,8 @@ fn moment(secs: u64) -> Option<String> {
     Some(format!("{} {}, {}, {hour}:{:02} {half}", MONTHS.get(t.month)?, t.day, t.year, t.minute))
 }
 
-/// An entry's name, or another text of it, as the prompt shows it. Whoever
-/// tells entries apart has to compare these: two long names can shorten to one.
-pub fn entry_shown(text: &str) -> String {
+/// An entry's name, or another text of it, as the prompt shows it.
+fn entry_shown(text: &str) -> String {
     shortened(&shown_name(crate::keys::cut(text, crate::keys::WANT_NAME)), 60)
 }
 
@@ -517,9 +516,13 @@ fn in_quotes(shown: &str, none: &str) -> String {
     if shown.trim().is_empty() { none.into() } else { format!("\u{201c}{shown}\u{201d}") }
 }
 
-/// A text that may be an address and may be a name.
+/// A text of an entry that may be an address and may be a name. Whoever tells
+/// entries apart has to compare these: two long ones can shorten to one.
 pub fn place_shown(text: &str) -> String {
-    if text.contains("://") { address_shown(text) } else { entry_shown(text) }
+    let start = text.trim_start().as_bytes();
+    let web =
+        ["http:", "https:"].iter().any(|s| start.get(..s.len()).is_some_and(|t| t.eq_ignore_ascii_case(s.as_bytes())));
+    if web || text.contains(['/', '\\', '?', '#']) { address_shown(text) } else { entry_shown(text) }
 }
 
 /// The longest computer's name shown, with what stands before it.
@@ -527,11 +530,25 @@ pub const HOST_MOST: usize = 200;
 
 /// An address up to the end of the computer's name.
 pub fn host_of(address: &str) -> &str {
-    // Browsers take any number of either slash there for two.
-    let after = address.find("://").map_or(0, |i| i + 3);
-    let from = address[after..].find(|c| !matches!(c, '/' | '\\')).map_or(address.len(), |i| after + i);
-    let end = address[from..].find(['/', '?', '#', '\\']).map_or(address.len(), |i| from + i);
-    &address[..end]
+    // Browsers take any number of either slash there for two, none too, and
+    // leave out spaces before it all.
+    let skip = |at: usize| {
+        address[at..].find(|c: char| !matches!(c, '/' | '\\') && !c.is_whitespace()).map_or(address.len(), |i| at + i)
+    };
+    let part = |at: usize| address[at..].find(['/', '?', '#', '\\']).map_or(address.len(), |i| at + i);
+    let start = skip(0);
+    // One way to reach it can stand before another.
+    let (mut short, mut end) = (start, part(start));
+    while let Some(i) = address[short..end].find(':') {
+        let next = short + i + 1;
+        short = skip(next);
+        if short != next {
+            end = part(short);
+        }
+    }
+    // One address can stand inside another: whichever name ends later.
+    let long = address.find("://").map_or(0, |i| i + 3);
+    &address[..end.max(part(skip(long)))]
 }
 
 /// An address as the prompt shows it: where it goes to is never what is left out.
@@ -812,7 +829,6 @@ mod tests {
         assert!(Action::parse(&w(&["keys.open", "of someone else"])).is_err());
     }
 
-    /// Only the service asks these, and the prompt says which entry.
     #[test]
     fn fuzz_address_shown() {
         let mut rng = vergence_fuzz::Rng::new(0x686f_7374);
@@ -828,9 +844,32 @@ mod tests {
             let (host, shown) = (host_of(&at), address_shown(&at));
             assert!(at.starts_with(host) && !shown.chars().any(deceptive));
             assert!(host.len() > HOST_MOST || shown.starts_with(&shown_name(host)), "{at}: {shown}");
+            // Every way to write an address that a browser opens at this one.
+            let mut to = [" ", ""][rng.below(2)].to_string();
+            to += ["https:", "HTTP:", "blob:https://", "view-source:https:", ""][rng.below(5)];
+            (0..rng.below(5)).for_each(|_| to += ["/", "\\"][rng.below(2)]);
+            let to = format!(
+                "{to}{}evil.example{}{at}",
+                ["", "bank.example@"][rng.below(2)],
+                ["/", "\\", "?", "#"][rng.below(4)]
+            );
+            assert!(host_of(&to).len() > HOST_MOST || address_shown(&to).contains("evil.example"), "{to}");
         }
     }
 
+    #[test]
+    fn a_place_shows_its_computer_too() {
+        let far = "bank.example.".to_string() + &"a".repeat(60) + ".evil.example";
+        for at in [far.clone(), format!("//{far}")] {
+            let page = format!("{at}/{}/bank.example/login", "x".repeat(60));
+            assert!(place_shown(&page).starts_with(&format!("{at}/\u{2026}")), "{}", place_shown(&page));
+            assert!(place_shown(&format!("{at}?{}", "x".repeat(60))).starts_with(&at));
+        }
+        assert_eq!(place_shown("Wi-Fi at the cabin"), "Wi-Fi at the cabin");
+        assert!(place_shown(&"x".repeat(90)).chars().count() < 61);
+    }
+
+    /// Only the service asks these, and the prompt says which entry.
     #[test]
     fn a_secret_is_asked_for_by_name() {
         for name in ["keys.show", "keys.copy", "keys.make", "keys.change", "keys.alter"] {
@@ -866,7 +905,17 @@ mod tests {
         let deep = format!("{far}/{}/bank.example/login", "x".repeat(60));
         let said = says(Purpose::Alter, &About { name: "a".into(), new: [None, Some(deep), None], ..About::default() });
         assert!(said.contains(&format!("\u{201c}{far}/\u{2026}")), "{said}");
-        for before in ["https:///", "https://\\", "https:////\\/"] {
+        for before in [
+            "https:///",
+            "https://\\",
+            "https:////\\/",
+            "https:/",
+            "https:\\\\",
+            "HTTPS:",
+            " https:/",
+            " //",
+            "view-source:https:/",
+        ] {
             let to = format!("{before}evil.example");
             let at = format!("{to}/{}/bank.example/login", "x".repeat(80));
             assert_eq!(host_of(&at), to);
