@@ -744,8 +744,6 @@ mod tests {
         }
     }
 
-    /// Every page has its room. The prompt is in no screenshot, so this is
-    /// where to see it: VERGENCE_PICTURES names a folder for the pictures.
     #[test]
     fn long_words_are_broken() {
         let fits = |t: &str| t.chars().count() <= 6;
@@ -754,6 +752,8 @@ mod tests {
         assert!(wrapped(" ", fits).is_empty());
     }
 
+    /// Every page has its room. The prompt is in no screenshot, so this is
+    /// where to see it: VERGENCE_PICTURES names a folder for the pictures.
     #[test]
     fn pages_drawn() {
         let mut fonts = vergence_text::Fonts::system();

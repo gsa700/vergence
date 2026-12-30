@@ -194,17 +194,13 @@ impl Service {
                     Err(_) => return self.close(),
                 }
             }
-            // Desks next: a lock before a yes, and before anything a program asks.
-            let ready = fds.iter().filter(|f| f.revents != 0).map(|f| (f.fd, f.revents));
-            let (desks, others): (Vec<(RawFd, i16)>, Vec<_>) =
-                ready.partition(|(fd, _)| self.clients.get(fd).is_some_and(|c| c.desk));
-            for ready in [desks, others] {
-                for (fd, what) in ready {
-                    if self.clients.contains_key(&fd) {
-                        self.client_ready(fd, what);
-                    }
-                }
-                granted.drain(..).for_each(|number| self.granted(number));
+            // Desks next, each asked whatever poll said, since vdm was heard
+            // after it: a lock before a yes, and before anything a program asks.
+            let desks: Vec<RawFd> = self.clients.iter().filter(|(_, c)| c.desk).map(|(fd, _)| *fd).collect();
+            desks.into_iter().for_each(|fd| self.client_ready(fd, READ));
+            granted.into_iter().for_each(|number| self.granted(number));
+            for f in fds.iter().filter(|f| f.revents != 0) {
+                self.client_ready(f.fd, f.revents);
             }
             self.set_up_said();
             self.end_try();

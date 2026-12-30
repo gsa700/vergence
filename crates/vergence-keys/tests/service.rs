@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use vergence_dm::keys::window::{Edit, FromService, Link, Part, Put, ToService};
-use vergence_dm::keys::{self, Ask, Channel, Message, Purpose, Refusal, Shown, State, Want, Yes, now};
+use vergence_dm::keys::{self, About, Ask, Channel, Message, Purpose, Refusal, Shown, State, Want, Yes, now};
 use vergence_dm::secret::Wiping;
 use vergence_keys::{Hardening, Key, RecoveryKey, Store, Unlock};
 
@@ -377,14 +377,13 @@ fn entries_put_changed_and_removed() {
         id: Some(id),
         changed: e.changed,
         kind: 2,
-        user: "another".into(),
         password: Edit::Keep,
         note: Edit::Set(Wiping(b"n".to_vec())),
         ..shop("")
     };
     assert_eq!(ask(&mut w, 1, ToService::Put(p)), FromService::Done(Some(id)));
     let e = &list(&mut w)[0];
-    assert_eq!((e.kind, e.user.as_str(), e.has_password, e.has_note), (2, "another", true, true));
+    assert_eq!((e.kind, e.user.as_str(), e.has_password, e.has_note), (2, "someone", true, true));
     // From a list that is not the store's any more: not written over.
     let old = Put { id: Some(id), changed: e.changed - 1, ..shop("x") };
     assert_eq!(ask(&mut w, 2, ToService::Put(old)), refused(Refusal::Gone));
@@ -415,29 +414,37 @@ fn a_secret_under_another_name_takes_a_yes() {
     let id = add(&mut w, Put { note: Edit::Set(Wiping(b"n".to_vec())), ..shop("the secret") });
     let at = changed(&mut w, id);
     let kept = Put { id: Some(id), changed: at, password: Edit::Keep, ..shop("") };
-    for (n, name, place) in [(1, "Newsletter", "https://shop.example"), (2, "Example Shop", "https://else.example")] {
-        w.say(n, &ToService::Put(Put { name: name.into(), place: place.into(), ..kept.clone() })).unwrap();
+    for (n, field) in [(1, 0), (2, 1), (3, 2)] {
+        let mut p = kept.clone();
+        *[&mut p.name, &mut p.place, &mut p.user][field] = "Newsletter".into();
+        w.say(n, &ToService::Put(p)).unwrap();
         let want = s.want();
-        assert_eq!((want.purpose, want.part, want.name.as_str()), (Purpose::Alter, Part::Both, "Example Shop"));
+        let mut about = About { part: Part::Both, name: "Example Shop".into(), ..About::default() };
+        about.new[field] = Some("Newsletter".into());
+        assert_eq!((want.purpose, &want.about), (Purpose::Alter, &about), "the prompt says all of it");
         s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Declined, wait: 0 }).unwrap();
         assert_eq!(w.read().unwrap(), (n, refused(Refusal::Declined)));
         assert_eq!(list(&mut w)[0].name, "Example Shop");
     }
     // The password another, and the note still there: the same.
-    w.say(3, &ToService::Put(Put { name: "Newsletter".into(), changed: at, id: Some(id), ..shop("x") })).unwrap();
+    w.say(4, &ToService::Put(Put { name: "Newsletter".into(), changed: at, id: Some(id), ..shop("x") })).unwrap();
     let want = s.want();
-    assert_eq!((want.purpose, want.part), (Purpose::Alter, Part::Note));
+    assert_eq!((want.purpose, want.about.part), (Purpose::Alter, Part::Note));
     s.vdm().send(&Message::Granted(want.number)).unwrap();
-    assert_eq!(w.read().unwrap(), (3, FromService::Done(Some(id))));
+    assert_eq!(w.read().unwrap(), (4, FromService::Done(Some(id))));
     assert_eq!(list(&mut w)[0].name, "Newsletter");
-    // Another user name, or nothing left of it: no question.
+    // Another kind, or nothing left of what it had: no question.
     let at = changed(&mut w, id);
-    let p = Put { user: "me".into(), name: "Newsletter".into(), changed: at, ..kept.clone() };
-    assert_eq!(ask(&mut w, 4, ToService::Put(p)), FromService::Done(Some(id)));
+    let p = Put { kind: 2, name: "Newsletter".into(), changed: at, ..kept.clone() };
+    assert_eq!(ask(&mut w, 5, ToService::Put(p)), FromService::Done(Some(id)));
     let at = changed(&mut w, id);
     let p = Put { name: "New".into(), changed: at, id: Some(id), note: Edit::Clear, ..shop("y") };
-    assert_eq!(ask(&mut w, 5, ToService::Put(p)), FromService::Done(Some(id)));
+    assert_eq!(ask(&mut w, 6, ToService::Put(p)), FromService::Done(Some(id)));
     assert!(s.vdm().receive().unwrap().is_none());
+    // Two of one name are told apart by their user names.
+    let other = add(&mut w, Put { name: " new".into(), user: "me".into(), ..shop("z") });
+    w.say(7, &SHOW(other)).unwrap();
+    assert_eq!(s.want().about.user.as_deref(), Some("me"));
 }
 
 #[test]
@@ -466,7 +473,10 @@ fn a_secret_takes_a_yes_each_time() {
     let secret = |n| (n, FromService::Secret { password: Wiping(b"the secret".to_vec()), note: Wiping::default() });
     w.say(1, &SHOW(id)).unwrap();
     let want = s.want();
-    assert_eq!((want.purpose, want.name.as_str(), want.process), (Purpose::Show, "Example Shop", std::process::id()));
+    assert_eq!(
+        (want.purpose, want.about.name.as_str(), want.process),
+        (Purpose::Show, "Example Shop", std::process::id())
+    );
     // Another of the same window's, and another window's, meanwhile.
     assert_eq!(ask(&mut w, 2, SHOW(id)), refused(Refusal::Busy));
     let (mut other, _) = s.window();
@@ -608,7 +618,7 @@ fn a_store_made_in_the_prompt() {
     // Given up at the paper: nothing was made.
     w.say(2, &ToService::SetUp(Purpose::Make)).unwrap();
     let want = s.want();
-    assert_eq!((want.purpose, want.name.as_str()), (Purpose::Make, ""));
+    assert_eq!((want.purpose, want.about.name.as_str()), (Purpose::Make, ""));
     let next = |line: &Channel| line.wait(Duration::from_secs(20)).unwrap().expect("a word");
     let line = s.talk(want.number, PASSWORD);
     let Message::Paper(first) = next(&line) else { panic!() };

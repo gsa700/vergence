@@ -3,8 +3,8 @@
 //! arguments checked here, and said in words for the prompt. Nothing a
 //! program sends reaches a shell or names a path.
 
-use crate::keys::Purpose;
 use crate::keys::window::Part;
+use crate::keys::{About, Purpose};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -54,8 +54,7 @@ pub enum Action {
     /// name; a store made; or opened with the new login password.
     Keys {
         purpose: crate::keys::Purpose,
-        part: Part,
-        name: String,
+        about: About,
     },
     /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
     /// as the person who asks and checked whole before the prompt
@@ -327,23 +326,33 @@ impl Action {
                 format!("Make {sh} your login shell, from your next login")
             }
             Action::KeysOpen => "Open your saved passwords".into(),
-            Action::Keys { purpose, part, name } => {
-                // The name is the person's own words, but a program could have put it there.
-                let name = shown_name(name);
-                let entry = if name.trim().is_empty() {
-                    "an entry without a name".into()
-                } else {
-                    format!("\u{201c}{}\u{201d}", shortened(&name, 60))
+            Action::Keys { purpose, about } => {
+                // The person's own words, but a program could have put them there.
+                let quoted = |t: &str, none: &str| {
+                    let t = shown_name(t);
+                    if t.trim().is_empty() { none.into() } else { format!("\u{201c}{}\u{201d}", shortened(&t, 60)) }
                 };
-                let what = match part {
+                let mut entry = quoted(&about.name, "an entry without a name");
+                if let Some(user) = &about.user {
+                    entry += &format!(" ({})", quoted(user, "without a user name"));
+                }
+                let what = match about.part {
                     Part::Password => "password",
                     Part::Note => "note",
-                    Part::Both => "password and the note",
+                    Part::Both => "password and note",
                 };
                 match purpose {
                     Purpose::Show => format!("Show the {what} of {entry}"),
                     Purpose::Copy => format!("Copy the {what} of {entry}"),
-                    Purpose::Alter => format!("Change the name or address of {entry}, and keep the {what}"),
+                    // All of it: the person says yes to these words, and to no others.
+                    Purpose::Alter => {
+                        let new: Vec<String> = ["name", "address", "user name"]
+                            .iter()
+                            .zip(&about.new)
+                            .filter_map(|(n, t)| t.as_ref().map(|t| format!("the {n} to {}", quoted(t, "nothing"))))
+                            .collect();
+                        format!("Change {entry}: {}. It keeps its {what}", new.join(", "))
+                    }
                     Purpose::Make => {
                         "Start keeping passwords on this computer. You will get a recovery key to write down".into()
                     }
@@ -708,16 +717,22 @@ mod tests {
         for name in ["keys.show", "keys.copy", "keys.make", "keys.change", "keys.alter"] {
             assert!(Action::parse(&w(&[name])).is_err() && Action::parse(&w(&[name, "x"])).is_err());
         }
-        let keys = |purpose, name: &str| Action::Keys { purpose, part: Part::Password, name: name.into() };
+        let about = |name: &str| About { name: name.into(), ..About::default() };
+        let keys = |purpose, name: &str| Action::Keys { purpose, about: about(name) };
         let a = keys(Purpose::Copy, "Example Shop");
         assert_eq!(a.describe(), "Copy the password of \u{201c}Example Shop\u{201d}");
         assert!(a.own_account_only() && a.refused_now().is_none());
         assert_eq!((a.name(), a.logged().as_str()), ("keys.copy", "keys.copy"), "the name is not logged");
         let odd = keys(Purpose::Show, "a\u{201d} \u{202e}b\n").describe();
         assert_eq!(odd, "Show the password of \u{201c}a\u{fffd} \u{fffd}b \u{201d}");
-        let both = Action::Keys { purpose: Purpose::Show, part: Part::Both, name: "a".into() };
-        assert_eq!(both.describe(), "Show the password and the note of \u{201c}a\u{201d}");
-        assert!(keys(Purpose::Alter, "a").describe().starts_with("Change the name or address of \u{201c}a\u{201d}"));
+        let both = About { part: Part::Both, user: Some("me".into()), ..about("a") };
+        let says = |purpose, about: &About| Action::Keys { purpose, about: about.clone() }.describe();
+        assert_eq!(says(Purpose::Show, &both), "Show the password and note of \u{201c}a\u{201d} (\u{201c}me\u{201d})");
+        let new = About { user: None, new: [Some("b".into()), None, Some(" ".into())], ..both };
+        assert_eq!(
+            says(Purpose::Alter, &new),
+            "Change \u{201c}a\u{201d}: the name to \u{201c}b\u{201d}, the user name to nothing. It keeps its password and note"
+        );
         assert!(keys(Purpose::Show, " ").describe().ends_with("an entry without a name"));
         assert!(keys(Purpose::Show, &"x".repeat(256)).describe().chars().count() < 90);
         assert!(!is_passwords(std::process::id(), crate::sys::euid()));

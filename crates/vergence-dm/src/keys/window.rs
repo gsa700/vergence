@@ -83,9 +83,10 @@ pub struct Put {
 }
 
 /// Which secret of an entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Part {
+    #[default]
     Password = 1,
     Note = 2,
     /// Both, for Show.

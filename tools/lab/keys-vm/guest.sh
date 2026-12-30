@@ -129,11 +129,11 @@ check "declined: nothing" eval '[[ $SAID = *Declined*wait:\ 10* ]]'
 rest
 window $P $PW,escape show
 check "Escape while the right password is checked: nothing" eval '[[ $SAID = *Declined* ]]'
-# The second no in a row: twice the wait.
-rest; rest
+# Each no in a row doubles the wait.
+sleep 21
 window $P decline name=Newsletter
-check "a secret under another name is asked about by its own" eval '[[ $SAID = *Declined* ]] && asked "Passwords: Change the name or address of “Example Shop”, and keep the password"'
-rest
+check "a secret under another name is asked about by its own" eval '[[ $SAID = *Declined* ]] && asked "Passwords: Change “Example Shop”: the name to “Newsletter”. It keeps its password"'
+sleep 41
 window $P $PW show
 check "and declined, it has the name it had" asked "Passwords: Show the password of “Example Shop”"
 window $P wrong,$PW show & sleep 3

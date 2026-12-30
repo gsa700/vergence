@@ -2807,8 +2807,7 @@ fn main() {
                         no(Refusal::Trouble, 0);
                     } else {
                         let id = vergence_dm::elevate::random_id();
-                        let action =
-                            vergence_dm::elevate::Action::Keys { purpose: w.purpose, part: w.part, name: w.name };
+                        let action = vergence_dm::elevate::Action::Keys { purpose: w.purpose, about: w.about };
                         let who = vergence_dm::elevate::program_shown(w.process);
                         let ask = FromVdm::Ask { id, what: action.describe(), who: who.clone() };
                         if tell_servers(&mut sessions, uid, &ask) {

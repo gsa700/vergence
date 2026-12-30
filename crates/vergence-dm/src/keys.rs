@@ -151,7 +151,7 @@ pub enum Purpose {
     Make = 3,
     /// The store opened with the new login password from now on.
     Change = 4,
-    /// An entry under another name or address, with the secrets it has. Asked,
+    /// An entry under another name, address or user name, with the secrets it has. Asked,
     /// or a secret would soon be asked for under a name that is not its own.
     Alter = 5,
 }
@@ -176,14 +176,51 @@ pub struct Want {
     pub purpose: Purpose,
     /// The process at the other end of the connection that asked.
     pub process: u32,
-    /// What of the entry it is about; nothing where a store is made or changed.
-    pub part: Part,
-    /// The entry's name, for the prompt; empty where there is none.
-    pub name: String,
+    pub about: About,
 }
 
-/// The longest name of an entry in a [Want], in bytes: the prompt shows less.
+/// Which entry a [Want] is about, for the words of the prompt. Nothing where a
+/// store is made or changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    pub part: Part,
+    pub name: String,
+    /// The user name, where another entry has the same name.
+    pub user: Option<String>,
+    /// For [Purpose::Alter]: the name, address and user name it is to have
+    /// from now on, each where it is another than now.
+    pub new: [Option<String>; 3],
+}
+
+/// The longest text of an entry in a [Want], in bytes: the prompt shows less.
 pub const WANT_NAME: usize = 256;
+
+impl About {
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut b = vec![self.part as u8];
+        for t in [Some(&self.name), self.user.as_ref()].into_iter().chain(self.new.iter().map(Option::as_ref)) {
+            b.push(u8::from(t.is_some()));
+            let t = cut(t.map_or("", String::as_str), WANT_NAME);
+            b.extend((t.len() as u16).to_le_bytes());
+            b.extend(t.as_bytes());
+        }
+        b
+    }
+
+    fn parse(b: &[u8]) -> Option<About> {
+        let (part, mut rest) = b.split_first()?;
+        let mut next = || {
+            let ([there, a, b], tail) = rest.split_first_chunk::<3>()?;
+            let (t, tail) = tail.split_at_checked(u16::from_le_bytes([*a, *b]).into())?;
+            rest = tail;
+            let t = std::str::from_utf8(t).ok().filter(|t| t.len() <= WANT_NAME)?;
+            Some((*there == 1).then(|| t.to_string()))
+        };
+        let about =
+            About { part: Part::from_byte(*part)?, name: next()??, user: next()?, new: [next()?, next()?, next()?] };
+        rest.is_empty().then_some(about)
+    }
+}
 
 /// Why something was not done, as the window is told it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,9 +446,8 @@ impl Channel {
             Message::Closed => one(kind::CLOSED, &[]),
             Message::Look { number, process } => one(kind::LOOK, &[&number.to_le_bytes(), &process.to_le_bytes()]),
             Message::Want(w) => {
-                let name = cut(&w.name, WANT_NAME);
                 let (number, process) = (w.number.to_le_bytes(), w.process.to_le_bytes());
-                one(kind::WANT, &[&number, &process, &[w.purpose as u8, w.part as u8], name.as_bytes()])
+                one(kind::WANT, &[&number, &process, &[w.purpose as u8], &w.about.to_bytes()])
             }
             Message::Drop(n) => one(kind::DROP, &[&n.to_le_bytes()]),
             Message::Typed(s) => self.send_secret(kind::TYPED, s),
@@ -502,12 +538,11 @@ fn parse(kind: u8, body: &[u8], beside: Option<OwnedFd>) -> Option<Message> {
         (kind::LOOK, b) if b.len() == 12 => {
             Some(Message::Look { number: number(&b[..8])?, process: u32::from_le_bytes(b[8..].try_into().ok()?) })
         }
-        (kind::WANT, b) if (14..=14 + WANT_NAME).contains(&b.len()) => Some(Message::Want(Want {
+        (kind::WANT, b) if b.len() > 13 => Some(Message::Want(Want {
             number: number(&b[..8])?,
             process: u32::from_le_bytes(b[8..12].try_into().ok()?),
             purpose: Purpose::from_byte(b[12])?,
-            part: Part::from_byte(b[13])?,
-            name: std::str::from_utf8(&b[14..]).ok()?.to_string(),
+            about: About::parse(&b[13..])?,
         })),
         (kind::DROP, n) => number(n).map(Message::Drop),
         (kind::TYPED, _) => secret().map(Message::Typed),
@@ -643,15 +678,24 @@ mod tests {
             said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
             for purpose in [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter] {
                 let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
-                said(Message::Want(Want { number, purpose, process: 7, part, name: "Example Shop é".into() }));
+                let mut about = About { part, name: "Example Shop é".into(), ..About::default() };
+                said(Message::Want(Want { number, purpose, process: 7, about: about.clone() }));
+                (about.user, about.new) = (Some(String::new()), [Some("a".into()), None, Some(String::new())]);
+                said(Message::Want(Want { number, purpose, process: 7, about }));
             }
         }
         [Message::Old, Message::Again, Message::Made, Message::Failed(Refusal::NotSaved)].into_iter().for_each(said);
         // A long name is cut at a character.
         let name = "é".repeat(WANT_NAME);
-        let part = Part::Note;
-        a.send(&Message::Want(Want { number: 1, purpose: Purpose::Show, process: 1, part, name })).unwrap();
-        assert!(matches!(b.receive(), Ok(Some(Message::Want(w))) if w.name == "é".repeat(WANT_NAME / 2)));
+        let about =
+            About { part: Part::Note, name: name.clone(), user: None, new: [(); 3].map(|()| Some(name.clone())) };
+        let whole = about.to_bytes();
+        a.send(&Message::Want(Want { number: 1, purpose: Purpose::Alter, process: 1, about })).unwrap();
+        let Ok(Some(Message::Want(w))) = b.receive() else { panic!() };
+        let short = "é".repeat(WANT_NAME / 2);
+        assert!(w.about.name == short && w.about.new.iter().all(|t| t.as_ref() == Some(&short)));
+        assert!((0..whole.len()).all(|n| About::parse(&whole[..n]).is_none()), "cut short");
+        assert!(About::parse(&[&whole[..], &[0]].concat()).is_none());
         // The line that goes with a yes works from the other side.
         let (ours, theirs) = channel().unwrap();
         a.send(&Message::Talk { number: 9, line: theirs }).unwrap();

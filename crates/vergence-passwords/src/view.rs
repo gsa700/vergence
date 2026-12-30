@@ -289,7 +289,7 @@ fn form(f: &Form, t: &Theme) -> Vec<E> {
     }
     let said = if f.saving {
         // At once, unless the prompt asks: a kept secret under another name.
-        small("Another name or address for a saved password is asked about first.")
+        small("The prompt asks before a saved password gets a new name.")
     } else if f.error.is_empty() {
         small("If the screen locks before you save, what you typed here is lost.")
     } else {
