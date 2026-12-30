@@ -371,8 +371,10 @@ impl Program for Properties {
     }
 
     fn theme(&self) -> Theme {
-        // A file's name is not prose: no spelling marks.
-        Theme { spell: false, ..self.theme.clone() }
+        // A file's name is not prose: no spelling marks. Solid, whatever
+        // FileView's opacity: its glass sets the files' page off from the
+        // frame around it, and a card of facts has no such frame.
+        Theme { spell: false, opacity: 1.0, ..self.theme.clone() }
     }
 
     fn opening_size(&self) -> Option<(u32, u32)> {

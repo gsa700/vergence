@@ -432,6 +432,7 @@ impl Server {
         self.overview_hover(pos);
         self.capture_pick_hover(pos);
         self.shot_hover(pos);
+        self.bar_edge_hover(pos);
     }
 
     /// The pointer's picture, and Smithay's pointer where the pointer is.

@@ -846,6 +846,11 @@ impl NativeWindow {
         self.state.lock().unwrap().cursor
     }
 
+    /// It draws under its bar.
+    pub fn under_bar(&self) -> bool {
+        self.state.lock().unwrap().under_bar
+    }
+
     /// The strip at the top of its pictures that lies under the server's bar,
     /// in points: the bar's height for a window that draws under its bar, else 0.
     pub fn inset(&self) -> i32 {

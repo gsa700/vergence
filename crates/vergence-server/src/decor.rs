@@ -151,6 +151,11 @@ pub struct Decor {
     /// Its program has asked its bar row hidden (bus v66) at least once: in
     /// the whole screen it keeps that bar over its picture ([`Server::bar_over`]).
     hides: bool,
+    /// For a bar that comes only from the screen's top edge
+    /// ([`Server::bar_at_edge`]): since when the pointer rests there, and
+    /// whether the bar has come.
+    edge_since: Option<std::time::Instant>,
+    bar_out: bool,
 }
 
 /// A bar drawn for one scale: what it shows, and the pixels.
@@ -222,6 +227,8 @@ impl Decor {
             bar_seen: None,
             bar_left_out: false,
             hides: false,
+            edge_since: None,
+            bar_out: false,
         }
     }
 }
@@ -773,6 +780,71 @@ impl Server {
             && self.decor.get(w).is_some_and(|d| d.hides)
     }
 
+    /// Whether a whole-screen window's bar comes only when the pointer rests at
+    /// the screen's very top: its program asked it hidden and does not draw
+    /// under it (Vergence Remote). What such a window shows is not laid out for
+    /// a bar over it: another desktop's title bars and tabs are right there, and
+    /// must get their presses.
+    fn bar_at_edge(&self, w: &Win) -> bool {
+        self.bar_over(w) && w.native().is_some_and(|n| !n.under_bar() && n.bar().is_some_and(|b| b.hidden()))
+    }
+
+    /// Such a bar has not come: its strip is the window's.
+    fn bar_away(&self, w: &Win) -> bool {
+        self.bar_at_edge(w) && !self.decor.get(w).is_some_and(|d| d.bar_out)
+    }
+
+    /// The pointer moved: whether it rests at the top edge of a window whose
+    /// bar comes from there. Not with a button held (a window dragged up there
+    /// inside it).
+    pub fn bar_edge_hover(&mut self, pos: Point<f64, Logical>) {
+        if self.fullscreen.is_empty() {
+            return;
+        }
+        let at = match self.hit(pos) {
+            Hit::Native(w) if !self.input.seat.buttons_held() && self.bar_away(&w) => {
+                let top = self.space.element_geometry(&w).map(|g| g.loc.y as f64);
+                top.is_some_and(|y| pos.y < y + 1.0).then_some(w)
+            }
+            _ => None,
+        };
+        let mut began = false;
+        for (w, d) in self.decor.iter_mut() {
+            if at.as_ref() != Some(w) {
+                d.edge_since = None;
+            } else if d.edge_since.is_none() {
+                d.edge_since = Some(std::time::Instant::now());
+                began = true;
+            }
+        }
+        if began {
+            self.redraw_all();
+        }
+    }
+
+    /// The bars whose edge the pointer has rested at long enough come now.
+    fn bars_from_the_edge(&mut self) {
+        if self.fullscreen.is_empty() {
+            return;
+        }
+        let (now, held) = (std::time::Instant::now(), self.input.seat.buttons_held());
+        let rest = std::time::Duration::from_millis(vergence_look::BAR_EDGE_MS);
+        let mut next = None;
+        for d in self.decor.values_mut() {
+            let Some(since) = d.edge_since else { continue };
+            if held {
+                d.edge_since = None;
+            } else if now.duration_since(since) >= rest {
+                (d.edge_since, d.bar_out) = (None, true);
+            } else {
+                next = Some(since + rest);
+            }
+        }
+        if let Some(at) = next {
+            self.redraw_at(at);
+        }
+    }
+
     /// The row of a window's tabs scrolled `step` tabs on (back if less than
     /// none), within its ends.
     pub fn scroll_tabs(&mut self, w: &Win, step: i32) {
@@ -918,7 +990,9 @@ impl Server {
     /// ([`vergence_look::BAR_HIDE_MS`]). A frosted window keeps its bar: its
     /// bar's frost and its body's are one. Only the drawing changes: the strip
     /// still takes the pointer as the bar, so a pointer coming for the bar's
-    /// buttons finds them, and an app can never hide its way out of them.
+    /// buttons finds them, and an app can never hide its way out of them. (A
+    /// bar that comes from the screen's edge has its strip only while it is
+    /// there: [`Server::bar_at_edge`].)
     fn bar_hidden_now(&mut self, w: &Win, wanted: bool) -> bool {
         let hidden = w.native().is_some_and(|n| !n.frosted() && n.bar().is_some_and(|b| b.hidden()));
         let under = w.native().is_some_and(|n| n.inset() > 0);
@@ -940,7 +1014,10 @@ impl Server {
                 self.redraw_at(seen + stay);
                 false
             }
-            _ => true,
+            _ => {
+                d.bar_out = false;
+                true
+            }
         }
     }
 
@@ -1377,7 +1454,7 @@ impl Server {
             return Hit::Shelf;
         }
         for w in self.space.elements().rev() {
-            if let Some(f) = self.frame_of(w) {
+            if let Some(f) = self.frame_of(w).filter(|_| !self.bar_away(w)) {
                 use vergence_bar::{Part, WinButton};
                 match f.part_at(pos) {
                     Some(Part::Button(WinButton::Close)) => return Hit::Close(w.clone()),
@@ -1474,6 +1551,7 @@ impl Server {
                 _ => None,
             }
         };
+        self.bars_from_the_edge();
         // The window whose bar the pointer is on, its grab space included (a
         // bar its program hid shows while the pointer is there).
         let bar_pointer: Option<Win> = match self.hit(self.pointer_location()) {

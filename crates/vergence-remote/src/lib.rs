@@ -60,7 +60,9 @@ pub fn looks_like(size: (u32, u32), window: (u32, u32)) -> ((u32, u32), f64) {
     let fits = (window.0 as f64 / w).min(window.1 as f64 / h);
     let scale = fits.min((MOST / (w * h)).sqrt()).min(8192.0 / w.max(h)).clamp(1.0, 8.0);
     let steps = (scale * 120.0 + 1e-6).floor();
-    let px = |side: f64| (side * steps / 120.0).ceil() as u32;
+    // Down: a screen's points are its pixels at the scale, rounded up, so a
+    // part of a pixel more here would be a point more there.
+    let px = |side: f64| (side * steps / 120.0 + 1e-6).floor() as u32;
     ((px(w), px(h)), steps / 120.0)
 }
 
@@ -77,7 +79,7 @@ mod size_tests {
             let (px, scale) = looks_like((1600, 900), (w, 3000));
             assert!(px.0 <= w.max(1600), "{w}: {px:?}");
             for (side, room) in [(px.0, 1600.0), (px.1, 900.0)] {
-                assert_eq!((side as f64 / scale + 1e-6).floor(), room, "in a window {w} wide");
+                assert_eq!((side as f64 / scale - 1e-6).ceil(), room, "in a window {w} wide");
             }
         }
         assert_eq!(looks_like((1920, 1080), (960, 540)), ((1920, 1080), 1.0), "a smaller window");

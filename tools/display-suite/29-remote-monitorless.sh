@@ -61,9 +61,10 @@ scenario() {
     check "$(yes_if "grep -q 'probe: 1 frame' '$OUT/second.txt' && [ \"\$(cat '$pidfile')\" = '$first' ]")" "the next viewer finds the same session (none started again)"
     # The viewer's window resized: the screen follows once it holds, and the
     # view is the window's size again at one pixel to one.
-    probe --size 1600x900 --frames 3 --seconds 10 --script "wait 300; resize 1280 800; wait 2000" > "$OUT/resize.txt" 2>&1
+    # (By time, not a few frames: those drawn while the size changes come too.)
+    probe --size 1600x900 --frames 1000 --seconds 5 --script "wait 300; resize 1280 800; wait 2000" > "$OUT/resize.txt" 2>&1
     check "$(yes_if "grep -q 'MEM-1: now 1280x800 (was 1600x900)' '$log'")" "the screen follows the viewer's window (1600x900 to 1280x800)"
-    check "$(yes_if "grep -q 'probe: [0-9]* frame(s), 1280x800 scale 1.000' '$OUT/resize.txt'")" "the frames after: the new size at one to one"
+    check "$(yes_if "grep '^frame ' '$OUT/resize.txt' | tail -1 | grep -q ': 1280x800 scale 1.000,'")" "the frames after: the new size at one to one"
     # No lock and no test unlock in a person's session.
     VCTL_SOCKET=$mrun/vergence-control vctl lock now > "$OUT/lock.txt" 2>&1
     sleep 0.5

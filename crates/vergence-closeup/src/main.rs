@@ -74,8 +74,6 @@ fn actual(zoom: Option<f32>) -> bool {
     zoom.is_some_and(|z| (z - 1.0).abs() < 0.001)
 }
 
-/// The bar's height, in points at the Standard size: AlbumWall's.
-const BAR_POINTS: u8 = 44;
 /// A cropped JPEG's copy: high, since it is made from pixels that were a
 /// JPEG's once already.
 const JPEG_QUALITY: u8 = 92;
@@ -1728,7 +1726,7 @@ impl Program for Viewer {
             picture,
         ))
         .trail(tool(cmd::OPEN, Icon::Open, "Open…", true))
-        .height(BAR_POINTS)
+        .height(BarRow::WITH_TOOLS)
         .hidden(self.fullscreen);
         Some(bar)
     }

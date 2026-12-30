@@ -108,6 +108,12 @@ pub const SCROLL_BAR_SETTLE_MS: u64 = 120;
 /// flicker away.
 pub const BAR_HIDE_MS: u64 = 600;
 
+/// How long the pointer rests at the very top of the screen before a bar that
+/// comes only there does (a whole-screen window that does not draw under its
+/// bar), in milliseconds: a pointer thrown to the top for something the window
+/// itself shows there has pressed it by then.
+pub const BAR_EDGE_MS: u64 = 350;
+
 /// Everything a window's bar and border are drawn with, in one style: its
 /// ground, what is written and drawn on it, the tab in front when the
 /// program gives no page color of its own, the border line, and the shapes
