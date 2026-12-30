@@ -41,6 +41,7 @@ use std::time::{Instant, SystemTime};
 
 use vergence_protocol::web::LINK_KIND;
 use vergence_scene::{Color, Image, Point, Rect};
+use vergence_types::shortcut::{self, COMPUTER_KIND, Shortcut, To};
 use vergence_ui::{MenuLine, Modifiers};
 use vergence_widgets::ask::{self, Said};
 use vergence_widgets::files::{self, Entry, Kind};
@@ -492,51 +493,21 @@ impl Desktop {
         e.name.ends_with(".desktop") && !e.dir
     }
 
-    /// A shortcut to a page (`Type=Link`, as Navigate's site icon dragged
-    /// here makes): its name, its address, its icon. Only addresses on the web
-    /// or files: it opens them in Navigate without asking, since it runs no
-    /// program. Anything else is no link here (asked about as a launcher).
-    fn link_of(e: &Entry) -> Option<(String, String, String)> {
-        if !Desktop::launcher(e) {
-            return None;
-        }
-        let bytes = vergence_types::read_regular(&e.path, 64 * 1024).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
-        link_entry(&text)
+    /// A shortcut to a page or a computer. It is opened without asking, since it
+    /// runs no program of its own; any other file so named is asked about as a launcher.
+    fn link_of(e: &Entry) -> Option<Shortcut> {
+        if Desktop::launcher(e) { shortcut::read(&e.path) } else { None }
     }
 
-    /// A shortcut to `url` made on the desktop, named for `title` (a new file,
-    /// never over one: "Title 2" if the name is taken); its file's name.
-    fn make_link(&mut self, title: &str, url: &str) -> Option<String> {
-        use std::io::Write;
-        let base: String = title
-            .chars()
-            .map(|c| if c == '/' || c.is_control() { ' ' } else { c })
-            .collect::<String>()
-            .trim()
-            .trim_start_matches('.')
-            .chars()
-            .take(80)
-            .collect();
-        let base = if base.is_empty() { "Page".to_string() } else { base };
-        for n in 1..100 {
-            let name = if n == 1 { format!("{base}.desktop") } else { format!("{base} {n}.desktop") };
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(self.dir.join(&name)) {
-                Ok(mut f) => {
-                    if let Err(e) = f.write_all(link_file_text(title, url).as_bytes()) {
-                        self.notice = Some(format!("The shortcut could not be made: {e}"));
-                        return None;
-                    }
-                    return Some(name);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    self.notice = Some(format!("The shortcut could not be made: {e}"));
-                    return None;
-                }
+    /// A shortcut made on the desktop; its file's name.
+    fn make_link(&mut self, name: &str, to: &To) -> Option<String> {
+        match shortcut::make(&self.dir, name, to) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                self.notice = Some(format!("The shortcut could not be made: {}", files::plain(&e)));
+                None
             }
         }
-        None
     }
 
     /// A launcher's entry, read.
@@ -611,8 +582,8 @@ impl Desktop {
                 .and_then(|(g, n)| vergence_shell::icons::themed(&theme, g, n, 128));
             let source = if let Some(own) = own {
                 Some(own)
-            } else if let Some((_, _, icon)) = Desktop::link_of(e) {
-                vergence_shell::icons::find(&theme, &icon, 128)
+            } else if let Some(s) = Desktop::link_of(e) {
+                vergence_shell::icons::find(&theme, &s.icon, 128)
             } else if Desktop::launcher(e) {
                 Desktop::entry_of(e).filter(|x| !x.icon.is_empty()).and_then(|x| {
                     if x.icon.starts_with('/') {
@@ -686,9 +657,10 @@ impl Desktop {
             let _ = crate::start(std::process::Command::new("vergence-files").arg(&e.path));
             return;
         }
-        // A shortcut to a page: opened in Navigate (it runs no program).
-        if let Some((_, url, _)) = Desktop::link_of(&e) {
-            let _ = crate::start(std::process::Command::new("vergence-browser").arg(url));
+        if let Some(s) = Desktop::link_of(&e) {
+            if let Err(e) = crate::open_shortcut(&e.path, &s) {
+                self.notice = Some(e);
+            }
             return;
         }
         if Desktop::launcher(&e) {
@@ -907,7 +879,7 @@ impl Desktop {
                 let name = match self.fixed.get(&e.name) {
                     Some((_, n)) => n.clone(),
                     None if Desktop::launcher(e) => Desktop::link_of(e)
-                        .map(|(n, _, _)| n)
+                        .map(|s| s.name)
                         .or_else(|| Desktop::entry_of(e).map(|x| x.name))
                         .unwrap_or_else(|| e.name.clone()),
                     None => e.name.clone(),
@@ -1882,8 +1854,8 @@ impl Program for Desktop {
         if kinds.iter().any(|k| k == FIXED_KIND) {
             return vergence_ui::DROP_MOVE;
         }
-        // A page dragged from Navigate's site icon: a shortcut is made here.
-        if kinds.iter().any(|k| k == LINK_KIND) {
+        // A page from Navigate, a computer from Remote's list: a shortcut is made here.
+        if kinds.iter().any(|k| k == LINK_KIND || k == COMPUTER_KIND) {
             return vergence_ui::DROP_COPY;
         }
         if !kinds.iter().any(|k| k == "text/uri-list") {
@@ -1915,10 +1887,10 @@ impl Program for Desktop {
                 String::from_utf8_lossy(v).lines().filter_map(|l| vergence_types::path_of_link(l.trim())).collect()
             })
             .unwrap_or_default();
-        // Pages (web addresses, not files): a shortcut to each, where let go.
+        // Pages (web addresses, not files) and computers: a shortcut to each, where let go.
         let links = dropped_links(items);
         if paths.is_empty() && fixed_keys.is_empty() && !links.is_empty() {
-            let names: Vec<String> = links.iter().filter_map(|(url, title)| self.make_link(title, url)).collect();
+            let names: Vec<String> = links.iter().filter_map(|(to, name)| self.make_link(name, to)).collect();
             self.read();
             self.place_at(names, Some((c0, r0)));
             self.ask_in_front(window);
@@ -2020,41 +1992,18 @@ pub fn run() {
     }
 }
 
-/// A `[Desktop Entry]` of `Type=Link` whose `URL` is on the web or a file:
-/// (its Name, the URL, its Icon or Navigate's).
-fn link_entry(text: &str) -> Option<(String, String, String)> {
-    let mut in_entry = false;
-    let (mut link, mut name, mut url, mut icon) = (false, None, None, None);
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-            continue;
+/// What a drop makes shortcuts to, each with its name: a computer from Remote's
+/// list; a page, from Navigate's own kind, else the web addresses in a link list
+/// (titled by their site). Files are not pages.
+fn dropped_links(items: &[(String, Vec<u8>)]) -> Vec<(To, String)> {
+    if let Some((_, v)) = items.iter().find(|(k, _)| k == COMPUTER_KIND) {
+        let host = String::from_utf8_lossy(v).into_owned();
+        if !shortcut::destination(&host) {
+            return Vec::new();
         }
-        let Some((k, v)) = line.split_once('=').filter(|_| in_entry) else { continue };
-        match k.trim() {
-            "Type" => link = v.trim() == "Link",
-            "Name" => name = Some(v.trim().to_string()),
-            "URL" => url = Some(v.trim().to_string()),
-            "Icon" => icon = Some(v.trim().to_string()),
-            _ => {}
-        }
+        let name = shortcut::short_name(&host);
+        return vec![(To::Computer(host), name)];
     }
-    let url = url.filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("file:///"))?;
-    let shown = |c: char| !c.is_control();
-    let name: String = name.unwrap_or_else(|| url.clone()).chars().filter(|c| shown(*c)).take(120).collect();
-    link.then(|| (name, url, icon.filter(|i| !i.is_empty()).unwrap_or_else(|| "vergence-browser".into())))
-}
-
-/// A shortcut's file for a page: its name (the page's title) and address.
-fn link_file_text(name: &str, url: &str) -> String {
-    let one_line = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
-    format!("[Desktop Entry]\nType=Link\nName={}\nURL={}\nIcon=vergence-browser\n", one_line(name), one_line(url))
-}
-
-/// The pages in a drop: (address, title), from Navigate's own kind, else the
-/// web addresses in a link list (titled by their site). Files are not pages.
-fn dropped_links(items: &[(String, Vec<u8>)]) -> Vec<(String, String)> {
     let web = |u: &str| u.starts_with("https://") || u.starts_with("http://");
     if let Some((_, v)) = items.iter().find(|(k, _)| k == LINK_KIND) {
         let text = String::from_utf8_lossy(v);
@@ -2062,7 +2011,7 @@ fn dropped_links(items: &[(String, Vec<u8>)]) -> Vec<(String, String)> {
         let url = url.trim();
         if web(url) {
             let title = if title.trim().is_empty() { url } else { title.trim() };
-            return vec![(url.to_string(), title.to_string())];
+            return vec![(To::Page(url.to_string()), title.to_string())];
         }
         return Vec::new();
     }
@@ -2077,7 +2026,7 @@ fn dropped_links(items: &[(String, Vec<u8>)]) -> Vec<(String, String)> {
                 .take(32)
                 .map(|u| {
                     let host = u.split_once("://").map_or(u, |(_, r)| r).split('/').next().unwrap_or(u);
-                    (u.to_string(), host.to_string())
+                    (To::Page(u.to_string()), host.to_string())
                 })
                 .collect()
         })
@@ -2258,22 +2207,19 @@ mod tests {
     }
 
     #[test]
-    fn a_page_shortcut_is_made_read_and_kept_to_the_web() {
-        let text = link_file_text("Restoring a \nHeathkit", "https://example.com/sb-102");
-        assert!(!text.contains("\n\n") && text.contains("Name=Restoring a Heathkit"), "{text}");
-        assert_eq!(
-            link_entry(&text),
-            Some(("Restoring a Heathkit".into(), "https://example.com/sb-102".into(), "vergence-browser".into()))
-        );
-        // Only the web and files: anything else is no link (a launcher, asked about).
-        assert_eq!(link_entry("[Desktop Entry]\nType=Link\nName=x\nURL=javascript:alert(1)\n"), None);
-        assert_eq!(link_entry("[Desktop Entry]\nType=Application\nName=x\nURL=https://a\nExec=sh\n"), None);
-        assert_eq!(link_entry("[Other]\nType=Link\nURL=https://a\n"), None);
+    fn a_drop_s_shortcuts_are_to_pages_and_computers() {
+        let page = |u: &str| To::Page(u.into());
         // Drops: Navigate's kind with its title, else web addresses by their site; files are not pages.
         let ours = vec![(LINK_KIND.to_string(), b"https://example.com/a\nA page".to_vec())];
-        assert_eq!(dropped_links(&ours), vec![("https://example.com/a".into(), "A page".into())]);
+        assert_eq!(dropped_links(&ours), vec![(page("https://example.com/a"), "A page".into())]);
         let list = vec![("text/uri-list".to_string(), b"file:///home/a/x.pdf\r\nhttps://example.org/b\r\n".to_vec())];
-        assert_eq!(dropped_links(&list), vec![("https://example.org/b".into(), "example.org".into())]);
+        assert_eq!(dropped_links(&list), vec![(page("https://example.org/b"), "example.org".into())]);
+        let computer = |v: &[u8]| dropped_links(&[(COMPUTER_KIND.to_string(), v.to_vec())]);
+        assert_eq!(
+            computer(b"user@kepler.example"),
+            vec![(To::Computer("user@kepler.example".into()), "kepler".into())]
+        );
+        assert!(computer(b"-oProxyCommand=x").is_empty() && computer(b"a b").is_empty());
     }
 
     /// A desktop of its own folder, with these files, and no fixed icons.

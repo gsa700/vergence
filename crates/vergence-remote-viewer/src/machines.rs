@@ -14,16 +14,22 @@
 
 use std::path::PathBuf;
 
+use vergence_types::shortcut::{self, To, destination as sane};
+use vergence_ui::MenuLine;
+
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, choice, column, field, label, panel,
-    row, rule, scroll, space,
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, choice, column, field, label,
+    panel, row, rule, scroll, space,
 };
 
-const APP_ID: &str = "vergence-remote-viewer";
+pub const APP_ID: &str = "vergence-remote-viewer";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Open(String),
+    /// A right click on a computer; and it pulled away.
+    Menu(String),
+    Drag(String),
     Remove(String),
     Typed(String),
     Add,
@@ -32,6 +38,13 @@ pub enum Msg {
     Desktop(String, usize),
     /// Its picture: sharp or light, by its place in [`PICTURES`].
     Picture(String, usize),
+}
+
+/// The lines of a computer's menu.
+mod cmd {
+    pub const OPEN: u32 = 1;
+    pub const SHORTCUT: u32 = 2;
+    pub const REMOVE: u32 = 3;
 }
 
 /// The fixed desktop sizes offered.
@@ -50,6 +63,9 @@ pub struct Machines {
     /// Hosts from ~/.ssh/config not on the list yet.
     offered: Vec<String>,
     notice: Option<String>,
+    /// Where a right press was, and whose menu it opened.
+    right_at: (f32, f32),
+    chosen: Option<String>,
 }
 
 fn list_path() -> Option<PathBuf> {
@@ -94,12 +110,12 @@ pub fn keep_sound(host: &str, on: bool) {
 /// else with a computer on the list, and with no other (the person may be at
 /// someone else's computer, where nothing is to be left behind).
 pub fn clipboard_of(host: &str) -> bool {
-    chosen(CLIPBOARD, host).unwrap_or_else(|| list().iter().any(|h| h == host))
+    chosen(CLIPBOARD, host).unwrap_or_else(|| listed(host))
 }
 
 /// Kept for a computer on the list only.
 pub fn keep_clipboard(host: &str, on: bool) {
-    if list().iter().any(|h| h == host) {
+    if listed(host) {
         keep_choice(CLIPBOARD, host, on);
     }
 }
@@ -143,6 +159,11 @@ fn write_choices(file: &str, all: &[(String, bool)]) {
     }
 }
 
+/// Whether `host` is on the list, as it is written there.
+pub fn listed(host: &str) -> bool {
+    list().iter().any(|h| h == host)
+}
+
 /// The computers on the list.
 fn list() -> Vec<String> {
     list_path()
@@ -175,15 +196,6 @@ fn ssh_hosts() -> Vec<String> {
     out
 }
 
-/// An SSH destination worth keeping: no spaces, no option-like start, no
-/// shell's characters (it goes to ssh after `--`, never to a shell).
-fn sane(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 255
-        && !host.starts_with('-')
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || "@.-_:[]".contains(c))
-}
-
 impl Machines {
     pub fn new() -> Machines {
         let mut m = Machines {
@@ -193,9 +205,31 @@ impl Machines {
             typed: String::new(),
             offered: Vec::new(),
             notice: None,
+            right_at: (0.0, 0.0),
+            chosen: None,
         };
         m.offer();
         m
+    }
+
+    pub fn with_notice(words: &str) -> Machines {
+        Machines { notice: Some(words.into()), ..Machines::new() }
+    }
+
+    /// An icon for `host` on the desktop, unless one is there.
+    fn shortcut(&mut self, host: &str) {
+        let dir = vergence_widgets::files::user_dirs().into_iter().find(|(n, _)| n == "Desktop").map(|(_, p)| p);
+        let Some(dir) = dir.or_else(|| Some(vergence_widgets::files::home()?.join("Desktop"))) else { return };
+        let to = To::Computer(host.to_string());
+        self.notice = Some(match shortcut::found(&dir, &to) {
+            Some(there) => format!("{host} is on the desktop already, as “{}”.", there.name),
+            None => match std::fs::create_dir_all(&dir)
+                .and_then(|()| shortcut::make(&dir, &shortcut::short_name(host), &to))
+            {
+                Ok(file) => format!("“{}” is on the desktop now.", file.trim_end_matches(".desktop")),
+                Err(e) => format!("The shortcut could not be made: {e}"),
+            },
+        });
     }
 
     fn offer(&mut self) {
@@ -296,6 +330,8 @@ impl Program for Machines {
                             .look(ButtonLook::Plain)
                             .padding(Padding::hv(8.0, 10.0))
                             .on_press(Msg::Open(h.clone()))
+                            .on_menu(Msg::Menu(h.clone()))
+                            .on_drag(Msg::Drag(h.clone()))
                             .width(Length::FILL)
                             .name(format!("Open {h}")),
                         button(label("Remove").size(12.0))
@@ -379,9 +415,43 @@ impl Program for Machines {
             .height(Length::FILL)
     }
 
+    fn saw(&mut self, input: &Input) {
+        if let Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } = input {
+            self.right_at = (*x, *y);
+        }
+    }
+
+    fn command(&mut self, id: u32, window: &mut Window) {
+        let Some(host) = self.chosen.take() else { return };
+        match id {
+            cmd::OPEN => self.update(Msg::Open(host), window),
+            cmd::SHORTCUT => self.shortcut(&host),
+            cmd::REMOVE => self.update(Msg::Remove(host), window),
+            _ => {}
+        }
+    }
+
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
-            Msg::Open(host) => window.open_window(Box::new(crate::session::Viewer::new(&host))),
+            Msg::Open(host) => {
+                if !crate::door::knock(&host) {
+                    window.open_window(Box::new(crate::session::Viewer::new(&host)));
+                }
+            }
+            Msg::Menu(host) => {
+                self.chosen = Some(host);
+                let lines = vec![
+                    MenuLine::item(cmd::OPEN, "Open", ""),
+                    MenuLine::item(cmd::SHORTCUT, "Add to Desktop", ""),
+                    MenuLine::Separator,
+                    MenuLine::item(cmd::REMOVE, "Remove", ""),
+                ];
+                window.menu(self.right_at.0, self.right_at.1, lines);
+            }
+            Msg::Drag(host) => {
+                let label = shortcut::short_name(&host);
+                window.start_drag(&label, vec![(shortcut::COMPUTER_KIND.into(), host.into_bytes())]);
+            }
             Msg::Remove(host) => {
                 self.list.retain(|h| *h != host);
                 self.save();
