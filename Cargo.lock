@@ -2620,6 +2620,7 @@ dependencies = [
  "vergence-scene",
  "vergence-sound",
  "vergence-text",
+ "vergence-types",
  "vergence-ui",
  "vergence-widgets",
 ]

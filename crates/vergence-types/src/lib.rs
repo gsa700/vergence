@@ -24,6 +24,7 @@
 
 pub mod origin;
 pub mod sha256;
+pub mod shortcut;
 pub mod table;
 
 use std::path::{Path, PathBuf};

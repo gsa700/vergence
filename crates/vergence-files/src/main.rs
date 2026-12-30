@@ -456,7 +456,32 @@ pub(crate) fn start(cmd: &mut std::process::Command) -> std::io::Result<()> {
 }
 
 pub(crate) fn open_files(paths: &[PathBuf]) -> Result<(), String> {
-    open_files_with(paths, None)
+    // A shortcut's file is not what is opened, but what it is to.
+    let (mut files, mut failed) = (Vec::new(), Vec::new());
+    for p in paths {
+        match vergence_types::shortcut::read(p) {
+            Some(s) => failed.extend(open_shortcut(p, &s).err()),
+            None => files.push(p.clone()),
+        }
+    }
+    if !files.is_empty() {
+        failed.extend(open_files_with(&files, None).err());
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Opens what the shortcut in the file `path` is to: a page in Navigate, a
+/// computer in Vergence Remote, which reads the file itself (and asks about a
+/// computer that is not on its list).
+pub(crate) fn open_shortcut(path: &std::path::Path, s: &vergence_types::shortcut::Shortcut) -> Result<(), String> {
+    use vergence_types::shortcut::To;
+    match &s.to {
+        To::Page(url) => start(std::process::Command::new("vergence-browser").arg(url))
+            .map_err(|e| format!("Navigate could not be started: {e}")),
+        // By the server: it knows then that the person asked for the window,
+        // also for one that is open already.
+        To::Computer(_) => open_files_with(&[path.to_path_buf()], Some("vergence-remote-viewer")),
+    }
 }
 
 /// Opens files with this application (a desktop id), or each with the one

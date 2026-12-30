@@ -91,6 +91,8 @@ fn older(host: &str) -> String {
 
 pub struct Viewer {
     host: String,
+    /// Where another start for this computer asks for this window.
+    door: Option<crate::door::Door>,
     session: Option<Session>,
     waker: Option<Waker>,
     /// The picture as tiles (columns x rows), its size in pixels.
@@ -203,13 +205,15 @@ impl Viewer {
     /// A window for a session with `host` (an SSH destination, or "localhost").
     pub fn new(host: &str) -> Viewer {
         let (size, sharp) = (crate::machines::desktop_of(host), !crate::machines::light_of(host));
-        Viewer::with_command(host, vergence_remote::client::command_for(host, size, sharp))
+        let command = vergence_remote::client::command_for(host, size, sharp);
+        Viewer { door: crate::door::Door::open(host), ..Viewer::with_command(host, command) }
     }
 
     /// A window for a session through `command` (tests: a stand-in host).
     pub fn with_command(host: &str, command: Vec<String>) -> Viewer {
         let view_only = host == "localhost";
         Viewer {
+            door: None,
             command,
             view_only,
             bar_said: None,
@@ -655,10 +659,23 @@ impl App for Viewer {
     }
 
     fn waker(&mut self, waker: Waker) {
+        if let Some(d) = &self.door {
+            d.waker(waker.clone());
+        }
         self.waker = Some(waker);
     }
 
     fn woken(&mut self, window: &mut Window) {
+        if self.door.as_ref().is_some_and(crate::door::Door::wanted) {
+            window.activate();
+            // Opened again: one that has ended connects again.
+            let ended = |s: &Session| s.shared.lock().is_ok_and(|sh| matches!(sh.state, State::Ended(_)));
+            if self.session.as_ref().is_some_and(ended) {
+                self.connect_again(window);
+                self.again = false;
+                window.redraw();
+            }
+        }
         // The host's own name, once its Welcome came, in the title.
         let title = self.title();
         if title != self.titled {
