@@ -73,12 +73,7 @@ pub fn parse(text: &str) -> Option<Shortcut> {
         }
     }
     let url = url.filter(|_| link)?;
-    let to = match url.strip_prefix(REMOTE) {
-        Some(host) if destination(host) => To::Computer(host.to_string()),
-        Some(_) => return None,
-        None if ["https://", "http://", "file:///"].iter().any(|s| url.starts_with(s)) => To::Page(url.clone()),
-        None => return None,
-    };
+    let to = To::from_address(&url)?;
     let name: String = name.unwrap_or(url).chars().filter(|c| !c.is_control()).take(120).collect();
     let icon = icon.filter(|i| !i.is_empty()).unwrap_or_else(|| to.icon().into());
     Some(Shortcut { name, to, icon })
@@ -94,6 +89,24 @@ pub fn read(path: &Path) -> Option<Shortcut> {
 }
 
 impl To {
+    /// The place as a file's `URL` has it.
+    pub fn address(&self) -> String {
+        match self {
+            To::Page(url) => url.clone(),
+            To::Computer(host) => format!("{REMOTE}{host}"),
+        }
+    }
+
+    pub fn from_address(url: &str) -> Option<To> {
+        match url.strip_prefix(REMOTE) {
+            Some(host) => destination(host).then(|| To::Computer(host.to_string())),
+            None => ["https://", "http://", "file:///"]
+                .iter()
+                .any(|s| url.starts_with(s))
+                .then(|| To::Page(url.to_string())),
+        }
+    }
+
     fn icon(&self) -> &'static str {
         match self {
             To::Page(_) => "vergence-browser",
@@ -104,12 +117,8 @@ impl To {
     /// The file's text for a shortcut there.
     fn text(&self, name: &str) -> String {
         let one_line = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
-        let (scheme, address) = match self {
-            To::Page(url) => ("", url),
-            To::Computer(host) => (REMOTE, host),
-        };
-        let (name, address, icon) = (one_line(name), one_line(address), self.icon());
-        format!("[Desktop Entry]\nType=Link\nName={name}\nURL={scheme}{address}\nIcon={icon}\n")
+        let (name, address, icon) = (one_line(name), one_line(&self.address()), self.icon());
+        format!("[Desktop Entry]\nType=Link\nName={name}\nURL={address}\nIcon={icon}\n")
     }
 }
 
