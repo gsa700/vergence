@@ -32,11 +32,19 @@ pub const NOTE_MOST: usize = 16 << 10;
 
 pub type Id = [u8; 16];
 
+/// What an entry is for. The numbers are in people's files.
+pub mod kind {
+    pub const WEB: u16 = 1;
+    pub const MACHINE: u16 = 2;
+    pub const KEY_PASSPHRASE: u16 = 3;
+    pub const NOTE: u16 = 4;
+}
+
 /// One line of the list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     pub id: Id,
-    /// vergence_keys::kind's numbers.
+    /// One of [kind]'s, or another version's.
     pub kind: u16,
     pub name: String,
     pub place: String,

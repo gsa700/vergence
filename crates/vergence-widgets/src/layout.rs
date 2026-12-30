@@ -55,6 +55,7 @@ pub(crate) enum What<M> {
         dim: bool,
         /// Its whole text, when it was cut and shows that in a tip.
         whole: Option<String>,
+        untold: bool,
     },
     Panel {
         fill: Option<Color>,
@@ -88,6 +89,7 @@ pub(crate) enum What<M> {
         value: String,
         placeholder: String,
         secret: bool,
+        seen: bool,
         autofocus: bool,
         on_input: Option<Box<dyn Fn(String) -> M>>,
         on_submit: Option<M>,
@@ -727,7 +729,10 @@ impl Layout<'_> {
                     };
                 }
                 let size = l.size.map_or(self.text_size, |s| vergence_look::text_size(s, self.factor));
-                push(out, What::Label { lines, size, weight: l.weight, color: l.color, dim: l.dim, whole });
+                push(
+                    out,
+                    What::Label { lines, size, weight: l.weight, color: l.color, dim: l.dim, whole, untold: l.untold },
+                );
             }
             Kind::Panel { child, padding, fill, edge, radius, align_x, align_y, clip } => {
                 push(out, What::Panel { fill, edge, radius, clip });
@@ -840,7 +845,7 @@ impl Layout<'_> {
             Kind::Slider { min, max, step, value, marks, stops, colors, on_change, on_release } => {
                 push(out, What::Slider { min, max, step, value, marks, stops, colors, on_change, on_release })
             }
-            Kind::Field { value, placeholder, secret, autofocus, on_input, on_submit, bare, search } => {
+            Kind::Field { value, placeholder, secret, seen, autofocus, on_input, on_submit, bare, search } => {
                 let baseline = self.field_baseline(rect.h);
                 push(
                     out,
@@ -848,6 +853,7 @@ impl Layout<'_> {
                         value,
                         placeholder,
                         secret,
+                        seen,
                         autofocus,
                         on_input,
                         on_submit,

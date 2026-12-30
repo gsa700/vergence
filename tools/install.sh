@@ -14,7 +14,7 @@
 #   cargo build --release
 #
 # What goes where (PREFIX=/usr/local):
-#   bin/vergence-server, vergence-term, vergence-term-keeper (holds its shells), vergence-settings, vergence-calc, vergence-quit, vergence-transfers, vergence-hw, vergence-disks, vergence-edit, vergence-closeup, vergence-reader, vergence-files, vergence-screenshot, vergence-open, vbus, vtile, vweb, vagent, vergence-browser (Navigate), vergence-agent-mcp, vnative, vsound, vshell, vergence-remote (SSH runs it for Vergence Remote), vergence-remote-probe, vergence-remote-viewer, vergence-calibrate and vergence-meter (screens and the colorimeter), vergence-albumwall, vergence-marginal, vergence-deadwax, vctl   the programs
+#   bin/vergence-server, vergence-term, vergence-term-keeper (holds its shells), vergence-settings, vergence-calc, vergence-quit, vergence-transfers, vergence-passwords, vergence-hw, vergence-disks, vergence-edit, vergence-closeup, vergence-reader, vergence-files, vergence-screenshot, vergence-open, vbus, vtile, vweb, vagent, vergence-browser (Navigate), vergence-agent-mcp, vnative, vsound, vshell, vergence-remote (SSH runs it for Vergence Remote), vergence-remote-probe, vergence-remote-viewer, vergence-calibrate and vergence-meter (screens and the colorimeter), vergence-albumwall, vergence-marginal, vergence-deadwax, vctl   the programs
 #   bin/vergence-session                     the session launcher (tools/vergence-session)
 #   bin/vergence -> vergence-session         start the session from a text console
 #   sbin/vergence-setup                      the system setup, run once as root (install.sh runs it with --yes)
@@ -104,8 +104,8 @@ applications=$destdir$prefix/share/applications
 icons=$destdir$prefix/share/icons/hicolor/scalable/apps
 docs=$destdir$prefix/share/doc/vergence       # license and notices (the settings app's About page names it)
 docfiles="LICENSE-APACHE LICENSE-GPL THIRD-PARTY-NOTICES.md"
-programs="vergence-server vergence-term vergence-term-keeper vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-calibrate vergence-meter vergence-albumwall vergence-player vergence-marginal vergence-deadwax vergence-transfers"
-tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall vergence-player vergence-marginal vergence-deadwax vergence-browser vergence-remote-viewer vergence-transfers"
+programs="vergence-server vergence-term vergence-term-keeper vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-calibrate vergence-meter vergence-albumwall vergence-player vergence-marginal vergence-deadwax vergence-transfers vergence-passwords"
+tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall vergence-player vergence-marginal vergence-deadwax vergence-browser vergence-remote-viewer vergence-transfers vergence-passwords"
 libexec=$destdir$prefix/libexec/vergence
 sbin=$destdir$prefix/sbin
 words=$destdir$prefix/share/vergence/words
@@ -226,6 +226,9 @@ done
 # The dock's apps button (the Vergence tile): for any icon theme, by hicolor.
 install -m 644 "$root/data/icons/vergence-apps.svg" "$icons/vergence-apps.svg"
 for p in $programs; do install -m 755 "$release/$p" "$bin/$p"; done
+# It shows secrets: a program that cannot be read cannot be traced or dumped by
+# the account that runs it.
+chmod 711 "$bin/vergence-passwords"
 # vdm, VDM's root daemon (VDM milestone 1): it checks the lock
 # screen's password for the account that asks, and always runs (question 3).
 [ -x "$release/vdm" ] || { echo "install.sh: $release/vdm is missing; run cargo build --release first" >&2; exit 1; }

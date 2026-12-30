@@ -394,7 +394,9 @@ limit.
   and the machine's half of the key, down a private channel (vergence-dm's
   `keys.rs`). The server tells it whether the desk is locked
   (`passwords.rs`); `rules.rs` in vergence-keys says when the store may be
-  used. Two rules: a login or a lock never waits for it or fails because of
+  used. The window (vergence-passwords) gets a list of names, and each
+  password only after a yes of its own at the elevation prompt; the recovery key
+  is shown in that prompt alone, never to a program. Two rules: a login or a lock never waits for it or fails because of
   it, and whatever is not expected closes the store. When it is closed,
   `keys.open` asks for the password at the elevation prompt. A session with no
   monitors has none yet.
@@ -492,6 +494,7 @@ of its entry file saying what it is for and where to start.
 | vergence-calc | Calculator with exact decimal arithmetic | `src/main.rs`, `src/lib.rs` |
 | vergence-quit | Force Quit | `src/main.rs` |
 | vergence-transfers | Transfers: every copy and download of the session in one window, with Pause and Cancel; the list and each drive's turns are the server's (its `transfers.rs`), the work each program's own (FileView's `report.rs`, the web service's `landing.rs`) | `src/main.rs` |
+| vergence-passwords | Passwords: the window to the saved passwords. A private window that asks vergence-keys for one secret at a time, each with a yes at the server's prompt, and lets go of it after half a minute | `src/lib.rs`, `src/model.rs`, `src/view.rs` |
 | vergence-hw | System Monitor: the machine and what runs on it (graphs, processes) | `src/main.rs` |
 
 **Helpers and file formats**
@@ -507,7 +510,7 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-diskfmt | GPT, MBR, FAT32 and exFAT writers: they write and seek, and never open a device or take a path | `src/lib.rs` |
-| vergence-keys | The store of saved passwords: its file format, the sealing (libsodium, called from here only), the recovery key, saves that leave a whole store at every moment, and the service that holds the open store. No window shows it yet | `src/lib.rs`, `src/store.rs`, `src/rules.rs`, `src/bin/vergence-keys/main.rs` |
+| vergence-keys | The store of saved passwords: its file format, the sealing (libsodium, called from here only), the recovery key, saves that leave a whole store at every moment, and the service that holds the open store. Its window is vergence-passwords | `src/lib.rs`, `src/store.rs`, `src/rules.rs`, `src/bin/vergence-keys/main.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
 | vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
 | vergence-markdown | Markdown read into a document tree (CommonMark and GitHub's tables, task lists, strikethrough, autolinks), each block with its source lines; draws nothing | `src/lib.rs` |

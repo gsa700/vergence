@@ -136,6 +136,9 @@ pub struct AreaOptions {
     /// Spaces, tabs, line ends and no-break spaces shown as faint marks
     /// (editor milestone 3); marks on the screen only, never in the text.
     pub invisibles: bool,
+    /// The text is a secret, shown: nothing of it is copied, told to an
+    /// agent, or looked up in the dictionary ([`crate::Element::untold`]).
+    pub untold: bool,
 }
 
 /// Characters that take no room and change how text reads (zero-width
@@ -173,6 +176,7 @@ impl Default for AreaOptions {
             line_spacing: None,
             syntax: None,
             invisibles: false,
+            untold: false,
         }
     }
 }
@@ -1846,7 +1850,7 @@ impl Doc {
                     e.moved = true;
                 }
                 Some(c @ ('c' | 'x')) => {
-                    if selected {
+                    if selected && !self.options.untold {
                         e.copy = Some(self.buffer.slice(a, b));
                         if c == 'x' && editable {
                             self.edit(a, b, "", Kind::Other);
@@ -1981,7 +1985,7 @@ impl Doc {
             }
             Action::Cut | Action::Copy => {
                 let (a, b) = self.selection();
-                if a != b {
+                if a != b && !self.options.untold {
                     e.copy = Some(self.buffer.slice(a, b));
                     if action == Action::Cut && editable {
                         self.edit(a, b, "", Kind::Other);
@@ -2053,6 +2057,7 @@ impl Doc {
         let selected = self.caret != self.anchor;
         let editable = self.options.editable;
         let spelling = !words.is_empty();
+        let untold = self.options.untold;
         let mut add = |label: &str, act: Action, on: bool, key: &'static str| {
             words.push(label.into());
             actions.push(act);
@@ -2065,8 +2070,8 @@ impl Doc {
         add("Undo", Action::Undo, editable && self.history.can_undo(), "Ctrl+Z");
         add("Redo", Action::Redo, editable && self.history.can_redo(), "Ctrl+Shift+Z");
         add("", Action::Line, false, "");
-        add("Cut", Action::Cut, selected && editable, "Ctrl+X");
-        add("Copy", Action::Copy, selected, "Ctrl+C");
+        add("Cut", Action::Cut, selected && editable && !untold, "Ctrl+X");
+        add("Copy", Action::Copy, selected && !untold, "Ctrl+C");
         add("Paste", Action::Paste, editable, "Ctrl+V");
         add("", Action::Line, false, "");
         add("Select all", Action::SelectAll, true, "Ctrl+A");
@@ -2127,7 +2132,7 @@ impl Doc {
 
     /// The word spelled wrong at `p`, if any: where it starts and ends, and it.
     fn misspelled_at(&self, p: Pos) -> Option<(Pos, Pos, String)> {
-        if !self.options.spell {
+        if !self.options.spell || self.options.untold {
             return None;
         }
         let sp = vergence_spell::speller()?;
@@ -2639,8 +2644,11 @@ impl Doc {
             widest = widest.max(s.width);
             if y + h > r.y {
                 // The words spelled wrong, less those let be and the one being typed.
-                let mut bad: Vec<(usize, usize)> =
-                    if self.options.spell { self.spelled_wrong(i).to_vec() } else { Vec::new() };
+                let mut bad: Vec<(usize, usize)> = if self.options.spell && !self.options.untold {
+                    self.spelled_wrong(i).to_vec()
+                } else {
+                    Vec::new()
+                };
                 if !self.ignored.is_empty() {
                     let line = self.buffer.line(i);
                     bad.retain(|(a, b)| !self.ignored.contains(&line[*a..*b]));

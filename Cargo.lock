@@ -2445,6 +2445,7 @@ dependencies = [
 name = "vergence-keys"
 version = "0.7.1"
 dependencies = [
+ "vergence-dm",
  "vergence-fuzz",
 ]
 
@@ -2495,6 +2496,16 @@ version = "0.7.1"
 [[package]]
 name = "vergence-options"
 version = "0.7.1"
+
+[[package]]
+name = "vergence-passwords"
+version = "0.7.1"
+dependencies = [
+ "vergence-dm",
+ "vergence-protocol",
+ "vergence-ui",
+ "vergence-widgets",
+]
 
 [[package]]
 name = "vergence-pdf"

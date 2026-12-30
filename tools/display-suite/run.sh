@@ -63,6 +63,8 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vwebview || exit 2
 # The toolkit's shared parts in one window (uniformity milestone 1).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vparts || exit 2
+# The Passwords window over a stand-in for its service (372-passwords-window).
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-passwords --example passwords-stand-in || exit 2
 # Markdown drawn by the toolkit's document view (206-markdown-view).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vmarkdown || exit 2
 # The toolkit's part chooser by itself (134-part-chooser).

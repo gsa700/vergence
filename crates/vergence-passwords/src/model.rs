@@ -1,0 +1,659 @@
+//! What the window knows, and what becomes of it: no window in here, and no
+//! waiting. What is to be done outside comes out as [Effect]s.
+
+use crate::link::News;
+use crate::made::{self, Recipe};
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Part, Put, ToService, kind};
+use vergence_dm::keys::{Purpose, Refusal, State};
+use vergence_dm::secret::Wiping;
+use vergence_widgets::{AreaOptions, TextDoc};
+
+/// How long a secret stays in the window.
+pub const SHOWN: Duration = Duration::from_secs(30);
+
+pub enum Effect {
+    Copy(Wiping),
+    /// Asks vdm to open the store: it waits for the person, so not here.
+    Unlock,
+}
+
+/// What the whole window is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// Nothing is known yet.
+    Waiting,
+    NoService,
+    /// The service, or vdm, is from before an update.
+    Old,
+    NotHere,
+    /// The store, where it is not open.
+    Store(State),
+    List,
+}
+
+enum Asked {
+    /// The list from there on.
+    List,
+    Put,
+    Remove,
+    SetUp,
+    Secret(Id, Purpose),
+}
+
+/// An entry's secrets, for a while.
+pub struct Shown {
+    pub password: Option<String>,
+    pub note: Option<String>,
+    pub until: Instant,
+}
+
+fn wipe(t: &mut String) {
+    drop(Wiping(std::mem::take(t).into_bytes()));
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        [&mut self.password, &mut self.note].into_iter().flatten().for_each(wipe);
+    }
+}
+
+/// An entry being written, a new one or one that is there.
+pub struct Form {
+    pub id: Option<Id>,
+    pub kind: u16,
+    pub name: String,
+    pub place: String,
+    pub user: String,
+    /// None: as it was, which the window does not know.
+    pub password: Option<String>,
+    pub note: Option<TextDoc>,
+    had: (bool, bool),
+    pub recipe: Recipe,
+    /// The password is one made here, and made again as the recipe changes.
+    pub made: bool,
+    pub saving: bool,
+    /// Something was typed.
+    pub touched: bool,
+    pub error: String,
+}
+
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.password.iter_mut().for_each(wipe);
+        if let Some(note) = &self.note {
+            note.borrow_mut().set_text("");
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Typed {
+    Kind(u16),
+    Name(String),
+    Place(String),
+    User(String),
+    Password(String),
+    Note,
+    /// The password is to be another, and one is made.
+    Make,
+    ReplaceNote,
+    Length(u8),
+    Letters,
+    Digits,
+    Symbols,
+}
+
+impl Form {
+    fn new() -> Form {
+        let mut f = Form {
+            id: None,
+            kind: kind::WEB,
+            name: String::new(),
+            place: String::new(),
+            user: String::new(),
+            password: None,
+            note: Some(note("")),
+            had: (false, false),
+            recipe: Recipe::default(),
+            made: false,
+            saving: false,
+            touched: false,
+            error: String::new(),
+        };
+        f.make();
+        f
+    }
+
+    fn make(&mut self) {
+        match made::password(&self.recipe) {
+            Some(p) => {
+                self.password.iter_mut().for_each(wipe);
+                self.password = Some(p);
+                self.made = true;
+            }
+            None => self.error = "No password could be made. Type one.".into(),
+        }
+    }
+
+    fn typed(&mut self, t: Typed) {
+        self.error.clear();
+        self.touched = true;
+        let mut recipe = self.recipe;
+        match t {
+            Typed::Kind(k) => self.kind = k,
+            Typed::Name(t) => self.name = t,
+            Typed::Place(t) => self.place = t,
+            Typed::User(t) => self.user = t,
+            Typed::Password(t) => {
+                self.password.iter_mut().for_each(wipe);
+                self.password = Some(t);
+                self.made = false;
+            }
+            Typed::Note => {}
+            Typed::Make => self.make(),
+            Typed::ReplaceNote => self.note = Some(note("")),
+            Typed::Length(n) => recipe.length = n,
+            Typed::Letters => recipe.letters ^= true,
+            Typed::Digits => recipe.digits ^= true,
+            Typed::Symbols => recipe.symbols ^= true,
+        }
+        // The last kind stays: there would be nothing to make one of.
+        if recipe != self.recipe && !recipe.is_empty() {
+            self.recipe = recipe;
+            if self.made {
+                self.make();
+            }
+        }
+    }
+
+    /// What is sent, or what is wrong with it.
+    fn put(&self) -> Result<Put, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Give it a name first.".into());
+        }
+        let edit = |t: Option<Wiping>, had: bool| match t {
+            None => Edit::Keep,
+            Some(t) if t.is_empty() => {
+                if had {
+                    Edit::Clear
+                } else {
+                    Edit::Keep
+                }
+            }
+            Some(t) => Edit::Set(t),
+        };
+        let p = Put {
+            id: self.id,
+            kind: self.kind,
+            name: name.into(),
+            place: self.place.trim().into(),
+            user: self.user.trim().into(),
+            password: edit(self.password.as_ref().map(|p| Wiping(p.clone().into_bytes())), self.had.0),
+            note: edit(self.note.as_ref().map(|n| Wiping(n.borrow().text().into_bytes())), self.had.1),
+        };
+        let long = |e: &Edit, most| matches!(e, Edit::Set(b) if b.len() > most);
+        let what = [
+            (p.name.len() > window::NAME_MOST, "name"),
+            (p.place.len() > window::PLACE_MOST, "address"),
+            (p.user.len() > window::USER_MOST, "user name"),
+            (long(&p.password, window::PASSWORD_MOST), "password"),
+            (long(&p.note, window::NOTE_MOST), "note"),
+        ];
+        match what.iter().find(|(over, _)| *over) {
+            Some((_, what)) => Err(format!("The {what} is too long to keep.")),
+            None => Ok(p),
+        }
+    }
+}
+
+/// A note to write in, told to nobody.
+fn note(text: &str) -> TextDoc {
+    TextDoc::with_options(
+        text,
+        AreaOptions {
+            font: "sans-serif".into(),
+            line_numbers: false,
+            current_line: false,
+            complete: false,
+            spell: false,
+            untold: true,
+            ..Default::default()
+        },
+    )
+}
+
+/// A website's address as one to open: of the web, and nothing else a program
+/// would be started for.
+pub fn web_link(place: &str) -> Option<String> {
+    let place = place.trim();
+    let lower = place.to_ascii_lowercase();
+    let web = lower.starts_with("https://") || lower.starts_with("http://");
+    // A name alone, as people write it.
+    let bare = !place.contains(':') && place.contains('.') && !place.starts_with(['-', '/', '.']);
+    let clean = !place.contains(char::is_whitespace);
+    if web && clean { Some(place.into()) } else { (bare && clean).then(|| format!("https://{place}")) }
+}
+
+/// This window's secret copy, as the server tells of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Copied {
+    No,
+    Sent,
+    There,
+}
+
+#[derive(Default)]
+struct Coming {
+    number: u32,
+    counter: u64,
+    entries: Vec<Entry>,
+}
+
+pub struct Model {
+    out: Option<UnixStream>,
+    numbers: u32,
+    asked: HashMap<u32, Asked>,
+    effects: Vec<Effect>,
+    /// The service has said that this is the window.
+    greeted: bool,
+    page: Page,
+    pub read_only: bool,
+    /// By name, whatever the order in the store.
+    pub list: Vec<Entry>,
+    coming: Coming,
+    /// The list has come once since the store opened.
+    pub listed: bool,
+    pub chosen: Option<Id>,
+    pub search: String,
+    pub shown: Option<Shown>,
+    pub form: Option<Form>,
+    /// The last thing that happened, in a line.
+    pub note: String,
+    copied: Copied,
+    /// vdm is asked to open the store.
+    unlocking: bool,
+}
+
+impl Model {
+    pub fn new() -> Model {
+        Model {
+            out: None,
+            numbers: 0,
+            asked: HashMap::new(),
+            effects: Vec::new(),
+            greeted: false,
+            page: Page::Waiting,
+            read_only: false,
+            list: Vec::new(),
+            coming: Coming::default(),
+            listed: false,
+            chosen: None,
+            search: String::new(),
+            shown: None,
+            form: None,
+            note: String::new(),
+            copied: Copied::No,
+            unlocking: false,
+        }
+    }
+
+    pub fn effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn entry(&self) -> Option<&Entry> {
+        let id = self.chosen?;
+        self.list.iter().find(|e| e.id == id)
+    }
+
+    /// The person is asked something at the prompt.
+    pub fn asking(&self) -> bool {
+        self.unlocking || self.asked.values().any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp))
+    }
+
+    fn send(&mut self, m: &ToService, asked: Asked) -> u32 {
+        // 0 is for what nobody asked for.
+        self.numbers = self.numbers.checked_add(1).unwrap_or(1);
+        // An error shows as the end of the connection, on the thread that reads.
+        if let Some(out) = &mut self.out
+            && out.write_all(&m.to_bytes(self.numbers)).is_ok()
+        {
+            self.asked.insert(self.numbers, asked);
+        } else if let Some(out) = self.out.take() {
+            let _ = out.shutdown(std::net::Shutdown::Both);
+        }
+        self.numbers
+    }
+
+    /// Whatever came out of the store goes, and what was being typed.
+    fn forget(&mut self) {
+        if self.form.take().is_some_and(|f| f.touched) {
+            self.note = "The store closed, and what you were typing was not saved.".into();
+        }
+        self.shown = None;
+        self.list.clear();
+        self.listed = false;
+        self.coming = Coming::default();
+        self.asked.retain(|_, a| matches!(a, Asked::SetUp));
+        self.search.clear();
+    }
+
+    pub fn news(&mut self, n: News) {
+        match n {
+            News::Up(out) => {
+                self.out = Some(out);
+                self.greeted = false;
+                self.asked.clear();
+            }
+            News::Down => {
+                self.out = None;
+                self.asked.clear();
+                self.forget();
+                if !matches!(self.page, Page::Old | Page::NotHere) {
+                    self.page = Page::NoService;
+                }
+            }
+            News::Unlocked(error) => {
+                self.unlocking = false;
+                self.note = match error {
+                    Some(e) if e != vergence_dm::elevate::DECLINED => format!("They could not be opened: {e}"),
+                    _ => String::new(),
+                };
+            }
+            News::Said(number, m) => self.said(number, m),
+        }
+    }
+
+    /// Some time after connecting: a service of this version has said hello.
+    pub fn silent(&mut self) {
+        if self.out.is_some() && !self.greeted {
+            self.page = Page::Old;
+        }
+    }
+
+    fn said(&mut self, number: u32, m: FromService) {
+        let asked = self.asked.remove(&number);
+        match (m, asked) {
+            (FromService::Hello(window::VERSION), _) => self.greeted = true,
+            (FromService::Hello(_), _) => self.page = Page::Old,
+            (FromService::Refused { why: Refusal::NotHere, .. }, None) if number == 0 => self.page = Page::NotHere,
+            (FromService::State { state, read_only }, _) => {
+                self.read_only = read_only;
+                let open = state == State::Open;
+                if !open || self.page != Page::List {
+                    self.note.clear();
+                    self.forget();
+                }
+                self.page = if open { Page::List } else { Page::Store(state) };
+                if open {
+                    self.fetch();
+                }
+            }
+            (FromService::Page { counter, from, of, entries }, Some(Asked::List)) if number == self.coming.number => {
+                let c = &mut self.coming;
+                if from == 0 {
+                    c.counter = counter;
+                    c.entries.clear();
+                }
+                // Changed between two pages: from the start again.
+                if counter != c.counter || from as usize != c.entries.len() || (entries.is_empty() && from < of) {
+                    return self.fetch();
+                }
+                c.entries.extend(entries);
+                let have = c.entries.len() as u32;
+                if have < of {
+                    self.coming.number = self.send(&ToService::List(have), Asked::List);
+                } else {
+                    self.list = std::mem::take(&mut c.entries);
+                    self.list.sort_by_cached_key(|e| (e.name.to_lowercase(), e.id));
+                    self.listed = true;
+                    if self.entry().is_none() {
+                        self.shown = None;
+                        let first = self.sorted().next().and_then(|(_, l)| l.first().map(|e| e.id));
+                        self.chosen = first;
+                    }
+                }
+            }
+            (FromService::Done(id), Some(Asked::Put)) => {
+                self.form = None;
+                self.chosen = id;
+                self.shown = None;
+                self.note = "Saved.".into();
+                self.fetch();
+            }
+            (FromService::Done(_), Some(Asked::Remove)) => {
+                self.shown = None;
+                self.fetch();
+            }
+            (FromService::Secret { password, note }, Some(Asked::Secret(id, purpose))) => {
+                self.note.clear();
+                match purpose {
+                    Purpose::Copy => {
+                        self.effects.push(Effect::Copy(password));
+                        self.note =
+                            "Copied. It leaves the clipboard after a minute, at a lock, or when this window closes."
+                                .into();
+                        self.copied = Copied::Sent;
+                    }
+                    // Another was chosen meanwhile, or this one is being changed.
+                    _ if self.chosen != Some(id) || self.form.is_some() => {}
+                    _ => {
+                        let text = |b: &Wiping| (!b.is_empty()).then(|| String::from_utf8_lossy(b).into_owned());
+                        self.shown =
+                            Some(Shown { password: text(&password), note: text(&note), until: Instant::now() + SHOWN });
+                    }
+                }
+                // The time it was last used has changed.
+                self.fetch();
+            }
+            (FromService::Refused { why, wait }, Some(asked)) => self.refused(why, wait, &asked),
+            _ => {}
+        }
+    }
+
+    fn refused(&mut self, why: Refusal, wait: u16, asked: &Asked) {
+        let words = refusal(why, wait);
+        match asked {
+            Asked::Put => {
+                if let Some(f) = &mut self.form {
+                    f.saving = false;
+                    f.error = words;
+                }
+            }
+            // It closed meanwhile, which is said on its own.
+            Asked::List => {}
+            _ => self.note = words,
+        }
+        if why == Refusal::Gone && self.page == Page::List {
+            self.fetch();
+        }
+    }
+
+    fn fetch(&mut self) {
+        self.coming = Coming::default();
+        self.coming.number = self.send(&ToService::List(0), Asked::List);
+    }
+
+    /// The groups of the list, less those that hold nothing of what is searched.
+    pub fn sorted(&self) -> impl Iterator<Item = (&'static str, Vec<&Entry>)> {
+        let wanted = self.search.trim().to_lowercase();
+        let has = |e: &&Entry| [&e.name, &e.place, &e.user].iter().any(|t| t.to_lowercase().contains(&wanted));
+        let found: Vec<&Entry> = self.list.iter().filter(has).collect();
+        [("Websites", 0), ("Computers", 1), ("Other", 2)].into_iter().filter_map(move |(name, group)| {
+            let l: Vec<&Entry> = found.iter().copied().filter(|e| group_of(e.kind) == group).collect();
+            (!l.is_empty()).then_some((name, l))
+        })
+    }
+
+    pub fn pick(&mut self, id: Id) {
+        if self.chosen != Some(id) {
+            self.shown = None;
+            self.note.clear();
+        }
+        self.chosen = Some(id);
+    }
+
+    pub fn hide(&mut self) {
+        self.shown = None;
+    }
+
+    pub fn shown_until(&self) -> Option<Instant> {
+        self.shown.as_ref().map(|s| s.until)
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        self.shown.take_if(|s| now >= s.until);
+    }
+
+    pub fn ask_secret(&mut self, purpose: Purpose) {
+        let Some(e) = self.entry().filter(|_| !self.asking()) else { return };
+        let part = match (purpose, e.has_password, e.has_note) {
+            (Purpose::Copy, false, _) | (_, false, false) => return,
+            (Purpose::Copy, ..) | (_, true, false) => Part::Password,
+            (_, true, true) => Part::Both,
+            (_, false, true) => Part::Note,
+        };
+        let id = e.id;
+        self.note.clear();
+        self.send(&ToService::Secret { id, part, purpose }, Asked::Secret(id, purpose));
+    }
+
+    pub fn remove(&mut self, id: Id) {
+        self.note.clear();
+        self.send(&ToService::Remove(id), Asked::Remove);
+    }
+
+    pub fn add(&mut self) {
+        self.shown = None;
+        self.note.clear();
+        self.form = Some(Form::new());
+    }
+
+    pub fn edit(&mut self) {
+        let Some(e) = self.entry() else { return };
+        let mut f = Form {
+            id: Some(e.id),
+            kind: e.kind,
+            name: e.name.clone(),
+            place: e.place.clone(),
+            user: e.user.clone(),
+            // One that is not there has nothing to stay as it was.
+            password: (!e.has_password).then(String::new),
+            note: (!e.has_note).then(|| note("")),
+            had: (e.has_password, e.has_note),
+            recipe: Recipe::default(),
+            made: false,
+            saving: false,
+            touched: false,
+            error: String::new(),
+        };
+        // Shown already: it can be put right a letter at a time.
+        if let Some(s) = self.shown.take() {
+            if let Some(p) = &s.password {
+                f.password = Some(p.clone());
+            }
+            if let Some(n) = &s.note {
+                f.note = Some(note(n));
+            }
+        }
+        self.note.clear();
+        self.form = Some(f);
+    }
+
+    pub fn typed(&mut self, t: Typed) {
+        if let Some(f) = self.form.as_mut().filter(|f| !f.saving) {
+            f.typed(t);
+        }
+    }
+
+    pub fn save(&mut self) {
+        let Some(f) = self.form.as_mut().filter(|f| !f.saving) else { return };
+        match f.put() {
+            Ok(p) => {
+                f.saving = true;
+                self.send(&ToService::Put(p), Asked::Put);
+            }
+            Err(e) => f.error = e,
+        }
+    }
+
+    /// The one thing a page without a list has to do.
+    pub fn go(&mut self) {
+        if self.asking() {
+            return;
+        }
+        self.note.clear();
+        match self.page {
+            Page::Store(State::None) => {
+                self.send(&ToService::SetUp(Purpose::Make), Asked::SetUp);
+            }
+            Page::Store(State::OtherPassword) => {
+                self.send(&ToService::SetUp(Purpose::Change), Asked::SetUp);
+            }
+            Page::Store(State::Closed | State::Trouble) => {
+                self.unlocking = true;
+                self.effects.push(Effect::Unlock);
+            }
+            _ => {}
+        }
+    }
+
+    /// What is on the clipboard now: a secret, or this window's own not taken.
+    pub fn clipboard(&mut self, secret: bool, refused: bool) {
+        match self.copied {
+            Copied::Sent if refused => {
+                self.note = "It was not copied: another window has the keyboard. Copy it again.".into();
+                self.copied = Copied::No;
+            }
+            Copied::Sent if secret => self.copied = Copied::There,
+            Copied::There if !secret => {
+                self.note.clear();
+                self.copied = Copied::No;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Websites, computers, the rest.
+fn group_of(k: u16) -> u8 {
+    match k {
+        kind::WEB => 0,
+        kind::MACHINE => 1,
+        _ => 2,
+    }
+}
+
+fn refusal(why: Refusal, wait: u16) -> String {
+    let words = match why {
+        Refusal::Declined => "Not allowed.",
+        Refusal::NoAnswer => "Nobody answered.",
+        Refusal::Wait => "Not yet.",
+        Refusal::Busy => "Another question is waiting for its answer.",
+        Refusal::NotHere => "Only someone at this computer can do this.",
+        Refusal::NoPassword => {
+            "Your login asked for no password, and your passwords need one to be kept with. Log in with it once, then \
+             start again."
+        }
+        Refusal::Closed => "Your passwords closed meanwhile.",
+        Refusal::Exists => "There are passwords kept here already.",
+        Refusal::NotSaved => "It could not be written to the disk. Nothing was changed.",
+        Refusal::Gone => "This entry is not there any more, or was changed meanwhile.",
+        Refusal::ReadOnly => "A newer version wrote this file: it can be read here, and not changed.",
+        Refusal::TooBig => "There is no room for more in the file.",
+        Refusal::Trouble => "It did not work. The system's log says why.",
+    };
+    if wait > 0 { format!("{words} Ask again in {wait} seconds.") } else { words.into() }
+}
+
+#[cfg(test)]
+mod tests;

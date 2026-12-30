@@ -43,8 +43,9 @@ The order after 0.7.1:
    live from a USB stick, our own installer (LUKS2 root), which also
    decides what a base install holds.
 4. **Passwords** (passwords milestone 1): the desktop's own password store.
-   The encrypted file, and the service that opens it with the login and closes
-   it with the lock, are built; the window is next.
+   The encrypted file, the service that opens it with the login and closes
+   it with the lock, and the window are built; backup and import are next.
+   Not for real passwords before those and a security review.
 
 After those: the rest of **Disks** milestone 1 (writing an image
 to a stick, then burning one to a disc, and health behind Advanced);

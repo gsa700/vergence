@@ -1,0 +1,327 @@
+use super::*;
+use std::io::Read;
+
+struct Bench {
+    m: Model,
+    service: UnixStream,
+    counter: u64,
+}
+
+fn entry(n: u8, kind: u16, name: &str) -> Entry {
+    Entry { id: [n; 16], kind, name: name.into(), has_password: true, ..Entry::default() }
+}
+
+impl Bench {
+    fn new() -> Bench {
+        let (ours, service) = UnixStream::pair().unwrap();
+        service.set_nonblocking(true).unwrap();
+        let mut m = Model::new();
+        m.news(News::Up(ours));
+        m.news(News::Said(0, FromService::Hello(1)));
+        Bench { m, service, counter: 1 }
+    }
+
+    fn open(entries: &[Entry]) -> Bench {
+        let mut b = Bench::new();
+        b.state(State::Open);
+        b.list(entries);
+        assert_eq!(b.m.page(), Page::List);
+        b
+    }
+
+    fn state(&mut self, state: State) {
+        self.m.news(News::Said(0, FromService::State { state, read_only: false }));
+    }
+
+    /// What the window has asked, all of it.
+    fn heard(&mut self) -> Vec<(u32, ToService)> {
+        let mut all = Vec::new();
+        let _ = self.service.read_to_end(&mut all);
+        let mut rest = &all[..];
+        let mut said = Vec::new();
+        while !rest.is_empty() {
+            let len = u32::from_le_bytes(rest[1..5].try_into().unwrap()) as usize;
+            said.push(ToService::parse(&rest[5..5 + len]).unwrap());
+            rest = &rest[5 + len..];
+        }
+        said
+    }
+
+    fn one(&mut self) -> (u32, ToService) {
+        let mut all = self.heard();
+        assert_eq!(all.len(), 1, "{all:?}");
+        all.remove(0)
+    }
+
+    /// Answers one request for the list with all of it.
+    fn list(&mut self, entries: &[Entry]) {
+        let (n, ToService::List(0)) = self.one() else { panic!() };
+        self.page(n, 0, entries.len(), entries);
+    }
+
+    fn page(&mut self, n: u32, from: u32, of: usize, entries: &[Entry]) {
+        let page = FromService::Page { counter: self.counter, from, of: of as u32, entries: entries.to_vec() };
+        self.m.news(News::Said(n, page));
+    }
+
+    fn says(&mut self, n: u32, m: FromService) {
+        self.m.news(News::Said(n, m));
+    }
+}
+
+fn secret(password: &str, note: &str) -> FromService {
+    FromService::Secret { password: Wiping(password.into()), note: Wiping(note.into()) }
+}
+
+fn two() -> Vec<Entry> {
+    vec![Entry { has_note: true, ..entry(1, kind::WEB, "shop") }, entry(2, kind::MACHINE, "Office")]
+}
+
+#[test]
+fn a_list_in_pages_that_changes_on_the_way() {
+    let mut b = Bench::new();
+    b.state(State::Open);
+    let all = [entry(1, kind::NOTE, "b"), entry(2, kind::WEB, "B"), entry(3, kind::WEB, "a")];
+    let (n, ToService::List(0)) = b.one() else { panic!() };
+    b.page(n, 0, 3, &all[..1]);
+    let (n, ToService::List(1)) = b.one() else { panic!() };
+    // It changed: begun again, and an answer to the first is not taken.
+    b.counter = 2;
+    b.page(n, 1, 3, &all[1..2]);
+    let (again, ToService::List(0)) = b.one() else { panic!() };
+    b.page(n, 0, 3, &all);
+    assert!(b.m.list.is_empty());
+    b.page(again, 0, 3, &all[..2]);
+    let (n, ToService::List(2)) = b.one() else { panic!() };
+    b.page(n, 2, 3, &all[2..]);
+    let names: Vec<_> = b.m.sorted().map(|(g, l)| (g, l.iter().map(|e| e.name.as_str()).collect::<Vec<_>>())).collect();
+    assert_eq!(names, [("Websites", vec!["a", "B"]), ("Other", vec!["b"])]);
+    assert_eq!(b.m.entry().unwrap().name, "a", "the first is chosen");
+    b.m.search = " B ".into();
+    assert_eq!(b.m.sorted().map(|(_, l)| l.len()).sum::<usize>(), 2);
+    assert!(b.heard().is_empty());
+}
+
+#[test]
+fn a_shown_secret_goes_by_itself() {
+    let mut b = Bench::open(&two());
+    b.m.pick([1; 16]);
+    b.m.ask_secret(Purpose::Show);
+    let (n, m) = b.one();
+    assert_eq!(m, ToService::Secret { id: [1; 16], part: Part::Both, purpose: Purpose::Show });
+    assert!(b.m.asking() && b.m.shown.is_none());
+    // Not twice.
+    b.m.ask_secret(Purpose::Show);
+    assert!(b.heard().is_empty());
+    b.says(n, secret("p", "n"));
+    b.list(&two());
+    let s = b.m.shown.as_ref().unwrap();
+    assert_eq!((s.password.as_deref(), s.note.as_deref()), (Some("p"), Some("n")));
+    b.m.tick(Instant::now() + Duration::from_secs(29));
+    assert!(b.m.shown.is_some());
+    b.m.tick(Instant::now() + SHOWN);
+    assert!(b.m.shown.is_none());
+    // Another chosen, before and after the answer.
+    for early in [true, false] {
+        b.m.pick([1; 16]);
+        b.m.ask_secret(Purpose::Show);
+        let (n, _) = b.one();
+        if early {
+            b.m.pick([2; 16]);
+        }
+        b.says(n, secret("p", "n"));
+        b.list(&two());
+        assert_eq!(b.m.shown.is_some(), !early);
+        b.m.pick([2; 16]);
+        assert!(b.m.shown.is_none());
+    }
+    // An answer nobody asked for shows nothing.
+    b.says(9999, secret("p", "n"));
+    assert!(b.m.shown.is_none());
+}
+
+#[test]
+fn a_copy_is_copied_and_not_shown() {
+    let mut b = Bench::open(&two());
+    b.m.pick([1; 16]);
+    b.m.ask_secret(Purpose::Copy);
+    let (n, m) = b.one();
+    assert_eq!(m, ToService::Secret { id: [1; 16], part: Part::Password, purpose: Purpose::Copy });
+    b.says(n, secret("p", ""));
+    let effects = b.m.effects();
+    assert!(matches!(&effects[..], [Effect::Copy(p)] if p[..] == *b"p"));
+    assert!(b.m.shown.is_none() && b.m.note.starts_with("Copied"));
+    // What was there before is told first; then ours; then that it went.
+    b.m.clipboard(false, false);
+    assert!(b.m.note.starts_with("Copied"));
+    b.m.clipboard(true, false);
+    b.m.clipboard(false, false);
+    assert_eq!(b.m.note, "");
+    let _ = b.heard();
+    // Refused, with the wait.
+    b.m.ask_secret(Purpose::Copy);
+    let (n, _) = b.one();
+    b.says(n, FromService::Refused { why: Refusal::Declined, wait: 10 });
+    assert_eq!(b.m.note, "Not allowed. Ask again in 10 seconds.");
+    assert!(b.m.effects().is_empty() && !b.m.asking());
+}
+
+#[test]
+fn a_new_entry() {
+    let mut b = Bench::open(&[]);
+    assert!(b.m.entry().is_none());
+    b.m.add();
+    let f = b.m.form.as_ref().unwrap();
+    assert!(f.made && !f.touched && f.password.as_ref().unwrap().len() == 18);
+    b.m.save();
+    assert!(b.heard().is_empty() && !b.m.form.as_ref().unwrap().error.is_empty(), "no name");
+    b.m.typed(Typed::Name(" Library ".into()));
+    b.m.typed(Typed::Length(30));
+    b.m.typed(Typed::Symbols);
+    b.m.typed(Typed::Digits);
+    b.m.typed(Typed::Letters);
+    let f = b.m.form.as_ref().unwrap();
+    assert!(f.recipe.letters && f.password.as_ref().unwrap().bytes().all(|b| b.is_ascii_alphabetic()), "the last kind");
+    let made = f.password.clone().unwrap();
+    assert_eq!(made.len(), 30);
+    b.m.save();
+    let (n, ToService::Put(p)) = b.one() else { panic!() };
+    assert_eq!((p.id, p.name.as_str(), &p.note), (None, "Library", &Edit::Keep));
+    assert_eq!(p.password, Edit::Set(Wiping(made.into())));
+    // Not twice, and nothing is typed into it now.
+    b.m.save();
+    b.m.typed(Typed::Name("x".into()));
+    assert!(b.heard().is_empty());
+    // It could not be kept: still there, to try again.
+    b.says(n, FromService::Refused { why: Refusal::NotSaved, wait: 0 });
+    assert_eq!(b.m.form.as_ref().unwrap().name, " Library ");
+    b.m.save();
+    let (n, _) = b.one();
+    b.says(n, FromService::Done(Some([7; 16])));
+    assert!(b.m.form.is_none());
+    b.list(&[entry(1, kind::WEB, "A"), entry(7, kind::WEB, "Library")]);
+    assert_eq!(b.m.entry().unwrap().name, "Library");
+}
+
+#[test]
+fn a_change_keeps_what_the_window_does_not_know() {
+    let mut b = Bench::open(&two());
+    b.m.pick([1; 16]);
+    b.m.edit();
+    b.m.typed(Typed::User("me".into()));
+    b.m.save();
+    let (_, ToService::Put(p)) = b.one() else { panic!() };
+    assert_eq!((p.id, p.password, p.note), (Some([1; 16]), Edit::Keep, Edit::Keep));
+    // Shown first: it is there to be put right. Emptied, it goes.
+    b.m.form = None;
+    b.m.ask_secret(Purpose::Show);
+    let (n, _) = b.one();
+    b.says(n, secret("p", "n"));
+    b.list(&two());
+    b.m.edit();
+    assert!(b.m.shown.is_none());
+    let f = b.m.form.as_ref().unwrap();
+    assert_eq!((f.password.as_deref(), f.note.as_ref().unwrap().borrow().text().as_str()), (Some("p"), "n"));
+    b.m.typed(Typed::Password(String::new()));
+    b.m.save();
+    let (_, ToService::Put(p)) = b.one() else { panic!() };
+    assert_eq!((p.password, p.note), (Edit::Clear, Edit::Set(Wiping(b"n".to_vec()))));
+    // One without a password has a field for it at once.
+    b.m.form = None;
+    b.m.list[0].has_password = false;
+    b.m.pick(b.m.list[0].id);
+    b.m.edit();
+    assert_eq!(b.m.form.as_ref().unwrap().password.as_deref(), Some(""));
+    let long = "x".repeat(window::PASSWORD_MOST + 1);
+    b.m.typed(Typed::Password(long));
+    b.m.save();
+    assert!(b.heard().is_empty() && b.m.form.as_ref().unwrap().error.contains("password"));
+}
+
+#[test]
+fn a_lock_takes_everything() {
+    let mut b = Bench::open(&two());
+    b.m.pick([1; 16]);
+    b.m.ask_secret(Purpose::Show);
+    let (n, _) = b.one();
+    b.says(n, secret("p", "n"));
+    b.list(&two());
+    b.m.ask_secret(Purpose::Copy);
+    let (n, _) = b.one();
+    b.state(State::Closed);
+    assert!(b.m.shown.is_none() && b.m.list.is_empty() && !b.m.asking());
+    assert_eq!((b.m.page(), b.m.note.as_str()), (Page::Store(State::Closed), ""));
+    // Late, for a store that is closed.
+    b.says(n, secret("p", ""));
+    assert!(b.m.effects().is_empty());
+    b.state(State::Open);
+    b.list(&two());
+    b.m.add();
+    b.m.typed(Typed::Name("x".into()));
+    b.state(State::Closed);
+    assert!(b.m.form.is_none() && b.m.note.contains("not saved"));
+    // Open… asks once.
+    b.m.go();
+    b.m.go();
+    assert!(matches!(b.m.effects()[..], [Effect::Unlock]) && b.m.asking());
+    b.m.news(News::Unlocked(Some(vergence_dm::elevate::DECLINED.into())));
+    assert!(!b.m.asking() && b.m.note.is_empty());
+}
+
+#[test]
+fn making_a_store_outlives_the_changes_it_brings() {
+    let mut b = Bench::new();
+    b.state(State::None);
+    b.m.go();
+    let (n, ToService::SetUp(Purpose::Make)) = b.one() else { panic!() };
+    b.m.go();
+    assert!(b.heard().is_empty());
+    b.state(State::Open);
+    b.says(n, FromService::Done(None));
+    assert!(!b.m.asking());
+    b.list(&[]);
+    b.state(State::OtherPassword);
+    b.m.go();
+    let (n, ToService::SetUp(Purpose::Change)) = b.one() else { panic!() };
+    b.says(n, FromService::Refused { why: Refusal::NoPassword, wait: 0 });
+    assert!(b.m.note.contains("no password") && !b.m.asking());
+}
+
+#[test]
+fn no_service_an_old_one_and_not_this_window() {
+    let mut b = Bench::open(&two());
+    b.m.news(News::Down);
+    assert_eq!((b.m.page(), b.m.list.len()), (Page::NoService, 0));
+    b.m.ask_secret(Purpose::Show);
+    b.m.add();
+    b.m.typed(Typed::Name("x".into()));
+    b.m.save();
+    let (ours, _service) = UnixStream::pair().unwrap();
+    b.m.news(News::Up(ours));
+    b.m.silent();
+    assert_eq!(b.m.page(), Page::Old);
+    let mut b = Bench::new();
+    b.m.silent();
+    assert_eq!(b.m.page(), Page::Waiting, "it has said hello");
+    b.says(0, FromService::Refused { why: Refusal::NotHere, wait: 0 });
+    b.m.news(News::Down);
+    assert_eq!(b.m.page(), Page::NotHere);
+}
+
+#[test]
+fn only_a_website_is_opened() {
+    for (place, link) in [
+        ("https://shop.example/a?b", Some("https://shop.example/a?b")),
+        ("HTTP://shop.example", Some("HTTP://shop.example")),
+        (" shop.example/in ", Some("https://shop.example/in")),
+        ("file:///etc/passwd", None),
+        ("javascript:alert(1)", None),
+        ("--help.x", None),
+        ("/etc/a.conf", None),
+        ("a shop.example", None),
+        ("shop", None),
+        ("", None),
+    ] {
+        assert_eq!(web_link(place).as_deref(), link, "{place}");
+    }
+}

@@ -30,6 +30,8 @@ pub struct Ask {
     others: Vec<String>,
     /// A window of its own, holding nothing ([`Ask::apart`]).
     apart: bool,
+    /// It names what its window keeps from screenshots ([`Ask::private`]).
+    private: bool,
     front: Front,
     answer: Option<Box<dyn Fn(Said)>>,
     told: bool,
@@ -89,6 +91,7 @@ impl Ask {
             save: None,
             others: Vec::new(),
             apart: false,
+            private: false,
             front: Front::default(),
             answer: None,
             told: false,
@@ -116,6 +119,13 @@ impl Ask {
     /// other window).
     pub fn apart(mut self) -> Ask {
         self.apart = true;
+        self
+    }
+
+    /// Private, as the window that asks is ([`vergence_ui::Style::private`]):
+    /// a dialog is not so by itself.
+    pub fn private(mut self, on: bool) -> Ask {
+        self.private = on;
         self
     }
 
@@ -264,6 +274,7 @@ impl Program for Ask {
             max: (0.0, 0.0),
             alone: self.apart,
             frosted: false,
+            private: self.private,
             ..Default::default()
         }
     }

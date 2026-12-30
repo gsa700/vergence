@@ -1,0 +1,358 @@
+//! Passwords: the window to the saved passwords.
+//!
+//! The service (vergence-keys) keeps them. This window has the list, and a
+//! secret only when the person has said yes to that one at the server's prompt:
+//! each Show and each Copy asks. Its messages are vergence_dm::keys::window's.
+//!
+//! link.rs is the connection, on a thread; model.rs what the window knows and
+//! what becomes of it, with no window in it; view.rs what is drawn; made.rs the
+//! passwords made for a person.
+//!
+//! Rule: a secret is kept only in `Shown` and `Form`, which wipe it as they go.
+//! What the toolkit and the display server draw from is out of reach here.
+
+mod link;
+mod made;
+mod model;
+mod view;
+
+use link::{News, Queue};
+use model::{Effect, Model, Page};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use vergence_ui::{AppCommand as C, Role};
+use vergence_widgets::ask::{Ask, Said};
+use vergence_widgets::{BarRow, Element, Input, Program, Theme, Waker, Window};
+
+const APP_ID: &str = "vergence-passwords";
+/// A secret in this window goes by itself.
+const TICK: u64 = 1;
+/// A service that says nothing is from before an update.
+const SILENT: u64 = 2;
+
+#[derive(Debug, Clone)]
+enum Msg {
+    Search(String),
+    Pick(vergence_dm::keys::window::Id),
+    Add,
+    Edit,
+    Remove,
+    Open,
+    CopyUser,
+    CopyPassword,
+    Show,
+    Hide,
+    /// The one button of a page that has nothing else.
+    Go,
+    Form(model::Typed),
+    Cancel,
+    Save,
+}
+
+/// A question's answer, on its way back from the question's window.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Remove(vergence_dm::keys::window::Id),
+    /// Let go of what was typed, and close the window after.
+    Discard {
+        close: bool,
+    },
+}
+
+struct Passwords {
+    private: bool,
+    model: Model,
+    socket: PathBuf,
+    news: Queue,
+    waker: Option<Waker>,
+    answers: Rc<std::cell::RefCell<Vec<Asked>>>,
+    question: Option<vergence_widgets::ask::Front>,
+    find: bool,
+}
+
+/// Whether a debugger was there before it could be refused (Linux).
+pub fn traced() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status.lines().filter_map(|l| l.strip_prefix("TracerPid:")).any(|p| p.trim() != "0")
+}
+
+/// `private`: false only for a stand-in's invented entries, so that a picture
+/// can be taken of them.
+pub fn run(socket: PathBuf, private: bool) -> std::io::Result<()> {
+    let window = Passwords {
+        private,
+        model: Model::new(),
+        socket,
+        news: Queue::default(),
+        waker: None,
+        answers: Default::default(),
+        question: None,
+        find: false,
+    };
+    vergence_widgets::run(window, (900, 640))
+}
+
+impl Passwords {
+    /// After every change: what the model wants sent, copied or timed.
+    fn follow(&mut self, window: &mut Window) {
+        for e in self.model.effects() {
+            match e {
+                Effect::Copy(secret) => match std::str::from_utf8(&secret) {
+                    Ok(t) => window.copy_secret(t),
+                    Err(_) => self.model.note = "This password is not text, and cannot be copied.".into(),
+                },
+                Effect::Unlock => {
+                    let (news, waker) = (self.news.clone(), self.waker.clone());
+                    std::thread::spawn(move || {
+                        let said = vergence_dm::elevate::request(&["keys.open"]);
+                        news.push(News::Unlocked(said.err()));
+                        if let Some(w) = waker {
+                            w.wake();
+                        }
+                    });
+                }
+            }
+        }
+        match self.model.shown_until() {
+            // On the second, so that the words count down evenly.
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                let part = Duration::from_nanos(u64::from(left.subsec_nanos()));
+                window.wake_after(TICK, part + Duration::from_millis(5));
+            }
+            None => window.cancel_timer(TICK),
+        }
+        window.redraw();
+    }
+
+    fn ask(&mut self, words: &str, detail: &str, go: &str, stay: &str, then: Asked, window: &mut Window) {
+        if let Some(q) = self.question.as_ref().filter(|q| q.open()) {
+            return q.bring();
+        }
+        let (answers, waker) = (self.answers.clone(), self.waker.clone());
+        let ask = Ask::new(APP_ID, words, detail, go, stay).private(self.private).answer(move |said| {
+            if said == Said::Go {
+                answers.borrow_mut().push(then);
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            }
+        });
+        self.question = Some(ask.front());
+        window.open_window(vergence_widgets::window(ask));
+    }
+
+    fn discard(&mut self, close: bool, window: &mut Window) {
+        let words = if self.model.form.as_ref().is_some_and(|f| f.id.is_some()) {
+            "Discard your changes?"
+        } else {
+            "Discard the new entry?"
+        };
+        self.ask(words, "What you typed is not saved.", "Discard", "Keep editing", Asked::Discard { close }, window);
+    }
+
+    /// Escape, or Cancel: asked about where something was typed.
+    fn leave_form(&mut self, window: &mut Window) {
+        if self.model.form.as_ref().is_some_and(|f| f.touched) {
+            self.discard(false, window);
+        } else {
+            self.model.form = None;
+        }
+    }
+}
+
+impl Program for Passwords {
+    type Message = Msg;
+
+    fn title(&self) -> String {
+        "Passwords".into()
+    }
+
+    fn app_id(&self) -> String {
+        APP_ID.into()
+    }
+
+    /// A private window, and a copy that is a secret.
+    fn bus_needs(&self) -> u32 {
+        81
+    }
+
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style {
+            kind: vergence_ui::WinKind::Sidebar,
+            min: (680.0, 440.0),
+            private: self.private,
+            ..Default::default()
+        }
+    }
+
+    fn under_bar(&self) -> bool {
+        true
+    }
+
+    fn bar_row(&self) -> Option<BarRow> {
+        Some(if self.model.page() == Page::List { BarRow::title().from(view::SIDEBAR) } else { BarRow::title() })
+    }
+
+    fn view(&self, t: &Theme) -> Element<Msg> {
+        view::view(&self.model, t)
+    }
+
+    fn waker(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
+        link::start(self.socket.clone(), self.news.clone(), waker);
+    }
+
+    fn woken(&mut self, window: &mut Window) -> bool {
+        for n in self.news.take() {
+            if matches!(n, News::Up(_)) {
+                window.wake_after(SILENT, Duration::from_secs(5));
+            }
+            self.model.news(n);
+        }
+        let answers = std::mem::take(&mut *self.answers.borrow_mut());
+        for a in answers {
+            match a {
+                Asked::Remove(id) => self.model.remove(id),
+                Asked::Discard { close } => {
+                    self.model.form = None;
+                    if close {
+                        window.close();
+                    }
+                }
+            }
+        }
+        self.follow(window);
+        true
+    }
+
+    fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        match id {
+            TICK => self.model.tick(Instant::now()),
+            SILENT => self.model.silent(),
+            _ => return false,
+        }
+        self.follow(window);
+        true
+    }
+
+    /// Minimized, or behind a lock: a secret does not wait there.
+    fn seen(&mut self, seen: bool, window: &mut Window) {
+        if !seen {
+            self.model.hide();
+            self.follow(window);
+        }
+    }
+
+    fn clipboard(&mut self, kinds: &[String]) {
+        let there = |k: &str| kinds.iter().any(|x| x == k);
+        self.model
+            .clipboard(there(vergence_protocol::window::COPY_SECRET), there(vergence_protocol::window::COPY_REFUSED));
+        // What is said of a copy may have changed: drawn when woken.
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+    }
+
+    fn update(&mut self, m: Msg, window: &mut Window) {
+        match m {
+            Msg::Search(t) => self.model.search = t,
+            // The list is still there while something is typed.
+            Msg::Pick(_) if self.model.form.as_ref().is_some_and(|f| f.touched) => self.discard(false, window),
+            Msg::Pick(id) => {
+                self.model.form = None;
+                self.model.pick(id);
+            }
+            Msg::Add => {
+                if self.model.form.as_ref().is_some_and(|f| f.touched) {
+                    self.discard(false, window);
+                } else {
+                    self.model.add();
+                }
+            }
+            Msg::Edit => self.model.edit(),
+            Msg::Remove => {
+                if let Some(e) = self.model.entry() {
+                    let (words, id) = (format!("Remove “{}”?", e.name), e.id);
+                    let detail = match (e.has_password, e.has_note) {
+                        (true, true) => "Its password and its note go with it.",
+                        (true, false) => "Its password goes with it.",
+                        (false, true) => "Its note goes with it.",
+                        (false, false) => "It cannot be brought back.",
+                    };
+                    self.ask(&words, detail, "Remove", "Cancel", Asked::Remove(id), window);
+                }
+            }
+            Msg::Open => {
+                if let Some(link) = self.model.entry().and_then(|e| model::web_link(&e.place))
+                    && let Err(e) = std::process::Command::new("vergence-open").arg(link).spawn()
+                {
+                    self.model.note = format!("The website could not be opened: {e}");
+                }
+            }
+            Msg::CopyUser => {
+                if let Some(e) = self.model.entry() {
+                    window.copy(&e.user);
+                    self.model.note = "The user name is copied.".into();
+                }
+            }
+            Msg::CopyPassword => self.model.ask_secret(vergence_dm::keys::Purpose::Copy),
+            Msg::Show => self.model.ask_secret(vergence_dm::keys::Purpose::Show),
+            Msg::Hide => self.model.hide(),
+            Msg::Go => self.model.go(),
+            Msg::Form(typed) => self.model.typed(typed),
+            Msg::Cancel => self.leave_form(window),
+            Msg::Save => self.model.save(),
+        }
+        self.follow(window);
+    }
+
+    fn input(&mut self, input: &Input, window: &mut Window) -> bool {
+        let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, .. } = input else { return false };
+        if self.model.form.is_none() {
+            return false;
+        }
+        self.leave_form(window);
+        self.follow(window);
+        true
+    }
+
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        if self.model.form.as_ref().is_some_and(|f| f.touched) {
+            self.discard(true, window);
+            return false;
+        }
+        true
+    }
+
+    fn focus_to(&mut self) -> Option<Option<String>> {
+        std::mem::take(&mut self.find).then(|| Some("Search".into()))
+    }
+
+    fn commands(&self) -> Option<(bool, Vec<C>)> {
+        let list = self.model.page() == Page::List;
+        Some((
+            false,
+            vec![
+                C::role(1, Role::About),
+                C::own(2, "File", "New Password", "Ctrl+N").enabled(list && !self.model.read_only).featured(),
+                C::role(3, Role::Find).enabled(list),
+                C::role(4, Role::CloseWindow),
+            ],
+        ))
+    }
+
+    fn command(&mut self, id: u32, window: &mut Window) {
+        match id {
+            1 => vergence_widgets::about::open_vergence_about(),
+            2 if self.model.page() == Page::List => self.update(Msg::Add, window),
+            3 => {
+                self.find = true;
+                window.redraw();
+            }
+            4 if self.close_asked(window) => window.close(),
+            _ => {}
+        }
+    }
+}

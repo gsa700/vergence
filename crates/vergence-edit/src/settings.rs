@@ -44,6 +44,7 @@ impl EditWindow {
             line_numbers: self.flag("line-numbers", true),
             wrap: self.flag("wrap", true),
             invisibles: self.flag("invisibles", false),
+            untold: false,
             // This document's own (the status line's), else the setting.
             tab_width: t
                 .tab_width

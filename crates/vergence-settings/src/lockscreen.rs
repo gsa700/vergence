@@ -215,6 +215,13 @@ impl App {
                         |i| Message::Lock(LockMsg::LockShowsLogin(i == 1)),
                     ).width(Length::Fixed(180.0)).name("Picture behind the lock"),
                 )]),
+                self.group(None, vec![setting(
+                    "Saved passwords",
+                    "They open when you log in or unlock the screen, and close when it locks.",
+                    button(label("Open Passwords…").size(12.0))
+                        .padding(Padding::hv(4.0, 12.0))
+                        .on_press(Message::OpenPasswords),
+                )]),
                 self.status_line(),
             ],
         )
