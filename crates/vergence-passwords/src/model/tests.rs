@@ -386,10 +386,10 @@ fn a_backup_is_said_to_be_one_once_it_is() {
     b.says(n, FromService::Sealed { of: 5, bytes: vec![1, 2, 3] });
     let (n, ToService::Sealed(3)) = b.one() else { panic!() };
     b.says(n, FromService::Sealed { of: 5, bytes: vec![4, 5] });
-    let [Effect::Write(to, bytes)] = &b.m.effects()[..] else { panic!() };
+    let [Effect::Write(1, to, bytes)] = &b.m.effects()[..] else { panic!() };
     assert_eq!((to.to_str(), &bytes[..]), (Some("/stick/Passwords"), &[1, 2, 3, 4, 5][..]));
     assert!(b.heard().is_empty() && !b.m.can_back_up(), "not before it is written");
-    b.m.news(News::Written(to.clone(), Ok(())));
+    b.m.news(News::Written(1, to.clone(), Ok(())));
     let (n, ToService::BackedUp) = b.one() else { panic!() };
     assert!(b.m.note.starts_with("Backed up as “Passwords”") && b.m.can_back_up());
     b.says(n, FromService::Done(None));
@@ -399,7 +399,7 @@ fn a_backup_is_said_to_be_one_once_it_is() {
     let (n, _) = b.one();
     b.says(n, FromService::Sealed { of: 1, bytes: vec![1] });
     b.m.effects();
-    b.m.news(News::Written("/stick/a".into(), Err("no room".into())));
+    b.m.news(News::Written(2, "/stick/a".into(), Err("No backup was made: no room.".into())));
     assert!(b.heard().is_empty() && b.m.note.contains("No backup was made: no room"));
     b.m.back_up("/stick/a".into());
     let (n, _) = b.one();
@@ -409,8 +409,19 @@ fn a_backup_is_said_to_be_one_once_it_is() {
     b.m.back_up("/stick/a".into());
     b.one();
     b.state(State::Closed);
-    b.m.news(News::Written("/stick/a".into(), Ok(())));
+    b.m.news(News::Written(4, "/stick/a".into(), Ok(())));
     assert!(b.heard().is_empty());
+    // Nor is it taken for the one made after the next login.
+    b.state(State::Open);
+    b.list(&two());
+    b.m.back_up("/stick/a".into());
+    let (n, _) = b.one();
+    b.m.news(News::Written(4, "/stick/a".into(), Ok(())));
+    assert!(b.heard().is_empty() && b.m.note == "Backing up…");
+    b.says(n, FromService::Sealed { of: 1, bytes: vec![1] });
+    assert!(matches!(b.m.effects()[..], [Effect::Write(5, ..)]));
+    b.m.news(News::Written(5, "/stick/a".into(), Ok(())));
+    assert!(matches!(b.one(), (_, ToService::BackedUp)));
 }
 
 #[test]

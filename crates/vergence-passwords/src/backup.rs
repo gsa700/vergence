@@ -26,11 +26,14 @@ pub fn name() -> String {
 
 /// Written beside, and in its place only once it is on the disk and has been
 /// read back from there: a backup that was there under this name stays till then.
-pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+///
+/// The number is this backup's own: an earlier one may still be at its part.
+/// The error is a sentence for the person.
+pub fn write(path: &Path, bytes: &[u8], number: u32) -> Result<(), String> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(io::Error::other("no name"));
+        return Err("No backup was made: the file has no name.".into());
     };
-    let part = folder.join(format!(".{}.part-{}", name.to_string_lossy(), std::process::id()));
+    let part = folder.join(format!(".{}.part-{}-{number}", name.to_string_lossy(), std::process::id()));
     let done = (|| {
         let _ = fs::remove_file(&part);
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
@@ -43,17 +46,19 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         if fs::read(&part)? != bytes {
             return Err(io::Error::other("what was written did not read back"));
         }
-        fs::rename(&part, path)?;
-        match File::open(folder)?.sync_all() {
-            // A file system that cannot do this to a folder.
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
-            done => done,
-        }
+        fs::rename(&part, path)
     })();
-    if done.is_err() {
+    if let Err(e) = done {
         let _ = fs::remove_file(&part);
+        return Err(format!("No backup was made: {e}."));
     }
-    done
+    match File::open(folder).and_then(|f| f.sync_all()) {
+        // A file system that cannot do this to a folder, or one not to be looked into.
+        Err(e) if !matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied) => {
+            Err(format!("The backup was written, but the disk did not say it is safe there: {e}. Make another one."))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// No further than a backup can be long, and nothing that is not a plain file.
@@ -83,14 +88,14 @@ mod tests {
         let at = dir.join(name());
         assert!(at.display().to_string().contains("Passwords 2"));
         for bytes in [&b"one"[..], &[7; 100_000]] {
-            write(&at, bytes).unwrap();
+            write(&at, bytes, 1).unwrap();
             assert_eq!(read(&at).unwrap(), bytes);
         }
         assert_eq!(fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o600);
         // What is in the way stays, and nothing is left beside it.
         let folder = dir.join("folder");
         fs::create_dir_all(folder.join("full")).unwrap();
-        assert!(write(&folder, b"x").is_err() && write(&dir.join("none/x"), b"x").is_err());
+        assert!(write(&folder, b"x", 1).is_err() && write(&dir.join("none/x"), b"x", 1).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         assert!(read(&folder).is_err() && read(&dir.join("none")).is_err());
         fs::write(&at, b"").unwrap();

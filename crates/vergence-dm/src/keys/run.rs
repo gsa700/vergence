@@ -535,7 +535,7 @@ fn try_set_up(
     typed: Option<Yes>,
     purpose: Purpose,
 ) -> Result<(), Refusal> {
-    let mut typed = typed.filter(|y| y.answers().next().is_some()).ok_or(Refusal::NoPassword)?;
+    let mut first = typed.filter(|y| y.answers().next().is_some()).ok_or(Refusal::NoPassword)?;
     let _ = server.set_read_timeout(Some(Duration::from_secs(10)));
     let mut ask = |title: &str, words: &str, label: &str, key: Option<ShownKey>, echo| {
         let page = FromVdm::Page { title: title.into(), words: words.into(), label: label.into(), echo, key };
@@ -545,16 +545,20 @@ fn try_set_up(
         Purpose::Change => "Your new login password, once more",
         _ => "Your login password, once more",
     };
+    // For the password by name, where the service may still want it.
+    let mut typed = None;
     if purpose.tries_first() {
         // An older version or a backup mostly opens with one of these, and nothing else is
         // asked. Where it does not, the service wants the password by name.
-        read_account_key(&account_keys(), uid, typed.account_mut()).map_err(|_| Refusal::Trouble)?;
-        let all = Message::Yes(typed);
+        read_account_key(&account_keys(), uid, first.account_mut()).map_err(|_| Refusal::Trouble)?;
+        let all = Message::Yes(first);
         line.send(&all).map_err(|_| Refusal::Closed)?;
         let Message::Yes(back) = all else { return Err(Refusal::Trouble) };
-        typed = back;
+        typed = Some(back);
     } else {
-        let yes = login_password(&mut ask, title, &typed, uid)?;
+        // Named, it is all that is needed; the rest is wiped here.
+        let yes = login_password(&mut ask, title, &first, uid)?;
+        drop(first);
         line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
     }
     let mut again = false;
@@ -565,7 +569,7 @@ fn try_set_up(
             Ok(Some(Message::Made)) => return Ok(()),
             Ok(Some(Message::Failed(why))) => return Err(why),
             Ok(Some(Message::Name)) if purpose.tries_first() => {
-                let yes = login_password(&mut ask, title, &typed, uid)?;
+                let yes = login_password(&mut ask, title, &typed.take().ok_or(Refusal::Trouble)?, uid)?;
                 line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
                 continue;
             }

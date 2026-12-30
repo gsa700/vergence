@@ -196,6 +196,7 @@ fn with_each(yes: &Yes, open: impl Fn(Unlock) -> Result<Store, Error>) -> Result
 impl Service {
     /// The person said yes to one of these.
     pub fn begin_set_up(&mut self, number: u64, line: Channel) {
+        self.added = None;
         let (purpose, from) = match self.requests.waiting(number) {
             Some(What::SetUp(purpose)) => (*purpose, None),
             Some(What::From(purpose, source)) => (*purpose, Some(source.clone())),
@@ -266,6 +267,10 @@ impl Service {
 
     fn works(&mut self, job: Job) -> Step {
         let began = job.began();
+        // Before it starts: one that cannot is ended by this.
+        if let Some(s) = &mut self.set_up {
+            s.step = Step::Works(began);
+        }
         self.start(job);
         Step::Works(began)
     }
@@ -275,14 +280,13 @@ impl Service {
             return self.take_the_place(began, store);
         }
         let added = match &mut self.store {
-            Some(open) => open.with(Save::Change, |s| s.add_missing(&store)).map_err(|e| refusal(&e)),
+            Some(open) => open.add_and_save(&store).map_err(|e| refusal(&e)),
             None => Err(Refusal::Closed),
         };
         match added {
             Ok(added) => {
                 self.added = Some(added);
-                let _ = self.set_up_say(&Message::Made);
-                self.set_up = None;
+                self.set_up_done();
             }
             Err(why) => self.set_up_step(Err(why)),
         }
@@ -291,11 +295,19 @@ impl Service {
     /// Puts this store where the one of now is, which is kept as an older
     /// version. Nothing was written before this.
     fn take_the_place(&mut self, began: u64, mut store: Store) {
+        let in_place = self.set_up.as_ref().is_some_and(|s| s.purpose == Purpose::Recover);
+        // What is open is what is kept, whatever became of its file.
+        match self.store.as_mut().map_or(Ok(false), Store::keep_whole) {
+            Ok(true) => store.replaces_whole(),
+            Ok(false) => {}
+            Err(e) => return self.set_up_step(Err(refusal(&e))),
+        }
         let counter = store.counter();
         let saved = match store.read_only() {
-            // It cannot be written; to be read, it is better than none.
-            true if self.store.is_none() => Ok(()),
-            true => Err(Refusal::ReadOnly),
+            // It is the file that is there: to be read, that is better than none.
+            true if in_place && self.store.is_none() => Ok(()),
+            // Nothing could be written, and at the next lock it would be gone.
+            true => Err(Refusal::TooNew),
             false => match store.save(Save::Change) {
                 // Written; only the last flush failed.
                 Err(e) if store.counter() != counter => {
@@ -316,8 +328,13 @@ impl Service {
         if self.rules.yes(began) && self.rules.tried(began, true, now()) {
             self.store = Some(store);
         }
+        self.set_up_done();
+    }
+
+    /// It is done, whatever comes before vdm's word that it may be.
+    fn set_up_done(&mut self) {
         let _ = self.set_up_say(&Message::Made);
-        self.set_up = None;
+        self.done = self.set_up.take().map(|s| s.number);
     }
 
     fn set_up_say(&self, m: &Message) -> Result<(), Refusal> {
@@ -361,9 +378,7 @@ impl Service {
                     if !all_gone {
                         eprintln!("vergence-keys: older versions are left; the next opening removes them");
                     }
-                    let _ = self.set_up_say(&Message::Made);
-                    self.set_up = None;
-                    return;
+                    return self.set_up_done();
                 }
                 Some(Err(e)) => Err(refusal(&e)),
                 None => Err(Refusal::Closed),

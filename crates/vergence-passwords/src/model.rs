@@ -21,7 +21,7 @@ pub enum Effect {
     /// Asks vdm to open the store: it waits for the person, so not here.
     Unlock,
     /// A backup, to be written there.
-    Write(PathBuf, Vec<u8>),
+    Write(u32, PathBuf, Vec<u8>),
 }
 
 /// A backup on its way to the service.
@@ -313,8 +313,10 @@ pub struct Model {
     pub back: Option<Back>,
     /// When the last backup was made (0: never), and the changes since.
     pub backed_up: (u64, u32),
-    /// The backup being made: where to, and what has come of the file.
-    making: Option<(PathBuf, Vec<u8>)>,
+    /// The backup being made: its number, where to, and what has come of the file.
+    making: Option<(u32, PathBuf, Vec<u8>)>,
+    /// So that one still being written at a lock is not taken for a later one.
+    backups: u32,
     sending: Option<Sending>,
     /// The last thing that happened, in a line.
     pub note: String,
@@ -346,6 +348,7 @@ impl Model {
             back: None,
             backed_up: (0, 0),
             making: None,
+            backups: 0,
             sending: None,
             note: String::new(),
             note_open: String::new(),
@@ -420,12 +423,13 @@ impl Model {
         match n {
             News::Up(out) => {
                 self.out = Some(out);
+                self.sending = None;
                 self.greeted = false;
                 self.asked.clear();
             }
-            News::Written(path, done) => self.written(&path, done),
+            News::Written(number, path, done) => self.written(number, &path, done),
             News::Read(file) => match file {
-                Ok(file) if !self.busy() => {
+                Ok(file) if !self.busy() && self.out.is_some() => {
                     self.sending = Some(Sending { file, sent: 0 });
                     self.send_part();
                 }
@@ -474,7 +478,11 @@ impl Model {
                     self.forget();
                 }
                 self.page = if open { Page::List } else { Page::Store(state) };
-                let kept = std::mem::take(&mut self.note_open);
+                let mut kept = std::mem::take(&mut self.note_open);
+                // Known only by now, where the answer came first.
+                if read_only && kept == RECOVERED {
+                    kept = ONLY_READ.into();
+                }
                 match state {
                     State::Open => {
                         if !kept.is_empty() {
@@ -524,14 +532,14 @@ impl Model {
                 self.fetch();
             }
             (FromService::Sealed { of, bytes }, Some(Asked::Sealed)) => {
-                let Some((_, file)) = &mut self.making else { return };
+                let Some((_, _, file)) = &mut self.making else { return };
                 file.extend_from_slice(&bytes);
                 let have = file.len() as u32;
                 if have < of && !bytes.is_empty() {
                     self.send(&ToService::Sealed(have), Asked::Sealed);
-                } else if let Some((path, file)) = &mut self.making {
+                } else if let Some((number, path, file)) = &mut self.making {
                     // Its place stays taken until it is written.
-                    self.effects.push(Effect::Write(path.clone(), std::mem::take(file)));
+                    self.effects.push(Effect::Write(*number, path.clone(), std::mem::take(file)));
                 }
             }
             (FromService::Done(_), Some(Asked::BackedUp)) => self.fetch(),
@@ -573,9 +581,7 @@ impl Model {
                 }
             }
             (FromService::Done(_), Some(Asked::SetUp(Purpose::Recover))) => {
-                self.say_open(
-                    "They open with your login password here from now on. Your recovery key stays the same.".into(),
-                );
+                self.say_open(if self.read_only { ONLY_READ } else { RECOVERED }.into());
             }
             (FromService::Done(_), Some(Asked::SetUp(Purpose::NewKey))) => {
                 self.note =
@@ -719,14 +725,15 @@ impl Model {
     pub fn back_up(&mut self, to: PathBuf) {
         if self.can_back_up() {
             self.note = "Backing up…".into();
-            self.making = Some((to, Vec::new()));
+            self.backups += 1;
+            self.making = Some((self.backups, to, Vec::new()));
             self.send(&ToService::Sealed(0), Asked::Sealed);
         }
     }
 
-    fn written(&mut self, path: &Path, done: Result<(), String>) {
+    fn written(&mut self, number: u32, path: &Path, done: Result<(), String>) {
         // Not one from before a lock.
-        if self.making.take().is_none() {
+        if self.making.take_if(|(n, ..)| *n == number).is_none() {
             return;
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -738,7 +745,7 @@ impl Model {
                      not."
                 )
             }
-            Err(e) => format!("No backup was made: {e}."),
+            Err(why) => why,
         };
     }
 
@@ -935,6 +942,10 @@ fn group_of(k: u16) -> u8 {
         _ => 2,
     }
 }
+
+const RECOVERED: &str = "They open with your login password here from now on. Your recovery key stays the same.";
+const ONLY_READ: &str = "They can be read until the next lock. A newer version of Vergence saved them, and only that one \
+                         can make them open with your login password here.";
 
 fn added_words(added: u32, here: u32, left: u32) -> String {
     let mut words = match added {

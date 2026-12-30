@@ -652,14 +652,25 @@ impl Service {
         self.answer(e.to, &FromService::Refused { why, wait: 0 });
     }
 
+    /// Locked between the end of a set-up and vdm's word: it was done, and a
+    /// refusal would have the person trust the old recovery key.
+    pub fn done_all_the_same(&mut self, e: Ended) {
+        let _ = self.vdm.send(&Message::Drop(e.number));
+        let answer = self.set_up_answer();
+        self.answer(e.to, &answer);
+    }
+
+    fn set_up_answer(&mut self) -> FromService {
+        match self.added.take() {
+            Some(a) => FromService::Added { added: a.added, here: a.here, left: a.left },
+            None => FromService::Done(None),
+        }
+    }
+
     pub fn granted(&mut self, number: u64) {
         let Some((to, what)) = self.requests.granted(number) else { return };
         let answer = match what {
-            What::From(Purpose::AddMissing, _) => {
-                let a = self.added.take().unwrap_or_default();
-                Ok(FromService::Added { added: a.added, here: a.here, left: a.left })
-            }
-            What::SetUp(_) | What::From(..) => Ok(FromService::Done(None)),
+            What::SetUp(_) | What::From(..) => Ok(self.set_up_answer()),
             What::Secret { id, part, name } => self.secret(&id, part, &name),
             What::Put(p) => self.change(|s| put(s, &p)).map(|id| FromService::Done(Some(id))),
         };

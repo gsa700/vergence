@@ -1011,6 +1011,32 @@ fn a_backup_and_what_it_brings_back() {
     assert!(kept, "the damaged file is gone");
 }
 
+/// Locked between the end of the work and vdm's word for it: it was done.
+#[test]
+fn done_before_a_lock_is_said_to_be_done() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    add(&mut w, named("one"));
+    let file = backup(&mut w);
+    let id = list(&mut w)[0].id;
+    assert_eq!(ask(&mut w, 1, ToService::Remove(id)), FromService::Done(None));
+    // The file goes bad while the store is open: what is open is written anew.
+    std::fs::write(s.folder().join("store"), b"bad").unwrap();
+    send(&mut w, 2, &file);
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Made));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    while !matches!(w.read().unwrap(), (2, FromService::Added { added: 1, here: 0, left: 0 })) {}
+    s.until(State::Closed);
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    assert_eq!(names(&mut w), ["one"]);
+}
+
 #[test]
 fn a_backup_from_another_machine() {
     let (paper, there) = (RecoveryKey::random().unwrap(), Key::from_slice(&[6; 32]).unwrap().unwrap());

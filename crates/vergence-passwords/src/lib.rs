@@ -113,9 +113,9 @@ impl Passwords {
                     let said = vergence_dm::elevate::request(&["keys.open"]);
                     News::Unlocked(said.err())
                 }),
-                Effect::Write(path, bytes) => self.beside(move || {
-                    let done = backup::write(&path, &bytes).map_err(|e| e.to_string());
-                    News::Written(path, done)
+                Effect::Write(number, path, bytes) => self.beside(move || {
+                    let done = backup::write(&path, &bytes, number);
+                    News::Written(number, path, done)
                 }),
             }
         }

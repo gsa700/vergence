@@ -7,7 +7,7 @@
 use crate::Error;
 use crate::header::FILE_MOST;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,9 @@ use std::sync::Arc;
 unsafe extern "C" {
     safe fn geteuid() -> u32;
 }
+
+/// A pipe put in a file's place makes nobody wait.
+const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
 
 /// How many older versions are kept.
 pub(crate) const KEPT: u8 = 3;
@@ -75,7 +78,8 @@ impl Dir {
         if fs::symlink_metadata(&at).is_ok_and(|m| !m.is_file()) {
             return Err(Error::NotPrivate("the lock file"));
         }
-        let lock = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(at)?;
+        let lock =
+            OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).custom_flags(NONBLOCK).open(at)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
@@ -110,7 +114,7 @@ impl Dir {
         if !seen.is_file() {
             return Err(Error::NotPrivate("not a plain file"));
         }
-        let file = File::open(&path)?;
+        let file = OpenOptions::new().read(true).custom_flags(NONBLOCK).open(&path)?;
         let meta = file.metadata()?;
         if (meta.dev(), meta.ino()) != (seen.dev(), seen.ino()) || !meta.is_file() {
             return Err(Error::NotPrivate("the file was exchanged"));
@@ -147,8 +151,10 @@ impl Dir {
         let new = self.path.join("store.new");
         self.write_new(&new, bytes)?;
         let (old, aside) = match self.read(0) {
-            Err(Error::Damaged(_) | Error::NotPrivate(_)) => (None, true),
-            old => (old?, keep == Keep::Aside && self.there(0)),
+            // Damaged, not a file of ours, or one that cannot be read: moving it
+            // needs none of that, and a disk's bad spot must not end all saving.
+            Err(_) => (None, true),
+            Ok(old) => (old, keep == Keep::Aside && self.there(0)),
         };
         // The same in the first place already: a save that was cut short put it there.
         if keep == Keep::Version
@@ -231,7 +237,9 @@ impl Dir {
             file.write_all(rest)?;
             self.step()?;
             file.sync_all()?;
-            let back = fs::read(path)?;
+            let mut back = Vec::new();
+            file.rewind()?;
+            file.read_to_end(&mut back)?;
             if back != bytes { Err(io::Error::other("what was written did not read back")) } else { Ok(()) }
         })();
         if done.is_err() && !self.stopped() {

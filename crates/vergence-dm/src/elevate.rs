@@ -356,7 +356,9 @@ impl Action {
                     Purpose::Make => {
                         "Start keeping passwords on this computer. You will get a recovery key to write down".into()
                     }
-                    Purpose::Change => "Open your saved passwords with your new login password from now on".into(),
+                    Purpose::Change => "Open your saved passwords with your new login password from now on. The older \
+                                        copies on this computer, which open with the old one, are deleted"
+                        .into(),
                     Purpose::Recover => {
                         "Open the saved passwords from another computer. Your recovery key is asked for next".into()
                     }
@@ -366,13 +368,13 @@ impl Action {
                     }
                     Purpose::Restore => {
                         let at = moment(about.at).unwrap_or("an unknown time".into());
-                        format!("Restore your saved passwords from the backup made on {at}")
+                        format!("Restore your saved passwords from a backup, as they were on {at}")
                     }
                     Purpose::AddMissing => {
                         let at = moment(about.at).unwrap_or("an unknown time".into());
                         format!(
-                            "Add to your saved passwords what is missing, from the backup made on {at}. Nothing you \
-                             have now is changed"
+                            "Add to your saved passwords what is missing, from a backup of them as they were on {at}. \
+                             Nothing you have now is changed"
                         )
                     }
                     Purpose::NewKey => "Make a new recovery key for your saved passwords. The one you have will not \

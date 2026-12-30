@@ -164,7 +164,7 @@ impl Store {
     pub fn open_older(dir: &Dir, which: &Older, unlock: Unlock) -> Result<Store, Error> {
         let file = find(dir, which)?;
         let mut store = Store::read(dir.clone(), &file, unlock)?;
-        store.put_back = Some(PutBack { aside: store.replaces_a_damaged_one() });
+        store.puts_back();
         Ok(store)
     }
 
@@ -188,10 +188,34 @@ impl Store {
     }
 
     fn is_a_backup(&mut self) {
-        self.put_back = Some(PutBack { aside: self.replaces_a_damaged_one() });
+        self.puts_back();
         // The file it came from is a backup of it. Putting it in place counts
         // as a change, and is none.
         self.body.set_backed_up(self.header.saved_at, self.body.changes() + 1);
+    }
+
+    fn puts_back(&mut self) {
+        self.put_back = Some(PutBack { aside: self.replaces_a_damaged_one() });
+        // Nothing is given up by this: no version under another key is to go.
+        self.body.set_keys_since(0);
+    }
+
+    /// Before another store takes this open one's place: the file is to be this
+    /// one, whole, so that it is kept. Whether it had to be written anew.
+    pub fn keep_whole(&mut self) -> Result<bool, Error> {
+        if self.read_only || self.sealed().is_ok() {
+            return Ok(false);
+        }
+        let aside = self.replaces_a_damaged_one();
+        self.put_back = Some(PutBack { aside });
+        self.save(Save::Change).map(|()| true)
+    }
+
+    /// The file in the place is a whole one now.
+    pub fn replaces_whole(&mut self) {
+        if let Some(p) = &mut self.put_back {
+            p.aside = false;
+        }
     }
 
     fn with_own_key(&self, file: &[u8]) -> Result<Option<Store>, Error> {
@@ -263,6 +287,20 @@ impl Store {
         Ok(done)
     }
 
+    /// The same, saved. Where nothing was missing nothing is written: it would
+    /// push out a version for no change.
+    pub fn add_and_save(&mut self, other: &Store) -> Result<Added, Error> {
+        let before = self.body.clone();
+        let done = self.add_missing(other).and_then(|done| match done.added {
+            0 => Ok(done),
+            _ => self.with(Save::Change, |_| Ok(done)),
+        });
+        if done.is_err() {
+            self.body = before;
+        }
+        done
+    }
+
     /// The same with this open store's own key, where that is the version's too.
     /// None: it takes the password or the recovery key of its time.
     pub fn go_back(&self, which: &Older) -> Result<Option<Store>, Error> {
@@ -270,14 +308,13 @@ impl Store {
             return Ok(None);
         }
         let mut store = self.with_own_key(&find(&self.dir, which)?)?;
-        if let Some(s) = &mut store {
-            s.put_back = Some(PutBack { aside: s.replaces_a_damaged_one() });
-        }
+        store.iter_mut().for_each(Store::puts_back);
         Ok(store)
     }
 
     /// Whether the file in the store's place cannot be opened by anyone. One
-    /// under another key cannot be judged, and is taken for whole.
+    /// under another key cannot be judged, and is taken for whole: so is one
+    /// whose key id is what was damaged.
     fn replaces_a_damaged_one(&self) -> bool {
         let Ok(Some(file)) = self.dir.read(0) else { return false };
         match Header::parse(&file) {
@@ -637,13 +674,13 @@ fn reseal(id: &Id, fields: &mut [Field], old: (&Header, &Key<32>), new: (&Header
     Ok(())
 }
 
-/// What tells whether an entry is here already under another id: the place and
-/// the user name, and the name where there is no place.
-fn same_place(e: &Entry) -> (String, String, String) {
+/// What tells whether an entry is here already under another id: what it is for,
+/// the place and the user name, and the name where there is no place.
+fn same_place(e: &Entry) -> (u16, String, String, String) {
     let text = |t| e.text(t).unwrap_or_default().trim().to_string();
     let place = text(tag::PLACE).trim_end_matches('/').to_lowercase();
     let name = if place.is_empty() { text(tag::NAME).to_lowercase() } else { String::new() };
-    (place, text(tag::USER), name)
+    (e.kind, place, text(tag::USER), name)
 }
 
 /// The whole file for the next save, and its header.

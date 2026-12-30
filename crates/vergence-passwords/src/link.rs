@@ -19,7 +19,7 @@ pub enum News {
     /// It hangs up at the first word, each time: it is from before an update.
     Old,
     /// A backup is in its place, or why not.
-    Written(PathBuf, Result<(), String>),
+    Written(u32, PathBuf, Result<(), String>),
     /// A backup as it was read.
     Read(Result<Vec<u8>, String>),
     /// vdm's prompt to open the store is over; and what went wrong.

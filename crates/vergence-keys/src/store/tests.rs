@@ -503,7 +503,8 @@ fn back_with_the_open_store() {
     assert_eq!(contents(&f, &k), ["1", "123", "12", "1"]);
 }
 
-/// A damaged store is set aside whole, pushes no version out, and stays.
+/// A damaged store is set aside whole, pushes no version out, and stays. (One
+/// whose key id is damaged cannot be told from another key's, and is a version.)
 #[test]
 fn a_damaged_store_is_kept_beside() {
     let k = Keys::new();
@@ -741,7 +742,7 @@ fn a_backup_is_of_the_file_that_is_open() {
     }
     fs::write(f.file("store"), &whole).unwrap();
     assert_eq!(s.sealed().unwrap(), whole);
-    // Any bit of a backup changed: not opened, whichever key is tried.
+    // Any bit of a backup changed: the open store's key does not open it.
     let mut rng = Rng::new(0x6261_636b);
     for _ in 0..200 {
         let mut bad = whole.clone();
@@ -774,15 +775,15 @@ fn only_what_is_missing_is_added() {
     let newer = copy(&mut o, "from the future", "x", "");
     let field = |tag| Field { tag, bytes: Wiped(vec![1; 40]) };
     o.body.entries.last_mut().unwrap().fields.push(field(tag::MUST_KNOW | 99));
-    let done = s.with(Save::Change, |s| s.add_missing(&o)).unwrap();
-    assert_eq!(done, Added { added: 3, here: 2, left: 1 });
+    assert_eq!(s.add_and_save(&o).unwrap(), Added { added: 3, here: 2, left: 1 });
     assert_eq!(names(&s), ["both", "Shop", "Shop", "note one", "note two"]);
     assert_eq!((secret(&s, &both), secret(&s, &site)), (b"here".to_vec(), b"here".to_vec()));
     assert_eq!((secret(&s, &other_user), secret(&s, &one)), (b"theirs".to_vec(), b"theirs".to_vec()));
     assert!(!s.read_only() && s.entries().iter().all(|e| e.id != newer && e.id != same_id));
     // The same once more adds nothing; and it opens again with all of it.
-    let done = s.with(Save::Change, |s| s.add_missing(&o)).unwrap();
-    assert_eq!(done, Added { added: 0, here: 5, left: 1 });
+    let file = fs::read(f.file("store")).unwrap();
+    assert_eq!(s.add_and_save(&o).unwrap(), Added { added: 0, here: 5, left: 1 });
+    assert_eq!(fs::read(f.file("store")).unwrap(), file, "no version is pushed out for nothing");
     drop(s);
     let mut s = k.open(&f).unwrap();
     assert_eq!(secret(&s, &one), b"theirs");
@@ -790,6 +791,88 @@ fn only_what_is_missing_is_added() {
     o.body.entries[1].id = [7; 16];
     s.with(Save::Change, |s| s.remove(&other_user)).unwrap();
     let before = names(&s).len();
-    assert!(s.with(Save::Change, |s| s.add_missing(&o)).is_err());
+    assert!(s.add_and_save(&o).is_err());
     assert_eq!(names(&s).len(), before);
+    // The same place and user name, but a computer's and not a page's.
+    let mut one = l.create(&Folder::new());
+    let id = copy(&mut one, "Shop", "https://shop.example", "pat");
+    one.set_kind(&id, kind::WEB + 1).unwrap();
+    assert_eq!(s.add_and_save(&one).unwrap().added, 1);
+}
+
+/// What is open is kept when an older version takes its place, whatever became
+/// of its file.
+#[test]
+fn what_is_open_is_kept_whatever_the_file_is() {
+    let k = Keys::new();
+    let before = with_versions(&k);
+    type Break = fn(&Path);
+    let breaks: [(Break, bool); 5] = [
+        (|p| fs::remove_file(p).unwrap(), false),
+        (|p| fs::write(p, b"nothing").unwrap(), true),
+        (|p| fs::set_permissions(p, fs::Permissions::from_mode(0o000)).unwrap(), true),
+        (|p| fs::copy(p.with_file_name("store.1"), p).map(|_| ()).unwrap(), false),
+        (|_| (), false),
+    ];
+    for (i, (break_it, aside)) in breaks.into_iter().enumerate() {
+        let f = before.copy();
+        let mut s = k.open(&f).unwrap();
+        add(&mut s, "4", "y");
+        s.save(Save::Change).unwrap();
+        let which = older(&other(&s.dir, 2).unwrap());
+        break_it(&f.file("store"));
+        let mut back = s.go_back(&which).unwrap().unwrap();
+        assert_eq!(s.keep_whole().unwrap(), i != 4, "{i}");
+        back.replaces_whole();
+        back.save(Save::Change).unwrap();
+        drop((s, back));
+        assert_eq!(names(&k.open(&f).unwrap()), ["1", "2"], "{i}");
+        assert_eq!(names(&open_at(&f, 1, k.unlock(PASSWORD)).unwrap()), ["1", "2", "3", "4"], "{i}");
+        assert_eq!(f.file("store.refused").exists(), aside, "{i}");
+    }
+}
+
+/// A file nobody can read ends neither saving nor the ways back; nor does a
+/// pipe in its place make anyone wait.
+#[test]
+fn a_file_that_cannot_be_read() {
+    let (f, k) = (Folder::new(), Keys::new());
+    let mut s = k.create(&f);
+    add(&mut s, "1", "x");
+    s.save(Save::Change).unwrap();
+    drop(s);
+    fs::set_permissions(f.file("store"), fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(k.open(&f), Err(Error::Io(_))));
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    s.save(Save::Change).unwrap();
+    drop(s);
+    assert!(k.open(&f).is_ok() && f.file("store.refused").exists());
+}
+
+/// Put back from before a change of keys, worked on, and then replaced by a
+/// backup from after it: the next opening removes nothing of that.
+#[test]
+fn a_backup_gives_no_version_up() {
+    let (f, k, new) = (Folder::new(), Keys::new(), Keys::new());
+    let mut s = k.create(&f);
+    add(&mut s, "1", "x");
+    s.save(Save::Change).unwrap();
+    let old = fs::read(f.file("store")).unwrap();
+    for _ in 0..5 {
+        s.save(Save::Use).unwrap();
+    }
+    assert!(s.change_keys(PASSWORD, &k.account, Paper::New(&new.recovery)).unwrap());
+    let backup = s.sealed().unwrap();
+    drop(s);
+    fs::write(f.file("store"), old).unwrap();
+    let mut s = k.open(&f).unwrap();
+    add(&mut s, "2", "y");
+    s.save(Save::Change).unwrap();
+    drop(s);
+    let dir = Dir::open(&f.0).unwrap();
+    let mut s = Store::open_backup(&dir, &backup, k.unlock(PASSWORD)).unwrap();
+    s.save(Save::Change).unwrap();
+    drop((s, dir));
+    drop(k.open(&f).unwrap());
+    assert_eq!(names(&open_at(&f, 1, k.unlock(PASSWORD)).unwrap()), ["1", "2"]);
 }
