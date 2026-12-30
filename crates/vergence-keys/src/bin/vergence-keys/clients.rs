@@ -18,7 +18,7 @@ use vergence_dm::secret::Wiping;
 use vergence_dm::sys;
 use vergence_keys::requests::{Ended, To};
 use vergence_keys::rules::Time;
-use vergence_keys::{Error, Id, Save, Store, tag};
+use vergence_keys::{Dir, Error, Id, Older, Save, Store, tag};
 
 /// Programs connected at once; more are turned away.
 const CLIENTS: usize = 64;
@@ -33,6 +33,7 @@ const SET_UP: u64 = 35 * 60 * SECOND;
 
 /// What the window waits for a yes to.
 pub enum What {
+    Back(Older),
     Secret {
         id: Id,
         part: Part,
@@ -131,6 +132,9 @@ fn why(e: &Error) -> Refusal {
         Error::ReadOnly => Refusal::ReadOnly,
         Error::TooBig(_) => Refusal::TooBig,
         Error::Exists | Error::OnlyOlder => Refusal::Exists,
+        Error::Damaged(_) => Refusal::Damaged,
+        // The other thread is at work on the store.
+        Error::Busy => Refusal::Busy,
         Error::Io(_) | Error::NotSaved | Error::NotPrivate(_) => Refusal::NotSaved,
         _ => Refusal::Trouble,
     }
@@ -147,6 +151,10 @@ pub fn refusal(e: &Error) -> Refusal {
 
 fn seconds() -> [u8; 8] {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_le_bytes()
+}
+
+fn told(o: &Older) -> window::Older {
+    window::Older { counter: o.counter, key_id: o.key_id, saved_at: o.saved_at }
 }
 
 fn line(e: &vergence_keys::Entry) -> Entry {
@@ -377,6 +385,8 @@ impl Service {
                         }
                         Ok(Some(FromService::Done(None)))
                     }
+                    ToService::Older => self.older().map(|o| Some(FromService::Older(o.iter().map(told).collect()))),
+                    ToService::Back(o) => self.ask_back(to, process, &o),
                     ToService::Hello(_) => return self.gone(fd),
                 };
                 match said {
@@ -424,6 +434,32 @@ impl Service {
 
     fn open_store(&mut self) -> Result<&mut Store, Refusal> {
         self.store.as_mut().filter(|_| self.rules.usable()).ok_or(Refusal::Closed)
+    }
+
+    fn open_store_seen(&self) -> Result<&Store, Refusal> {
+        self.store.as_ref().filter(|_| self.rules.usable()).ok_or(Refusal::Closed)
+    }
+
+    fn older(&self) -> Result<Vec<Older>, Refusal> {
+        if !self.rules.desk_unlocked() {
+            return Err(Refusal::Closed);
+        }
+        match &self.store {
+            Some(s) => Ok(s.dir().older()),
+            None => Dir::open(&self.folder).map(|d| d.older()).map_err(|e| refusal(&e)),
+        }
+    }
+
+    fn ask_back(
+        &mut self,
+        to: To,
+        process: Option<u32>,
+        which: &window::Older,
+    ) -> Result<Option<FromService>, Refusal> {
+        self.may_set_up(Purpose::Back)?;
+        let which = self.older()?.into_iter().find(|o| told(o) == *which).ok_or(Refusal::Gone)?;
+        let about = About { at: which.saved_at, ..About::default() };
+        self.want(to, process, Purpose::Back, about, What::Back(which), SET_UP)
     }
 
     fn change<T>(&mut self, change: impl FnOnce(&mut Store) -> Result<T, Error>) -> Result<T, Refusal> {
@@ -496,8 +532,16 @@ impl Service {
     pub fn may_set_up(&self, purpose: Purpose) -> Result<(), Refusal> {
         match (purpose, self.state()) {
             _ if !self.rules.desk_unlocked() => Err(Refusal::Closed),
-            (Purpose::Make, State::None) | (Purpose::Change, State::OtherPassword) => Ok(()),
+            (Purpose::Make, State::None)
+            | (Purpose::Change, State::OtherPassword)
+            | (Purpose::Recover, State::OtherMachine) => Ok(()),
             (Purpose::Make, _) => Err(Refusal::Exists),
+            (Purpose::NewKey, _) => match self.open_store_seen()? {
+                s if s.read_only() => Err(Refusal::ReadOnly),
+                _ => Ok(()),
+            },
+            // Whether that version is there is looked at with the version.
+            (Purpose::Back, state) if state != State::None => Ok(()),
             _ => Err(Refusal::Gone),
         }
     }
@@ -530,7 +574,7 @@ impl Service {
     pub fn granted(&mut self, number: u64) {
         let Some((to, what)) = self.requests.granted(number) else { return };
         let answer = match what {
-            What::SetUp(_) => Ok(FromService::Done(None)),
+            What::SetUp(_) | What::Back(_) => Ok(FromService::Done(None)),
             What::Secret { id, part, name } => self.secret(&id, part, &name),
             What::Put(p) => self.change(|s| put(s, &p)).map(|id| FromService::Done(Some(id))),
         };

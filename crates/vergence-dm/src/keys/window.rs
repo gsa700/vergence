@@ -57,6 +57,15 @@ pub struct Entry {
     pub has_note: bool,
 }
 
+/// An older version of the store, known by what is in its file's header.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Older {
+    pub counter: u64,
+    pub key_id: [u8; 16],
+    /// Seconds since 1970.
+    pub saved_at: u64,
+}
+
 /// What becomes of a secret when an entry is changed: the window never has the
 /// old one, so it cannot send it back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,10 +122,14 @@ pub enum ToService {
         part: Part,
         purpose: Purpose,
     },
-    /// [Purpose::Make] or [Purpose::Change].
+    /// What is set up in the prompt, but for [Purpose::Back].
     SetUp(Purpose),
     /// The request of this connection that waits for the person is given up.
     Cancel,
+    /// Which older versions there are.
+    Older,
+    /// Puts that one in the store's place, once the person has said yes.
+    Back(Older),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +160,8 @@ pub enum FromService {
         why: Refusal,
         wait: u16,
     },
+    /// The newest first.
+    Older(Vec<Older>),
 }
 
 #[derive(Debug)]
@@ -175,6 +190,12 @@ impl Writer {
     fn bytes(&mut self, b: &[u8]) {
         self.raw(&(b.len() as u32).to_le_bytes());
         self.raw(b);
+    }
+
+    fn older(&mut self, o: &Older) {
+        self.raw(&o.counter.to_le_bytes());
+        self.raw(&o.key_id);
+        self.raw(&o.saved_at.to_le_bytes());
     }
 
     fn done(mut self) -> Wiping {
@@ -218,6 +239,14 @@ impl<'a> Reader<'a> {
         let t = std::str::from_utf8(self.bytes(most)?).map_err(|_| Bad::Text)?;
         // Each is one line, in the list and in the prompt.
         if t.chars().any(char::is_control) { Err(Bad::Text) } else { Ok(t.to_string()) }
+    }
+
+    fn older(&mut self) -> Result<Older, Bad> {
+        Ok(Older {
+            counter: u64::from_le_bytes(self.array()?),
+            key_id: self.array()?,
+            saved_at: u64::from_le_bytes(self.array()?),
+        })
     }
 
     fn end(self) -> Result<(), Bad> {
@@ -329,6 +358,12 @@ impl ToService {
                 w.done()
             }
             ToService::Cancel => Writer::new(7, number, 0).done(),
+            ToService::Older => Writer::new(8, number, 0).done(),
+            ToService::Back(o) => {
+                let mut w = Writer::new(9, number, 32);
+                w.older(o);
+                w.done()
+            }
         }
     }
 
@@ -336,6 +371,8 @@ impl ToService {
     pub fn parse(body: &[u8]) -> Result<(u32, ToService), Bad> {
         let mut r = Reader(body);
         let (kind, number) = (r.byte()?, u32::from_le_bytes(r.array()?));
+        // Which version it goes back to has to be said with it.
+        let alone = |p: &Purpose| p.sets_up() && *p != Purpose::Back;
         let m = match kind {
             1 => ToService::Hello(r.byte()?),
             2 => ToService::List(u32::from_le_bytes(r.array()?)),
@@ -361,8 +398,10 @@ impl ToService {
                 };
                 ToService::Secret { id, part, purpose: Purpose::from_byte(r.byte()?).filter(fits).ok_or(Bad::Kind)? }
             }
-            6 => ToService::SetUp(Purpose::from_byte(r.byte()?).filter(|p| p.sets_up()).ok_or(Bad::Kind)?),
+            6 => ToService::SetUp(Purpose::from_byte(r.byte()?).filter(alone).ok_or(Bad::Kind)?),
             7 => ToService::Cancel,
+            8 => ToService::Older,
+            9 => ToService::Back(r.older()?),
             _ => return Err(Bad::Kind),
         };
         r.end()?;
@@ -419,6 +458,12 @@ impl FromService {
                 w.raw(&wait.to_le_bytes());
                 w.done()
             }
+            FromService::Older(all) => {
+                let mut w = Writer::new(7, number, 1 + 32 * all.len());
+                w.raw(&[all.len() as u8]);
+                all.iter().for_each(|o| w.older(o));
+                w.done()
+            }
         }
     }
 
@@ -457,6 +502,7 @@ impl FromService {
                 why: Refusal::from_byte(r.byte()?).ok_or(Bad::Kind)?,
                 wait: u16::from_le_bytes(r.array()?),
             },
+            7 => FromService::Older((0..r.byte()?).map(|_| r.older()).collect::<Result<_, _>>()?),
             _ => return Err(Bad::Kind),
         };
         r.end()?;
@@ -580,6 +626,10 @@ mod tests {
         }
     }
 
+    fn older(n: u64) -> Older {
+        Older { counter: n, key_id: [n as u8; 16], saved_at: 1 << 33 }
+    }
+
     fn asks() -> Vec<ToService> {
         vec![
             ToService::Hello(1),
@@ -591,7 +641,11 @@ mod tests {
             ToService::Secret { id: [1; 16], part: Part::Password, purpose: Purpose::Copy },
             ToService::SetUp(Purpose::Make),
             ToService::SetUp(Purpose::Change),
+            ToService::SetUp(Purpose::Recover),
+            ToService::SetUp(Purpose::NewKey),
             ToService::Cancel,
+            ToService::Older,
+            ToService::Back(older(1)),
         ]
     }
 
@@ -604,6 +658,8 @@ mod tests {
             FromService::Done(Some([4; 16])),
             FromService::Secret { password: Wiping(b"p".to_vec()), note: Wiping::default() },
             FromService::Refused { why: Refusal::Wait, wait: 300 },
+            FromService::Older(vec![]),
+            FromService::Older(vec![older(3), older(2)]),
         ]
     }
 

@@ -139,6 +139,7 @@ mod kind {
     pub const AGAIN: u8 = 35;
     pub const MADE: u8 = 36;
     pub const FAILED: u8 = 37;
+    pub const NAME: u8 = 38;
 }
 
 /// What a person's yes is asked for. The number is the message's.
@@ -154,18 +155,25 @@ pub enum Purpose {
     /// An entry under another name, address or user name, with the secrets it has. Asked,
     /// or a secret would soon be asked for under a name that is not its own.
     Alter = 5,
+    /// The store from another machine opened with the recovery key, and this
+    /// one's from now on.
+    Recover = 6,
+    /// An older version in the store's place.
+    Back = 7,
+    /// Another recovery key.
+    NewKey = 8,
 }
 
 impl Purpose {
     pub fn from_byte(b: u8) -> Option<Purpose> {
-        [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter]
-            .into_iter()
-            .find(|p| *p as u8 == b)
+        use Purpose::*;
+        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey].into_iter().find(|p| *p as u8 == b)
     }
 
     /// Set up in the prompt itself, over a line of its own.
     pub fn sets_up(self) -> bool {
-        matches!(self, Purpose::Make | Purpose::Change)
+        use Purpose::*;
+        matches!(self, Make | Change | Recover | Back | NewKey)
     }
 }
 
@@ -191,6 +199,8 @@ pub struct About {
     /// For [Purpose::Alter]: the name, address and user name it is to have
     /// from now on, each where it is another than now.
     pub new: [Option<String>; 3],
+    /// For [Purpose::Back]: when that version was saved, in seconds since 1970.
+    pub at: u64,
 }
 
 /// The longest text of an entry in a [Want], in bytes: the prompt shows less.
@@ -199,6 +209,7 @@ pub const WANT_NAME: usize = 256;
 impl About {
     fn to_bytes(&self) -> Vec<u8> {
         let mut b = vec![self.part as u8];
+        b.extend(self.at.to_le_bytes());
         for t in [Some(&self.name), self.user.as_ref()].into_iter().chain(self.new.iter().map(Option::as_ref)) {
             b.push(u8::from(t.is_some()));
             let t = cut(t.map_or("", String::as_str), WANT_NAME);
@@ -209,7 +220,8 @@ impl About {
     }
 
     fn parse(b: &[u8]) -> Option<About> {
-        let (part, mut rest) = b.split_first()?;
+        let (part, rest) = b.split_first()?;
+        let (at, mut rest) = rest.split_first_chunk::<8>()?;
         let mut next = || {
             let ([there, a, b], tail) = rest.split_first_chunk::<3>()?;
             let (t, tail) = tail.split_at_checked(u16::from_le_bytes([*a, *b]).into())?;
@@ -217,8 +229,13 @@ impl About {
             let t = std::str::from_utf8(t).ok().filter(|t| t.len() <= WANT_NAME)?;
             Some((*there == 1).then(|| t.to_string()))
         };
-        let about =
-            About { part: Part::from_byte(*part)?, name: next()??, user: next()?, new: [next()?, next()?, next()?] };
+        let about = About {
+            part: Part::from_byte(*part)?,
+            name: next()??,
+            user: next()?,
+            new: [next()?, next()?, next()?],
+            at: u64::from_le_bytes(*at),
+        };
         rest.is_empty().then_some(about)
     }
 }
@@ -251,6 +268,8 @@ pub enum Refusal {
     TooBig = 12,
     /// It could not be done for another reason, which is in the log.
     Trouble = 13,
+    /// The file is damaged.
+    Damaged = 14,
 }
 
 impl Refusal {
@@ -258,7 +277,7 @@ impl Refusal {
         use Refusal::*;
         let all = [
             Declined, NoAnswer, Wait, Busy, NotHere, NoPassword, Closed, Exists, NotSaved, Gone, ReadOnly, TooBig,
-            Trouble,
+            Trouble, Damaged,
         ];
         all.into_iter().find(|r| *r as u8 == b)
     }
@@ -289,7 +308,8 @@ pub enum Message {
     },
     /// The person answered the prompt of a request that is set up there: the
     /// line to the check's process. Its first word, once PAM has agreed, is a
-    /// [Message::Yes] with the login password alone. Its end is the end of it.
+    /// [Message::Yes] with the login password alone; for [Purpose::Back] with
+    /// all that was typed. Its end is the end of it.
     Talk {
         number: u64,
         line: Channel,
@@ -310,6 +330,8 @@ pub enum Message {
     Paper(Shown),
     /// Ask for the old login password, or the recovery key.
     Old,
+    /// Ask for the login password by name: another [Message::Yes], with it alone.
+    Name,
     /// What was typed is not right; the same once more.
     Again,
     Made,
@@ -454,6 +476,7 @@ impl Channel {
             Message::Typed(s) => self.send_secret(kind::TYPED, s),
             Message::Paper(s) => self.send_secret(kind::PAPER, s),
             Message::Old => one(kind::OLD, &[]),
+            Message::Name => one(kind::NAME, &[]),
             Message::Again => one(kind::AGAIN, &[]),
             Message::Made => one(kind::MADE, &[]),
             Message::Failed(why) => one(kind::FAILED, &[&[*why as u8]]),
@@ -549,6 +572,7 @@ fn parse(kind: u8, body: &[u8], beside: Option<OwnedFd>) -> Option<Message> {
         (kind::TYPED, _) => secret().map(Message::Typed),
         (kind::PAPER, _) => secret().map(Message::Paper),
         (kind::OLD, []) => Some(Message::Old),
+        (kind::NAME, []) => Some(Message::Name),
         (kind::AGAIN, []) => Some(Message::Again),
         (kind::MADE, []) => Some(Message::Made),
         (kind::FAILED, [why]) => Refusal::from_byte(*why).map(Message::Failed),
@@ -677,19 +701,22 @@ mod tests {
             said(Message::Granted(number));
             said(Message::Drop(number));
             said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
-            for purpose in [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter] {
+            for purpose in (1..=8).map(|b| Purpose::from_byte(b).unwrap()) {
                 let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
                 let mut about = About { part, name: "Example Shop é".into(), ..About::default() };
                 said(Message::Want(Want { number, purpose, process: 7, about: about.clone() }));
-                (about.user, about.new) = (Some(String::new()), [Some("a".into()), None, Some(String::new())]);
+                (about.user, about.at) = (Some(String::new()), u64::MAX);
+                about.new = [Some("a".into()), None, Some(String::new())];
                 said(Message::Want(Want { number, purpose, process: 7, about }));
             }
         }
-        [Message::Old, Message::Again, Message::Made, Message::Failed(Refusal::NotSaved)].into_iter().for_each(said);
+        [Message::Name, Message::Old, Message::Again, Message::Made, Message::Failed(Refusal::Damaged)]
+            .into_iter()
+            .for_each(said);
         // A long name is cut at a character.
         let name = "é".repeat(WANT_NAME);
-        let about =
-            About { part: Part::Note, name: name.clone(), user: None, new: [(); 3].map(|()| Some(name.clone())) };
+        let new = [(); 3].map(|()| Some(name.clone()));
+        let about = About { part: Part::Note, name: name.clone(), new, ..About::default() };
         let whole = about.to_bytes();
         a.send(&Message::Want(Want { number: 1, purpose: Purpose::Alter, process: 1, about })).unwrap();
         let Ok(Some(Message::Want(w))) = b.receive() else { panic!() };

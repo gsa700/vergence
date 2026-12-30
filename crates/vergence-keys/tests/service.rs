@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vergence_dm::keys::window::{Edit, FromService, Link, Part, Put, ToService};
+use vergence_dm::keys::window::{Edit, FromService, Link, Older, Part, Put, ToService};
 use vergence_dm::keys::{self, About, Ask, Channel, Message, Purpose, Refusal, Shown, State, Want, Yes, now};
 use vergence_dm::secret::Wiping;
 use vergence_keys::{Hardening, Key, RecoveryKey, Store, Unlock};
@@ -752,6 +752,188 @@ fn the_login_password_was_changed() {
     while !matches!(s.hear(), Message::Closed) {}
     let key = RecoveryKey::parse(paper.0.as_bytes()).unwrap();
     assert!(Store::open(&s.folder(), Unlock::Recovery(&key)).is_ok());
+}
+
+fn next(line: &Channel) -> Message {
+    line.wait(Duration::from_secs(20)).unwrap().expect("a word")
+}
+
+fn typed(line: &Channel, t: &[u8]) {
+    line.send(&Message::Typed(Shown::new(t).unwrap())).unwrap();
+}
+
+/// What the window asked for was done: vdm says so, and then the service.
+fn done(s: &Service, w: &mut Link, n: u32, number: u64) {
+    s.vdm().send(&Message::Granted(number)).unwrap();
+    while !matches!(w.read().unwrap(), (got, FromService::Done(None)) if got == n) {}
+    s.until(State::Open);
+}
+
+fn named(name: &str) -> Put {
+    Put { name: name.into(), ..shop("p") }
+}
+
+fn older(w: &mut Link) -> Vec<Older> {
+    let FromService::Older(all) = ask(w, 90, ToService::Older) else { panic!() };
+    all
+}
+
+fn names(w: &mut Link) -> Vec<String> {
+    list(w).into_iter().map(|e| e.name).collect()
+}
+
+/// The prompt answered with the login password; the line after that.
+fn back(s: &Service, w: &mut Link, n: u32, to: Older) -> (u64, Channel) {
+    w.say(n, &ToService::Back(to)).unwrap();
+    let want = s.want();
+    assert_eq!((want.purpose, want.about.at), (Purpose::Back, to.saved_at));
+    (want.number, s.talk(want.number, PASSWORD))
+}
+
+#[test]
+fn back_to_an_older_version() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    for name in ["one", "two", "three"] {
+        add(&mut w, named(name));
+    }
+    let all = older(&mut w);
+    assert!(all.is_sorted_by(|a, b| a.counter > b.counter) && all.len() >= 2);
+    let gone = Older { counter: 99, ..all[0] };
+    assert_eq!(ask(&mut w, 1, ToService::Back(gone)), refused(Refusal::Gone));
+    // With the open store's own key, at once; and forward again.
+    let (number, line) = back(&s, &mut w, 2, all[1]);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 2, number);
+    assert_eq!(names(&mut w), ["one"]);
+    let forward = older(&mut w)[0];
+    let (number, line) = back(&s, &mut w, 3, forward);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 3, number);
+    assert_eq!(names(&mut w), ["one", "two", "three"]);
+    // Damaged on the disk: said at the next unlock, and an older one opens by
+    // the password. The damaged file is kept.
+    keys::ask(&desk, Ask::Locked).unwrap();
+    s.until(State::Closed);
+    assert_eq!(ask(&mut w, 4, ToService::Older), refused(Refusal::Closed), "nobody at the desk");
+    let file = s.folder().join("store");
+    let mut bytes = std::fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Damaged);
+    let newest = older(&mut w)[0];
+    let (number, line) = back(&s, &mut w, 5, newest);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 5, number);
+    assert_eq!(names(&mut w), ["one"]);
+    let kept = std::fs::read_dir(s.folder()).unwrap().any(|f| std::fs::read(f.unwrap().path()).unwrap() == bytes);
+    assert!(kept, "the damaged file is gone");
+}
+
+#[test]
+fn a_store_from_another_machine() {
+    let s = Service::start(None);
+    let (paper, there) = (RecoveryKey::random().unwrap(), Key::from_slice(&[6; 32]).unwrap().unwrap());
+    let mut store = Store::create(&s.folder(), b"another password", &there, &paper, QUICK).unwrap();
+    store.with(vergence_keys::Save::Change, |s| s.add(1)).unwrap();
+    drop(store);
+    let text = paper.to_text().unwrap().to_vec();
+    let desk = s.desk();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.yes(&[PASSWORD]);
+    s.until(State::OtherMachine);
+    let (mut w, _) = s.window();
+    assert_eq!(ask(&mut w, 1, ToService::SetUp(Purpose::Change)), refused(Refusal::Gone));
+    let files = || {
+        let all = std::fs::read_dir(s.folder()).unwrap().map(|f| f.unwrap().path());
+        let mut all: Vec<_> = all.map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+        all.sort();
+        all
+    };
+    let before = files();
+    let start = |w: &mut Link, n| {
+        w.say(n, &ToService::SetUp(Purpose::Recover)).unwrap();
+        let want = s.want();
+        assert_eq!(want.purpose, Purpose::Recover);
+        let line = s.talk(want.number, PASSWORD);
+        assert!(matches!(next(&line), Message::Old));
+        (want.number, line)
+    };
+    // Its password is no way in from here, nor is another paper.
+    let (number, line) = start(&mut w, 2);
+    for wrong in [b"another password".to_vec(), RecoveryKey::random().unwrap().to_text().unwrap().to_vec()] {
+        typed(&line, &wrong);
+        assert!(matches!(next(&line), Message::Again));
+    }
+    line.send(&Message::Failed(Refusal::Declined)).unwrap();
+    s.vdm().send(&Message::Refused { number, why: Refusal::Trouble, wait: 0 }).unwrap();
+    assert_eq!(w.read().unwrap(), (2, refused(Refusal::Declined)));
+    assert_eq!(files(), before);
+    let (number, line) = start(&mut w, 3);
+    typed(&line, &text);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 3, number);
+    assert_eq!(list(&mut w).len(), 1);
+    // This machine's now, and the file it came as is kept.
+    keys::ask(&desk, Ask::Locked).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    let theirs = older(&mut w)[0];
+    // Back to that one: no password opens it here, its recovery key does.
+    let (number, line) = back(&s, &mut w, 4, theirs);
+    assert!(matches!(next(&line), Message::Name));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    assert!(line.wait(Duration::from_secs(5)).is_err(), "locked, and it goes on");
+    assert!(matches!(s.hear(), Message::Drop(_)));
+    while !matches!(w.read().unwrap(), (4, m) if m == refused(Refusal::Closed)) {}
+    s.vdm().send(&Message::Refused { number, why: Refusal::Closed, wait: 0 }).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    let (number, line) = back(&s, &mut w, 5, theirs);
+    assert!(matches!(next(&line), Message::Name));
+    let mut y = Yes::new(now()).unwrap();
+    y.account_mut().copy_from_slice(&ACCOUNT);
+    y.push(PASSWORD);
+    line.send(&Message::Yes(y)).unwrap();
+    assert!(matches!(next(&line), Message::Old));
+    typed(&line, &text);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 5, number);
+    assert_eq!(list(&mut w).len(), 1);
+}
+
+#[test]
+fn another_recovery_key() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, mut w) = s.open();
+    add(&mut w, named("kept"));
+    w.say(1, &ToService::SetUp(Purpose::NewKey)).unwrap();
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    let Message::Paper(paper) = next(&line) else { panic!() };
+    assert!(!older(&mut w).is_empty());
+    typed(&line, paper.0.as_bytes());
+    // Changed while the keys are being made: it is in the store after.
+    let id = add(&mut w, named("meanwhile"));
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 1, want.number);
+    assert_eq!(names(&mut w), ["kept", "meanwhile"]);
+    // None of them opens with the key that is no longer to open anything.
+    assert!(older(&mut w).is_empty());
+    w.say(2, &SHOW(id)).unwrap();
+    s.vdm().send(&Message::Granted(s.want().number)).unwrap();
+    assert!(matches!(w.read().unwrap(), (2, FromService::Secret { .. })));
+    s.vdm().send(&Message::Close).unwrap();
+    while !matches!(s.hear(), Message::Closed) {}
+    let key = RecoveryKey::parse(paper.0.as_bytes()).unwrap();
+    assert_eq!(Store::open(&s.folder(), Unlock::Recovery(&key)).unwrap().entries().len(), 2);
 }
 
 #[test]

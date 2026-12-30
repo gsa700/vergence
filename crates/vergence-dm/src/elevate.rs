@@ -357,6 +357,16 @@ impl Action {
                         "Start keeping passwords on this computer. You will get a recovery key to write down".into()
                     }
                     Purpose::Change => "Open your saved passwords with your new login password from now on".into(),
+                    Purpose::Recover => {
+                        "Open the saved passwords from another computer. Your recovery key is asked for next".into()
+                    }
+                    Purpose::Back => {
+                        let at = moment(about.at).map_or("an unknown time".into(), |t| t);
+                        format!("Go back to your saved passwords as they were on {at}. What you have now is kept too")
+                    }
+                    Purpose::NewKey => "Make a new recovery key for your saved passwords. The one you have will not \
+                                        open them any more, and the older copies on this computer are deleted"
+                        .into(),
                 }
             }
             // What the tunnel is comes from the file as vdm read it, never
@@ -416,6 +426,9 @@ impl Action {
                 Purpose::Make => "keys.make",
                 Purpose::Change => "keys.change",
                 Purpose::Alter => "keys.alter",
+                Purpose::Recover => "keys.recover",
+                Purpose::Back => "keys.back",
+                Purpose::NewKey => "keys.new-key",
             },
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
@@ -450,6 +463,14 @@ impl Action {
 /// and paragraph separators, private-use characters and noncharacters.
 fn valid_path(p: &str) -> bool {
     p.starts_with('/') && p.len() <= 4096 && !p.chars().any(|c| c.is_control() || deceptive(c))
+}
+
+/// A time as the prompt says it, by this machine's clock: "Dec 12, 2026, 11:05 AM".
+fn moment(secs: u64) -> Option<String> {
+    let t = crate::sys::local_time(i64::try_from(secs).ok()?)?;
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (half, hour) = (if t.hour < 12 { "AM" } else { "PM" }, (t.hour + 11) % 12 + 1);
+    Some(format!("{} {}, {}, {hour}:{:02} {half}", MONTHS.get(t.month)?, t.day, t.year, t.minute))
 }
 
 /// An entry's name, or another text of it, as the prompt shows it. Whoever
@@ -741,6 +762,10 @@ mod tests {
         );
         assert!(keys(Purpose::Show, " ").describe().ends_with("an entry without a name"));
         assert!(keys(Purpose::Show, &"x".repeat(256)).describe().chars().count() < 90);
+        let back = |at| says(Purpose::Back, &About { at, ..About::default() });
+        // Whatever zone this runs in.
+        assert!(back(1_797_076_800).contains(" on Dec 1") && back(1_797_076_800).contains(", 2026, "));
+        assert!(back(u64::MAX).contains("an unknown time"));
         assert!(!is_passwords(std::process::id(), crate::sys::euid()));
     }
 

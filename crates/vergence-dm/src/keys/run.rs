@@ -421,14 +421,26 @@ fn account_keys() -> PathBuf {
     Path::new(paths::STATE_DIR).join("keys")
 }
 
-/// The machine's half of what opens a store, made once and never made again:
-/// where there is a file, also a damaged one, it is left (the recovery key
-/// opens the store then).
+/// The machine's half of what opens a store, made once. A damaged one is set
+/// aside, never deleted, and another is made: the store is as one from another
+/// machine then, and the recovery key opens it, which needs a key here to make
+/// it this one's again.
 fn make_account_key(dir: &Path, uid: u32) -> io::Result<()> {
     let path = dir.join(uid.to_string());
     match std::fs::symlink_metadata(&path) {
-        Ok(m) if m.is_file() && m.len() == ACCOUNT_KEY as u64 => return Ok(()),
-        Ok(_) => return Err(Error::other("the file is damaged; it is left as it is")),
+        Ok(m) if m.is_file() && m.len() == ACCOUNT_KEY as u64 => {
+            // Whole, but not kept as it is to be: still the one the store needs.
+            if m.mode() & 0o077 != 0 {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            }
+            return Ok(());
+        }
+        Ok(_) => {
+            let free = |n: &u32| std::fs::symlink_metadata(dir.join(format!("{uid}.damaged-{n}"))).is_err();
+            let n = (1..100).find(free).ok_or_else(|| Error::other("the file is damaged, and so were many before"))?;
+            std::fs::rename(&path, dir.join(format!("{uid}.damaged-{n}")))?;
+            eprintln!("vdm: the machine's key for {uid} was damaged; it is set aside, and another is made");
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -523,32 +535,28 @@ fn try_set_up(
     typed: Option<Yes>,
     purpose: Purpose,
 ) -> Result<(), Refusal> {
-    let typed = typed.filter(|y| y.answers().next().is_some()).ok_or(Refusal::NoPassword)?;
+    let mut typed = typed.filter(|y| y.answers().next().is_some()).ok_or(Refusal::NoPassword)?;
     let _ = server.set_read_timeout(Some(Duration::from_secs(10)));
     let mut ask = |title: &str, words: &str, label: &str, key: Option<ShownKey>, echo| {
         let page = FromVdm::Page { title: title.into(), words: words.into(), label: label.into(), echo, key };
         ask(server, line, &page).ok_or(Refusal::Declined)
     };
-    let mut words = "It is what your saved passwords open with, so it has to be the right one.";
-    let mut yes = Yes::new(typed.began()).ok_or(Refusal::Trouble)?;
-    read_account_key(&account_keys(), uid, yes.account_mut()).map_err(|_| Refusal::Trouble)?;
-    for tries in 1.. {
-        let title = match purpose {
-            Purpose::Change => "Your new login password, once more",
-            _ => "Your login password, once more",
-        };
-        let again = ask(title, words, "Login password", None, false)?;
-        if typed.answers().any(|a| a == again.as_bytes()) {
-            yes.push(again.as_bytes());
-            break;
-        }
-        if tries == TRIES {
-            return Err(Refusal::Declined);
-        }
-        words = "That is not the login password you gave before. Type that one.";
+    let title = match purpose {
+        Purpose::Change => "Your new login password, once more",
+        _ => "Your login password, once more",
+    };
+    if purpose == Purpose::Back {
+        // An older version mostly opens with one of these, and nothing else is
+        // asked. Where it does not, the service wants the password by name.
+        read_account_key(&account_keys(), uid, typed.account_mut()).map_err(|_| Refusal::Trouble)?;
+        let all = Message::Yes(typed);
+        line.send(&all).map_err(|_| Refusal::Closed)?;
+        let Message::Yes(back) = all else { return Err(Refusal::Trouble) };
+        typed = back;
+    } else {
+        let yes = login_password(&mut ask, title, &typed, uid)?;
+        line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
     }
-    drop(typed);
-    line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
     let mut again = false;
     // The recovery key, while it is to be typed back.
     let mut paper: Option<Shown> = None;
@@ -556,13 +564,18 @@ fn try_set_up(
         match line.wait(WORK_LIMIT) {
             Ok(Some(Message::Made)) => return Ok(()),
             Ok(Some(Message::Failed(why))) => return Err(why),
+            Ok(Some(Message::Name)) if purpose == Purpose::Back => {
+                let yes = login_password(&mut ask, title, &typed, uid)?;
+                line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
+                continue;
+            }
             Ok(Some(Message::Old)) => {}
             Ok(Some(Message::Paper(key))) => (paper, again) = (Some(key), false),
             Ok(Some(Message::Again)) => again = true,
             Ok(_) => return Err(Refusal::Trouble),
             Err(_) => return Err(Refusal::Closed),
         }
-        let typed = if let Some(key) = &paper {
+        let said = if let Some(key) = &paper {
             let words = if again {
                 "What you typed is not this key. Compare what you wrote down with it, letter by letter. Next, you type it again."
             } else {
@@ -575,6 +588,16 @@ fn try_set_up(
             let words = "From the paper. Small letters will do, and the dashes can be left out.";
             // Seen as it is typed: thirty characters, and the paper beside them.
             ask("Type your recovery key", words, "Recovery key", None, true)?
+        } else if purpose != Purpose::Change {
+            let words = match (again, purpose) {
+                (true, _) => "That does not open them. Compare it with the paper, letter by letter.",
+                (_, Purpose::Back) => {
+                    "That copy is from before your keys were changed. The recovery key you had then opens it. Small \
+                     letters will do, and the dashes can be left out."
+                }
+                _ => "From the paper you wrote it on. Small letters will do, and the dashes can be left out.",
+            };
+            ask("Your recovery key", words, "Recovery key", None, true)?
         } else {
             let words = if again {
                 "That opens nothing. Type the login password you had before, or your recovery key."
@@ -583,8 +606,30 @@ fn try_set_up(
             };
             ask("Your old login password", words, "Old password, or recovery key", None, false)?
         };
-        line.send(&Message::Typed(Shown(typed))).map_err(|_| Refusal::Closed)?;
+        line.send(&Message::Typed(Shown(said))).map_err(|_| Refusal::Closed)?;
     }
+}
+
+/// The login password asked for by name, and with it the machine's key. Only
+/// one of the hidden answers PAM took will do.
+fn login_password(
+    ask: &mut impl FnMut(&str, &str, &str, Option<ShownKey>, bool) -> Result<Secret, Refusal>,
+    title: &str,
+    typed: &Yes,
+    uid: u32,
+) -> Result<Yes, Refusal> {
+    let mut yes = Yes::new(typed.began()).ok_or(Refusal::Trouble)?;
+    read_account_key(&account_keys(), uid, yes.account_mut()).map_err(|_| Refusal::Trouble)?;
+    let mut words = "It is what your saved passwords open with, so it has to be the right one.";
+    for _ in 0..TRIES {
+        let again = ask(title, words, "Login password", None, false)?;
+        if typed.answers().any(|a| a == again.as_bytes()) {
+            yes.push(again.as_bytes());
+            return Ok(yes);
+        }
+        words = "That is not the login password you gave before. Type that one.";
+    }
+    Err(Refusal::Declined)
 }
 
 #[cfg(test)]
@@ -637,10 +682,21 @@ mod tests {
         assert_eq!(std::fs::metadata(dir.join("1000")).unwrap().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside it");
-        // Damaged: left as it is, and not used.
-        std::fs::write(dir.join("1000"), b"short").unwrap();
-        assert!(make_account_key(&dir, 1000).is_err() && read(&mut a).is_err());
-        assert_eq!(std::fs::read(dir.join("1000")).unwrap(), b"short");
+        // Whole, and open to others: closed to them, and the same key.
+        std::fs::set_permissions(dir.join("1000"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read(&mut b).is_err());
+        make_account_key(&dir, 1000).unwrap();
+        read(&mut b).unwrap();
+        assert_eq!(a, b);
+        // Damaged: kept beside, each time, and another is made.
+        for (n, bad) in [(1, "short"), (2, "short again")] {
+            std::fs::write(dir.join("1000"), bad).unwrap();
+            assert!(read(&mut b).is_err());
+            make_account_key(&dir, 1000).unwrap();
+            read(&mut b).unwrap();
+            assert_ne!(a, b);
+            assert_eq!(std::fs::read(dir.join(format!("1000.damaged-{n}"))).unwrap(), bad.as_bytes());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
