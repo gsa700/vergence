@@ -1,6 +1,7 @@
 //! What is drawn.
 
 use crate::Msg;
+use crate::import::shown as without_password;
 use crate::made::{LONGEST, SHORTEST};
 use crate::model::{Exported, Form, Import, Model, Page, Typed, web_link, when as when_exactly};
 use std::time::{Duration, Instant, SystemTime};
@@ -62,6 +63,9 @@ pub fn view(m: &Model, t: &Theme) -> E {
             Some(n) => imported(m, i, n),
             None => import(m, i, t),
         };
+    }
+    if m.exporting() && m.page() == Page::List {
+        return exporting(m);
     }
     if let Some(e) = m.exported.as_ref().filter(|_| m.page() == Page::List) {
         return exported(m, e);
@@ -444,7 +448,7 @@ fn import(m: &Model, i: &Import, t: &Theme) -> E {
             let user = if p.user.is_empty() { "No user name" } else { &p.user };
             let row = row(vec![
                 cell(&p.name, Length::Fixed(230.0)),
-                cell(&p.place, Length::FILL).dim(),
+                cell(&without_password(&p.place), Length::FILL).dim(),
                 cell(user, Length::Fixed(200.0)).dim(),
             ]);
             panel(row.spacing(10.0).width(Length::FILL)).padding(Padding::hv(6.0, 0.0)).width(Length::FILL)
@@ -531,6 +535,18 @@ fn imported(m: &Model, i: &Import, n: usize) -> E {
         ])
         .spacing(10.0),
     );
+    said_in_the_middle(m, all)
+}
+
+/// The prompt is up, or the file is being written.
+fn exporting(m: &Model) -> E {
+    let words =
+        "You are asked for your login password first. Then all of them are written; a slow drive takes a while.";
+    let all = vec![
+        label("Exporting…").size(20.0).weight(700).align(Align::Center).width(Length::FILL),
+        label(words).dim().wrap().align(Align::Center).width(Length::FILL),
+        press("Cancel", Some(Msg::Cancel)),
+    ];
     said_in_the_middle(m, all)
 }
 

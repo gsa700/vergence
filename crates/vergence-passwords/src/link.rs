@@ -26,8 +26,10 @@ pub enum News {
     Read(Result<Vec<u8>, String>),
     /// Another program's file, as it was read; or what is wrong with it.
     ToImport(Result<(Source, Found), String>),
-    /// That file is deleted, by its name; or why not.
-    Deleted(Result<String, String>),
+    /// That file is deleted; or why not.
+    Deleted(Source, Result<(), String>),
+    /// The file of an export that came to nothing is gone.
+    Discarded,
     /// The new file for an export; or why there is none.
     FileMade(PathBuf, Result<File, String>),
     /// An export is in its file: so many entries, and so many not whole. None:

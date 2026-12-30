@@ -1318,12 +1318,17 @@ fn a_lock_while_everything_is_written() {
         let put = Put { note: note(), ..named(&format!("n{n}")) };
         assert_eq!(ask(&mut w, 1, ToService::Import { n, of: 600, put }), FromService::Done(None));
     }
-    for wait in [0, 2, 5, 10, 20, 40] {
-        let (_, f) = a_file(&s, &format!("{wait}.csv"));
+    let mut taken_back = 0;
+    // After so many ms; None: once some of it is in the file.
+    for (n, wait) in [Some(0), Some(5), Some(20)].into_iter().chain([None; 8]).enumerate() {
+        let (_, f) = a_file(&s, &format!("{n}.csv"));
         w.hand(2, &ToService::Export, &f).unwrap();
         let want = s.want();
         s.vdm().send(&Message::Granted(want.number)).unwrap();
-        std::thread::sleep(Duration::from_millis(wait));
+        match wait {
+            Some(ms) => std::thread::sleep(Duration::from_millis(ms)),
+            None => while f.metadata().unwrap().len() == 0 {},
+        }
         s.vdm().send(&Message::Close).unwrap();
         let said = answer(&mut w, 2);
         while !matches!(s.hear(), Message::Closed) {}
@@ -1335,12 +1340,52 @@ fn a_lock_while_everything_is_written() {
         let len = f.metadata().unwrap().len();
         match said {
             FromService::Exported { entries: 600, .. } => assert!(len > 600 * (16 << 10)),
-            m => assert_eq!((m, len), (refused(Refusal::Closed), 0), "after {wait} ms"),
+            m => {
+                assert_eq!((m, len), (refused(Refusal::Closed), 0), "{wait:?}");
+                taken_back += usize::from(wait.is_none());
+            }
         }
         keys::ask(&desk, Ask::Unlocked).unwrap();
         s.yes(&[PASSWORD]);
         s.until(State::Open);
     }
+    assert!(taken_back > 0, "none was stopped on the way");
+}
+
+/// The person logs out while it is written: vdm's channel ends, and so does this.
+#[test]
+fn the_end_while_everything_is_written() {
+    for _ in 0..4 {
+        let mut s = Service::start(Some(QUICK));
+        let (_desk, mut w) = s.open();
+        let note = || Edit::Set(Wiping(vec![b'n'; 16 << 10]));
+        for n in 0..300 {
+            let put = Put { note: note(), ..named(&format!("n{n}")) };
+            assert_eq!(ask(&mut w, 1, ToService::Import { n, of: 300, put }), FromService::Done(None));
+        }
+        let (_, f) = a_file(&s, "x.csv");
+        w.hand(2, &ToService::Export, &f).unwrap();
+        let want = s.want();
+        s.vdm().send(&Message::Granted(want.number)).unwrap();
+        while f.metadata().unwrap().len() == 0 {}
+        s.vdm = None;
+        assert!(s.ended());
+        let done = matches!(w.read(), Ok((2, FromService::Exported { .. })));
+        assert!(done || f.metadata().unwrap().len() == 0);
+    }
+}
+
+/// Half a message at a lock: its connection goes, with what had come.
+#[test]
+fn half_a_message_at_a_lock() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    let m = ToService::Put(shop("half a secret")).to_bytes(1);
+    w.stream().write_all(&m[..m.len() - 3]).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    while w.read().is_ok() {}
+    s.until(State::Closed);
 }
 
 /// Files that come with other words, or none where one has to: the end of that connection.

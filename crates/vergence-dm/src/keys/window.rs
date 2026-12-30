@@ -660,6 +660,11 @@ impl Incoming {
         Incoming { head: [MARK, 0, 0, 0, 0], got: 1, body: Wiping::default() }
     }
 
+    /// Some of a message's body is here, and not all.
+    pub fn partly(&self) -> bool {
+        self.got > self.head.len()
+    }
+
     /// Reads once from what has something to read. A whole message's body, or
     /// None while it is not whole. The end, or a length no message has: an error.
     pub fn read(&mut self, from: &mut impl Read) -> io::Result<Option<Wiping>> {

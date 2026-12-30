@@ -35,6 +35,8 @@ const APP_ID: &str = "vergence-passwords";
 const TICK: u64 = 1;
 /// A service that says nothing is from before an update.
 const SILENT: u64 = 2;
+/// Closing waits for an export's file to be gone, but no longer than this.
+const CLOSING: u64 = 3;
 
 /// No Debug: what is typed is in it.
 #[derive(Clone)]
@@ -97,6 +99,7 @@ struct Passwords {
     answers: Rc<std::cell::RefCell<Vec<Asked>>>,
     question: Option<vergence_widgets::ask::Front>,
     find: bool,
+    closing: bool,
 }
 
 /// `private`: false only for a stand-in's invented entries, so that a picture
@@ -111,6 +114,7 @@ pub fn run(socket: PathBuf, private: bool) -> std::io::Result<()> {
         answers: Default::default(),
         question: None,
         find: false,
+        closing: false,
     };
     vergence_widgets::run(window, (900, 640))
 }
@@ -140,9 +144,10 @@ impl Passwords {
                     let source = export::written(&path, &file);
                     News::Exported(path, source, entries, partly)
                 }),
-                Effect::Discard(path, file) => {
-                    std::thread::spawn(move || export::discard(&path, &file));
-                }
+                Effect::Discard(path, file) => self.beside(move || {
+                    export::discard(&path, &file);
+                    News::Discarded
+                }),
             }
         }
         // What it asks about went with the list.
@@ -276,10 +281,12 @@ impl Program for Passwords {
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
+        let mut gone = false;
         for n in self.news.take() {
             if matches!(n, News::Up(_)) {
                 window.wake_after(SILENT, Duration::from_secs(5));
             }
+            gone |= matches!(n, News::Discarded);
             self.model.news(n);
         }
         let answers = std::mem::take(&mut *self.answers.borrow_mut());
@@ -303,7 +310,10 @@ impl Program for Passwords {
                 Asked::Export => {}
                 Asked::ExportTo(path) => self.model.export(path),
                 Asked::DeleteFile(source) => {
-                    self.beside(move || News::Deleted(source.delete().map(|()| source.name())));
+                    self.beside(move || {
+                        let done = source.delete();
+                        News::Deleted(source, done)
+                    });
                 }
                 Asked::Discard { close: true } => window.close(),
                 Asked::Discard { close: false } if self.model.saving() => {}
@@ -311,6 +321,9 @@ impl Program for Passwords {
             }
         }
         self.follow(window);
+        if self.closing && gone {
+            window.close();
+        }
         true
     }
 
@@ -318,6 +331,7 @@ impl Program for Passwords {
         match id {
             TICK => self.model.tick(Instant::now()),
             SILENT => self.model.silent(),
+            CLOSING => window.close(),
             _ => return false,
         }
         self.follow(window);
@@ -421,6 +435,7 @@ impl Program for Passwords {
                     self.ask("Delete", [&words, detail, "Delete", "Cancel"], Asked::DeleteFile(source), window);
                 }
             }
+            Msg::Cancel if self.model.exporting() => drop(self.model.cancel_export()),
             Msg::Cancel if self.model.exported.is_some() => self.model.leave_exported(),
             Msg::Cancel if self.model.import.is_some() => self.model.leave_import(),
             Msg::Cancel if self.model.back.is_some() => self.model.leave_back(),
@@ -432,9 +447,13 @@ impl Program for Passwords {
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, .. } = input else { return false };
-        if self.model.exported.is_some() {
+        // Their pages are seen only with the list.
+        let list = self.model.page() == Page::List;
+        if list && self.model.exporting() {
+            self.model.cancel_export();
+        } else if list && self.model.exported.is_some() {
             self.model.leave_exported();
-        } else if self.model.import.is_some() {
+        } else if list && self.model.import.is_some() {
             self.model.leave_import();
         } else if self.model.back.is_some() {
             // One that is asked about has the prompt to say no in.
@@ -453,6 +472,12 @@ impl Program for Passwords {
     fn close_asked(&mut self, window: &mut Window) -> bool {
         if self.model.form.as_ref().is_some_and(|f| f.touched) {
             self.discard(true, window);
+            return false;
+        }
+        if self.model.cancel_export() {
+            self.closing = true;
+            window.wake_after(CLOSING, Duration::from_secs(1));
+            self.follow(window);
             return false;
         }
         true

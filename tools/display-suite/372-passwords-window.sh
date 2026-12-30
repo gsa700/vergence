@@ -167,6 +167,20 @@ END
     check "$(yes_if "asked 'SetUp(Make)' && has 'No passwords yet'")" "Start makes a store"
     spstop -f "$TARGET/examples/passwords-stand-in"
 
+    # Closed while an export is asked about: its file goes first.
+    vctl spawn "$TARGET/examples/passwords-stand-in $s open seen" >/dev/null
+    wait_for 10 win_up vergence-passwords; wait_for 5 has 'Wi-Fi at the cabin'; sleep 0.5
+    take_out; press 'Choose a File…' Export; wait_for 5 up 'Export Passwords'
+    vctl focus "$(win 'Export Passwords')" >/dev/null; sleep 0.5
+    vctl key ctrl+a >/dev/null; vctl type 'left-behind.csv' >/dev/null; sleep 0.4; vctl key Return >/dev/null
+    wait_for 5 has 'Exporting…'
+    made=$(find "$h" -name left-behind.csv)
+    vctl focus "$(win)" >/dev/null; vctl key ctrl+w >/dev/null
+    closed() { ! up Passwords; }
+    wait_for 5 closed
+    check "$(yes_if "[ -n '$made' ] && [ ! -e '$made' ] && closed")" "closed during an export: its file is gone, and the window too"
+    spstop -f "$TARGET/examples/passwords-stand-in"
+
     vctl spawn "$TARGET/examples/passwords-stand-in $s open" >/dev/null
     wait_for 10 win_up vergence-passwords; wait_for 5 asked 'List(0)'; sleep 1
     picture Passwords private >/dev/null

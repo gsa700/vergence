@@ -32,11 +32,47 @@ fn what_firefox_writes() {
     assert_eq!((&a.password, &a.note), (&set("a \"quoted\", one"), &Edit::Keep));
     assert_eq!(b.password, set("an older one"), "two passwords for one site: both are kept");
     assert_eq!((&c.password, &c.note), (&set(" spaces "), &set("httpRealm: The router")));
-    assert_eq!(words(&f), ["1 is in the file twice", "1 row holds nothing", "1 is the browser's own"]);
-    assert!(f.left.iter().all(|l| !l.only_there), "nothing is lost with the file");
+    assert_eq!(words(&f), ["1 has no password", "1 is in the file twice", "1 is the browser's own"]);
+    assert!(f.left[1..].iter().all(|l| !l.only_there), "nothing is lost with the file");
     // The order the other way: the address with https is the one that stays.
-    let two = "url,username,password\nhttp://a.example,p,x\nhttps://a.example/login,p,x";
-    assert_eq!(parse(two.as_bytes()).unwrap().entries[0].place, "https://a.example/login");
+    let two = "url,username,password\nhttp://a.example,p,x\nhttps://www.a.example/,p,x";
+    let f = parse(two.as_bytes()).unwrap();
+    assert_eq!((f.entries.len(), f.entries[0].place.as_str()), (1, "https://www.a.example/"));
+}
+
+/// Nothing of a file is lost without a word.
+#[test]
+fn what_is_not_quite_the_same() {
+    let t = "name,url,username,password\nRouter,ssh://box.example,root,pw\nAdmin,https://box.example/admin,root,pw\n\
+             Admin,https://box.example/other,root,pw\nadmin,https://box.example,root,new\n";
+    let f = parse(t.as_bytes()).unwrap();
+    assert_eq!(names(&f), ["Router", "Admin", "Admin (2)", "admin (3)"]);
+    assert!(f.left.is_empty());
+    // Two columns for one thing.
+    let t = "title,name,url,website,username,password,password\n\
+             A,B,https://a.example,https://b.example,u,one,two\nA,A,https://a.example,,u,one,one\n";
+    let f = parse(t.as_bytes()).unwrap();
+    assert_eq!(f.entries[0].note, set("name: B\nwebsite: https://b.example\npassword: two"));
+    assert_eq!(f.entries[1].note, Edit::Keep);
+    // A row with a code alone, one with a field alone, an address alone, nothing.
+    let t = "Title,Url,Username,Password,OTPAuth,Tags,Notes\nCode,,,,otpauth://x,,\nTag,,,,,home,\nBare,b.example,,,,,\n,,,,,,\n";
+    let f = parse(t.as_bytes()).unwrap();
+    assert_eq!(names(&f), ["Code", "Tag"]);
+    assert_eq!(words(&f), ["1 one-time code", "1 has no password", "1 row holds nothing"]);
+    assert!(f.left[0].only_there && f.left[1].only_there && f.left[1].detail.starts_with("Bare."));
+}
+
+#[test]
+fn a_password_in_an_address_is_not_shown() {
+    for (place, is) in [
+        ("https://bob:hunter2@router.example/a@b", "https://bob:•••@router.example/a@b"),
+        ("https://a:b@c@d.example", "https://a:•••@d.example"),
+        ("https://bob@router.example:8443", "https://bob@router.example:8443"),
+        ("https://router.example:8443/x:y@z", "https://router.example:8443/x:y@z"),
+        ("router", "router"),
+    ] {
+        assert_eq!(shown(place), is);
+    }
 }
 
 #[test]
@@ -74,13 +110,15 @@ fn what_the_others_write() {
 fn what_does_not_fit_is_named() {
     let head = "name,url,username,password,note\n";
     let long = "x".repeat(NOTE_MOST + 1);
+    let name = &long[..NAME_MOST + 9];
     let t = format!(
-        "{head}a,,,{},\nb,,,p,{long}\nc,,\"u\nv\",p,\nd,https://{long}.example,u,p,\ne,only,three\n{long},,,p,\nf,,,p,\n",
+        "{head}a,,,{},\nb,,,p,{long}\nc,,\"u\nv\",p,\nd,https://{long}.example,u,p,\ne,only,three\n{name},,,p,\nf,,,p,\n",
         &long[..PASSWORD_MOST + 1]
     );
     let f = parse(t.as_bytes()).unwrap();
     assert_eq!(f.entries.len(), 2);
     assert_eq!((f.entries[0].name.len(), names(&f)[1]), (NAME_MOST, "f"), "a name is only a name: it is cut");
+    assert_eq!(f.entries[0].note, set(&format!("Name: {name}")), "and all of it is in the note");
     assert_eq!(words(&f), ["4 do not fit", "1 row is damaged"]);
     assert!(f.left[0].detail.starts_with("a, b, c, d.") && f.left[1].detail.starts_with("line 7."), "{f:?}");
     let many = format!("{head}{}", (0..=IMPORT_MOST).map(|i| format!("n{i},,u,p,\n")).collect::<String>());
@@ -164,6 +202,8 @@ fn only_the_file_that_was_read_is_deleted() {
     fs::remove_file(&at).unwrap();
     std::os::unix::fs::symlink(dir.join("away"), &at).unwrap();
     assert!(source.delete().is_err() && dir.join("away").exists());
+    assert_eq!(read(&at).unwrap().0.name(), "away", "through a link: the file itself");
+    fs::remove_file(&at).unwrap();
     fs::rename(dir.join("away"), &at).unwrap();
     source.delete().unwrap();
     assert!(!at.exists() && source.delete().is_err());

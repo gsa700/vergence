@@ -23,7 +23,8 @@ enum As {
     Line,
     /// The same, of more than one line.
     Lines,
-    /// To the letter: it has to be typed somewhere.
+    /// To the letter, a formula or not: a password or a user name that is
+    /// changed opens nothing.
     Exact,
 }
 

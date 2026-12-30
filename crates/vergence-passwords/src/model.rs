@@ -71,6 +71,8 @@ enum Asked {
     Restore(bool),
     Import,
     Export,
+    /// Nothing more of what was asked before.
+    Cancel,
     Secret(Id, Purpose),
 }
 
@@ -121,6 +123,14 @@ impl Import {
     pub fn sending(&self) -> bool {
         self.sending.is_some()
     }
+}
+
+struct Exporting {
+    path: PathBuf,
+    /// None: it is being made.
+    file: Option<Arc<File>>,
+    /// The service is done with it.
+    written: bool,
 }
 
 /// Every password is in a file now, for anyone to read.
@@ -371,7 +381,7 @@ pub struct Model {
     pub import: Option<Import>,
     pub exported: Option<Exported>,
     /// Where an export goes, and the open file once it is made.
-    exporting: Option<(PathBuf, Option<Arc<File>>)>,
+    exporting: Option<Exporting>,
     /// When the last backup was made (0: never), and the changes since.
     pub backed_up: (u64, u32),
     /// The backup being made: its number, where to, and what has come of the file.
@@ -437,9 +447,10 @@ impl Model {
     /// The person is asked something at the prompt.
     pub fn asking(&self) -> bool {
         self.unlocking
-            || self.asked.values().any(|a| {
-                matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(true) | Asked::Export)
-            })
+            || self
+                .asked
+                .values()
+                .any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(true)))
     }
 
     /// A file is being read or written: one at a time.
@@ -453,12 +464,21 @@ impl Model {
 
     /// The list, or the page there is without one, and nothing over it.
     fn plain(&self) -> bool {
-        self.form.is_none() && self.back.is_none() && self.import.is_none() && self.exported.is_none()
+        self.form.is_none() && self.back.is_none() && self.import.is_none() && !self.exports()
+    }
+
+    /// One is on its way, or there is something to say of its file.
+    fn exports(&self) -> bool {
+        self.exporting.is_some() || self.exported.is_some()
+    }
+
+    pub fn exporting(&self) -> bool {
+        self.exporting.is_some()
     }
 
     /// The list is what is seen.
     pub fn on_list(&self) -> bool {
-        self.page == Page::List && self.back.is_none() && self.import.is_none() && self.exported.is_none()
+        self.page == Page::List && self.back.is_none() && self.import.is_none() && !self.exports()
     }
 
     /// A form's answer is on its way.
@@ -496,8 +516,12 @@ impl Model {
         }
         // What is still to be said of a file that was brought in stays: it holds
         // the passwords for anyone to read.
-        if self.import.take_if(|i| i.done.is_none()).is_some() {
-            self.note = "The store closed, and nothing was imported.".into();
+        if let Some(i) = self.import.take_if(|i| i.done.is_none()) {
+            self.note = if i.sending.is_some_and(|(all, sent)| sent == all.len()) {
+                "The store closed as they were being imported: look whether they are here.".into()
+            } else {
+                "The store closed, and nothing was imported.".into()
+            };
         }
         self.shown = None;
         self.list.clear();
@@ -506,9 +530,10 @@ impl Model {
         self.older = None;
         self.back = None;
         self.making = None;
-        // One the service has already is answered yet.
-        self.exporting.take_if(|(_, file)| file.is_none());
-        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_) | Asked::Export));
+        if self.discard() {
+            self.note = "The store closed, and nothing was exported.".into();
+        }
+        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_)));
         self.search.clear();
     }
 
@@ -534,7 +559,6 @@ impl Model {
                 self.out = None;
                 self.sending = None;
                 self.asked.clear();
-                self.discard();
                 self.forget();
                 if !matches!(self.page, Page::Old | Page::NotHere) {
                     self.page = Page::NoService;
@@ -552,12 +576,12 @@ impl Model {
                 Err(e) => self.note = e,
             },
             News::FileMade(path, made) => {
-                let here =
-                    self.page == Page::List && self.exporting.as_ref().is_some_and(|(p, f)| *p == path && f.is_none());
+                let here = self.page == Page::List
+                    && self.exporting.as_ref().is_some_and(|e| e.path == path && e.file.is_none());
                 match made {
                     Ok(file) if here => {
                         let file = Arc::new(file);
-                        self.exporting = Some((path, Some(file.clone())));
+                        self.exporting = Some(Exporting { path, file: Some(file.clone()), written: false });
                         self.hand(&ToService::Export, Asked::Export, Some(&file));
                     }
                     Ok(file) => self.effects.push(Effect::Discard(path, Arc::new(file))),
@@ -574,25 +598,24 @@ impl Model {
                 self.note.clear();
                 self.exported = Some(Exported { path, source, entries, partly });
             }
-            News::Deleted(done) => {
-                if self.exported.is_some() {
-                    self.note = match done {
-                        Ok(name) => {
+            News::Deleted(source, done) => {
+                let exported = self.exported.as_ref().is_some_and(|e| e.source.as_ref() == Some(&source));
+                let imported = self.import.as_ref().is_some_and(|i| i.done.is_some() && i.source == source);
+                match done {
+                    // Another file's page by now.
+                    _ if !exported && !imported => {}
+                    Ok(()) => {
+                        if exported {
                             self.exported = None;
-                            format!("“{name}” is deleted.")
-                        }
-                        Err(why) => why,
-                    };
-                } else if self.import.as_ref().is_some_and(|i| i.done.is_some()) {
-                    self.note = match done {
-                        Ok(name) => {
+                        } else {
                             self.import = None;
-                            format!("“{name}” is deleted.")
                         }
-                        Err(why) => why,
-                    };
+                        self.note = format!("“{}” is deleted.", source.name());
+                    }
+                    Err(why) => self.note = why,
                 }
             }
+            News::Discarded => {}
             News::Unlocked(error) => {
                 self.unlocking = false;
                 self.note = match error {
@@ -714,7 +737,8 @@ impl Model {
                 self.fetch();
             }
             (FromService::Exported { entries, partly }, Some(Asked::Export)) => {
-                if let Some((path, Some(file))) = &self.exporting {
+                if let Some(Exporting { path, file: Some(file), written }) = &mut self.exporting {
+                    *written = true;
                     self.effects.push(Effect::LookAt(path.clone(), file.clone(), entries, partly));
                 }
             }
@@ -801,6 +825,7 @@ impl Model {
                 let words = match why {
                     Refusal::Gone => "Your passwords were changed meanwhile. Export them again.".into(),
                     Refusal::NotSaved => "It could not be written to the disk.".into(),
+                    Refusal::Damaged => "The password or note of an entry is damaged.".into(),
                     Refusal::Busy => {
                         "Another question waits for its answer, or the drive of an earlier export does not answer."
                             .into()
@@ -947,17 +972,34 @@ impl Model {
     /// The person has said where to.
     pub fn export(&mut self, to: PathBuf) {
         if self.can_export() {
-            self.note = "Exporting…".into();
-            self.exporting = Some((to.clone(), None));
+            self.note.clear();
+            self.shown = None;
+            self.exporting = Some(Exporting { path: to.clone(), file: None, written: false });
             self.effects.push(Effect::MakeFile(to));
         }
     }
 
-    /// The file of an export that came to nothing goes.
-    fn discard(&mut self) {
-        if let Some((path, Some(file))) = self.exporting.take() {
-            self.effects.push(Effect::Discard(path, file));
+    /// The file of an export that came to nothing goes. False: there is none.
+    fn discard(&mut self) -> bool {
+        let Some(e) = self.exporting.take_if(|e| !e.written) else { return false };
+        if let Some(file) = e.file {
+            self.effects.push(Effect::Discard(e.path, file));
         }
+        true
+    }
+
+    /// False: there is nothing to give up, or it is done.
+    pub fn cancel_export(&mut self) -> bool {
+        let asked = self.asked.values().any(|a| matches!(a, Asked::Export));
+        if !self.discard() {
+            return false;
+        }
+        self.asked.retain(|_, a| !matches!(a, Asked::Export));
+        if asked {
+            self.send(&ToService::Cancel, Asked::Cancel);
+        }
+        self.note = "Nothing was exported.".into();
+        true
     }
 
     pub fn leave_exported(&mut self) {

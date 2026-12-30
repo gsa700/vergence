@@ -809,12 +809,12 @@ impl Service {
     }
 
     /// Secrets nobody has read yet, when the store closes. One already half
-    /// sent goes with its connection.
+    /// sent goes with its connection, and so does half a message to here.
     pub fn wipe_answers(&mut self) {
         let mut cut = Vec::new();
         for (fd, c) in &mut self.clients {
             if let Some(w) = c.window() {
-                if w.out.front().is_some_and(|o| o.secret && o.sent > 0) {
+                if w.out.front().is_some_and(|o| o.secret && o.sent > 0) || w.incoming.partly() {
                     cut.push(*fd);
                 }
                 w.out.retain(|o| !o.secret);

@@ -722,7 +722,7 @@ mod tests {
             said(Message::Granted(number));
             said(Message::Drop(number));
             said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
-            for purpose in (1..=10).map(|b| Purpose::from_byte(b).unwrap()) {
+            for purpose in (1..=11).map(|b| Purpose::from_byte(b).unwrap()) {
                 let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
                 let mut about = About { part, name: "Example Shop é".into(), count: 212, ..About::default() };
                 said(Message::Want(Want { number, purpose, process: 7, about: about.clone() }));

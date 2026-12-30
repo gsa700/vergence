@@ -501,10 +501,11 @@ fn a_file_is_looked_at_and_then_brought_in() {
     b.state(State::Open);
     b.list(&list);
     assert!(b.m.import.is_some());
-    b.m.news(News::Deleted(Err("no".into())));
+    let source = b.m.import.as_ref().unwrap().source.clone();
+    b.m.news(News::Deleted(source.clone(), Err("no".into())));
     assert!(b.m.import.is_some() && b.m.note == "no");
-    b.m.news(News::Deleted(Ok("x.csv".into())));
-    assert!(b.m.on_list() && b.m.note.contains("x.csv"));
+    b.m.news(News::Deleted(source.clone(), Ok(())));
+    assert!(b.m.on_list() && b.m.note.contains(&source.name()));
 }
 
 #[test]
@@ -543,7 +544,7 @@ fn an_export_and_what_becomes_of_its_file() {
         b.m.export(at.clone());
         assert!(matches!(&b.m.effects()[..], [Effect::MakeFile(p)] if *p == at));
         b.m.news(News::FileMade(at.clone(), Ok(File::create(&at).unwrap())));
-        assert!(!b.m.can_export() && b.m.asking());
+        assert!(!b.m.can_export() && b.m.exporting() && !b.m.on_list());
         let (n, ToService::Export) = b.one() else { panic!() };
         n
     };
@@ -552,11 +553,22 @@ fn an_export_and_what_becomes_of_its_file() {
     let n = made(&mut b);
     b.says(n, FromService::Refused { why: Refusal::Declined, wait: 0 });
     assert!(gone(&mut b) && b.m.note == "Nothing was exported. Not allowed.");
-    // A lock, whose refusal comes after it.
-    let n = made(&mut b);
+    // A lock: its refusal comes before it, or not at all.
+    for told in [true, false] {
+        let n = made(&mut b);
+        if told {
+            b.says(n, FromService::Refused { why: Refusal::Closed, wait: 0 });
+        }
+        b.state(State::Closed);
+        assert!(gone(&mut b) && (told || b.m.note.contains("nothing was exported")));
+        b.state(State::Open);
+        b.list(&two());
+    }
+    // Given up in the window.
+    made(&mut b);
+    assert!(b.m.cancel_export() && gone(&mut b) && !b.m.exporting());
+    assert!(matches!(b.one(), (_, ToService::Cancel)));
     b.state(State::Closed);
-    b.says(n, FromService::Refused { why: Refusal::Closed, wait: 0 });
-    assert!(gone(&mut b));
     b.state(State::Open);
     b.list(&two());
     // Locked before the file was there.
@@ -570,14 +582,22 @@ fn an_export_and_what_becomes_of_its_file() {
     let n = made(&mut b);
     b.says(n, FromService::Exported { entries: 2, partly: 0 });
     assert!(matches!(&b.m.effects()[..], [Effect::LookAt(_, _, 2, 0)]));
-    b.m.news(News::Exported(at.clone(), None, 2, 0));
+    // Done: not given up any more, whatever comes before it was looked at.
+    assert!(!b.m.cancel_export() && b.heard().is_empty());
+    let file = File::open(&at).unwrap();
+    let source = Source::of(&at, &file.metadata().unwrap());
+    b.m.news(News::Exported(at.clone(), Some(source.clone()), 2, 0));
     // It is said of the file until the person has seen it, a lock between or not.
     b.state(State::Closed);
     b.state(State::Open);
     b.list(&two());
     assert!(b.m.exported.is_some() && !b.m.on_list() && !b.m.can_export());
-    b.m.news(News::Deleted(Ok("x.csv".into())));
-    assert!(b.m.on_list() && b.m.note.contains("x.csv"));
+    // One deleted earlier, and then this one.
+    let other = Source::of(Path::new("other"), &file.metadata().unwrap());
+    b.m.news(News::Deleted(other, Ok(())));
+    assert!(b.m.exported.is_some());
+    b.m.news(News::Deleted(source.clone(), Ok(())));
+    assert!(b.m.on_list() && b.m.note.contains(&source.name()));
     // The service ends in the middle.
     made(&mut b);
     b.m.news(News::Down);

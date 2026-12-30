@@ -205,7 +205,10 @@ impl Service {
                     Ok(Some(m)) => self.vdm_said(m),
                     Ok(None) => break,
                     // vdm is gone, or not one we understand.
-                    Err(_) => return self.close(),
+                    Err(_) => {
+                        self.close();
+                        return self.leave_export();
+                    }
                 }
             }
             // Desks next, each asked whatever poll said, since vdm was heard

@@ -7,8 +7,8 @@
 //! cannot be ended, not even by a kill: at a lock what it writes from is wiped
 //! under it, and it is left to wait.
 
-use crate::Service;
 use crate::clients::{What, refusal};
+use crate::{PollFd, READ, Service};
 use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io;
@@ -33,6 +33,15 @@ pub struct Handed(Option<File>);
 impl From<OwnedFd> for Handed {
     fn from(fd: OwnedFd) -> Handed {
         Handed(Some(fd.into()))
+    }
+}
+
+impl Handed {
+    /// It was finished, and nobody waits for it any more.
+    fn empty(mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = std::thread::Builder::new().spawn(move || f.set_len(0));
+        }
     }
 }
 
@@ -204,7 +213,12 @@ impl Service {
             Err(TryRecvError::Empty) => return,
         };
         let Some(w) = self.export.take() else { return };
-        if let Some(to) = w.to {
+        if w.to.is_none() {
+            // Stopped just as it ended.
+            if let (Some((file, Ok(()))), Step::Write { .. }) = (result, w.step) {
+                file.empty();
+            }
+        } else if let Some(to) = w.to {
             let answer = match (result, w.step) {
                 (Some((file, Ok(()))), Step::Look) => self.want_export(to, w.process, file),
                 (Some((_, Ok(()))), Step::Write { entries, partly }) => {
@@ -229,6 +243,21 @@ impl Service {
         }
         let about = About { count, ..About::default() };
         self.want(to, process, Purpose::Export, about, What::Export { file, counter }, crate::clients::REQUEST)
+    }
+
+    /// This process ends: a file that is being written is emptied first, if its
+    /// drive does that within the time vdm gives.
+    pub fn leave_export(&mut self) {
+        unsafe extern "C" {
+            fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
+        }
+        let Some(w) = self.export.take() else { return };
+        let mut end = PollFd { fd: w.fd(), events: READ, revents: 0 };
+        // SAFETY: one pollfd we own.
+        unsafe { poll(&mut end, 1, 1500) };
+        if let (Ok((Handed(Some(f)), Ok(()))), Step::Write { .. }) = (&w.result.try_recv(), &w.step) {
+            let _ = f.set_len(0);
+        }
     }
 
     /// Nobody waits for it any more: what is written of it is taken back.
