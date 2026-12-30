@@ -26,7 +26,7 @@ use vergence_dm::keys::{self, Channel, Message, Refusal, State, now};
 use vergence_dm::sys;
 use vergence_keys::requests::Requests;
 use vergence_keys::rules::Rules;
-use vergence_keys::{Error, Store};
+use vergence_keys::{Added, Error, Store};
 
 fn main() {
     // First of all: no debugger, no core file, also none piped to a program.
@@ -68,6 +68,8 @@ fn run() -> Result<(), String> {
         jobs: VecDeque::new(),
         set_up: None,
         refused: None,
+        added: None,
+        done: None,
         failed: None,
         clients: HashMap::new(),
         connections: 0,
@@ -142,6 +144,10 @@ struct Service {
     set_up: Option<SetUp>,
     /// Why the last of those came to nothing, for when vdm says that it is over.
     refused: Option<(u64, Refusal)>,
+    /// What the last backup brought in, for the window's answer.
+    added: Option<Added>,
+    /// The request whose set-up is done, for a lock that comes before vdm's word.
+    done: Option<u64>,
     /// Why the last try failed.
     failed: Option<State>,
     clients: HashMap<RawFd, Client>,
@@ -226,7 +232,11 @@ impl Service {
         self.jobs.clear();
         self.set_up = None;
         if let Some(e) = self.requests.close() {
-            self.given_up(e, Refusal::Closed);
+            if self.done == Some(e.number) {
+                self.done_all_the_same(e);
+            } else {
+                self.given_up(e, Refusal::Closed);
+            }
         }
         self.wipe_answers();
     }

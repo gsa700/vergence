@@ -60,7 +60,13 @@ impl Bench {
     }
 
     fn page(&mut self, n: u32, from: u32, of: usize, entries: &[Entry]) {
-        let page = FromService::Page { counter: self.counter, from, of: of as u32, entries: entries.to_vec() };
+        let page = FromService::Page {
+            counter: self.counter,
+            from,
+            of: of as u32,
+            backed_up: (7, 2),
+            entries: entries.to_vec(),
+        };
         self.m.news(News::Said(n, page));
     }
 
@@ -283,9 +289,174 @@ fn making_a_store_outlives_the_changes_it_brings() {
     b.list(&[]);
     b.state(State::OtherPassword);
     b.m.go();
-    let (n, ToService::SetUp(Purpose::Change)) = b.one() else { panic!() };
+    let [(_, ToService::Older), (n, ToService::SetUp(Purpose::Change))] = b.heard()[..] else { panic!() };
     b.says(n, FromService::Refused { why: Refusal::NoPassword, wait: 0 });
     assert!(b.m.note.contains("no password") && !b.m.asking());
+}
+
+fn older(counter: u64, key: u8) -> Older {
+    Older { counter, key_id: [key; 16], saved_at: 1_700_000_000 + counter }
+}
+
+#[test]
+fn a_damaged_store_leads_back() {
+    let mut b = Bench::new();
+    b.state(State::Damaged);
+    let (n, ToService::Older) = b.one() else { panic!() };
+    // Nothing to go back to is known of yet.
+    b.m.go();
+    assert!(b.m.back.is_none() && b.heard().is_empty());
+    let list = FromService::Older { now: [0; 16], all: vec![older(5, 1), older(4, 2)] };
+    b.says(n, list.clone());
+    b.m.go();
+    let (n, ToService::Older) = b.one() else { panic!() };
+    b.says(n, list);
+    // Which key the damaged one had is not known, so nothing is said of keys.
+    assert!(b.m.back.is_some() && b.m.older.as_ref().unwrap().iter().all(|c| !c.other_key));
+    b.m.choose_copy(1);
+    b.m.go_back();
+    b.m.go_back();
+    let (n, ToService::Back(which)) = b.one() else { panic!() };
+    assert_eq!(which, older(4, 2));
+    // It moved on: said, and asked again.
+    b.says(n, FromService::Refused { why: Refusal::Gone, wait: 0 });
+    let (n, ToService::Older) = b.one() else { panic!() };
+    assert!(b.m.back.is_some() && b.m.note.contains("not there any more"));
+    b.says(n, FromService::Older { now: [0; 16], all: vec![older(5, 1)] });
+    b.m.go_back();
+    assert!(b.heard().is_empty(), "the one that was chosen is gone");
+    b.m.choose_copy(0);
+    b.m.go_back();
+    let (n, ToService::Back(_)) = b.one() else { panic!() };
+    // Open before vdm's last word: the answer is still taken.
+    b.state(State::Open);
+    assert!(b.m.back.is_none());
+    b.list(&two());
+    b.says(n, FromService::Done(None));
+    assert!(b.m.note.starts_with("These are your passwords as they were") && !b.m.note.contains("recovery key"));
+    b.list(&two());
+    // The other way round: said once it is open.
+    b.state(State::OtherMachine);
+    b.m.go();
+    let (n, ToService::SetUp(Purpose::Recover)) = b.heard().pop().unwrap() else { panic!() };
+    b.says(n, FromService::Done(None));
+    b.state(State::Open);
+    assert!(b.m.note.contains("stays the same"), "{}", b.m.note);
+    b.list(&two());
+}
+
+#[test]
+fn back_from_the_open_list_and_a_new_key() {
+    let mut b = Bench::open(&two());
+    b.m.open_back();
+    let (n, ToService::Older) = b.one() else { panic!() };
+    b.says(n, FromService::Older { now: [1; 16], all: vec![older(5, 1), older(4, 2)] });
+    assert!(!b.m.can_go_back() && !b.m.can_make_key());
+    b.m.choose_copy(1);
+    b.m.go_back();
+    let (n, ToService::Back(_)) = b.one() else { panic!() };
+    b.says(n, FromService::Done(None));
+    assert!(b.m.back.is_none() && b.m.note.contains("recovery key you had then"));
+    b.list(&two()[..1]);
+    assert_eq!(b.m.list.len(), 1);
+    b.m.new_key();
+    let (n, ToService::SetUp(Purpose::NewKey)) = b.one() else { panic!() };
+    assert!(b.m.asking() && !b.m.can_go_back());
+    b.says(n, FromService::Done(None));
+    assert!(b.m.note.contains("new recovery key"));
+    // What is being typed is not to be lost to it.
+    b.m.add();
+    b.m.open_back();
+    b.m.new_key();
+    assert!(b.m.back.is_none() && b.heard().is_empty());
+    // From another machine: the one button.
+    b.state(State::OtherMachine);
+    b.m.go();
+    assert!(matches!(b.heard()[..], [(_, ToService::Older), (_, ToService::SetUp(Purpose::Recover))]));
+}
+
+#[test]
+fn a_backup_is_said_to_be_one_once_it_is() {
+    let mut b = Bench::open(&two());
+    assert_eq!(b.m.backed_up, (7, 2));
+    b.m.back_up("/stick/Passwords".into());
+    b.m.back_up("/stick/twice".into());
+    assert!(!b.m.can_restore() && !b.m.can_go_back());
+    let (n, ToService::Sealed(0)) = b.one() else { panic!() };
+    b.says(n, FromService::Sealed { of: 5, bytes: vec![1, 2, 3] });
+    let (n, ToService::Sealed(3)) = b.one() else { panic!() };
+    b.says(n, FromService::Sealed { of: 5, bytes: vec![4, 5] });
+    let [Effect::Write(1, to, bytes)] = &b.m.effects()[..] else { panic!() };
+    assert_eq!((to.to_str(), &bytes[..]), (Some("/stick/Passwords"), &[1, 2, 3, 4, 5][..]));
+    assert!(b.heard().is_empty() && !b.m.can_back_up(), "not before it is written");
+    b.m.news(News::Written(1, to.clone(), Ok(())));
+    let (n, ToService::BackedUp) = b.one() else { panic!() };
+    assert!(b.m.note.starts_with("Backed up as “Passwords”") && b.m.can_back_up());
+    b.says(n, FromService::Done(None));
+    b.list(&two());
+    // A disk that is full; a file that is not the one that is open.
+    b.m.back_up("/stick/a".into());
+    let (n, _) = b.one();
+    b.says(n, FromService::Sealed { of: 1, bytes: vec![1] });
+    b.m.effects();
+    b.m.news(News::Written(2, "/stick/a".into(), Err("No backup was made: no room.".into())));
+    assert!(b.heard().is_empty() && b.m.note.contains("No backup was made: no room"));
+    b.m.back_up("/stick/a".into());
+    let (n, _) = b.one();
+    b.says(n, FromService::Refused { why: Refusal::Damaged, wait: 0 });
+    assert!(b.m.note.contains("the file on the disk is damaged") && b.m.can_back_up());
+    // Locked on the way: the service is told of none.
+    b.m.back_up("/stick/a".into());
+    b.one();
+    b.state(State::Closed);
+    b.m.news(News::Written(4, "/stick/a".into(), Ok(())));
+    assert!(b.heard().is_empty());
+    // Nor is it taken for the one made after the next login.
+    b.state(State::Open);
+    b.list(&two());
+    b.m.back_up("/stick/a".into());
+    let (n, _) = b.one();
+    b.m.news(News::Written(4, "/stick/a".into(), Ok(())));
+    assert!(b.heard().is_empty() && b.m.note == "Backing up…");
+    b.says(n, FromService::Sealed { of: 1, bytes: vec![1] });
+    assert!(matches!(b.m.effects()[..], [Effect::Write(5, ..)]));
+    b.m.news(News::Written(5, "/stick/a".into(), Ok(())));
+    assert!(matches!(b.one(), (_, ToService::BackedUp)));
+}
+
+#[test]
+fn a_backup_goes_in_parts() {
+    let mut b = Bench::open(&two());
+    let len = window::PART_MOST + 1;
+    b.m.news(News::Read(Ok(vec![3; len])));
+    let (n, ToService::Restore { from: 0, of, bytes }) = b.one() else { panic!() };
+    assert_eq!((of as usize, bytes.len()), (len, window::PART_MOST));
+    assert!(!b.m.asking() && !b.m.can_restore());
+    b.says(n, FromService::Done(None));
+    let (n, ToService::Restore { from, bytes, .. }) = b.one() else { panic!() };
+    assert_eq!((from as usize, bytes.len()), (window::PART_MOST, 1));
+    assert!(b.m.asking());
+    b.says(n, FromService::Added { added: 1, here: 2, left: 3 });
+    assert_eq!(b.m.note, "1 entry was added; 2 were here already. 3 from a newer version of Vergence were left out.");
+    b.list(&two());
+    // Where there is none: the store is another then.
+    b.state(State::None);
+    assert!(b.m.can_restore());
+    b.m.news(News::Read(Ok(vec![3; 5])));
+    let (n, _) = b.one();
+    b.says(n, FromService::Refused { why: Refusal::Damaged, wait: 0 });
+    assert!(b.m.note.contains("not a backup") && b.m.can_restore());
+    b.m.news(News::Read(Ok(vec![3; 5])));
+    let (n, _) = b.one();
+    b.state(State::Open);
+    b.list(&two());
+    b.says(n, FromService::Done(None));
+    assert!(b.m.note.contains("as they were in the backup"));
+    b.list(&two());
+    b.state(State::Closed);
+    assert!(!b.m.can_restore());
+    b.m.news(News::Read(Err("not a file".into())));
+    assert!(b.m.note.contains("could not be read: not a file"));
 }
 
 #[test]

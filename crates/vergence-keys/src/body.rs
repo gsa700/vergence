@@ -37,10 +37,15 @@ pub mod tag {
     pub const USED: u16 = 6;
     /// The store's own: the save counter at which its key was made.
     pub const KEYS_SINCE: u16 = 7;
+    /// How many times something was changed: the save counter also counts uses.
+    pub const CHANGES: u16 = 8;
+    /// The last backup: its time, and the changes there were then.
+    pub const BACKED_UP: u16 = 9;
     pub const PASSWORD: u16 = SEALED | 1;
     pub const NOTE: u16 = SEALED | 2;
 
-    pub(crate) const KNOWN: [u16; 9] = [NAME, PLACE, USER, MADE, CHANGED, USED, KEYS_SINCE, PASSWORD, NOTE];
+    pub(crate) const KNOWN: [u16; 11] =
+        [NAME, PLACE, USER, MADE, CHANGED, USED, KEYS_SINCE, CHANGES, BACKED_UP, PASSWORD, NOTE];
 }
 
 /// What an entry is for.
@@ -61,6 +66,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Something in it has to be understood and is not.
+    pub(crate) fn must_be_left(&self) -> bool {
+        self.fields.iter().any(must_know)
+    }
+
     /// A field that is not sealed.
     pub fn get(&self, tag: u16) -> Option<&[u8]> {
         if tag & tag::SEALED != 0 {
@@ -90,28 +100,58 @@ pub(crate) struct Body {
     pub entries: Vec<Entry>,
 }
 
+fn must_know(f: &Field) -> bool {
+    f.tag & tag::MUST_KNOW != 0 && !tag::KNOWN.contains(&f.tag)
+}
+
 fn field_most(tag: u16) -> usize {
     if tag & tag::SEALED != 0 { FIELD_MOST + SEAL } else { FIELD_MOST }
 }
 
 impl Body {
+    /// Numbers of the store's own; zeros where there is no such field.
+    fn own<const N: usize>(&self, tag: u16) -> [u64; N] {
+        let field = self.fields.iter().find(|f| f.tag == tag).filter(|f| f.bytes.len() == 8 * N);
+        let number = |i: usize, f: &Field| u64::from_le_bytes(f.bytes[8 * i..8 * i + 8].try_into().expect("8 bytes"));
+        std::array::from_fn(|i| field.map_or(0, |f| number(i, f)))
+    }
+
+    fn set_own(&mut self, tag: u16, numbers: &[u64]) {
+        self.fields.retain(|f| f.tag != tag);
+        self.fields.push(Field { tag, bytes: Wiped(numbers.iter().flat_map(|n| n.to_le_bytes()).collect()) });
+    }
+
     /// The save counter at which this store's key was made.
     pub fn keys_since(&self) -> u64 {
-        let field = self.fields.iter().find(|f| f.tag == tag::KEYS_SINCE);
-        field.and_then(|f| f.bytes[..].try_into().ok()).map_or(0, u64::from_le_bytes)
+        let [counter] = self.own(tag::KEYS_SINCE);
+        counter
     }
 
     pub fn set_keys_since(&mut self, counter: u64) {
-        self.fields.retain(|f| f.tag != tag::KEYS_SINCE);
-        self.fields.push(Field { tag: tag::KEYS_SINCE, bytes: Wiped(counter.to_le_bytes().to_vec()) });
+        self.set_own(tag::KEYS_SINCE, &[counter]);
+    }
+
+    pub fn changes(&self) -> u64 {
+        let [changes] = self.own(tag::CHANGES);
+        changes
+    }
+
+    pub fn changed(&mut self) {
+        self.set_own(tag::CHANGES, &[self.changes().saturating_add(1)]);
+    }
+
+    /// When the last backup was made, 0 for never, and at how many changes.
+    pub fn backed_up(&self) -> [u64; 2] {
+        self.own(tag::BACKED_UP)
+    }
+
+    pub fn set_backed_up(&mut self, at: u64, changes: u64) {
+        self.set_own(tag::BACKED_UP, &[at, changes]);
     }
 
     /// Something here has to be understood and is not.
     pub fn read_only(&self) -> bool {
-        self.fields
-            .iter()
-            .chain(self.entries.iter().flat_map(|e| &e.fields))
-            .any(|f| f.tag & tag::MUST_KNOW != 0 && !tag::KNOWN.contains(&f.tag))
+        self.fields.iter().chain(self.entries.iter().flat_map(|e| &e.fields)).any(must_know)
     }
 
     /// The bytes to seal, padded. The limits are the reader's, so nothing is

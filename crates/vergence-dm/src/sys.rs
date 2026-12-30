@@ -477,6 +477,38 @@ pub fn uptime() -> u64 {
     ts[0].max(0) as u64
 }
 
+/// A moment by this machine's clock and calendar.
+pub struct LocalTime {
+    pub year: i64,
+    /// 0 for January.
+    pub month: usize,
+    pub day: i32,
+    pub hour: i32,
+    pub minute: i32,
+}
+
+/// localtime_r(3): glibc's and FreeBSD's struct tm agree on these fields.
+pub fn local_time(secs: i64) -> Option<LocalTime> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Tm {
+        // sec, min, hour, mday, mon, year, wday, yday, isdst.
+        n: [c_int; 9],
+        gmtoff: i64,
+        zone: usize,
+    }
+    unsafe extern "C" {
+        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+    let mut tm = Tm::default();
+    // SAFETY: reads the time and fills the struct we own.
+    if unsafe { localtime_r(&secs, &mut tm) }.is_null() {
+        return None;
+    }
+    let [_, minute, hour, day, month, year, ..] = tm.n;
+    Some(LocalTime { year: i64::from(year) + 1900, month: usize::try_from(month).ok()?, day, hour, minute })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

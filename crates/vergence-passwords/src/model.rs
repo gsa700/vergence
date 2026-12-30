@@ -6,8 +6,9 @@ use crate::made::{self, Recipe};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Part, Put, ToService, kind};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Older, Part, Put, ToService, kind};
 use vergence_dm::keys::{Purpose, Refusal, State};
 use vergence_dm::secret::Wiping;
 use vergence_widgets::{AreaOptions, TextDoc};
@@ -19,6 +20,14 @@ pub enum Effect {
     Copy(Wiping),
     /// Asks vdm to open the store: it waits for the person, so not here.
     Unlock,
+    /// A backup, to be written there.
+    Write(u32, PathBuf, Vec<u8>),
+}
+
+/// A backup on its way to the service.
+struct Sending {
+    file: Vec<u8>,
+    sent: usize,
 }
 
 /// What the whole window is about.
@@ -40,8 +49,30 @@ enum Asked {
     List,
     Put,
     Remove,
-    SetUp,
+    SetUp(Purpose),
+    /// Which older copies there are.
+    Older,
+    Back(OldCopy),
+    /// The store's file, for a backup.
+    Sealed,
+    BackedUp,
+    /// A part of a backup; true: the last one, which asks the person.
+    Restore(bool),
     Secret(Id, Purpose),
+}
+
+/// An older copy of the store.
+#[derive(Clone, Copy)]
+pub struct OldCopy {
+    which: Older,
+    pub at: u64,
+    /// It is from before the keys were changed.
+    pub other_key: bool,
+}
+
+/// The page to go back from.
+pub struct Back {
+    pub chosen: usize,
 }
 
 /// An entry's secrets, for a while.
@@ -277,8 +308,20 @@ pub struct Model {
     pub search: String,
     pub shown: Option<Shown>,
     pub form: Option<Form>,
+    /// The older copies, the newest first, once they are known.
+    pub older: Option<Vec<OldCopy>>,
+    pub back: Option<Back>,
+    /// When the last backup was made (0: never), and the changes since.
+    pub backed_up: (u64, u32),
+    /// The backup being made: its number, where to, and what has come of the file.
+    making: Option<(u32, PathBuf, Vec<u8>)>,
+    /// So that one still being written at a lock is not taken for a later one.
+    backups: u32,
+    sending: Option<Sending>,
     /// The last thing that happened, in a line.
     pub note: String,
+    /// The same, for the list that comes once the store is said to be open.
+    note_open: String,
     copied: Copied,
     /// vdm is asked to open the store.
     unlocking: bool,
@@ -301,7 +344,14 @@ impl Model {
             search: String::new(),
             shown: None,
             form: None,
+            older: None,
+            back: None,
+            backed_up: (0, 0),
+            making: None,
+            backups: 0,
+            sending: None,
             note: String::new(),
+            note_open: String::new(),
             copied: Copied::No,
             unlocking: false,
         }
@@ -322,7 +372,16 @@ impl Model {
 
     /// The person is asked something at the prompt.
     pub fn asking(&self) -> bool {
-        self.unlocking || self.asked.values().any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp))
+        self.unlocking
+            || self
+                .asked
+                .values()
+                .any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(true)))
+    }
+
+    /// A file is being read or written: one at a time.
+    fn busy(&self) -> bool {
+        self.asking() || self.making.is_some() || self.sending.is_some()
     }
 
     /// A form's answer is on its way.
@@ -353,7 +412,10 @@ impl Model {
         self.list.clear();
         self.listed = false;
         self.coming = Coming::default();
-        self.asked.retain(|_, a| matches!(a, Asked::SetUp));
+        self.older = None;
+        self.back = None;
+        self.making = None;
+        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_)));
         self.search.clear();
     }
 
@@ -361,11 +423,22 @@ impl Model {
         match n {
             News::Up(out) => {
                 self.out = Some(out);
+                self.sending = None;
                 self.greeted = false;
                 self.asked.clear();
             }
+            News::Written(number, path, done) => self.written(number, &path, done),
+            News::Read(file) => match file {
+                Ok(file) if !self.busy() && self.out.is_some() => {
+                    self.sending = Some(Sending { file, sent: 0 });
+                    self.send_part();
+                }
+                Ok(_) => {}
+                Err(e) => self.note = format!("The backup could not be read: {e}."),
+            },
             News::Down => {
                 self.out = None;
+                self.sending = None;
                 self.asked.clear();
                 self.forget();
                 if !matches!(self.page, Page::Old | Page::NotHere) {
@@ -405,11 +478,27 @@ impl Model {
                     self.forget();
                 }
                 self.page = if open { Page::List } else { Page::Store(state) };
-                if open {
-                    self.fetch();
+                let mut kept = std::mem::take(&mut self.note_open);
+                // Known only by now, where the answer came first.
+                if read_only && kept == RECOVERED {
+                    kept = ONLY_READ.into();
+                }
+                match state {
+                    State::Open => {
+                        if !kept.is_empty() {
+                            self.note = kept;
+                        }
+                        self.fetch();
+                    }
+                    State::None | State::Closed => {}
+                    // Each may be damage that looks like something else, so
+                    // each has this way out.
+                    _ => self.ask_older(),
                 }
             }
-            (FromService::Page { counter, from, of, entries }, Some(Asked::List)) if number == self.coming.number => {
+            (FromService::Page { counter, from, of, backed_up, entries }, Some(Asked::List))
+                if number == self.coming.number =>
+            {
                 let c = &mut self.coming;
                 if from == 0 {
                     c.counter = counter;
@@ -427,6 +516,7 @@ impl Model {
                     self.list = std::mem::take(&mut c.entries);
                     self.list.sort_by_cached_key(|e| (e.name.to_lowercase(), e.id));
                     self.listed = true;
+                    self.backed_up = backed_up;
                     if self.entry().is_none() {
                         self.shown = None;
                         let first = self.sorted().next().and_then(|(_, l)| l.first().map(|e| e.id));
@@ -440,6 +530,63 @@ impl Model {
                 self.shown = None;
                 self.note = "Saved.".into();
                 self.fetch();
+            }
+            (FromService::Sealed { of, bytes }, Some(Asked::Sealed)) => {
+                let Some((_, _, file)) = &mut self.making else { return };
+                file.extend_from_slice(&bytes);
+                let have = file.len() as u32;
+                if have < of && !bytes.is_empty() {
+                    self.send(&ToService::Sealed(have), Asked::Sealed);
+                } else if let Some((number, path, file)) = &mut self.making {
+                    // Its place stays taken until it is written.
+                    self.effects.push(Effect::Write(*number, path.clone(), std::mem::take(file)));
+                }
+            }
+            (FromService::Done(_), Some(Asked::BackedUp)) => self.fetch(),
+            (FromService::Done(_), Some(Asked::Restore(false))) => self.send_part(),
+            (FromService::Done(_), Some(Asked::Restore(true))) => {
+                self.sending = None;
+                self.say_open(
+                    "These are your passwords as they were in the backup. The recovery key you had then is the one to \
+                     keep."
+                        .into(),
+                );
+                if self.page == Page::List {
+                    self.fetch();
+                }
+            }
+            (FromService::Added { added, here, left }, Some(Asked::Restore(_))) => {
+                self.sending = None;
+                self.note = added_words(added, here, left);
+                self.fetch();
+            }
+            (FromService::Older { now, all }, Some(Asked::Older)) => {
+                let copy = |which: Older| OldCopy {
+                    which,
+                    at: which.saved_at,
+                    other_key: now != [0; 16] && which.key_id != now,
+                };
+                self.older = Some(all.into_iter().map(copy).collect());
+            }
+            (FromService::Done(_), Some(Asked::Back(copy))) => {
+                self.back = None;
+                self.shown = None;
+                let mut words = format!("These are your passwords as they were: {}.", when(copy.at));
+                if copy.other_key {
+                    words += " The recovery key you had then is the one to keep.";
+                }
+                self.say_open(words);
+                if self.page == Page::List {
+                    self.fetch();
+                }
+            }
+            (FromService::Done(_), Some(Asked::SetUp(Purpose::Recover))) => {
+                self.say_open(if self.read_only { ONLY_READ } else { RECOVERED }.into());
+            }
+            (FromService::Done(_), Some(Asked::SetUp(Purpose::NewKey))) => {
+                self.note =
+                    "Your new recovery key opens them from now on. A backup made before still opens with the old one."
+                        .into();
             }
             (FromService::Done(_), Some(Asked::Remove)) => {
                 self.shown = None;
@@ -474,6 +621,26 @@ impl Model {
     fn refused(&mut self, why: Refusal, wait: u16, asked: &Asked) {
         let words = refusal(why, wait);
         match asked {
+            Asked::Sealed => {
+                self.making = None;
+                self.note = match why {
+                    Refusal::Damaged => {
+                        "No backup was made: the file on the disk is damaged. Your passwords are open and whole; any \
+                         change to one writes the file anew. Then back up again."
+                            .into()
+                    }
+                    _ => format!("No backup was made. {words}"),
+                };
+            }
+            // It is made; only the date here stays the old one.
+            Asked::BackedUp => {}
+            Asked::Restore(_) => {
+                self.sending = None;
+                self.note = match why {
+                    Refusal::Damaged => "That is not a backup of saved passwords, or it is damaged.".into(),
+                    _ => words,
+                };
+            }
             Asked::Put => {
                 if let Some(f) = &mut self.form {
                     f.saving = false;
@@ -485,12 +652,135 @@ impl Model {
                 }
             }
             // It closed meanwhile, which is said on its own.
-            Asked::List => {}
+            Asked::List | Asked::Older => {}
+            // They have moved on since the list was made.
+            Asked::Back(_) if why == Refusal::Gone => {
+                self.note = "That copy is not there any more.".into();
+                self.ask_older();
+            }
             _ => self.note = words,
         }
         if why == Refusal::Gone && self.page == Page::List {
             self.fetch();
         }
+    }
+
+    /// What is said on the list. The answer and the store's new state come in
+    /// either order, and a new state clears what was said before it.
+    fn say_open(&mut self, words: String) {
+        if self.page == Page::List {
+            self.note = words;
+        } else {
+            self.note_open = words;
+        }
+    }
+
+    fn ask_older(&mut self) {
+        self.send(&ToService::Older, Asked::Older);
+    }
+
+    /// Whether there may be a copy to go back to, for the menu.
+    pub fn can_go_back(&self) -> bool {
+        let there = match self.page {
+            Page::List => true,
+            Page::Store(_) => self.older.as_ref().is_some_and(|o| !o.is_empty()),
+            _ => false,
+        };
+        there && self.form.is_none() && self.back.is_none() && !self.busy()
+    }
+
+    pub fn open_back(&mut self) {
+        if self.can_go_back() {
+            self.note.clear();
+            self.shown = None;
+            self.back = Some(Back { chosen: 0 });
+            self.ask_older();
+        }
+    }
+
+    pub fn choose_copy(&mut self, i: usize) {
+        if let Some(b) = self.back.as_mut() {
+            b.chosen = i;
+        }
+    }
+
+    pub fn leave_back(&mut self) {
+        self.back = None;
+        self.note.clear();
+    }
+
+    pub fn go_back(&mut self) {
+        let chosen = self.back.as_ref().and_then(|b| self.older.as_ref()?.get(b.chosen)).copied();
+        if let Some(copy) = chosen.filter(|_| !self.asking()) {
+            self.note.clear();
+            self.send(&ToService::Back(copy.which), Asked::Back(copy));
+        }
+    }
+
+    pub fn can_back_up(&self) -> bool {
+        self.page == Page::List && self.listed && self.form.is_none() && self.back.is_none() && !self.busy()
+    }
+
+    /// The person has said where to.
+    pub fn back_up(&mut self, to: PathBuf) {
+        if self.can_back_up() {
+            self.note = "Backing up…".into();
+            self.backups += 1;
+            self.making = Some((self.backups, to, Vec::new()));
+            self.send(&ToService::Sealed(0), Asked::Sealed);
+        }
+    }
+
+    fn written(&mut self, number: u32, path: &Path, done: Result<(), String>) {
+        // Not one from before a lock.
+        if self.making.take_if(|(n, ..)| *n == number).is_none() {
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.note = match done {
+            Ok(()) => {
+                self.send(&ToService::BackedUp, Asked::BackedUp);
+                format!(
+                    "Backed up as “{name}”. Your recovery key opens it, on any computer; your login password alone does \
+                     not."
+                )
+            }
+            Err(why) => why,
+        };
+    }
+
+    /// Whether a backup could be put in place, or added from.
+    pub fn can_restore(&self) -> bool {
+        let here = match self.page {
+            Page::List => !self.read_only,
+            Page::Store(s) => !matches!(s, State::Closed | State::Open),
+            _ => false,
+        };
+        here && self.form.is_none() && self.back.is_none() && !self.busy()
+    }
+
+    fn send_part(&mut self) {
+        let Some(s) = &mut self.sending else { return };
+        let (from, of) = (s.sent, s.file.len());
+        let to = (from + window::PART_MOST).min(of);
+        s.sent = to;
+        let bytes = s.file[from..to].to_vec();
+        self.send(&ToService::Restore { from: from as u32, of: of as u32, bytes }, Asked::Restore(to == of));
+    }
+
+    pub fn can_make_key(&self) -> bool {
+        self.page == Page::List && !self.read_only && self.form.is_none() && self.back.is_none() && !self.busy()
+    }
+
+    pub fn new_key(&mut self) {
+        if self.can_make_key() {
+            self.set_up(Purpose::NewKey);
+        }
+    }
+
+    fn set_up(&mut self, purpose: Purpose) {
+        self.note.clear();
+        self.send(&ToService::SetUp(purpose), Asked::SetUp(purpose));
     }
 
     fn fetch(&mut self) {
@@ -604,17 +894,15 @@ impl Model {
 
     /// The one thing a page without a list has to do.
     pub fn go(&mut self) {
-        if self.asking() {
+        if self.busy() {
             return;
         }
         self.note.clear();
         match self.page {
-            Page::Store(State::None) => {
-                self.send(&ToService::SetUp(Purpose::Make), Asked::SetUp);
-            }
-            Page::Store(State::OtherPassword) => {
-                self.send(&ToService::SetUp(Purpose::Change), Asked::SetUp);
-            }
+            Page::Store(State::None) => self.set_up(Purpose::Make),
+            Page::Store(State::OtherPassword) => self.set_up(Purpose::Change),
+            Page::Store(State::OtherMachine) => self.set_up(Purpose::Recover),
+            Page::Store(State::Damaged) => self.open_back(),
             Page::Store(State::Closed | State::Trouble) => {
                 self.unlocking = true;
                 self.effects.push(Effect::Unlock);
@@ -640,6 +928,12 @@ impl Model {
     }
 }
 
+/// A copy's time, as the pages say it.
+pub fn when(secs: u64) -> String {
+    let at = std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs));
+    at.map_or("an unknown time".into(), vergence_widgets::files::when_exactly)
+}
+
 /// Websites, computers, the rest.
 fn group_of(k: u16) -> u8 {
     match k {
@@ -647,6 +941,26 @@ fn group_of(k: u16) -> u8 {
         kind::MACHINE => 1,
         _ => 2,
     }
+}
+
+const RECOVERED: &str = "They open with your login password here from now on. Your recovery key stays the same.";
+const ONLY_READ: &str = "They can be read until the next lock. A newer version of Vergence saved them, and only that one \
+                         can make them open with your login password here.";
+
+fn added_words(added: u32, here: u32, left: u32) -> String {
+    let mut words = match added {
+        0 => "Nothing was missing here".to_string(),
+        1 => "1 entry was added".into(),
+        n => format!("{n} entries were added"),
+    };
+    if here > 0 {
+        words += &format!("; {here} {} here already", if here == 1 { "was" } else { "were" });
+    }
+    if left > 0 {
+        words +=
+            &format!(". {left} from a newer version of Vergence {} left out", if left == 1 { "was" } else { "were" });
+    }
+    words + "."
 }
 
 fn refusal(why: Refusal, wait: u16) -> String {
@@ -666,6 +980,8 @@ fn refusal(why: Refusal, wait: u16) -> String {
         Refusal::Gone => "This entry is not there any more, or was changed meanwhile.",
         Refusal::ReadOnly => "A newer version wrote this file: it can be read here, and not changed.",
         Refusal::TooBig => "There is no room for more in the file.",
+        Refusal::Damaged => "That file is damaged. It was left as it is.",
+        Refusal::TooNew => "A newer version of Vergence wrote that file. This one cannot open it.",
         Refusal::Trouble => "It did not work. The system's log says why.",
     };
     if wait > 0 { format!("{words} Ask again in {wait} seconds.") } else { words.into() }

@@ -13,8 +13,9 @@ use vergence_dm::{elevate, paths, sys};
 
 /// A conversation, each prompt answered: "New" and "Retype" with the last
 /// answer, others with the first. vdm's own pages: the login password with the
-/// second where there is one, the old one with the third, and the recovery key as it
-/// was shown, or "slip" where the last answer says so, once.
+/// second where there is one, the old one or the recovery key there was with the
+/// third, and a new recovery key as it was shown, or "slip" where the last answer
+/// says so, once.
 fn converse(socket: &str, first: &[ToVdm], answers: &[&str]) -> String {
     let Ok(mut s) = UnixStream::connect(socket) else { return "no vdm".into() };
     if first.iter().any(|m| proto::send_to_vdm(&mut s, m).is_err()) {
@@ -39,11 +40,15 @@ fn converse(socket: &str, first: &[ToVdm], answers: &[&str]) -> String {
                 std::fs::write("/tmp/paper", &paper).unwrap();
                 let _ = proto::send_to_vdm(&mut s, &secret(""));
             }
-            Ok(FromVdm::Page { title, .. }) => {
+            Ok(FromVdm::Page { title, words, .. }) => {
                 let a = match title.as_str() {
+                    "Your recovery key" if words.starts_with("That does not") && answers.last() == Some(&"give-up") => {
+                        let _ = proto::send_to_vdm(&mut s, &ToVdm::Cancel);
+                        continue;
+                    }
                     "Type your recovery key" if std::mem::take(&mut slips) => "00000-00000",
                     "Type your recovery key" => &paper,
-                    "Your old login password" => answers.get(2).unwrap_or(&""),
+                    "Your old login password" | "Your recovery key" => answers.get(2).unwrap_or(&""),
                     _ => answers.get(1).or(answers.first()).unwrap_or(&""),
                 };
                 let _ = proto::send_to_vdm(&mut s, &secret(a));
@@ -204,6 +209,40 @@ fn window(words: &[&str]) -> std::io::Result<String> {
         let m = match *word {
             "make" => ToService::SetUp(Purpose::Make),
             "change" => ToService::SetUp(Purpose::Change),
+            "recover" => ToService::SetUp(Purpose::Recover),
+            "new-key" => ToService::SetUp(Purpose::NewKey),
+            "older" => ToService::Older,
+            // The store's file to /tmp/backup, and from there; one part is enough here.
+            "back-up" => {
+                link.say(1, &ToService::Sealed(0))?;
+                loop {
+                    match link.read()? {
+                        (1, FromService::Sealed { bytes, of }) if bytes.len() == of as usize => {
+                            std::fs::write("/tmp/backup", bytes)?;
+                            break ToService::BackedUp;
+                        }
+                        (1, m) => return Ok(format!("{m:?}")),
+                        _ => {}
+                    }
+                }
+            }
+            "restore" => {
+                let bytes = std::fs::read("/tmp/backup")?;
+                ToService::Restore { from: 0, of: bytes.len() as u32, bytes }
+            }
+            // To the newest of the older copies.
+            "back" => {
+                link.say(1, &ToService::Older)?;
+                loop {
+                    match link.read()? {
+                        (1, FromService::Older { all, .. }) => {
+                            break ToService::Back(all.first().copied().unwrap_or_default());
+                        }
+                        (1, m) => return Ok(format!("{m:?}")),
+                        _ => {}
+                    }
+                }
+            }
             "list" => ToService::List(0),
             "show" => ToService::Secret { id, part, purpose: Purpose::Show },
             "copy" => ToService::Secret { id, part, purpose: Purpose::Copy },

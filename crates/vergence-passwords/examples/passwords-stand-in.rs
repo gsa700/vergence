@@ -7,16 +7,18 @@
 //! With `seen` the window is no private one: it is in pictures.
 //!
 //! A word written to SOCKET.say changes how the store is: open, closed, none,
-//! other. What the window asks for is written to SOCKET.asked, a line each.
+//! other, machine, damaged. What the window asks for is written to SOCKET.asked, a line each.
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use vergence_dm::keys::State;
-use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Put, ToService, kind};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Older, Put, ToService, kind};
+use vergence_dm::keys::{Purpose, State};
 use vergence_dm::secret::Wiping;
+
+const SEALED: &[u8] = &[0x5a; 40_000];
 
 type Kept = Vec<(Entry, String, String)>;
 
@@ -56,6 +58,11 @@ fn entries() -> Kept {
     .to_vec()
 }
 
+fn older() -> Vec<Older> {
+    let at = |counter, key, hours: u64| Older { counter, key_id: [key; 16], saved_at: seconds() - hours * 60 * 60 };
+    vec![at(9, 1, 0), at(8, 1, 24), at(7, 2, 17 * 24)]
+}
+
 fn put(kept: &mut Kept, p: Put) -> Id {
     let id = p.id.unwrap_or([kept.len() as u8 + 1; 16]);
     let old = kept.iter().position(|(e, ..)| e.id == id).map(|i| kept.remove(i));
@@ -77,7 +84,7 @@ fn put(kept: &mut Kept, p: Put) -> Id {
 
 fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
     let mut kept = entries();
-    let mut counter = 1;
+    let (mut counter, mut backed_up) = (1, (seconds() - 17 * 24 * 60 * 60, 3));
     let mut incoming = Incoming::default();
     let mut told = None;
     let _ = c.set_read_timeout(Some(Duration::from_millis(50)));
@@ -98,6 +105,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
         // Never the words of a secret.
         let _ = match &m {
             ToService::Put(p) => writeln!(log, "put {}", p.name),
+            ToService::Restore { from, of, bytes } => writeln!(log, "restore {from} {of} {}", bytes.len()),
             m => writeln!(log, "{m:?}"),
         };
         counter += u64::from(matches!(m, ToService::Put(_) | ToService::Remove(_)));
@@ -111,6 +119,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                 counter,
                 from,
                 of: kept.len() as u32,
+                backed_up,
                 entries: window::page(kept.iter().skip(from as usize).map(|(e, ..)| e.clone())),
             },
             ToService::Put(p) => FromService::Done(Some(put(&mut kept, p))),
@@ -124,8 +133,41 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                 let (_, password, note) = kept.iter().find(|(e, ..)| e.id == id).cloned().unwrap();
                 FromService::Secret { password: Wiping(password.into()), note: Wiping(note.into()) }
             }
-            ToService::SetUp(_) => {
-                kept.clear();
+            // What a sealed file looks like from here: bytes, more than one part of them.
+            ToService::Sealed(from) => {
+                let rest = &SEALED[from as usize..];
+                let bytes = rest[..rest.len().min(window::PART_MOST)].to_vec();
+                FromService::Sealed { of: SEALED.len() as u32, bytes }
+            }
+            ToService::BackedUp => {
+                backed_up = (seconds(), 0);
+                FromService::Done(None)
+            }
+            ToService::Restore { from, of, bytes } if from as usize + bytes.len() < of as usize => {
+                FromService::Done(None)
+            }
+            ToService::Restore { .. } => {
+                std::thread::sleep(Duration::from_millis(700));
+                if now == State::Open {
+                    FromService::Added { added: 2, here: 7, left: 0 }
+                } else {
+                    kept = entries();
+                    *state.lock().unwrap() = State::Open;
+                    FromService::Done(None)
+                }
+            }
+            ToService::Older => FromService::Older { now: [1; 16], all: older() },
+            ToService::Back(_) => {
+                std::thread::sleep(Duration::from_millis(700));
+                kept = entries();
+                kept.truncate(3);
+                *state.lock().unwrap() = State::Open;
+                FromService::Done(None)
+            }
+            ToService::SetUp(p) => {
+                if p == Purpose::Make {
+                    kept.clear();
+                }
                 *state.lock().unwrap() = State::Open;
                 FromService::Done(None)
             }
@@ -144,6 +186,7 @@ fn state(word: &str) -> Option<State> {
         "closed" => State::Closed,
         "none" => State::None,
         "other" => State::OtherPassword,
+        "machine" => State::OtherMachine,
         "damaged" => State::Damaged,
         _ => return None,
     })

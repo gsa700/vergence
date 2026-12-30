@@ -27,9 +27,10 @@ mod against_openssl;
 
 pub use body::{Entry, Field, Id, kind, tag};
 pub use crypto::{Key, Locked};
+pub use disk::Dir;
 pub use header::Hardening;
 pub use recovery::RecoveryKey;
-pub use store::{Paper, Save, Store, Unlock};
+pub use store::{Added, Blank, Fresh, Older, Paper, Save, Store, Unlock};
 
 /// Why something could not be done. The words for the person are the caller's.
 #[derive(Debug)]
