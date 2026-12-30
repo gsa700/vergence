@@ -6,7 +6,7 @@
 use crate::Error;
 use crate::body::{Body, ENTRIES_MOST, Entry, FIELD_MOST, Field, Id, tag};
 use crate::crypto::{Key, Locked, TAG, Wiped, open, open_with_nonce, random_array, seal, seal_with_nonce, stretch};
-use crate::disk::{Dir, Keep, LAST, SPARE};
+use crate::disk::{Dir, Keep, LAST, LAST_NEWER, SPARE};
 use crate::header::{Hardening, Header, LEN, WRAP};
 use crate::recovery::RecoveryKey;
 use std::collections::HashSet;
@@ -69,6 +69,7 @@ pub struct Added {
 }
 
 /// What [`Fresh`] is made from.
+#[derive(Clone)]
 pub struct Blank(Header);
 
 impl Blank {
@@ -82,8 +83,8 @@ impl Blank {
 /// place yet.
 #[derive(Clone, Copy)]
 struct PutBack {
-    /// The file that is in that place is damaged.
-    aside: bool,
+    /// What is to become of the file that is in that place.
+    keep: Keep,
 }
 
 pub struct Store {
@@ -106,8 +107,17 @@ impl Store {
         recovery: &RecoveryKey,
         hardening: Hardening,
     ) -> Result<Store, Error> {
+        let (dir, blank) = Store::begin(folder, hardening, false)?;
+        Store::first(dir, blank.fill(password, account, recovery)?)
+    }
+
+    /// The first part of [`Store::create`]: whether there is room for one. The
+    /// second is [`Blank::fill`], which takes a while, and nothing is written
+    /// before the third. `anew`: what is there will be put away then.
+    pub fn begin(folder: &Path, hardening: Hardening, anew: bool) -> Result<(Dir, Blank), Error> {
         let dir = Dir::open(folder)?;
         match dir.any() {
+            _ if anew => {}
             (true, _) => return Err(Error::Exists),
             (false, true) => return Err(Error::OnlyOlder),
             _ => {}
@@ -128,17 +138,26 @@ impl Store {
             account_id: [0; 16],
             key_id: [0; 16],
         };
-        let (header, key) = new_keys(&header, password, account, recovery)?;
+        Ok((dir, Blank(header)))
+    }
+
+    /// Writes the new store. Files that are there are put away first.
+    pub fn first(dir: Dir, fresh: Fresh) -> Result<Store, Error> {
+        let Fresh(header, key) = fresh;
         let mut body = Body::default();
         body.set_keys_since(1);
-        let mut store = Store { dir, header, key, body, read_only: false, put_back: None };
-        store.save(Save::Change)?;
+        let put_back = Some(PutBack { keep: Keep::Anew });
+        let mut store = Store { dir, header, key, body, read_only: false, put_back };
+        store.with(Save::Change, |_| Ok(()))?;
         Ok(store)
     }
 
     /// Opens the store.
     pub fn open(folder: &Path, unlock: Unlock) -> Result<Store, Error> {
-        let dir = Dir::open(folder)?;
+        Store::open_in(Dir::open(folder)?, unlock)
+    }
+
+    pub fn open_in(dir: Dir, unlock: Unlock) -> Result<Store, Error> {
         let Some(file) = dir.read(0)? else {
             return Err(if dir.any().1 { Error::OnlyOlder } else { Error::Missing });
         };
@@ -195,7 +214,7 @@ impl Store {
     }
 
     fn puts_back(&mut self) {
-        self.put_back = Some(PutBack { aside: self.replaces_a_damaged_one() });
+        self.put_back = Some(PutBack { keep: self.for_the_file_there() });
         // Nothing is given up by this: no version under another key is to go.
         self.body.set_keys_since(0);
     }
@@ -206,15 +225,28 @@ impl Store {
         if self.read_only || self.sealed().is_ok() {
             return Ok(false);
         }
-        let aside = self.replaces_a_damaged_one();
-        self.put_back = Some(PutBack { aside });
+        self.put_back = Some(PutBack { keep: self.for_the_file_there() });
         self.save(Save::Change).map(|()| true)
     }
 
     /// The file in the place is a whole one now.
     pub fn replaces_whole(&mut self) {
         if let Some(p) = &mut self.put_back {
-            p.aside = false;
+            p.keep = Keep::Version;
+        }
+    }
+
+    /// The file in the place is known to be damaged, by whoever has its key.
+    pub fn replaces_damaged(&mut self) {
+        if let Some(p) = self.put_back.as_mut().filter(|p| p.keep == Keep::Version) {
+            p.keep = Keep::Aside;
+        }
+    }
+
+    /// The file in the place is one this version can only read.
+    pub fn replaces_newer(&mut self) {
+        if let Some(p) = &mut self.put_back {
+            p.keep = Keep::Newer;
         }
     }
 
@@ -312,14 +344,20 @@ impl Store {
         Ok(store)
     }
 
-    /// Whether the file in the store's place cannot be opened by anyone. One
-    /// under another key cannot be judged, and is taken for whole: so is one
-    /// whose key id is what was damaged.
-    fn replaces_a_damaged_one(&self) -> bool {
-        let Ok(Some(file)) = self.dir.read(0) else { return false };
+    /// What is to become of the file in the store's place when this one takes
+    /// it. One under another key cannot be judged, and is taken for a whole one
+    /// of this version: so is one whose key id is what was damaged.
+    fn for_the_file_there(&self) -> Keep {
+        let Ok(Some(file)) = self.dir.read(0) else { return Keep::Version };
         match Header::parse(&file) {
-            Ok(h) => h.key_id == self.header.key_id && open_body(&h, &self.key, &file[LEN..]).is_err(),
-            Err(e) => matches!(e, Error::Damaged(_)),
+            Ok(h) if h.key_id == self.header.key_id => match open_body(&h, &self.key, &file[LEN..]) {
+                Ok(b) if b.read_only() => Keep::Newer,
+                Ok(_) => Keep::Version,
+                Err(_) => Keep::Aside,
+            },
+            Err(Error::Damaged(_)) => Keep::Aside,
+            Err(Error::TooNew) => Keep::Newer,
+            _ => Keep::Version,
         }
     }
 
@@ -342,13 +380,13 @@ impl Store {
             return Err(Error::TooBig("hardening"));
         }
         self.is_ours(recovery)?;
-        let aside = self.put_back.is_some_and(|p| p.aside);
+        let keep = self.put_back.map_or(Keep::Version, |p| p.keep);
         let (header, key) = new_keys(&Header { hardening, ..self.header.clone() }, password, account, recovery)?;
         let mut body = resealed(&self.body, (&self.header, &self.key), (&header, &key))?;
         // Nothing was given up: no older version is to go because of this.
         body.set_keys_since(0);
         (self.header, self.key, self.body) = (header, key, body);
-        self.put_back = Some(PutBack { aside });
+        self.put_back = Some(PutBack { keep });
         Ok(())
     }
 
@@ -368,11 +406,16 @@ impl Store {
         &self.dir
     }
 
+    /// See [`Dir::set_waits`].
+    pub fn set_waits(&mut self, waits: crate::Waits) {
+        self.dir.set_waits(Some(waits));
+    }
+
     /// The highest counter there is, so that the count never goes back. One
     /// absurdly far ahead was planted, and would leave no room to count on.
     fn highest(&self) -> u64 {
         let own = self.header.counter;
-        let others = (0..=LAST).filter_map(|v| other(&self.dir, v)).map(|h| h.counter);
+        let others = (0..=LAST_NEWER).filter_map(|v| other(&self.dir, v)).map(|h| h.counter);
         others.filter(|c| *c < own + (1 << 32)).fold(own, u64::max)
     }
 
@@ -408,6 +451,11 @@ impl Store {
     /// One more at every save, for a caller that remembers the last it saw.
     pub fn counter(&self) -> u64 {
         self.header.counter
+    }
+
+    /// The same for as long as the store lives, whatever its keys.
+    pub fn id(&self) -> [u8; 16] {
+        self.header.store_id
     }
 
     pub fn saved_at(&self) -> u64 {
@@ -488,7 +536,10 @@ impl Store {
         let (before, counter) = (self.body.clone(), self.header.counter);
         let result = change(self).and_then(|t| match self.save(what) {
             // Written; only the last flush failed.
-            Err(_) if self.header.counter != counter => Ok(t),
+            Err(e) if self.header.counter != counter => {
+                eprintln!("vergence-keys: written, but perhaps not to the disk yet: {e}");
+                Ok(t)
+            }
             r => r.map(|()| t),
         });
         if result.is_err() {
@@ -498,16 +549,21 @@ impl Store {
     }
 
     /// Writes the store. After an error the file is the old one or, when only
-    /// the last flush failed, the new one; both are whole.
+    /// the last flush failed or the disk did not answer ([`Error::NotKnown`]), the
+    /// new one; both are whole.
     pub fn save(&mut self, what: Save) -> Result<(), Error> {
         self.writable()?;
         let keep = match (self.put_back, what) {
-            (Some(PutBack { aside: true }), _) => Keep::Aside,
             // It pushes out the store of now, so that is kept.
-            (Some(_), _) | (None, Save::Change) => Keep::Version,
+            (Some(PutBack { keep }), _) => keep,
+            (None, Save::Change) => Keep::Version,
             (None, Save::Use) => Keep::Nothing,
         };
-        let counter = if self.put_back.is_some() { self.highest() } else { self.header.counter };
+        let counter = match keep {
+            Keep::Anew => 0,
+            _ if self.put_back.is_some() => self.highest(),
+            _ => self.header.counter,
+        };
         let mut body = self.body.clone();
         if what == Save::Change {
             body.changed();
@@ -526,7 +582,7 @@ impl Store {
     /// a copy of it in here would open every later store for whoever once
     /// opened this one.
     ///
-    /// An error means nothing changed. False means it changed, but older
+    /// An error means nothing changed, but for [`Error::NotKnown`]. False means it changed, but older
     /// versions that open with the old keys could not all be removed: opening
     /// the store again tries once more.
     pub fn change_keys(&mut self, password: &[u8], account: &Key<32>, paper: Paper) -> Result<bool, Error> {

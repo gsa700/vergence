@@ -40,7 +40,7 @@ use vergence_dm::pam::{self, Conversation, Outcome};
 use vergence_dm::proto::SLEEP_LIMIT;
 use vergence_dm::proto::{self, FromVdm, ProtoError, ToVdm};
 use vergence_dm::secret::Secret;
-use vergence_dm::{paths, sys};
+use vergence_dm::{arrivals, paths, sys};
 
 /// A session's PATH where PAM gave none, and the PATH of the power commands: the system's
 /// sbin directories too, as a FreeBSD login gets them from login.conf (a
@@ -104,6 +104,46 @@ const BRIGHTNESS_AT_ONCE: usize = 4;
 /// The same for the VPNs' list and switches (vpn.rs).
 static VPN_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const VPN_AT_ONCE: usize = 4;
+
+/// A refusal in the log. Any program may be refused as often as it likes: the
+/// same line over and over is counted, and the number said with the next one,
+/// or it would fill the disk and bury the others.
+fn log_refused(msg: &str) {
+    static SAID: std::sync::Mutex<Repeats> = std::sync::Mutex::new(Repeats(Vec::new()));
+    let line = SAID.lock().unwrap_or_else(|e| e.into_inner()).line(msg, std::time::Instant::now());
+    if let Some(line) = line {
+        log(&line);
+    }
+}
+
+/// The lines of the last minute: since when, how often, and what they say.
+struct Repeats(Vec<(std::time::Instant, u32, String)>);
+
+impl Repeats {
+    const SPAN: Duration = Duration::from_secs(60);
+    /// How often a line is written in that time, and how many lines are kept.
+    const OFTEN: u32 = 5;
+    const KEPT: usize = 64;
+
+    fn line(&mut self, msg: &str, now: std::time::Instant) -> Option<String> {
+        if let Some((since, n, _)) = self.0.iter_mut().find(|(.., m)| m == msg) {
+            if now.duration_since(*since) < Self::SPAN {
+                *n += 1;
+                return (*n <= Self::OFTEN).then(|| msg.to_string());
+            }
+            let more = n.saturating_sub(Self::OFTEN);
+            (*since, *n) = (now, 1);
+            return Some(if more > 0 { format!("{msg} (and {more} times more before)") } else { msg.to_string() });
+        }
+        // One that was held back is kept as long as there is room: its number is still to be said.
+        self.0.retain(|(since, n, _)| *n > Self::OFTEN || now.duration_since(*since) < Self::SPAN);
+        if self.0.len() >= Self::KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((now, 1, msg.to_string()));
+        Some(msg.to_string())
+    }
+}
 
 fn log(msg: &str) {
     #[cfg(target_os = "freebsd")]
@@ -1418,13 +1458,40 @@ fn at_machine(
 
 /// To every server of the person's (finding 5: not only the last to register).
 /// Whether one took it.
-fn tell_servers(sessions: &mut [(u32, UnixStream)], uid: u32, m: &FromVdm) -> bool {
+/// One that does not read what it is told has its connection ended, and nobody
+/// waits for it: the real server registers again.
+fn tell_servers(sessions: &mut Vec<(u32, UnixStream)>, uid: u32, m: &FromVdm) -> bool {
     let mut sent = false;
-    for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
-        let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
-        sent |= proto::send_from_vdm(st, m).is_ok();
-    }
+    sessions.retain_mut(|(u, st)| {
+        if *u != uid {
+            return true;
+        }
+        let _ = st.set_write_timeout(Some(Duration::from_millis(20)));
+        let took = proto::send_from_vdm(st, m).is_ok();
+        sent |= took;
+        took
+    });
     sent
+}
+
+/// Requests that went away while their prompt was up, by person: a new one
+/// waits a little, so that no program changes the question under someone's
+/// hands, or asks and takes back without end. Longer each time in a row.
+#[derive(Default)]
+struct Withdrawn(HashMap<u32, (std::time::Instant, u32)>);
+
+impl Withdrawn {
+    /// After so long without one it begins anew.
+    const FORGOTTEN: Duration = Duration::from_secs(600);
+
+    fn one(&mut self, uid: u32) {
+        let n = self.0.get(&uid).filter(|(t, _)| t.elapsed() < Self::FORGOTTEN).map_or(0, |w| w.1);
+        self.0.insert(uid, (std::time::Instant::now(), n + 1));
+    }
+
+    fn wait(&self, uid: u32) -> u64 {
+        self.0.get(&uid).map_or(0, |(t, n)| (3u64 << (n - 1).min(5)).min(60).saturating_sub(t.elapsed().as_secs()))
+    }
 }
 
 /// How long a prompt waits for its answer.
@@ -2242,6 +2309,12 @@ fn main() {
     // 5 minutes (elevation review, finding 4: a program asking again and
     // again); a yes clears it.
     let mut declined: HashMap<u32, (std::time::Instant, u32)> = HashMap::new();
+    let mut withdrawn = Withdrawn::default();
+    // Connections that have said nothing yet.
+    let mut asking = arrivals::Arrivals::new(arrivals::request);
+    let mut asking_power = arrivals::Arrivals::new(arrivals::line);
+    // Registered servers that began to say something, and since when.
+    let mut half: HashMap<c_int, std::time::Instant> = HashMap::new();
     // Each registered server's pid, by its connection's descriptor (an
     // asker must run below one of its person's: finding 3).
     let mut session_pids: HashMap<c_int, u32> = HashMap::new();
@@ -2389,6 +2462,7 @@ fn main() {
                     .flatten(),
             );
             ours.extend(services.fds());
+            ours.extend(asking.fds().chain(asking_power.fds()));
             ours.extend(logins.values().flat_map(LoginRun::keys_fds));
             match greeter_account.as_ref().map(|a| start_greeter(a.uid, a.gid, &ours)) {
                 Some(Ok(pid)) => {
@@ -2464,8 +2538,11 @@ fn main() {
                 } else if code == 0 || code == UNOPENED {
                     pauses.succeeded(uid);
                     declined.remove(&uid);
+                    withdrawn.0.remove(&uid);
                     let e = elevations.remove(i);
                     let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: true, wait: 0 });
+                    // Another session of the person's has the prompt up too.
+                    tell_servers(&mut sessions, uid, &FromVdm::Withdrawn(e.id));
                     let e = match e {
                         Elevation {
                             action: vergence_dm::elevate::Action::Disk { ref job, .. },
@@ -2503,6 +2580,7 @@ fn main() {
                     if code == UNMADE {
                         pauses.succeeded(uid);
                         declined.remove(&uid);
+                        withdrawn.0.remove(&uid);
                     }
                     let e = elevations.remove(i);
                     log(&format!("elevation: {} by {} through {}: not done", e.action.logged(), e.name, e.who));
@@ -2532,6 +2610,7 @@ fn main() {
                     if elevations[i].given_up {
                         let e = elevations.remove(i);
                         log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
+                        tell_servers(&mut sessions, uid, &FromVdm::Withdrawn(e.id));
                         said_no(&mut declined, uid);
                         let wait = wait.max(wait_declined(&declined, uid));
                         let no = Err(vergence_dm::elevate::DECLINED.into());
@@ -2586,9 +2665,9 @@ fn main() {
                     pauses.failed(uid);
                     log(&format!("{what} for {who}: no (a pause of {} s before the next try)", pauses.wait(uid)));
                 }
-                2 => log(&format!("{what} for {who}: given up")),
+                2 => log_refused(&format!("{what} for {who}: given up")),
                 -1 => log(&format!("{what} for {who}: the check ran out of time")),
-                _ => log(&format!("{what} for {who}: PAM could not run (status {code})")),
+                _ => log_refused(&format!("{what} for {who}: PAM could not run (status {code})")),
             }
             // The answer, with the pause it starts, so the lock counts it down at once.
             let _ = client.set_write_timeout(Some(Duration::from_secs(1)));
@@ -2633,7 +2712,10 @@ fn main() {
             fds.push(PollFd { fd: d.as_raw_fd(), events: 1, revents: 0 });
         }
         let first_session = fds.len();
-        fds.extend(sessions.iter().map(|(_, s)| PollFd { fd: s.as_raw_fd(), events: 1, revents: 0 }));
+        half.retain(|fd, _| sessions.iter().any(|(_, s)| s.as_raw_fd() == *fd));
+        // Below zero: not looked at, or one that hung up would end every wait.
+        let looked_at = |fd: c_int| if half.contains_key(&fd) { -1 } else { fd };
+        fds.extend(sessions.iter().map(|(_, s)| PollFd { fd: looked_at(s.as_raw_fd()), events: 1, revents: 0 }));
         let registered = first_session..fds.len();
         // What the saved passwords' services ask is heard at once.
         fds.extend(services.channels().map(|fd| PollFd { fd, events: 1, revents: 0 }));
@@ -2650,6 +2732,8 @@ fn main() {
         } else {
             50
         };
+        let wait = asking_power.look_again(asking.look_again(wait));
+        let wait = if half.is_empty() { wait } else { wait.min(arrivals::LOOK_AGAIN) };
         unsafe { poll(fds.as_mut_ptr(), fds.len() as u64, wait) };
         // devd's lines: the power button pressed, while the key is the
         // session's, goes to every registered server (FreeBSD).
@@ -2695,15 +2779,25 @@ fn main() {
         let gone: Vec<usize> = fds[registered]
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.revents != 0)
-            .map(|(i, _)| i)
-            .filter(|&i| {
+            .filter(|(_, f)| f.revents != 0 || f.fd < 0)
+            .map(|(i, _)| (i, sessions[i].1.as_raw_fd()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter(|&(i, fd)| {
                 let s = &sessions[i].1;
-                !hear_session(s, std::time::Instant::now() + Duration::from_secs(1))
+                // Not all of it yet: nobody waits for the rest.
+                if arrivals::ready(s, arrivals::said) == Some(false) {
+                    let since = half.entry(fd).or_insert_with(std::time::Instant::now);
+                    return since.elapsed() > Duration::from_secs(1);
+                }
+                half.remove(&fd);
+                !hear_session(s, std::time::Instant::now() + Duration::from_millis(100))
             })
+            .map(|(i, _)| i)
             .collect();
         for i in gone.into_iter().rev() {
-            sessions.remove(i);
+            // Its number may be another's before this turn is over.
+            half.remove(&sessions.remove(i).1.as_raw_fd());
         }
         // A server registering: the connection is the registration.
         // Only a server on one of the machine's consoles counts as someone at
@@ -2714,7 +2808,7 @@ fn main() {
             let console = sys::peer_pid(&s).is_some_and(sys::on_console);
             match sys::peer_uid(&s) {
                 Some(uid) if uid != 0 && uid >= paths::MIN_UID && !console => {
-                    log(&format!(
+                    log_refused(&format!(
                         "session registration from {} refused: not on a console of this machine",
                         user_name(uid).unwrap_or_else(|| uid.to_string())
                     ));
@@ -2785,7 +2879,7 @@ fn main() {
                 keys::Message::Want(w) => {
                     use keys::Refusal;
                     let person = user_name(uid).and_then(|n| account(&n)).filter(|a| may_log_in(a.uid, &a.shell));
-                    let pause = wait_declined(&declined, uid).max(pauses.wait(uid));
+                    let pause = wait_declined(&declined, uid).max(pauses.wait(uid)).max(withdrawn.wait(uid));
                     let no = |why, wait: u64| {
                         let wait = wait.min(u16::MAX.into()) as u16;
                         tell(keys::Message::Refused { number: w.number, why, wait });
@@ -2809,7 +2903,13 @@ fn main() {
                         let id = vergence_dm::elevate::random_id();
                         let action = vergence_dm::elevate::Action::Keys { purpose: w.purpose, about: w.about };
                         let who = vergence_dm::elevate::program_shown(w.process);
-                        let ask = FromVdm::Ask { id, what: action.describe(), who: who.clone() };
+                        let what = action.describe();
+                        // It would be cut, and the person would say yes to half of it.
+                        if what.len() > proto::MAX_TEXT {
+                            no(Refusal::TooLong, 0);
+                            continue;
+                        }
+                        let ask = FromVdm::Ask { id, what, who: who.clone() };
                         if tell_servers(&mut sessions, uid, &ask) {
                             log(&format!("elevation: {who} asks for {} ({})", action.name(), person.name));
                             elevations.push(Elevation {
@@ -2907,16 +3007,15 @@ fn main() {
         // Sleep, Restart, Shut Down (step 6): for root, the login screen
         // when no one is logged in, and anyone with a session here; restart
         // and shut down not while someone else has one (review M2).
-        if let Ok((mut s, _)) = power.accept() {
+        let registered = |pid: u32| {
+            sessions.iter().any(|(_, s)| session_pids.get(&s.as_raw_fd()) == Some(&pid))
+                && vergence_dm::elevate::is_server(pid)
+        };
+        if let Some((mut s, until)) = asking_power.next(&power, registered) {
             use std::io::{BufRead, BufReader};
-            let _ = s.set_nonblocking(false);
-            let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
             let mut line = String::new();
             // One short line within a second, or nothing (finding 3).
-            let _ = BufReader::new(
-                sys::Deadline { stream: &s, until: std::time::Instant::now() + Duration::from_secs(1) }.take(64),
-            )
-            .read_line(&mut line);
+            let _ = BufReader::new(sys::Deadline { stream: &s, until }.take(64)).read_line(&mut line);
             let uid = sys::peer_uid(&s);
             let has_session =
                 |u: u32| sessions.iter().any(|(x, _)| *x == u) || logins.values().any(|l| l.yes && l.uid == u);
@@ -2939,7 +3038,7 @@ fn main() {
             if let Some(wanted) = vergence_dm::vpn::Wanted::from_line(&line) {
                 let allowed = uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u)));
                 if !allowed {
-                    log(&format!("{} for {who}: refused (no session here)", wanted.words()));
+                    log_refused(&format!("{} for {who}: refused (no session here)", wanted.words()));
                     let _ = s.write_all(b"no: only someone logged in at this machine can do that\n");
                 } else if VPN_BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= VPN_AT_ONCE {
                     VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
@@ -2963,7 +3062,7 @@ fn main() {
                 if !known {
                     let _ = s.write_all(b"no: not understood\n");
                 } else if !allowed {
-                    log(&format!("brightness for {who}: refused (no session here)"));
+                    log_refused(&format!("brightness for {who}: refused (no session here)"));
                     let _ = s.write_all(b"no: only someone logged in at this machine can do that\n");
                 } else if BRIGHTNESS_BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= BRIGHTNESS_AT_ONCE {
                     // A program asking faster than monitors answer: not a thread each.
@@ -3014,7 +3113,7 @@ fn main() {
                         let on = vergence_dm::bluetooth::wanted(l) == Some(true);
                         let word = if on { "on" } else { "off" };
                         if !uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u))) {
-                            log(&format!("bluetooth {word} for {who}: refused (no session here)"));
+                            log_refused(&format!("bluetooth {word} for {who}: refused (no session here)"));
                             "no: only someone logged in at this machine can do that".to_string()
                         } else {
                             match vergence_dm::bluetooth::set(on) {
@@ -3066,7 +3165,9 @@ fn main() {
                     vergence_dm::power::BATTERY_SHUT_DOWN
                         if !vergence_dm::power::battery_almost_empty(&vergence_power::power()) =>
                     {
-                        log(&format!("power: shut-down for the battery, for {who}: refused (it is not that low)"));
+                        log_refused(&format!(
+                            "power: shut-down for the battery, for {who}: refused (it is not that low)"
+                        ));
                         "no: the battery is not that low".to_string()
                     }
                     word => match (
@@ -3098,12 +3199,12 @@ fn main() {
                                 }
                             }
                             if !allowed {
-                                log(&format!("power: {} for {who}: refused (no session here)", p.word()));
+                                log_refused(&format!("power: {} for {who}: refused (no session here)", p.word()));
                                 "no: only someone logged in at this machine can do that".to_string()
                             } else if word != vergence_dm::power::BATTERY_SHUT_DOWN && erase_waits().is_some() {
                                 // The drive would be left without a volume. An empty
                                 // battery does not wait for it.
-                                log(&format!(
+                                log_refused(&format!(
                                     "power: {} for {who}: refused (a drive is being erased or written)",
                                     p.word()
                                 ));
@@ -3113,7 +3214,10 @@ fn main() {
                                 && u != 0
                                 && others(u)
                             {
-                                log(&format!("power: {} for {who}: refused (someone else is logged in)", p.word()));
+                                log_refused(&format!(
+                                    "power: {} for {who}: refused (someone else is logged in)",
+                                    p.word()
+                                ));
                                 "no: someone else is logged in".to_string()
                             } else {
                                 let (cmd, args) = p.command();
@@ -3173,6 +3277,7 @@ fn main() {
                 e.name,
                 e.who
             ));
+            withdrawn.one(e.uid);
             tell_servers(&mut sessions, e.uid, &FromVdm::Withdrawn(e.id));
             // The service keeps the request's place until it is answered.
             if matches!(e.asker, Asker::Keys { .. }) {
@@ -3181,10 +3286,12 @@ fn main() {
         }
         // Elevation (elevation milestone 1): a program asking for a
         // named action, or the person's server answering or declining.
-        if let Ok((mut c, _)) = elevate.accept() {
-            let _ = c.set_nonblocking(false);
-            let _ = c.set_write_timeout(Some(Duration::from_secs(1)));
-            let until = std::time::Instant::now() + Duration::from_secs(1);
+        let registered = |pid: u32| {
+            sessions.iter().any(|(_, s)| session_pids.get(&s.as_raw_fd()) == Some(&pid))
+                && vergence_dm::elevate::is_server(pid)
+        };
+        let arrived = asking.next(&elevate, registered);
+        if let Some((mut c, until)) = arrived {
             let (uid, pid) = (sys::peer_uid(&c), sys::peer_pid(&c));
             // Who asks, from the kernel, before anything it sends is read (finding 2).
             let who = pid.map(vergence_dm::elevate::program_shown).unwrap_or_default();
@@ -3210,7 +3317,7 @@ fn main() {
                             refuse_with(c, "only someone logged in at this machine can ask")
                         }
                         (Some(a), Ok(action)) if !action.own_account_only() && !is_admin(&a.name, a.gid) => {
-                            log(&format!("elevation: refused for {} (not in {})", a.name, paths::ADMIN_GROUP));
+                            log_refused(&format!("elevation: refused for {} (not in {})", a.name, paths::ADMIN_GROUP));
                             refuse_with(
                                 c,
                                 &format!("only an administrator (the {} group) can do that", paths::ADMIN_GROUP),
@@ -3221,6 +3328,9 @@ fn main() {
                         }
                         (Some(_), Ok(_)) if wait_declined > 0 => {
                             refuse_with(c, &format!("the last request was declined; wait {wait_declined} s"))
+                        }
+                        (Some(_), Ok(_)) if withdrawn.wait(uid) > 0 => {
+                            refuse_with(c, &format!("the last request was taken back; wait {} s", withdrawn.wait(uid)))
                         }
                         (Some(_), Ok(_)) if !pam_file => refuse_with(
                             c,
@@ -3251,8 +3361,10 @@ fn main() {
                             Ok(action) => {
                                 let id = vergence_dm::elevate::random_id();
                                 let what = action.describe();
-                                let ask = FromVdm::Ask { id, what, who: who.clone() };
-                                if tell_servers(&mut sessions, uid, &ask) {
+                                let ask = FromVdm::Ask { id, what: what.clone(), who: who.clone() };
+                                if what.len() > proto::MAX_TEXT {
+                                    refuse_with(c, "this is too long to be shown in the question");
+                                } else if tell_servers(&mut sessions, uid, &ask) {
                                     log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
                                     elevations.push(Elevation {
                                         id,
@@ -3300,6 +3412,7 @@ fn main() {
                                 .flatten()
                                 .map(|l| l.as_raw_fd())
                                 .collect();
+                                ours.extend(asking.fds().chain(asking_power.fds()));
                                 ours.extend(sessions.iter().map(|(_, st)| st.as_raw_fd()));
                                 ours.extend(running.values().map(|(_, st, _)| st.as_raw_fd()));
                                 ours.extend(
@@ -3388,6 +3501,7 @@ fn main() {
                     } else if let Some(i) = elevations.iter().position(|e| e.id == id && e.uid == uid) {
                         let e = elevations.remove(i);
                         log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
+                        tell_servers(&mut sessions, uid, &FromVdm::Withdrawn(e.id));
                         said_no(&mut declined, uid);
                         let no = Err(vergence_dm::elevate::DECLINED.into());
                         let wait = wait_declined(&declined, uid);
@@ -3410,7 +3524,9 @@ fn main() {
                     let what = vergence_dm::elevate::program_path(pid)
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| format!("process {pid}"));
-                    log(&format!("elevation: an answer from {what}, not the display server at the console: refused"));
+                    log_refused(&format!(
+                        "elevation: an answer from {what}, not the display server at the console: refused"
+                    ));
                     refuse_with(c, "only the display server at the machine answers a prompt");
                 }
                 _ => {}
@@ -3454,7 +3570,7 @@ fn main() {
                         let elsewhere =
                             sessions.iter().any(|(u, _)| *u == uid) || logins.values().any(|l| l.uid == uid && l.yes);
                         if elsewhere {
-                            log(&format!("login for {user}: refused (already logged in)"));
+                            log_refused(&format!("login for {user}: refused (already logged in)"));
                             let _ = proto::send_from_vdm(
                                 &mut g,
                                 &FromVdm::Error(
@@ -3467,7 +3583,7 @@ fn main() {
                         {
                             refuse(g, 1);
                         } else if wait > 0 {
-                            log(&format!("login for {user}: refused, {wait} s of its pause left"));
+                            log_refused(&format!("login for {user}: refused, {wait} s of its pause left"));
                             refuse(g, wait);
                         } else if let (Some(exec), Some(vt)) = (exec, vt) {
                             let _ = g.set_read_timeout(Some(IO_LIMIT));
@@ -3484,6 +3600,7 @@ fn main() {
                                         drop(control);
                                         drop(power);
                                         drop(elevate);
+                                        drop((asking, asking_power));
                                         drop(sessions);
                                         drop(running);
                                         drop(logins);
@@ -3517,7 +3634,7 @@ fn main() {
                                 Err(e) => log(&format!("login for {user}: {e}")),
                             }
                         } else {
-                            log(&format!(
+                            log_refused(&format!(
                                 "login for {user}: refused (no such session, or {MAX_SESSIONS} sessions running)"
                             ));
                             refuse(g, 0);
@@ -3526,8 +3643,10 @@ fn main() {
                     // Root, system accounts, no real shell, no such account:
                     // the same "no" as a wrong password, logged apart.
                     _ => {
-                        log(&format!(
-                            "login for {user}: refused (root, a system account, no login shell, or no such account)"
+                        // What names no account may be a password typed in the wrong place.
+                        let who = account(&user).map_or("someone unknown here", |_| user.as_str());
+                        log_refused(&format!(
+                            "login for {who}: refused (root, a system account, no login shell, or no such account)"
                         ));
                         refuse(g, 0);
                     }
@@ -3543,23 +3662,28 @@ fn main() {
         let _ = stream.set_write_timeout(Some(IO_LIMIT));
         let Some(uid) = sys::peer_uid(&stream) else { continue };
         if uid == 0 || uid < paths::MIN_UID {
-            log(&format!("unlock asked for uid {uid}: refused (root and system accounts)"));
+            log_refused(&format!("unlock asked for uid {uid}: refused (root and system accounts)"));
             refuse(stream, 0);
             continue;
         }
         let Some(name) = user_name(uid) else {
-            log(&format!("unlock asked for uid {uid}: refused (no such account)"));
+            log_refused(&format!("unlock asked for uid {uid}: refused (no such account)"));
             refuse(stream, 0);
             continue;
         };
         // One check at a time per account, a login's included (finding 10).
-        if running.values().any(|(u, ..)| *u == uid) || logins.values().any(|l| l.uid == uid && !l.yes) {
+        // Another program's holds up no display server: nobody could unlock.
+        let server = |s: &UnixStream| sys::peer_pid(s).is_some_and(vergence_dm::elevate::is_server);
+        let ours = server(&stream);
+        if running.values().any(|(u, s, _)| *u == uid && (!ours || server(s)))
+            || logins.values().any(|l| l.uid == uid && !l.yes)
+        {
             refuse(stream, 1);
             continue;
         }
         let wait = pauses.wait(uid);
         if wait > 0 {
-            log(&format!("unlock for {name}: refused, {wait} s of its pause left"));
+            log_refused(&format!("unlock for {name}: refused, {wait} s of its pause left"));
             refuse(stream, wait);
             continue;
         }
@@ -3573,6 +3697,7 @@ fn main() {
             drop(control);
             drop(power);
             drop(elevate);
+            drop((asking, asking_power));
             drop(sessions);
             drop(running);
             drop(greeter);
@@ -3606,6 +3731,34 @@ mod tests {
     /// Tests that start children hold this: one that waits for any child
     /// would otherwise reap another test's.
     static CHILDREN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_refusal_over_and_over_is_counted() {
+        let mut r = Repeats(Vec::new());
+        let now = std::time::Instant::now();
+        assert_eq!((0..100).filter(|_| r.line("no", now).is_some()).count(), 5);
+        assert_eq!(r.line("another", now).as_deref(), Some("another"));
+        let later = now + Repeats::SPAN;
+        assert_eq!(r.line("no", later).as_deref(), Some("no (and 95 times more before)"));
+        for i in 0..200 {
+            assert!(r.line(&i.to_string(), later).is_some());
+        }
+        assert!(r.0.len() <= Repeats::KEPT);
+    }
+
+    #[test]
+    fn withdrawn_again_and_again_waits_longer() {
+        let mut w = Withdrawn::default();
+        assert_eq!(w.wait(7), 0);
+        let waits: Vec<u64> = (0..7)
+            .map(|_| {
+                w.one(7);
+                w.wait(7)
+            })
+            .collect();
+        assert!(waits[0] >= 2 && waits[0] <= 3 && waits[6] >= 59 && waits[6] <= 60, "{waits:?}");
+        assert_eq!(w.wait(8), 0, "one person's is not another's");
+    }
 
     /// Terminal's setting as desktop.toml says it, and nothing else.
     #[test]

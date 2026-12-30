@@ -69,6 +69,8 @@ const MIN_FONT: usize = 2 + 1 + 4;
 const MIN_IMAGE: usize = 4 + 4 + 4;
 const MIN_COMMAND: usize = 1;
 const GLYPH: usize = 12;
+/// A command without its glyphs or cells: at most this.
+const OP_MOST: usize = 40;
 const CELL: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +230,21 @@ impl Scene {
     #[allow(clippy::type_complexity)]
     fn encode_as(&self, keyed: Option<(&[u64], &dyn Fn(u64) -> bool)>) -> Result<Vec<u8>, SceneError> {
         self.validate()?;
-        let mut w = Writer(Vec::with_capacity(64 + self.commands.len() * 24));
+        // Room for all of it: what grows leaves copies of what a window shows behind.
+        let runs: usize = self
+            .commands
+            .iter()
+            .map(|c| match c {
+                Command::Glyphs { glyphs, .. } => glyphs.len() * GLYPH,
+                Command::Cells { cells, .. } => cells.len() * CELL,
+                _ => 0,
+            })
+            .sum();
+        let new = |i: &usize| keyed.is_none_or(|(keys, sent)| !sent(keys[*i]));
+        let pictures: usize = (0..self.images.len()).filter(new).map(|i| self.images[i].rgba.len()).sum();
+        let names: usize = self.fonts.iter().map(|f| f.family.len() + 7).sum();
+        let room = 32 + names + self.images.len() * 17 + pictures + self.commands.len() * OP_MOST + runs;
+        let mut w = Writer(Vec::with_capacity(room));
         w.0.extend_from_slice(&MAGIC);
         w.u16(if keyed.is_some() { WIRE_VERSION } else { VERSION });
         w.f32(self.width);
@@ -328,6 +344,7 @@ impl Scene {
                 }
             }
         }
+        debug_assert!(w.0.len() <= room, "{} bytes in room for {room}", w.0.len());
         Ok(w.0)
     }
 
@@ -425,7 +442,7 @@ impl Scene {
                     for _ in 0..count {
                         glyphs.push(Glyph { id: r.u32()?, x: r.f32()?, y: r.f32()? });
                     }
-                    Command::Glyphs { font, size, color, origin, glyphs }
+                    Command::Glyphs { font, size, color, origin, glyphs: glyphs.into() }
                 }
                 OP_IMAGE => Command::Image { image: r.u32()?, rect: r.rect()?, opacity: r.f32()? },
                 OP_PUSH_CLIP => Command::PushClip { rect: r.rect()?, radius: r.f32()? },

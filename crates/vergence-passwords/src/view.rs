@@ -685,6 +685,10 @@ fn alone(m: &Model) -> E {
         buttons.push(if m.asking() { b } else { b.on_press(Msg::Go) });
     }
     buttons.extend(restore);
+    // Where there is no other way left. Elsewhere it is in the File menu.
+    if m.page() == Page::Store(State::Damaged) && matches!(newest, Some(None)) {
+        buttons.push(press("Start Over…", m.can_start_over().then_some(Msg::StartOver)));
+    }
     if !buttons.is_empty() {
         all.push(row(buttons).spacing(10.0));
         let said = if m.asking() { "Waiting for your answer…" } else { &m.note };

@@ -20,8 +20,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WORK = Path.home() / ".cache/vergence-lab/keys-vm"
 TOOLS = """bash cat ls mkdir mkfifo mount sleep chmod grep sed tr tail setsid setpriv kill mknod readlink seq stat dd sha256sum head
- date chown rm rev cp insmod""".split()
-LIMIT = 500
+ date chown rm rev cp insmod umount unshare
+ fsfreeze""".split()
+LIMIT = 1200
 
 
 def memory_disk(vdm, keys, example):
@@ -69,6 +70,14 @@ def memory_disk(vdm, keys, example):
     # For a drive that does not answer; none where the kernel has it built in.
     for m in Path("/lib/modules", platform.release(), "kernel/fs/fuse").glob("fuse.ko*"):
         shutil.copy(m, root)
+    # And for one that stands still for a while.
+    needed = []
+    for m in ("virtio_pci", "virtio_blk", "ext4"):
+        said = subprocess.run(["modprobe", "-S", platform.release(), "-D", m], capture_output=True, text=True).stdout
+        needed += [w[1] for w in map(str.split, said.splitlines()) if w and w[0] == "insmod" and w[1] not in needed]
+    (root / "modules").mkdir()
+    for n, m in enumerate(needed):
+        shutil.copy(m, root / "modules" / f"{n:02}-{os.path.basename(m)}")
     shutil.copy(HERE / "guest.sh", root / "init")
     (root / "init").chmod(0o755)
     (root / "etc/passwd").write_text(
@@ -98,6 +107,11 @@ def main():
     os.umask(0o022)
     WORK.mkdir(parents=True, exist_ok=True)
     disk, said = memory_disk(*sys.argv[1:]), WORK / "said"
+    slow = WORK / "slow"
+    slow.unlink(missing_ok=True)
+    with open(slow, "wb") as f:
+        f.truncate(64 << 20)
+    subprocess.run(["mkfs.ext4", "-q", str(slow)], check=True)
     said.unlink(missing_ok=True)
     kernel = platform.release()
     with open(WORK / "console.log", "wb") as log:
@@ -106,7 +120,7 @@ def main():
              "-display", "none", "-vga", "std", "-no-reboot", "-nic", "none",
              "-kernel", f"/boot/vmlinuz-{kernel}", "-initrd", str(disk),
              "-append", "console=tty0 console=ttyS0 vergence.keys-vm quiet loglevel=4",
-             "-serial", "stdio", "-serial", f"file:{said}"], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+             "-drive", f"file={slow},format=raw,if=virtio", "-serial", "stdio", "-serial", f"file:{said}"], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     shown, lines = 0, []
     until = time.monotonic() + LIMIT
     try:

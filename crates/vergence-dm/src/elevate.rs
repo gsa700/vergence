@@ -328,10 +328,7 @@ impl Action {
             Action::KeysOpen => "Open your saved passwords".into(),
             Action::Keys { purpose, about } => {
                 // The person's own words, but a program could have put them there.
-                let quoted = |t: &str, none: &str| {
-                    let t = entry_shown(t);
-                    if t.trim().is_empty() { none.into() } else { format!("\u{201c}{t}\u{201d}") }
-                };
+                let quoted = |t: &str, none: &str| in_quotes(&place_shown(t), none);
                 let mut entry = quoted(&about.name, "an entry without a name");
                 if let Some(user) = &about.user {
                     entry += &format!(" ({})", quoted(user, "without a user name"));
@@ -349,13 +346,22 @@ impl Action {
                         let new: Vec<String> = ["name", "address", "user name"]
                             .iter()
                             .zip(&about.new)
-                            .filter_map(|(n, t)| t.as_ref().map(|t| format!("the {n} to {}", quoted(t, "nothing"))))
+                            .filter_map(|(n, t)| {
+                                let t = t.as_ref()?;
+                                // An address by this name, however it is written.
+                                let t = if *n == "address" { address_shown(t) } else { entry_shown(t) };
+                                Some(format!("the {n} to {}", in_quotes(&t, "nothing")))
+                            })
                             .collect();
                         format!("Change {entry}: {}. It keeps its {what}", new.join(", "))
                     }
                     Purpose::Make => {
                         "Start keeping passwords on this computer. You will get a recovery key to write down".into()
                     }
+                    Purpose::StartAgain => "Start over with no saved passwords. The ones you had, which this computer \
+                                            cannot open, are put away in the same folder and not deleted. You will get \
+                                            a new recovery key to write down"
+                        .into(),
                     Purpose::Change => "Open your saved passwords with your new login password from now on. The older \
                                         copies on this computer, which open with the old one, are deleted"
                         .into(),
@@ -456,6 +462,7 @@ impl Action {
                 Purpose::Restore => "keys.restore",
                 Purpose::AddMissing => "keys.add-missing",
                 Purpose::Export => "keys.export",
+                Purpose::StartAgain => "keys.start-again",
             },
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
@@ -500,17 +507,74 @@ fn moment(secs: u64) -> Option<String> {
     Some(format!("{} {}, {}, {hour}:{:02} {half}", MONTHS.get(t.month)?, t.day, t.year, t.minute))
 }
 
-/// An entry's name, or another text of it, as the prompt shows it. Whoever
-/// tells entries apart has to compare these: two long names can shorten to one.
-pub fn entry_shown(text: &str) -> String {
+/// An entry's name, or another text of it, as the prompt shows it.
+fn entry_shown(text: &str) -> String {
     shortened(&shown_name(crate::keys::cut(text, crate::keys::WANT_NAME)), 60)
+}
+
+fn in_quotes(shown: &str, none: &str) -> String {
+    if shown.trim().is_empty() { none.into() } else { format!("\u{201c}{shown}\u{201d}") }
+}
+
+/// A text of an entry that may be an address and may be a name. Whoever tells
+/// entries apart has to compare these: two long ones can shorten to one.
+pub fn place_shown(text: &str) -> String {
+    let start = text.trim_start().as_bytes();
+    let web =
+        ["http:", "https:"].iter().any(|s| start.get(..s.len()).is_some_and(|t| t.eq_ignore_ascii_case(s.as_bytes())));
+    if web || text.contains(['/', '\\', '?', '#']) { address_shown(text) } else { entry_shown(text) }
+}
+
+/// The longest computer's name shown, with what stands before it.
+pub const HOST_MOST: usize = 200;
+
+/// An address up to the end of the computer's name.
+pub fn host_of(address: &str) -> &str {
+    // Browsers take any number of either slash there for two, none too, and
+    // leave out spaces before it all.
+    let skip = |at: usize| {
+        address[at..].find(|c: char| !matches!(c, '/' | '\\') && !c.is_whitespace()).map_or(address.len(), |i| at + i)
+    };
+    let part = |at: usize| address[at..].find(['/', '?', '#', '\\']).map_or(address.len(), |i| at + i);
+    let start = skip(0);
+    // One way to reach it can stand before another.
+    let (mut short, mut end) = (start, part(start));
+    while let Some(i) = address[short..end].find(':') {
+        let next = short + i + 1;
+        short = skip(next);
+        if short != next {
+            end = part(short);
+        }
+    }
+    // One address can stand inside another: whichever name ends later.
+    let long = address.find("://").map_or(0, |i| i + 3);
+    &address[..end.max(part(skip(long)))]
+}
+
+/// An address as the prompt shows it: where it goes to is never what is left out.
+fn address_shown(address: &str) -> String {
+    let host = host_of(address);
+    let all = shown_name(crate::keys::cut(address, crate::keys::WANT_NAME));
+    if all.chars().count() <= 60 || host.len() > HOST_MOST {
+        return shortened(&all, 60);
+    }
+    let whole = host.len() == address.len();
+    let host = shown_name(host);
+    if whole {
+        return host;
+    }
+    // The end of what came says more of the page, where there is room for that.
+    let room = 60usize.saturating_sub(host.chars().count() + 2);
+    let end: String = all.chars().skip(all.chars().count() - room).collect();
+    format!("{host}/\u{2026}{end}")
 }
 
 /// A character that is invisible, reorders text or breaks lines in a prompt.
 fn deceptive(c: char) -> bool {
     matches!(c as u32,
-        0x00AD | 0x061C | 0x115F | 0x1160 | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F
-        | 0x3164 | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0xE000..=0xF8FF | 0xFDD0..=0xFDEF | 0xF0000..)
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x2028..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
+        | 0xFFF9..=0xFFFB | 0xE000..=0xF8FF | 0xFDD0..=0xFDEF | 0xE0000..=0xE0FFF | 0xF0000..)
         || (c as u32) & 0xFFFE == 0xFFFE
 }
 
@@ -765,6 +829,46 @@ mod tests {
         assert!(Action::parse(&w(&["keys.open", "of someone else"])).is_err());
     }
 
+    #[test]
+    fn fuzz_address_shown() {
+        let mut rng = vergence_fuzz::Rng::new(0x686f_7374);
+        let parts =
+            ["https://", "/", "\\", "?", "#", "@", ".", "a", "bank.example", "é", "語", "\u{202e}", "%2f", " ", ":"];
+        for _ in 0..vergence_fuzz::iters(20_000) {
+            let long = rng.below(4) == 0;
+            let mut at = String::new();
+            for _ in 0..rng.below(if long { 120 } else { 14 }) {
+                at += parts[rng.below(parts.len())];
+            }
+            vergence_fuzz::trying("address-shown", at.as_bytes());
+            let (host, shown) = (host_of(&at), address_shown(&at));
+            assert!(at.starts_with(host) && !shown.chars().any(deceptive));
+            assert!(host.len() > HOST_MOST || shown.starts_with(&shown_name(host)), "{at}: {shown}");
+            // Every way to write an address that a browser opens at this one.
+            let mut to = [" ", ""][rng.below(2)].to_string();
+            to += ["https:", "HTTP:", "blob:https://", "view-source:https:", ""][rng.below(5)];
+            (0..rng.below(5)).for_each(|_| to += ["/", "\\"][rng.below(2)]);
+            let to = format!(
+                "{to}{}evil.example{}{at}",
+                ["", "bank.example@"][rng.below(2)],
+                ["/", "\\", "?", "#"][rng.below(4)]
+            );
+            assert!(host_of(&to).len() > HOST_MOST || address_shown(&to).contains("evil.example"), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_place_shows_its_computer_too() {
+        let far = "bank.example.".to_string() + &"a".repeat(60) + ".evil.example";
+        for at in [far.clone(), format!("//{far}")] {
+            let page = format!("{at}/{}/bank.example/login", "x".repeat(60));
+            assert!(place_shown(&page).starts_with(&format!("{at}/\u{2026}")), "{}", place_shown(&page));
+            assert!(place_shown(&format!("{at}?{}", "x".repeat(60))).starts_with(&at));
+        }
+        assert_eq!(place_shown("Wi-Fi at the cabin"), "Wi-Fi at the cabin");
+        assert!(place_shown(&"x".repeat(90)).chars().count() < 61);
+    }
+
     /// Only the service asks these, and the prompt says which entry.
     #[test]
     fn a_secret_is_asked_for_by_name() {
@@ -787,6 +891,38 @@ mod tests {
             says(Purpose::Alter, &new),
             "Change \u{201c}a\u{201d}: the name to \u{201c}b\u{201d}, the user name to nothing. It keeps its password and note"
         );
+        // Where it goes to is said whole, however long the rest is.
+        let host = format!("https://{}example.org", "a.".repeat(60));
+        let long = format!("{host}/{}?id=7", "x".repeat(400));
+        let said = says(Purpose::Alter, &About { name: "a".into(), new: [None, Some(long), None], ..About::default() });
+        assert!(said.contains(&format!("\u{201c}{host}/\u{2026}")) && said.len() < crate::proto::MAX_TEXT, "{said}");
+        assert_eq!(address_shown("https://example.org/a"), "https://example.org/a");
+        let page = address_shown(&format!("https://example.org/{}/sign-in", "x".repeat(80)));
+        assert!(page.starts_with("https://example.org/\u{2026}x") && page.ends_with("/sign-in"), "{page}");
+        assert_eq!(address_shown(&host), host);
+        // Whether it says how it is reached or not, and with slashes to spare.
+        let far = "bank.example.".to_string() + &"a".repeat(60) + ".evil.example";
+        let deep = format!("{far}/{}/bank.example/login", "x".repeat(60));
+        let said = says(Purpose::Alter, &About { name: "a".into(), new: [None, Some(deep), None], ..About::default() });
+        assert!(said.contains(&format!("\u{201c}{far}/\u{2026}")), "{said}");
+        for before in [
+            "https:///",
+            "https://\\",
+            "https:////\\/",
+            "https:/",
+            "https:\\\\",
+            "HTTPS:",
+            " https:/",
+            " //",
+            "view-source:https:/",
+        ] {
+            let to = format!("{before}evil.example");
+            let at = format!("{to}/{}/bank.example/login", "x".repeat(80));
+            assert_eq!(host_of(&at), to);
+            assert!(address_shown(&at).starts_with(&format!("{to}/\u{2026}")));
+        }
+        assert_eq!((host_of("https://"), host_of("//evil.example/a")), ("https://", "//evil.example"));
+        assert_eq!(host_of("https://bank.example@other.example?x/y"), "https://bank.example@other.example");
         assert!(keys(Purpose::Show, " ").describe().ends_with("an entry without a name"));
         assert!(keys(Purpose::Show, &"x".repeat(256)).describe().chars().count() < 90);
         let back = |at| says(Purpose::Back, &About { at, ..About::default() });

@@ -23,6 +23,9 @@ those machines.
   vdm and PAM, as root in a virtual machine (logins, locks, sleep, vdm
   restarted, the service stopped or killed). After any change to vdm's checks,
   its sessions, or vergence-keys.
+- `keys-vm/cuts.py EXAMPLE [TIMES] [btrfs|ext4]`: the power cut in the middle of
+  saving the passwords, over and over, in a virtual machine whose drive loses
+  what was not flushed. After any change to how the store is written.
 - `fetch-gpu-reports.sh [host...]`: copy the boxes' GPU hang reports
   (`tools/gpu-report.sh`) off them.
 - `ups-tile`, `vtile-demo`, `autostart.desktop`: dock tiles fed by scripts

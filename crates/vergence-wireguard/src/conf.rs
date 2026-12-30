@@ -128,7 +128,11 @@ impl Config {
     pub fn summary(&self) -> String {
         let to: Vec<String> =
             self.peers.iter().filter_map(|p| p.endpoint.as_ref()).map(|e| format!("{}:{}", e.host, e.port)).collect();
-        let to = if to.is_empty() { "no fixed server".to_string() } else { to.join(", ") };
+        let to = match to.len() {
+            0 => "no fixed server".to_string(),
+            1..=3 => to.join(", "),
+            n => format!("{} and {} more", to[..3].join(", "), n - 3),
+        };
         if self.takes_everything() {
             format!("to {to}, carrying all of this computer's network traffic")
         } else {

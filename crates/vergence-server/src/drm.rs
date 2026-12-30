@@ -349,6 +349,8 @@ struct RelayTurn {
     pending: bool,
     /// How often the session had locked when it was drawn (lock.rs `times`).
     locks: u64,
+    /// It shows a private window, or the password prompt: no picture is made of it.
+    secret: bool,
 }
 
 impl RelayTurn {
@@ -1894,12 +1896,20 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
         state.shot_pending.remove(i);
         let size = output.current_mode().map(|m| m.size).unwrap_or_default();
         // With a private window there it is drawn anew, without what that shows.
-        let taken = if crate::native::any_private() && !state.lock.on {
+        // And so without the prompt, which may show a recovery key.
+        let taken = if (crate::native::any_private() || state.elevating()) && !state.lock.on {
             let _masking = crate::native::Masking::when(true);
-            screen_pixels(state, &mut b.renderer, &output, pointer_at).map(|(_, _, _, rgba)| rgba)
+            let was = std::mem::replace(&mut state.capturing, true);
+            let taken = screen_pixels(state, &mut b.renderer, &output, pointer_at).map(|(_, _, _, rgba)| rgba);
+            state.capturing = was;
+            taken
         } else {
-            let shown =
-                s.relay.as_mut().filter(|r| r.turn.drawn).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
+            let locks = state.lock.times + state.measure.times;
+            let shown = s
+                .relay
+                .as_mut()
+                .filter(|r| r.turn.drawn && !r.turn.secret && r.turn.locks == locks)
+                .map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
             shown.unwrap_or_else(|| {
                 capture(&mut b.renderer, &elements, size, s.scale, state.background_color(&s.connector))
             })
@@ -1979,7 +1989,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             s,
             &elements,
             clear,
-            state.lock.times + state.measure.times,
+            (state.lock.times + state.measure.times, crate::native::any_private() || state.elevating()),
         )
     };
     if frame_times_on() {
@@ -2103,7 +2113,7 @@ fn relay_frame(
     s: &mut Surface,
     elements: &[OutputElements],
     clear: [f32; 4],
-    locks: u64,
+    (locks, secret): (u64, bool),
 ) -> Result<Relayed, String> {
     use smithay::backend::renderer::{
         Bind, ImportDma,
@@ -2120,6 +2130,7 @@ fn relay_frame(
     if !relay.turn.pending {
         // Draw any change; its damage goes to the copy.
         let age = relay.turn.age();
+        relay.turn.secret = secret;
         let drawn = {
             let mut fb = primary.bind(&mut relay.buf.dmabuf).map_err(|e| format!("bind: {e}"))?;
             let r = relay

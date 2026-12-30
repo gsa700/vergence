@@ -53,6 +53,7 @@ enum Msg {
     Hide,
     /// The one button of a page that has nothing else.
     Go,
+    StartOver,
     /// One of the older copies.
     OldCopy(usize),
     GoBack,
@@ -381,9 +382,13 @@ impl Program for Passwords {
                         (true, true) => "Its password and its note go with it.",
                         (true, false) => "Its password goes with it.",
                         (false, true) => "Its note goes with it.",
-                        (false, false) => "It cannot be brought back.",
+                        (false, false) => "",
                     };
-                    self.ask("Remove", [&words, detail, "Remove", "Cancel"], Asked::Remove(id), window);
+                    let detail = format!(
+                        "{detail} The older copies on this computer have it until three more changes are saved: with \
+                         Go Back it can be brought back until then."
+                    );
+                    self.ask("Remove", [&words, detail.trim(), "Remove", "Cancel"], Asked::Remove(id), window);
                 }
             }
             Msg::Open => {
@@ -403,6 +408,7 @@ impl Program for Passwords {
             Msg::Show => self.model.ask_secret(vergence_dm::keys::Purpose::Show),
             Msg::Hide => self.model.hide(),
             Msg::Go => self.model.go(),
+            Msg::StartOver => self.model.start_over(),
             Msg::Form(typed) => self.model.typed(typed),
             Msg::OldCopy(i) => self.model.choose_copy(i),
             Msg::GoBack => self.model.go_back(),
@@ -500,6 +506,7 @@ impl Program for Passwords {
                 C::own(10, "File", "Export…", "Ctrl+Shift+E").enabled(self.model.can_export()),
                 C::own(5, "File", "Go Back…", "").enabled(self.model.can_go_back()),
                 C::own(6, "File", "New Recovery Key…", "").enabled(self.model.can_make_key()),
+                C::own(11, "File", "Start Over…", "").enabled(self.model.can_start_over()),
                 C::role(3, Role::Find).enabled(list),
                 C::role(4, Role::CloseWindow),
             ],
@@ -519,6 +526,7 @@ impl Program for Passwords {
             10 => self.update(Msg::Export, window),
             7 => self.update(Msg::BackUp, window),
             8 => self.update(Msg::Restore, window),
+            11 => self.update(Msg::StartOver, window),
             5 | 6 => {
                 if id == 5 {
                     self.model.open_back()

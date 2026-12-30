@@ -183,6 +183,11 @@ impl Server {
         if !crate::greeter() {
             return;
         }
+        if self.energy.last_input.elapsed() > crate::lock::LEFT
+            && let Some(f) = self.greeter.field.as_mut()
+        {
+            f.clear();
+        }
         if self.greeter.pause_until.is_some() && self.greeter_pause_left() == 0 {
             self.greeter.pause_until = None;
             self.greeter.message = None;
@@ -444,6 +449,7 @@ impl Server {
             | Heard::Ask { .. }
             | Heard::Page(_)
             | Heard::Withdrawn(_)
+            | Heard::Left
             | Heard::PowerKey
             | Heard::Said(..) => {}
         }

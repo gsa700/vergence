@@ -627,7 +627,8 @@ fn login_password(
 ) -> Result<Yes, Refusal> {
     let mut yes = Yes::new(typed.began()).ok_or(Refusal::Trouble)?;
     read_account_key(&account_keys(), uid, yes.account_mut()).map_err(|_| Refusal::Trouble)?;
-    let mut words = "It is what your saved passwords open with, so it has to be the right one.";
+    let mut words = "Your saved passwords open with it from now on. The password itself: a PIN, or a code from a phone, would not \
+                     open them again.";
     for _ in 0..TRIES {
         let again = ask(title, words, "Login password", None, false)?;
         if typed.answers().any(|a| a == again.as_bytes()) {

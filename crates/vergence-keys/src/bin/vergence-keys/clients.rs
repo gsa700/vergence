@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use vergence_dm::elevate::entry_shown;
+use vergence_dm::elevate::{HOST_MOST, host_of, place_shown};
 use vergence_dm::keys::window::{self, Edit, Entry, FromService, Incoming, Part, Put, ToService, WithFiles};
 use vergence_dm::keys::{self, About, Ask, Message, Purpose, Refusal, State, Want, now};
 use vergence_dm::secret::Wiping;
@@ -80,7 +80,7 @@ struct Window {
     /// Since when nothing of it was read.
     waits: Option<Time>,
     /// What it was told of the store last.
-    told: Option<(State, bool)>,
+    told: Option<(State, bool, bool)>,
     /// The store's file as it was when this window began to read it for a
     /// backup, and the changes there were.
     sealed: Option<(Vec<u8>, u64)>,
@@ -156,6 +156,8 @@ fn why(e: &Error) -> Refusal {
         Error::TooNew => Refusal::TooNew,
         // The other thread is at work on the store.
         Error::Busy => Refusal::Busy,
+        Error::Hangs => Refusal::Closed,
+        Error::NotKnown => Refusal::NotKnown,
         Error::Io(_) | Error::NotSaved | Error::NotPrivate(_) => Refusal::NotSaved,
         _ => Refusal::Trouble,
     }
@@ -164,7 +166,7 @@ fn why(e: &Error) -> Refusal {
 /// A refusal's reason; one the person can do nothing about is said in the log.
 pub fn refusal(e: &Error) -> Refusal {
     let why = why(e);
-    if matches!(why, Refusal::Trouble | Refusal::NotSaved) {
+    if matches!(why, Refusal::Trouble | Refusal::NotSaved) || matches!(e, Error::Hangs | Error::NotKnown) {
         eprintln!("vergence-keys: {e}");
     }
     why
@@ -198,12 +200,16 @@ fn line(e: &vergence_keys::Entry) -> Entry {
 /// What the prompt calls an entry: with more than its name where another would
 /// be shown by the same one.
 fn about(store: &Store, e: &vergence_keys::Entry) -> About {
-    let shown = |e: &vergence_keys::Entry, t| entry_shown(e.text(t).unwrap_or_default()).trim().to_lowercase();
+    let shown = |e: &vergence_keys::Entry, t: u16| {
+        // As the eye tells them apart: a space more is none.
+        let text = e.text(t).unwrap_or_default();
+        place_shown(text).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    };
     let text = |t| e.text(t).unwrap_or_default().to_string();
-    let same = |o: &&vergence_keys::Entry, t| shown(o, t) == shown(e, t);
-    let twins: Vec<_> = store.entries().iter().filter(|o| o.id != e.id && same(o, tag::NAME)).collect();
+    let (name, user) = (shown(e, tag::NAME), shown(e, tag::USER));
+    let twins: Vec<_> = store.entries().iter().filter(|o| o.id != e.id && shown(o, tag::NAME) == name).collect();
     // The prompt has words for a missing user name, and none for a missing address.
-    let place = twins.iter().any(|o| same(o, tag::USER)) && e.has(tag::PLACE);
+    let place = twins.iter().any(|o| shown(o, tag::USER) == user) && e.has(tag::PLACE);
     let more = if place { tag::PLACE } else { tag::USER };
     About { name: text(tag::NAME), user: (!twins.is_empty()).then(|| text(more)), ..About::default() }
 }
@@ -401,6 +407,7 @@ impl Service {
         match (m, &w.check) {
             (ToService::Hello(window::VERSION), Check::No) if process.is_some() => {
                 w.check = Check::Waits(n);
+                self.look();
                 self.look_at_the_next();
             }
             // Another version: told which this is, by the answer.
@@ -496,13 +503,17 @@ impl Service {
         self.store.as_ref().filter(|_| self.rules.usable()).ok_or(Refusal::Closed)
     }
 
-    fn with_dir<T>(&self, look: impl FnOnce(&Dir) -> T) -> Result<T, Refusal> {
+    fn with_dir<T: Send + 'static>(&self, look: impl FnOnce(&Dir) -> T + Send + 'static) -> Result<T, Refusal> {
         if !self.rules.desk_unlocked() {
             return Err(Refusal::Closed);
         }
         match &self.store {
             Some(s) => Ok(look(s.dir())),
-            None => Dir::open(&self.folder).map(|d| look(&d)).map_err(|e| refusal(&e)),
+            None => {
+                let folder = self.folder.clone();
+                let looked = vergence_keys::look(&self.waits, move || Dir::open(&folder).map(|d| look(&d)));
+                looked.and_then(|r| r).map_err(|e| refusal(&e))
+            }
         }
     }
 
@@ -652,6 +663,10 @@ impl Service {
                 if store.read_only() {
                     return Err(Refusal::ReadOnly);
                 }
+                // The prompt says which computer it goes to, whole, or does not ask.
+                if new[1].as_ref().is_some_and(|p| host_of(p).len() > HOST_MOST) {
+                    return Err(Refusal::TooLong);
+                }
                 let about = About { part, new, ..about(store, entry) };
                 return self.want(to, process, Purpose::Alter, about, What::Put(p), REQUEST);
             }
@@ -671,6 +686,9 @@ impl Service {
             (Purpose::Make, State::None)
             | (Purpose::Change, State::OtherPassword)
             | (Purpose::Recover, State::OtherMachine) => Ok(()),
+            // Nothing is lost by it: the files are put away. Not a newer version's,
+            // which that one opens.
+            (Purpose::StartAgain, State::Damaged | State::OtherPassword | State::OtherMachine) => Ok(()),
             (Purpose::Make, _) => Err(Refusal::Exists),
             (Purpose::NewKey, _) => match self.open_store_seen()? {
                 s if s.read_only() => Err(Refusal::ReadOnly),
@@ -769,13 +787,20 @@ impl Service {
             password: get(part != Part::Note, tag::PASSWORD)?,
             note: get(part != Part::Password, tag::NOTE)?,
         };
-        // A time that could not be noted is no reason to refuse.
-        if let Err(e) = store.with(Save::Use, |s| s.set(id, tag::USED, &seconds()))
-            && !matches!(e, Error::ReadOnly)
-        {
-            eprintln!("vergence-keys: the time of use was not saved: {e}");
+        // A time that could not be noted is no reason to refuse; a lock that came
+        // while the disk did not answer is.
+        match store.with(Save::Use, |s| s.set(id, tag::USED, &seconds())) {
+            Err(e @ (Error::Hangs | Error::NotKnown)) => {
+                refusal(&e);
+                return Err(Refusal::Closed);
+            }
+            Err(e) if !matches!(e, Error::ReadOnly) => {
+                eprintln!("vergence-keys: the time of use was not saved: {e}");
+            }
+            _ => {}
         }
-        Ok(answer)
+        // A lock that was heard meanwhile is handled next, and comes before this.
+        if self.early.pressed().is_some() { Err(Refusal::Closed) } else { Ok(answer) }
     }
 
     pub fn answer(&mut self, to: To, m: &FromService) {
@@ -798,13 +823,13 @@ impl Service {
         if !self.clients.values().any(|c| checked(c).is_some()) {
             return;
         }
-        let now = (self.state(), self.store.as_ref().is_some_and(Store::read_only));
+        let now = (self.state(), self.store.as_ref().is_some_and(Store::read_only), self.older);
         let old = self.clients.values().filter(|c| checked(c).is_some_and(|t| t != Some(now)));
         for client in old.map(|c| c.number).collect::<Vec<_>>() {
             if let Some(w) = self.clients.values_mut().find(|c| c.number == client).and_then(Client::window) {
                 w.told = Some(now);
             }
-            self.answer(To { client, reply: 0 }, &FromService::State { state: now.0, read_only: now.1 });
+            self.answer(To { client, reply: 0 }, &FromService::State { state: now.0, read_only: now.1, older: now.2 });
         }
     }
 

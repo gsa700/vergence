@@ -168,12 +168,14 @@ pub enum Purpose {
     AddMissing = 10,
     /// Every entry with its secrets, in a plain file.
     Export = 11,
+    /// A store made where there is one that nothing opens; its files are put away.
+    StartAgain = 12,
 }
 
 impl Purpose {
     pub fn from_byte(b: u8) -> Option<Purpose> {
         use Purpose::*;
-        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing, Export]
+        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing, Export, StartAgain]
             .into_iter()
             .find(|p| *p as u8 == b)
     }
@@ -181,7 +183,7 @@ impl Purpose {
     /// Set up in the prompt itself, over a line of its own.
     pub fn sets_up(self) -> bool {
         use Purpose::*;
-        matches!(self, Make | Change | Recover | Back | NewKey | Restore | AddMissing)
+        matches!(self, Make | Change | Recover | Back | NewKey | Restore | AddMissing | StartAgain)
     }
 
     /// For a file that mostly opens with what was typed already, or with the
@@ -291,6 +293,10 @@ pub enum Refusal {
     Damaged = 14,
     /// A newer version wrote the file.
     TooNew = 15,
+    /// The prompt could not say all of it.
+    TooLong = 16,
+    /// The disk did not answer in time: it was written, or it was not.
+    NotKnown = 17,
 }
 
 impl Refusal {
@@ -298,7 +304,7 @@ impl Refusal {
         use Refusal::*;
         let all = [
             Declined, NoAnswer, Wait, Busy, NotHere, NoPassword, Closed, Exists, NotSaved, Gone, ReadOnly, TooBig,
-            Trouble, Damaged, TooNew,
+            Trouble, Damaged, TooNew, TooLong, NotKnown,
         ];
         all.into_iter().find(|r| *r as u8 == b)
     }
@@ -705,7 +711,16 @@ mod tests {
         a.send(&Message::DeskGone(1)).unwrap();
         drop(a);
         assert!(matches!(b.receive(), Ok(Some(Message::DeskGone(1)))));
-        assert!(b.receive().is_err());
+        ended(&b);
+    }
+
+    /// The other end is gone. A program another test starts just then has it for a moment.
+    fn ended(c: &Channel) {
+        let start = std::time::Instant::now();
+        while c.receive().is_ok() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -753,7 +768,7 @@ mod tests {
         assert!(matches!(line.receive(), Ok(Some(Message::Typed(s))) if s.0.as_bytes() == b"typed"));
         assert!(line.receive().unwrap().is_none());
         drop(ours);
-        assert!(line.receive().is_err());
+        ended(&line);
         // One without its line is not one.
         a.send_bytes(&[&[CHANNEL, kind::TALK][..], &[0; 8]].concat()).unwrap();
         assert!(b.receive().is_err());

@@ -876,3 +876,146 @@ fn a_backup_gives_no_version_up() {
     drop(k.open(&f).unwrap());
     assert_eq!(names(&open_at(&f, 1, k.unlock(PASSWORD)).unwrap()), ["1", "2"]);
 }
+
+/// A newer version's file, and one this version only half understands, are kept
+/// whole for that version, however many changes come after.
+#[test]
+fn a_newer_versions_file_is_kept() {
+    let k = Keys::new();
+    let f = with_versions(&k);
+    let mut newer = fs::read(f.file("store")).unwrap();
+    newer[8] ^= 0x40;
+    fs::write(f.file("store"), &newer).unwrap();
+    assert!(matches!(k.open(&f), Err(Error::TooNew)));
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    for _ in 0..6 {
+        s.save(Save::Change).unwrap();
+    }
+    assert_eq!(fs::read(f.file("store.newer")).unwrap(), newer);
+    assert!(s.dir().older().len() == 3 && !f.file("store.refused").exists());
+    // Another recovery key gives up older versions, and not that one.
+    s.change_keys(PASSWORD, &k.account, Paper::New(&RecoveryKey::random().unwrap())).unwrap();
+    assert!(f.file("store.newer").exists());
+
+    // Only read: the same.
+    let id = add(&mut s, "a", "x");
+    s.set(&id, tag::MUST_KNOW | 50, b"?").unwrap();
+    s.save(Save::Change).unwrap();
+    let whole = fs::read(f.file("store")).unwrap();
+    drop(s);
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    s.save(Save::Change).unwrap();
+    assert_eq!(fs::read(f.file("store.newer.2")).unwrap(), whole);
+    // Where there is no room for one more, nothing is written.
+    drop(s);
+    for n in 3..=8 {
+        fs::write(f.file(&format!("store.newer.{n}")), b"?").unwrap();
+    }
+    let mut now = fs::read(f.file("store")).unwrap();
+    now[8] ^= 0x40;
+    fs::write(f.file("store"), &now).unwrap();
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    assert!(matches!(s.save(Save::Change), Err(Error::TooBig(_))));
+    assert_eq!(fs::read(f.file("store")).unwrap(), now);
+}
+
+/// Begun anew where nothing opens: every file is put away whole, also where the
+/// machine stops anywhere in it.
+#[test]
+fn a_store_begun_anew() {
+    for stop in 0..40 {
+        let k = Keys::new();
+        let f = with_versions(&k);
+        fs::write(f.file("store"), b"bad").unwrap();
+        let files = || {
+            let mut all: Vec<Vec<u8>> =
+                fs::read_dir(&f.0).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+            all.sort();
+            all
+        };
+        let before: Vec<_> = files().into_iter().filter(|b| !b.is_empty()).collect();
+        assert!(matches!(Store::begin(&f.0, LEAST, false), Err(Error::Exists)));
+        let make = |stop| {
+            let (dir, blank) = Store::begin(&f.0, LEAST, true)?;
+            dir.stop_before.set(stop);
+            Store::first(dir, blank.fill(PASSWORD, &k.account, &k.recovery)?)
+        };
+        let stopped = make(Some(stop)).is_err();
+        assert!(before.iter().all(|b| files().contains(b)), "stopped at {stop}");
+        // No room for the new one, or a disk that cannot be written: as it was.
+        assert!(stop >= 6 || fs::read(f.file("store")).unwrap() == b"bad", "stopped at {stop}");
+        if stopped {
+            // Seen, or nothing is there to be seen: never a new one over it.
+            make(None).unwrap();
+            assert!(before.iter().all(|b| files().contains(b)), "after {stop}");
+        }
+        assert!(k.open(&f).unwrap().entries().is_empty());
+        if !stopped {
+            return;
+        }
+    }
+    panic!("it never came to an end");
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
+}
+
+/// Nobody waits for a disk that does not answer. What was given up before it
+/// changed anything is never written; what had begun is said not to be known.
+#[test]
+fn a_disk_that_does_not_answer() {
+    use std::sync::Arc;
+    let (f, k) = (Folder::new(), Keys::new());
+    let again = || {
+        loop {
+            match k.open(&f) {
+                Err(Error::Busy) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                s => break s.unwrap(),
+            }
+        }
+    };
+    let mut s = k.create(&f);
+    let file = fs::read(f.file("store")).unwrap();
+    let still = s.dir().still.clone();
+    let held = still.lock().unwrap();
+    s.set_waits(Arc::new(|_| false));
+    let made = s.with(Save::Change, |s| s.add(kind::WEB));
+    assert!(matches!(made, Err(Error::Hangs)) && s.entries().is_empty());
+    // It is not asked again, and nobody waits for it again.
+    assert!(matches!(s.save(Save::Use), Err(Error::Hangs)));
+    let paper = RecoveryKey::random().unwrap();
+    let fresh = s.blank().fill(PASSWORD, &k.account, &paper).unwrap();
+    assert!(matches!(s.take(fresh), Err(Error::Hangs)));
+    drop((held, s));
+    let s = again();
+    assert!(s.entries().is_empty() && fs::read(f.file("store")).unwrap() == file, "the thread went on");
+    drop(s);
+
+    let mut s = again();
+    let at = f.file("store");
+    // Given up as soon as the new file is in its place.
+    s.set_waits(Arc::new(move |ended| {
+        while fs::read(&at).is_ok_and(|b| b == file) {
+            let mut p = PollFd { fd: ended, events: 1, revents: 0 };
+            // SAFETY: one pollfd we own.
+            if unsafe { poll(&mut p, 1, 0) } > 0 {
+                // It may have been put there since it was looked at.
+                return fs::read(&at).is_ok_and(|b| b == file);
+            }
+        }
+        false
+    }));
+    let fresh = s.blank().fill(PASSWORD, &k.account, &paper).unwrap();
+    assert!(matches!(s.take(fresh), Err(Error::NotKnown)));
+    drop(s);
+    drop(again());
+    Store::open(&f.0, Unlock::Recovery(&paper)).unwrap();
+}

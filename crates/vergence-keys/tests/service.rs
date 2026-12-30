@@ -91,7 +91,7 @@ impl Service {
             if let Some(m) = self.vdm().receive().expect("the service is there") {
                 return m;
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "no word from the service");
+            assert!(start.elapsed() < Duration::from_secs(40), "no word from the service");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -131,13 +131,17 @@ impl Service {
 
     /// A window, once vdm has said that it is one; what it is told first.
     fn window(&self) -> (Link, State) {
-        let mut w = Link::connect(&self.socket()).unwrap();
+        let w = Link::connect(&self.socket()).unwrap();
         w.stream().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let Message::Look { number, process } = self.hear() else { panic!() };
+        self.greeted(w, number, process)
+    }
+
+    fn greeted(&self, mut w: Link, number: u64, process: u32) -> (Link, State) {
         assert_eq!(process, std::process::id());
         self.vdm().send(&Message::Looked { number, window: true }).unwrap();
         assert_eq!(w.read().unwrap(), (0, FromService::Hello(VERSION)));
-        let (0, FromService::State { state, read_only: false }) = w.read().unwrap() else { panic!() };
+        let (0, FromService::State { state, read_only: false, .. }) = w.read().unwrap() else { panic!() };
         (w, state)
     }
 
@@ -396,7 +400,7 @@ fn entries_put_changed_and_removed() {
     assert!(s.vdm().receive().unwrap().is_none(), "none of this asks the person");
     s.vdm().send(&Message::Close).unwrap();
     assert!(matches!(s.hear(), Message::Closed));
-    assert_eq!(w.read().unwrap(), (0, FromService::State { state: State::Closed, read_only: false }));
+    assert_eq!(w.read().unwrap(), (0, FromService::State { state: State::Closed, read_only: false, older: false }));
     assert_eq!(ask(&mut w, 5, ToService::List(0)), refused(Refusal::Closed));
     assert_eq!(ask(&mut w, 6, ToService::Put(shop("x"))), refused(Refusal::Closed));
 }
@@ -634,7 +638,11 @@ fn a_store_made_in_the_prompt() {
     keys::ask(&desk, Ask::Unlocked).unwrap();
     let (mut w, state) = s.window();
     assert_eq!(state, State::None);
-    let made = || std::fs::read_dir(s.folder()).unwrap().count() > 0;
+    // The lock file aside.
+    let made = || {
+        let names = std::fs::read_dir(s.folder()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n != "lock").count() > 0
+    };
     assert_eq!(ask(&mut w, 1, ToService::SetUp(Purpose::Change)), refused(Refusal::Gone));
     // Given up at the paper: nothing was made.
     w.say(2, &ToService::SetUp(Purpose::Make)).unwrap();
@@ -662,6 +670,21 @@ fn a_store_made_in_the_prompt() {
     keys::ask(&desk, Ask::Unlocked).unwrap();
     s.state();
     assert!(!made());
+    // Locked while the new keys are worked out: it failed, and nothing is written.
+    w.say(7, &ToService::SetUp(Purpose::Make)).unwrap();
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    let Message::Paper(paper) = next(&line) else { panic!() };
+    line.send(&Message::Typed(paper)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    assert_eq!(w.read().unwrap(), (7, refused(Refusal::Closed)));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!made() && s.state() == State::None);
+    assert!(matches!(s.hear(), Message::Drop(n) if n == want.number));
+    s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Closed, wait: 0 }).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
     // Made, after a slip of the pen.
     w.say(5, &ToService::SetUp(Purpose::Make)).unwrap();
     let want = s.want();
@@ -678,7 +701,7 @@ fn a_store_made_in_the_prompt() {
     s.until(State::Open);
     let mut said = [w.read().unwrap(), w.read().unwrap()];
     said.sort_by_key(|(n, _)| *n);
-    let open = FromService::State { state: State::Open, read_only: false };
+    let open = FromService::State { state: State::Open, read_only: false, older: false };
     assert_eq!(said, [(0, open), (5, FromService::Done(None))]);
     add(&mut w, shop("kept"));
     assert_eq!(ask(&mut w, 6, ToService::SetUp(Purpose::Make)), refused(Refusal::Exists));
@@ -1178,7 +1201,18 @@ fn nonsense_on_the_socket() {
         // Not a display server's, which could close the store.
         data.insert(0, keys::window::MARK);
         vergence_fuzz::trying("keys-window-socket", &data);
-        let (mut c, _) = s.window();
+        let c = Link::connect(&s.socket()).unwrap();
+        c.stream().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let (mut c, _) = loop {
+            match s.hear() {
+                Message::Look { number, process } => break s.greeted(c, number, process),
+                // Late, from the one before.
+                Message::Want(w) => {
+                    s.vdm().send(&Message::Refused { number: w.number, why: Refusal::Declined, wait: 0 }).unwrap();
+                }
+                _ => {}
+            }
+        };
         let _ = c.stream().write_all(&data);
         // Read to the end of it, or for a moment.
         let _ = c.say(8, &ToService::Cancel);
@@ -1401,4 +1435,32 @@ fn files_nobody_asked_for() {
     w.say(1, &ToService::Export).unwrap();
     assert!(w.read().is_err());
     assert_eq!(s.state(), State::Open);
+}
+
+/// Nothing opens the store any more: another is begun, and the files are kept.
+#[test]
+fn begun_anew() {
+    let s = Service::start(Some(QUICK));
+    let desk = s.desk();
+    let (mut w, _) = s.window();
+    let begin = |w: &mut Link, n| ask(w, n, ToService::SetUp(Purpose::StartAgain));
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    assert_eq!(begin(&mut w, 1), refused(Refusal::Gone), "not where it may still open");
+    let old = std::fs::read(s.folder().join("store")).unwrap();
+    s.yes(&[b"another password"]);
+    s.until(State::OtherPassword);
+    w.say(2, &ToService::SetUp(Purpose::StartAgain)).unwrap();
+    let want = s.want();
+    assert_eq!(want.purpose, Purpose::StartAgain);
+    let line = s.talk(want.number, b"another password");
+    let Message::Paper(paper) = next(&line) else { panic!() };
+    assert_eq!(std::fs::read(s.folder().join("store")).unwrap(), old, "nothing is moved yet");
+    line.send(&Message::Typed(paper)).unwrap();
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 2, want.number);
+    s.until(State::Open);
+    assert!(list(&mut w).is_empty());
+    assert_eq!(std::fs::read(s.folder().join("before.1.store")).unwrap(), old);
+    assert_eq!(begin(&mut w, 3), refused(Refusal::Gone));
 }

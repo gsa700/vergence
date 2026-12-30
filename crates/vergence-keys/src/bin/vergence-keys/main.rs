@@ -13,6 +13,7 @@ mod clients;
 mod confine;
 mod export;
 mod set_up;
+mod waits;
 
 use clients::{Client, What};
 use set_up::{Got, Job, SetUp};
@@ -22,12 +23,14 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use vergence_dm::keys::{self, Channel, Message, Refusal, State, now};
 use vergence_dm::sys;
 use vergence_keys::requests::Requests;
 use vergence_keys::rules::Rules;
-use vergence_keys::{Added, Error, Store};
+use vergence_keys::{Added, Error, Store, Waits};
+use waits::Early;
 
 fn main() {
     // First of all: no debugger, no core file, also none piped to a program.
@@ -60,7 +63,12 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", folder.display()))?;
     }
     confine::enter(&folder).map_err(|e| format!("could not be shut in: {e}"))?;
+    let early = Early::default();
+    let vdm = Arc::new(vdm);
+    let waits = waits::while_it_works(vdm.clone(), early.clone());
     let mut service = Service {
+        early,
+        waits,
         uid: sys::euid(),
         folder,
         rules: Rules::default(),
@@ -71,7 +79,11 @@ fn run() -> Result<(), String> {
         refused: None,
         added: None,
         done: None,
+        heard: None,
+        there: false,
         failed: None,
+        last: None,
+        older: false,
         clients: HashMap::new(),
         connections: 0,
         looking: None,
@@ -134,9 +146,13 @@ struct Try {
 }
 
 struct Service {
+    /// What came while the disk was waited for.
+    early: Early,
+    /// How it is waited for.
+    waits: Waits,
     uid: u32,
     folder: PathBuf,
-    vdm: Channel,
+    vdm: Arc<Channel>,
     rules: Rules,
     store: Option<Store>,
     trying: Option<Try>,
@@ -150,8 +166,16 @@ struct Service {
     added: Option<Added>,
     /// The request whose set-up is done, for a lock that comes before vdm's word.
     done: Option<u64>,
+    /// When what is being handled was heard, where that was before this turn.
+    heard: Option<u64>,
+    /// Whether there is a store, open or not, as it was looked at last.
+    there: bool,
     /// Why the last try failed.
     failed: Option<State>,
+    /// Which store was open last, and its count of saves.
+    last: Option<([u8; 16], u64)>,
+    /// The one open now counts less than that: another copy was put there.
+    older: bool,
     clients: HashMap<RawFd, Client>,
     /// How many there were: the newest one's number.
     connections: u64,
@@ -172,15 +196,20 @@ struct PollFd {
     revents: i16,
 }
 
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
+}
+
+const CLIENTS_A_TURN: usize = 16;
+
 const READ: i16 = 1;
 const WRITE: i16 = 4;
 
 impl Service {
     fn serve(&mut self, listener: &UnixListener) {
-        unsafe extern "C" {
-            fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
-        }
+        self.look();
         loop {
+            self.early.new_turn();
             let others = [
                 self.trying.as_ref().map(|t| t.ended.as_raw_fd()),
                 self.set_up.as_ref().map(SetUp::fd),
@@ -193,13 +222,17 @@ impl Service {
                 .chain(self.clients.iter().map(|(fd, c)| PollFd { fd: *fd, events: c.events(), revents: 0 }))
                 .collect();
             let next = [self.rules.next(), self.requests.next(), self.slowest()].into_iter().flatten().min();
+            // What was heard while the disk was waited for is in no poll.
+            let next = if self.early.is_empty() { next } else { Some(0) };
             let wait = next.map_or(-1, |t| (t.saturating_sub(now()) / 1_000_000 + 1).min(60_000) as c_int);
             // SAFETY: pollfds we own, as many as we pass.
             unsafe { poll(fds.as_mut_ptr(), fds.len() as u64, wait) };
             // vdm first: a Close before anything a program asks.
             let mut granted = Vec::new();
             loop {
-                match self.vdm.receive() {
+                let (heard, m) = self.early.next().map_or_else(|| (None, self.vdm.receive()), |(at, m)| (Some(at), m));
+                self.heard = heard;
+                match m {
                     // Not before the desks have spoken: one may have locked.
                     Ok(Some(Message::Granted(number))) => granted.push(number),
                     Ok(Some(m)) => self.vdm_said(m),
@@ -211,16 +244,28 @@ impl Service {
                     }
                 }
             }
+            self.heard = None;
             // Desks next, each asked whatever poll said, since vdm was heard
             // after it: a lock before a yes, and before anything a program asks.
             let desks: Vec<RawFd> = self.clients.iter().filter(|(_, c)| c.desk).map(|(fd, _)| *fd).collect();
+            self.early.desks(&desks);
             desks.into_iter().for_each(|fd| self.client_ready(fd, READ));
-            granted.into_iter().for_each(|number| self.granted(number));
+            for number in granted {
+                self.granted(number);
+                self.given_up_waiting();
+            }
             for f in fds.iter().filter(|f| f.revents != 0) {
+                // A lock was heard meanwhile: it comes first, in the next turn.
+                if self.early.pressed().is_some() {
+                    break;
+                }
                 self.client_ready(f.fd, f.revents);
+                self.given_up_waiting();
             }
             self.set_up_said();
+            self.given_up_waiting();
             self.end_try();
+            self.given_up_waiting();
             self.end_export();
             if self.rules.late(now()) {
                 self.close();
@@ -229,25 +274,44 @@ impl Service {
                 self.given_up(e, Refusal::NoAnswer);
             }
             self.let_go_of_the_slow();
-            while let Ok((stream, _)) = listener.accept() {
+            // A few each time round: a flood of them must not keep a lock waiting.
+            for (stream, _) in std::iter::from_fn(|| listener.accept().ok()).take(CLIENTS_A_TURN) {
                 self.connected(stream);
             }
             self.tell_state();
         }
     }
 
+    /// A disk that does not answer was waited for until something else was more
+    /// pressing. What the file holds may not be known then, and will be read.
+    fn given_up_waiting(&mut self) {
+        if self.early.gave_up() {
+            eprintln!("vergence-keys: the disk does not answer; closed");
+            // A yes that came since is not from before the lock.
+            self.heard = self.early.pressed();
+            self.close();
+            self.heard = None;
+        }
+    }
+
     /// Wipes the key, and draws the line for every yes before now. What waits
     /// for the person's yes is over, and so is a store being made.
     fn close(&mut self) {
-        self.rules.close(now());
-        self.store = None;
+        self.rules.close(self.heard.unwrap_or_else(now));
+        if let Some(s) = self.store.take() {
+            let most = self.last.filter(|(id, _)| *id == s.id()).map_or(0, |(_, counter)| counter);
+            self.last = Some((s.id(), s.counter().max(most)));
+        }
+        self.older = false;
         self.jobs.clear();
         self.set_up = None;
         if let Some(e) = self.requests.close() {
             if self.done == Some(e.number) {
                 self.done_all_the_same(e);
             } else {
-                self.given_up(e, Refusal::Closed);
+                // What went wrong before says more.
+                let known = self.refused.take_if(|(n, _)| *n == e.number);
+                self.given_up(e, known.map_or(Refusal::Closed, |(_, why)| why));
             }
         }
         self.wipe_answers();
@@ -347,12 +411,17 @@ impl Service {
     /// What came of a job; None where its thread died.
     fn tried(&mut self, began: u64, opens: bool, result: Option<Result<Got, Error>>) {
         if !opens {
-            return self.set_up_tried(began, result);
+            self.set_up_tried(began, result);
+            return self.look();
         }
         let opened = matches!(result, Some(Ok(_)));
         let keep = self.rules.tried(began, opened, now());
         match result {
-            Some(Ok(Got::Store(store))) if keep => self.store = Some(store),
+            Some(Ok(Got::Store(mut store))) if keep => {
+                store.set_waits(self.waits.clone());
+                self.older = self.is_older(&store);
+                self.store = Some(store);
+            }
             // Closed meanwhile: wiped as it is dropped.
             Some(Ok(_)) => {}
             Some(Err(e)) => {
@@ -370,13 +439,31 @@ impl Service {
             }
             None => self.failed = Some(State::Trouble),
         }
+        self.look();
+    }
+
+    /// Nobody asked for an older one, and there it is.
+    fn is_older(&self, store: &Store) -> bool {
+        let older = self.last.is_some_and(|(id, counter)| id == store.id() && store.counter() < counter);
+        if older {
+            eprintln!("vergence-keys: the store is an older one than was open last");
+        }
+        older
+    }
+
+    /// Whether there is a store by now. The disk may not answer this either.
+    fn look(&mut self) {
+        let folder = self.folder.clone();
+        if let Ok(there) = vergence_keys::look(&self.waits, move || Store::exists(&folder)) {
+            self.there = there;
+        }
     }
 
     fn state(&self) -> State {
         if self.store.is_some() && self.rules.usable() {
             return State::Open;
         }
-        if self.store.is_none() && !Store::exists(&self.folder) {
+        if self.store.is_none() && !self.there {
             return State::None;
         }
         self.failed.unwrap_or(State::Closed)

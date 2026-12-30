@@ -617,6 +617,18 @@ impl NativeWindow {
         }
     }
 
+    /// It is gone: nothing of what it showed is kept, however long something
+    /// still points at it (the last focus does).
+    fn empty(&self) {
+        let mut st = self.state.lock().unwrap();
+        (st.scene, st.picture, st.meaning, st.menu, st.bar) = (None, None, None, None, None);
+        (st.mask, st.private) = (None, None);
+        st.scene_images.clear();
+        st.scene_image_bytes = 0;
+        st.picture_damage.clear();
+        st.title.clear();
+    }
+
     /// The scale the window was last told (its screen's).
     pub fn scale(&self) -> f64 {
         self.state.lock().unwrap().scale
@@ -679,7 +691,7 @@ impl NativeWindow {
         if self.scenes_off() {
             return Err("its scenes are no longer drawn; pixels expected".into());
         }
-        let bytes = read_memfd(fd, len)?;
+        let bytes = vergence_scene::Wiped(read_memfd(fd, len)?);
         let mut st = self.state.lock().unwrap();
         let st = &mut *st;
         let scene = take_keyed(&mut st.scene_images, &mut st.scene_image_bytes, &bytes, forget)?;
@@ -2147,6 +2159,7 @@ impl Server {
         if let Some(link) = n.embed_of {
             self.embed_dropped(n, link);
             n.kill();
+            n.empty();
             self.scenes_forget(n.client, n.id);
             return;
         }
@@ -2169,6 +2182,7 @@ impl Server {
             self.input.keyboard_native = None;
         }
         n.kill();
+        n.empty();
         self.scenes_forget(n.client, n.id);
         // The keyboard goes back where the person was (without this, keys went
         // nowhere after the editor's Open dialog closed): to a dialog's

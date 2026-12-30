@@ -119,7 +119,7 @@ mod tests {
             size: 12.0,
             color: Color::rgb(0, 0, 0),
             origin: Point::new(10.0, 20.0),
-            glyphs: vec![Glyph { id: 5, x: 0.0, y: 0.0 }, Glyph { id: 7, x: 6.0, y: 0.0 }],
+            glyphs: vec![Glyph { id: 5, x: 0.0, y: 0.0 }, Glyph { id: 7, x: 6.0, y: 0.0 }].into(),
         });
         s.images.push(Arc::new(Image { width: 2, height: 2, rgba: vec![9; 16] }));
         s.commands.push(Command::Image { image: 0, rect: Rect::new(0.0, 40.0, 200.0, 100.0), opacity: 1.0 });

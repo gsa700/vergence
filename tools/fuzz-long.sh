@@ -45,8 +45,9 @@ shift $((OPTIND - 1))
 if [ $# -gt 0 ]; then
     crates="$*"
 else
-    # Every crate whose code reads FUZZ_ITERS, the shared crate itself aside.
-    crates=$(grep -rl --include='*.rs' FUZZ_ITERS "$root/crates" | sed "s|$root/crates/||; s|/.*||" | sort -u | grep -vx vergence-fuzz)
+    # Every crate whose code reads FUZZ_ITERS, itself or through the shared
+    # crate, which is left out.
+    crates=$(grep -rlE --include='*.rs' 'FUZZ_ITERS|vergence_fuzz::iters' "$root/crates" | sed "s|$root/crates/||; s|/.*||" | sort -u | grep -vx vergence-fuzz)
 fi
 
 run=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/fuzz-long/$(date +%Y%m%d-%H%M%S)
