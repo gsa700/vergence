@@ -95,6 +95,12 @@ older host passes over the option: both draw it at scale 1.
 
 ## One pointer
 
+A viewer started inside a session that is itself being viewed runs
+`vergence-remote --from=ID,ID...`: that session's number and those of the
+sessions viewing it (sixteen hex digits each, random). The host refuses one
+that brings its own number, with a Notice and Bye: the picture would be in
+itself. An older host passes over the option, and shows it.
+
 The person's own pointer is over the picture already, and is never late: one
 drawn in the picture as well would lie under it. A viewer that runs
 `vergence-remote --pointer` is told the shape with Shape after Welcome (an

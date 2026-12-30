@@ -59,6 +59,8 @@ pub enum Event {
         stream: Option<UnixStream>,
         /// The clipboard's messages handed to `writer` and not written yet.
         clips: Queue,
+        /// The sessions it is in and is seen from (vergence_remote::chain).
+        from: Vec<String>,
     },
     Message {
         conn: u32,
@@ -74,6 +76,9 @@ pub enum Event {
 pub struct Remotes {
     pub conns: Vec<Conn>,
     pub path: Option<PathBuf>,
+    /// This session's number, and where it is kept with its viewers' for the
+    /// Remote windows in it (vergence_remote::chain), once the socket was open.
+    chain: Option<(String, PathBuf)>,
     /// The accepting thread's go-on flag, while the socket is open.
     open: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// A remote view is being drawn now (drm.rs): behind the curtain it
@@ -104,6 +109,8 @@ pub struct Conn {
     /// Where it came from: the SSH client's address, or None for a local
     /// program (asked about at the desk).
     ssh: Option<String>,
+    /// The sessions its viewer is in and is seen from, by number.
+    from: Vec<String>,
     /// Let in: through SSH, or the person said yes.
     allowed: bool,
     /// The size it wants for the desktop of a session with no monitors, if
@@ -283,6 +290,13 @@ pub fn listen(state: &mut Server) {
     });
     tracing::info!("remote {}", path.display());
     state.remote.path = Some(path);
+    // The number it had, where the server was started again within the session
+    // or Remote was off for a while: viewers from here may still be connected
+    // elsewhere, and gave that one.
+    let file = vergence_remote::chain::file(&runtime, &state.session_name);
+    let had = std::fs::read_to_string(&file).ok().and_then(|s| vergence_remote::chain::ids(&s).into_iter().next());
+    state.remote.chain = Some((had.unwrap_or_else(crate::session_id), file));
+    state.remote_chain();
     // Started at a size its viewer chose (vergence-remote), and again so at
     // each restart of the server within the session.
     state.remote.chosen = crate::monitorless() && std::env::var_os("VERGENCE_DESKTOP_CHOSEN").is_some();
@@ -380,6 +394,8 @@ fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)
     // Only for one that speaks: vergence-remote looks for the session by
     // connecting, several times, and vdm need not be asked about those.
     let ssh = peer.and_then(through_ssh);
+    let from = peer.map(|(pid, _)| vergence_remote::chain::from_args(&vergence_sysinfo::procs::details(pid).args));
+    let from = from.unwrap_or_default();
     let (wtx, wrx) = mpsc::channel::<Vec<u8>>();
     let clips = Queue::default();
     let written = clips.clone();
@@ -394,7 +410,7 @@ fn serve(conn: u32, stream: UnixStream, program: String, peer: Option<(u32, u64)
         }
         let _ = w.shutdown(std::net::Shutdown::Both);
     });
-    if tx.send(Event::Opened { conn, writer: wtx, program, ssh, stream: whole, clips }).is_err() {
+    if tx.send(Event::Opened { conn, writer: wtx, program, ssh, stream: whole, clips, from }).is_err() {
         return;
     }
     loop {
@@ -439,7 +455,7 @@ fn host_name() -> String {
 impl Server {
     pub fn remote_event(&mut self, e: Event) {
         match e {
-            Event::Opened { conn, writer, program, ssh, stream, clips } => {
+            Event::Opened { conn, writer, program, ssh, stream, clips, from } => {
                 match &ssh {
                     Some(from) => tracing::info!("remote: connection {conn} ({program}) through SSH from {from}"),
                     None => tracing::info!("remote: connection {conn} ({program}), not through SSH: to be asked"),
@@ -452,6 +468,7 @@ impl Server {
                     flow: Default::default(),
                     seq: 0,
                     program,
+                    from,
                     allowed: ssh.is_some() || local_allowed(),
                     ssh,
                     desktop: None,
@@ -490,6 +507,24 @@ impl Server {
         }
         if let ToHost::Files { ticket, gives } = msg {
             return self.remote_files(c, ticket, gives);
+        }
+        // Shown here already, near or far: it would be a picture in itself.
+        if matches!(msg, ToHost::Hello { .. })
+            && let Some((own, _)) = &self.remote.chain
+            && self.remote.conns[c].from.contains(own)
+        {
+            tracing::info!("remote: connection {conn} comes from where this session is shown: refused");
+            let writer = self.remote.conns[c].writer.clone();
+            // Its viewer's own session comes first: opened in itself, by another name.
+            let (text, reason) = if self.remote.conns[c].from.first() == Some(own) {
+                ("This is the computer you are using".into(), "Showing it here would put its screen inside itself")
+            } else {
+                let text = format!("{} is viewing this computer", host_name());
+                (text, "Showing it here would put each screen inside the other")
+            };
+            send(&writer, &ToViewer::Notice { text });
+            send(&writer, &ToViewer::Bye { reason: reason.into() });
+            return self.remote_close(conn);
         }
         // Not let in yet: its Hello waits for the person's answer; nothing
         // else counts until then.
@@ -551,6 +586,7 @@ impl Server {
                         if let Some(c) = self.remote.conns.iter_mut().find(|c| c.id == conn) {
                             c.view = Some(id);
                         }
+                        self.remote_chain();
                         tracing::info!("remote: connection {conn} is {name:?}, view {id} of {source}");
                         send(&writer, &ToViewer::Welcome { host: host_name(), screens });
                         let shape = crate::native::cursor_number(&self.pointer_image.status);
@@ -833,6 +869,16 @@ impl Server {
         self.remote_left(c);
     }
 
+    /// This session's number and its viewers', for the Remote windows in it.
+    fn remote_chain(&self) {
+        let Some((own, file)) = &self.remote.chain else { return };
+        let viewers: Vec<String> =
+            self.remote.conns.iter().filter(|c| c.view.is_some()).flat_map(|c| c.from.iter().cloned()).collect();
+        if let Err(e) = vergence_remote::chain::write(file, own, &viewers) {
+            tracing::warn!("remote: {}: {e}", file.display());
+        }
+    }
+
     /// The screen view `view` shows went: its viewer is told, and the view goes
     /// on if it comes back in time (drm.rs, UNPLUGGED_AFTER).
     pub fn remote_screen_away(&mut self, view: u32) {
@@ -858,6 +904,7 @@ impl Server {
     /// What every end of a connection needs, whoever ended it (`c` is out of
     /// the list already).
     fn remote_left(&mut self, c: Conn) {
+        self.remote_chain();
         self.remote_clip_let_go(c.id);
         // Every key and button it left down, let go (before its view goes:
         // the release is still a remote viewer's, passing the curtain).
@@ -1045,6 +1092,7 @@ mod tests {
 
     fn conn(view: Option<u32>, ssh: Option<&str>) -> Conn {
         Conn {
+            from: Vec::new(),
             desktop: None,
             sharp: false,
             listens: false,
@@ -1105,6 +1153,7 @@ mod tests {
             ssh: Some("SSH".into()),
             stream: None,
             clips: Default::default(),
+            from: Vec::new(),
         };
         assert!(matches!(still_open(opened(), &open), Some(Event::Opened { conn: 1, .. })));
         assert!(sent.try_recv().is_err());

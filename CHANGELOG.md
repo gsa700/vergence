@@ -2,6 +2,80 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
+## 0.7.2 (release candidate)
+
+Tested as the lab builds 0.7.2pre2 to 0.7.2pre49 (December 22 to 30, 2026).
+
+Vergence Remote becomes a way to work at another computer, with its sound, clipboard and files. USB drives are copied to, erased, written and ejected without guessing. Screens can be calibrated. Deadwax rips CDs. A password store comes along as a preview.
+
+### Vergence Remote
+
+- **Sound, clipboard and files**: the far computer's sound, text and pictures copied on one and pasted on the other, and files and folders both ways with the ordinary Copy and Paste.
+- **The desktop's size is yours to choose** for a computer with no monitor: as the window, or looking like a size you pick, drawn sharp or, for a small graphics chip or a slow connection, light.
+- **Faster over a distance**: several frames are on their way at once, as many as the connection carries, and nothing is drawn twice.
+- **One pointer** over the picture, in the shape of the one there.
+- **Whole screen**, with a bar that comes when the pointer rests at the top.
+- **Opening a computer**: from an icon on the desktop, from the Dock icon's menu, or from the list. Each has one window, which opens as it was left.
+- **A session made for Remote** has a desktop with its icons, remembers its applications and windows across a log out, and closes its window when you log out. A session older than what is installed says so and offers Log Out. Restart and Shut Down are not done from there, and say so at once.
+- **A computer does not open the one it is being viewed from**, or itself: each screen would be in the other without end. Both computers need this version.
+- **A page in Navigate** is shrunk with the window around it, where it was cut off.
+- **Safer**: only a login made through the system's own SSH server is let in without asking, and a desk that was blanked stays locked however the connection ends.
+
+### Files and USB drives
+
+- **Transfers**: one window for copies and for Navigate's downloads, with speed, time left, Pause, Cancel and Try Again. One job at a time writes to a drive that can be pulled out. A download cannot be paused.
+- **A copy to a USB drive is done when it says so**, and Eject waits for the writing and says when the drive is safe to remove.
+- **Disks** erases a USB drive or a memory card, writes a disk image to one and compares it, and ejects the whole drive. It shows a ZFS pool as the tree it is, and Btrfs volumes.
+- **What is thrown away on a USB drive stays on it**, in a trash of its own there; its menu has Empty Trash.
+- **A drag between two disks copies**, and moves within one. Ctrl copies and Shift moves.
+- **A drive that cannot be mounted** is tried a few times, then left alone.
+- **FileView** has a dark title bar and, below full opacity, a frame of frosted glass; files chosen by pulling a box over them; long names cut in the middle; a tip with the whole name. Undoing a move never takes the place of a newer file.
+- **The desktop works as FileView does**: renaming in place, Undo, Open With, Compress and the rest of its menu.
+- **The Space preview** goes from picture to picture without a flash, at the right size on a scaled screen, and says when one cannot be shown.
+
+### The desktop
+
+- **The launcher** is a panel on the orb, one size whatever is installed: search, categories, favorites, and Lock and Power.
+- **An application's own rows** in its Dock icon's menu, Remote's computers first.
+- **Calibrate a screen** with a colorimeter of the i1Display Pro family (Settings, the screen's page, Color): the monitor's white and brightness are set, its colors measured, and the graphics chip corrects what is left. The meter has to be unlocked by ArgyllCMS, which is installed separately.
+- **Glass takes about a sixth of the graphics time it did**, so scrolling stays smooth with several frosted windows open.
+- **Dark title bars** are a plain gray, and what passes under them can be seen.
+- **Menus and the launcher** light in your accent color.
+- **Caps Lock can be a hand** (Settings, Keyboard): held, a drag moves the page in Navigate and Reader.
+- **Smooth scrolling** in Navigate and Reader (Settings, Mouse), off unless chosen. One notch of the wheel goes as far in every app.
+- **Every app's About** shows its icon, and settings windows are tall enough for their pages.
+- **Applications come back at once** after a login, without a wait.
+- **Other desktops' programs**: one frame where a program draws its own, the right size after being maximized, and X11 windows open where they ask to. A new check, `tools/compat-check.sh`, tries 21 of them.
+- **Displays**: a monitor on a second graphics card shows its picture again after the screens were off.
+
+### The apps
+
+- **Deadwax 0.1.0**, new: rips a CD, checks each track against AccurateRip, and files it as FLAC with tags, cover, log and cue sheet.
+- **Navigate 0.6.20**: pages draw at the screen's own refresh rate; the pages under Back and Forward by a right click or a hold; bookmarks and links by dragging; history by day, with Remove from History and Forget This Site; Ctrl+1 to Ctrl+9 for tabs; each window keeps its own tabs. Protection reads uBlock's lists whole again.
+- **Terminal 0.11.12**: Slate, a darker default; a split tab comes back split, at its size; typing never waits for a program that is not reading.
+- **Edit 0.9.2**: unsaved work is kept more surely, saving asks before it goes over a file that changed on disk, and typing does not wait for the disk.
+- **Media Player 0.1.5**: a sound's waveform is its position, over its cover.
+- **AlbumWall 0.7.10** and **Marginal 0.1.5**: layouts and resizing as their originals'; Marginal's Undo leaves alone, or can skip, what has changed since.
+- **Reader 0.5.10**: a frosted title bar, and less painted while scrolling.
+- **Close-Up 0.7.7**: a PNG copy cut short by a full disk is not taken for saved.
+- **Disks 0.3.3** and **Remote Viewer 0.4.0**: as above.
+
+### Passwords, a preview
+
+A store for passwords, opened by the login and closed by the lock. Showing or copying one asks for your login password each time. It has a recovery key, backup and restore, and import from and export to other programs. A window with a secret in it is gray in screenshots, recordings and shared screens.
+
+**Do not keep your only copy of a real password in it yet.** It has had a security review of our own, not an outside audit, and is still being tried by hand. It works only at the computer itself, not over Remote, and Navigate does not fill passwords in from it.
+
+### Sturdier
+
+- A review of the whole tree before this release: some fifty faults mended, among them a wrong clock locking an account out, a late answer from the login service opening a later lock, and one failing screen darkening the others.
+
+### Known problems
+
+- **Two identical monitors that report no serial number** look the same to Vergence, so a window can come back on the wrong one.
+- **Remote's sound** is not compressed and needs about 1.5 Mbit/s.
+- **A page in Navigate seen over Remote at another size** is a little softer than the window around it.
+
 ## 0.7.1, December 21, 2026
 
 A point release after 0.7.0, tested as two release candidates: four of its known problems mended, sound that comes back after a restart, AlbumWall's meters, menu and Properties, and digits that line up.

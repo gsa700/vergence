@@ -172,13 +172,13 @@ E
     end viewer
     check "$(yes_if "[ $was = 0 ] && until_ 6 '! has \"$b\" text/plain'")" "and what was copied here is gone from there"
 
-    # A view of this very session under another name: its one clipboard stays
-    # as it is, not handed round and round.
+    # This very session under another name is not opened in itself, and its one
+    # clipboard stays as it is.
     echo again >"$kept/remote-machines"
     go clip; near key t >/dev/null; sleep 0.3
     viewer again; sleep 3; go vergence-remote-viewer; sleep 1
-    cp "$a/kinds" "$OUT/kinds-1"; sleep 1; cp "$a/kinds" "$OUT/kinds-2"
-    check "$(yes_if "near remote list | grep -q . && grep -q '^x-vergence-copy/' '$OUT/kinds-1' && cmp -s '$OUT/kinds-1' '$OUT/kinds-2' && near clipboard | grep -q 'native client'")" "a view of this same session leaves its clipboard alone"
+    cp "$a/kinds" "$OUT/kinds-1"; sleep 1; cp "$a/kinds" "$OUT/kinds-2"; shot MEM-1 itself >/dev/null
+    check "$(yes_if "! near remote list | grep -q MEM-1 && grep -q '^x-vergence-copy/' '$OUT/kinds-1' && cmp -s '$OUT/kinds-1' '$OUT/kinds-2' && near clipboard | grep -q 'native client'")" "this same session is not opened in itself, and its clipboard is left alone"
     go clip
     check "$(paste v txt "$a" "$a")" "and it is pasted as ever"
     end viewer

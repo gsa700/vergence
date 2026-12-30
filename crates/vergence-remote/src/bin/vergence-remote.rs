@@ -39,6 +39,9 @@
 //!
 //! `--pointer`: the viewer is told the pointer's shape, for its own pointer to
 //! take in place of one drawn in the picture.
+//!
+//! `--from=`: the sessions this viewer is in and is seen from, by number
+//! (chain.rs). The server reads it from this program's command line.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
