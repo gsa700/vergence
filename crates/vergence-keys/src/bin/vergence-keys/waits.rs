@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vergence_dm::keys::{Ask, Channel, Message};
@@ -20,12 +19,24 @@ const MOST: Duration = Duration::from_secs(30);
 #[derive(Clone, Default)]
 pub struct Early(Arc<Inner>);
 
+type Said = io::Result<Option<Message>>;
+
+/// One turn of the loop, however often it waits in it.
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    /// How long the disk has, from the first wait on.
+    until: Option<Instant>,
+    /// Since when the store is to close.
+    pressed: Option<u64>,
+    gave_up: bool,
+}
+
 #[derive(Default)]
 struct Inner {
-    /// What vdm said meanwhile, for the loop to hear in its turn.
-    said: Mutex<VecDeque<io::Result<Option<Message>>>>,
+    /// What vdm said meanwhile and when, for the loop to hear in its turn.
+    said: Mutex<VecDeque<(u64, Said)>>,
     desks: Mutex<Vec<RawFd>>,
-    gave_up: AtomicBool,
+    turn: Mutex<Turn>,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -33,8 +44,22 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Early {
-    pub fn next(&self) -> Option<io::Result<Option<Message>>> {
+    pub fn next(&self) -> Option<(u64, Said)> {
         held(&self.0.said).pop_front()
+    }
+
+    /// Whether something waits to be heard: no poll tells of it.
+    pub fn is_empty(&self) -> bool {
+        held(&self.0.said).is_empty()
+    }
+
+    pub fn new_turn(&self) {
+        *held(&self.0.turn) = Turn::default();
+    }
+
+    /// Since when the store is to close, if that was heard in this turn.
+    pub fn pressed(&self) -> Option<u64> {
+        held(&self.0.turn).pressed
     }
 
     /// The desks' connections as they are now.
@@ -42,9 +67,8 @@ impl Early {
         *held(&self.0.desks) = fds.to_vec();
     }
 
-    /// Whether it gave up since this was asked last.
     pub fn gave_up(&self) -> bool {
-        self.0.gave_up.swap(false, Ordering::Relaxed)
+        held(&self.0.turn).gave_up
     }
 
     /// Hears vdm, and looks whether a desk locked. True: the store is to close.
@@ -57,7 +81,7 @@ impl Early {
             };
             closes |= matches!(m, Ok(Some(Message::Close | Message::DeskGone(_))) | Err(_));
             let end = m.is_err();
-            held(&self.0.said).push_back(m);
+            held(&self.0.said).push_back((crate::now(), m));
             if end {
                 return true;
             }
@@ -87,19 +111,23 @@ fn locks(fd: RawFd) -> bool {
 
 pub fn while_it_works(vdm: Arc<Channel>, early: Early) -> Waits {
     Arc::new(move |ended| {
-        let start = Instant::now();
-        let mut until = start + MOST;
         loop {
+            let mut turn = *held(&early.0.turn);
+            let left = if turn.gave_up { 0 } else { 50 };
             let mut p = crate::PollFd { fd: ended, events: crate::READ, revents: 0 };
             // SAFETY: one pollfd we own.
-            if unsafe { crate::poll(&mut p, 1, 50) } > 0 {
+            if unsafe { crate::poll(&mut p, 1, left) } > 0 {
                 return true;
             }
-            if early.pressing(&vdm) {
+            let mut until = turn.until.unwrap_or_else(|| Instant::now() + MOST);
+            if early.pressing(&vdm) && turn.pressed.is_none() {
+                turn.pressed = Some(crate::now());
                 until = until.min(Instant::now() + THEN);
             }
-            if Instant::now() >= until {
-                early.0.gave_up.store(true, Ordering::Relaxed);
+            turn.until = Some(until);
+            turn.gave_up |= Instant::now() >= until;
+            *held(&early.0.turn) = turn;
+            if turn.gave_up {
                 return false;
             }
         }
@@ -119,16 +147,23 @@ mod tests {
         let waits = while_it_works(Arc::new(ours), early.clone());
         let (ended, end) = io::pipe().unwrap();
         drop(end);
-        assert!(waits(ended.as_raw_fd()) && !early.gave_up() && early.next().is_none());
+        assert!(waits(ended.as_raw_fd()) && !early.gave_up() && early.is_empty());
 
         let (ended, _end) = io::pipe().unwrap();
         vdm.send(&Message::Desk(7)).unwrap();
         vdm.send(&Message::Close).unwrap();
-        let start = Instant::now();
-        assert!(!waits(ended.as_raw_fd()) && early.gave_up() && !early.gave_up());
+        let (start, began) = (Instant::now(), crate::now());
+        assert!(!waits(ended.as_raw_fd()) && early.gave_up());
+        // The next file of the same turn has no second of its own.
+        assert!((0..20).all(|_| !waits(ended.as_raw_fd())));
         assert!(start.elapsed() < THEN * 2, "{:?}", start.elapsed());
-        assert!(matches!(early.next(), Some(Ok(Some(Message::Desk(7))))));
-        assert!(matches!(early.next(), Some(Ok(Some(Message::Close)))) && early.next().is_none());
+        let at = early.pressed().unwrap();
+        assert!(at >= began && at < began + 500_000_000);
+        assert!(!early.is_empty() && matches!(early.next(), Some((_, Ok(Some(Message::Desk(7)))))));
+        let Some((heard, Ok(Some(Message::Close)))) = early.next() else { panic!() };
+        assert!(heard >= began && heard <= at && early.is_empty());
+        early.new_turn();
+        assert!(!early.gave_up() && early.pressed().is_none());
 
         let (desk, here) = UnixStream::pair().unwrap();
         here.set_nonblocking(true).unwrap();
@@ -138,7 +173,7 @@ mod tests {
         assert!(!locks(here.as_raw_fd()));
         vergence_dm::keys::ask(&desk, Ask::Locked).unwrap();
         let start = Instant::now();
-        assert!(!waits(ended.as_raw_fd()) && start.elapsed() < THEN * 2);
+        assert!(!waits(ended.as_raw_fd()) && start.elapsed() < THEN * 2 && early.pressed().is_some());
         drop(desk);
         assert!(locks(here.as_raw_fd()), "it stays to be read");
     }

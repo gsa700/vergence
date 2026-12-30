@@ -171,6 +171,18 @@ fn desk() {
             let o = std::process::Command::new(program).arg("window").args(words).output().unwrap();
             String::from_utf8_lossy(&o.stdout).into_owned()
         }
+        // Another program under the window's path, in a file system view of its own.
+        ["posing", answers, words @ ..] => {
+            *answer.lock().unwrap() = answers.to_string();
+            let line =
+                "mount --bind /usr/bin/another /usr/bin/vergence-passwords && exec vergence-passwords window \"$@\"";
+            unshared(&["-c", "--keep-caps", "-m", "bash", "-c", line, "bash"], words)
+        }
+        // Among processes of its own, as a confined program is.
+        ["apart", answers, words @ ..] => {
+            *answer.lock().unwrap() = answers.to_string();
+            unshared(&["-c", "-pf", "/usr/bin/another", "window"], words)
+        }
         // Not waited for: the desk goes on meanwhile.
         ["window-behind", program, answers, words @ ..] => {
             *answer.lock().unwrap() = answers.to_string();
@@ -181,6 +193,11 @@ fn desk() {
         ["quit"] => "bye".into(),
         _ => "what?".into(),
     });
+}
+
+fn unshared(how: &[&str], words: &[&str]) -> String {
+    let o = std::process::Command::new("unshare").args(how).args(words).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
 }
 
 /// The window's words to the service, one after the other; the last answer.

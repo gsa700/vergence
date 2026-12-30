@@ -358,21 +358,25 @@ for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = $P ] && kill -9 ${p#/proc/}; 
 sleep 8
 # Flooded, and a lock all the same.
 service 1000; OLD=$S; rm -f /tmp/enough
+setsid -c setpriv --reuid 1001 --regid 1001 --init-groups $LOOK session </dev/tty9 >/dev/null 2>&1 &
+check "(someone else is there)" eval 'appears 1001 && is 1001 "Some(Closed)"'
+service 1000
 FLOOD=
 for at in keys/1000 keys/1000 unlock elevate session; do as 1000 /usr/bin/another flood /run/vdm/$at & FLOOD="$FLOOD $!"; done
 sleep 3
-seconds tell desk-1000 locked
-sleep 1; 
+seconds tell desk-1000 locked; HEARD=$SAID LOCK=$T
+sleep 1
 seconds tell desk-1000 "unlock $NEW"
 check "and an unlock is answered meanwhile (it took $T ms)" eval '[[ $SAID = yes* ]] && [ $T -lt 4000 ]'
-# A prompt is answered too, in the middle of it.
-P2=$SAID; tell desk-1000 "ask $NEW login-screen.off"; ASKED=$SAID; SAID=$P2
-check "and a prompt's answer arrives ($ASKED)" eval '[[ $ASKED = *Ok* ]]'
-tell desk-1000 locked; : >/tmp/enough; ENDED=$SAID
+# Whose flood it is may be kept from asking; someone else is not.
+seconds tell desk-1001 "ask $OTHER keys.open"
+check "and another person's prompt comes and is answered (it took $T ms)" eval '[[ $SAID = Ok* ]] && [ $T -lt 5000 ]'
+tell desk-1000 locked; : >/tmp/enough
 check "(the flood ends)" eval 'for p in $FLOOD; do gone $p || { SAID="$p $(cat /proc/$p/stat /proc/$p/wchan)"; false; } || break; done'
-SAID=$ENDED
-check "flooded from all sides, a lock is heard (it took $T ms)" eval '[ "$SAID" = "Some(true)" ] && [ $T -lt 2000 ]'
+SAID=$HEARD
+check "flooded from all sides, a lock is heard (it took $LOCK ms)" eval '[ "$SAID" = "Some(true)" ] && [ $LOCK -lt 2000 ]'
 check "it closed" is 1000 "Some(Closed)"
+tell desk-1001 quit
 check "vdm and the service are the ones they were" eval '[ -e /proc/$DAEMON ] && service 1000 && [ $S = $OLD ]'
 tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
 check "and an unlock opens it again" is 1000 "Some(Open)"
@@ -384,7 +388,7 @@ tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"; YES=$SAID
 check "which an unlock opens too (vdm: $YES)" is 1000 "Some(Open)"
 # On a drive that never answers, and a lock.
 [ -e /fuse.ko* ] && insmod /fuse.ko*
-mkdir /tmp/drive && { $LOOK drive /tmp/drive & }
+mkdir /tmp/drive && { $LOOK drive /tmp/drive & DRIVE=$!; }
 for i in $(seq 50); do [ -e /tmp/drive/file ] && break; sleep 0.1; done
 service 1000; OLD=$S
 tell desk-1000 "window-behind $P $NEW hang"
@@ -398,6 +402,114 @@ check "and the passwords are closed" is 1000 "Some(Closed)"
 check "and nothing of them is left in memory" eval 'SAID=$($LOOK search $OLD terces-eht); [ "$SAID" = "not found" ]'
 tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"
 check "and they open again, in the same service" eval 'is 1000 "Some(Open)" && service 1000 && [ $S = $OLD ]'
+# Unplugged: until then a service that is killed cannot end, and no other starts.
+kill -9 $DRIVE
+# Of everything there was, in vdm, the login's process and the service.
+nowhere() {
+    local p word; worker
+    for p in $DAEMON $W $@; do
+        for word in terces-eht terces-driht $(rev <<<$NEW) $(rev <<<$PAPER); do
+            SAID=$($LOOK search $p $word); [ "$SAID" = "not found" ] || { SAID="$SAID: $word in $(readlink /proc/$p/exe)"; return 1; }
+        done
+    done
+}
+window $P $NEW show; service 1000; OLD=$S
+# A name is no secret: it was in the prompt, and vdm wrote that.
+check "(open, an entry's name is found in the service)" eval 'SAID=$($LOOK search $OLD elpmaxE); [ "$SAID" = found ]'
+check "but no password, until it is asked for" eval 'SAID=$($LOOK search $OLD terces-eht); [ "$SAID" = "not found" ]'
+tell desk-1000 locked; is 1000 "Some(Closed)"
+check "after a lock no password and no key is in any process" nowhere $OLD
+echo "the name of an entry, in the service after a lock: $($LOOK search $OLD elpmaxE)"
+tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"; is 1000 "Some(Open)"
+window $P $NEW,$NEW,$PAPER back; is 1000 "Some(Open)"
+vdm before-sleep
+check "nor in sleep, after the recovery key was typed" nowhere $OLD
+
+# Disks: a full one, one that cannot be written.
+SMALL=/tmp/small; mkdir $SMALL; mount -t tmpfs -o size=256k,mode=700,uid=1000,gid=1000 tmpfs $SMALL
+for f in $KEYS/*; do as 1000 cp $f $SMALL; done
+# It is shut in the folder that was there when it started.
+anew() { service 1000; local s=$S; kill -9 $s; gone $s; appears 1000; }
+mount --move $SMALL $KEYS; anew
+again() { tell desk-1000 locked; is 1000 "Some(Closed)"; tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"; is 1000 "Some(Open)"; }
+check "(on a small disk)" again
+window $P $NEW list; BEFORE=$(grep -o "of: [0-9]*" <<<$SAID)
+as 1000 head -c 999999 /dev/zero >$KEYS/filler 2>/dev/null; chown 1000 $KEYS/filler
+window $P $NEW terces-driht
+check "a full disk: not saved, and that is said" eval '[[ $SAID = *NotSaved* ]]'
+window $P $NEW list
+check "and the list has what is saved" eval '[ -n "$BEFORE" ] && [[ $SAID = *"$BEFORE,"* ]]'
+check "after a lock too" eval 'again && window $P $NEW list && [[ $SAID = *"$BEFORE,"* ]]'
+window $P $NEW show
+check "a password is shown all the same" eval '[[ $SAID = "secret the-secret" ]]'
+rm $KEYS/filler
+window $P $NEW terces-driht
+check "with room again it is saved" eval '[[ $SAID = Done* ]]'
+window $P $NEW list; BEFORE=$(grep -o "of: [0-9]*" <<<$SAID)
+tell desk-1000 locked; is 1000 "Some(Closed)"; SUM=$(sha256sum $KEYS/*)
+mount -o remount,ro $KEYS; SAID="remount: $?"
+check "a disk that cannot be written: open to be read" again
+window $P $NEW show
+check "a password is shown" eval '[[ $SAID = "secret the-secret" ]]'
+window $P $NEW terces-driht
+check "nothing is said to be saved" eval '[[ $SAID = *ReadOnly* ]] || [[ $SAID = *NotSaved* ]]'
+window $P $NEW list
+check "and every entry is there" eval '[[ $SAID = *"$BEFORE,"* ]] && [ "$(sha256sum $KEYS/*)" = "$SUM" ]'
+tell desk-1000 locked; is 1000 "Some(Closed)"
+umount $KEYS; SAID="umount: $?"; anew
+check "(back on the first)" again
+
+# A disk that stands still, and goes on when it likes: what was heard meanwhile holds.
+for m in /modules/*; do insmod $m; done 2>/dev/null
+SLOW=/tmp/slow; mkdir $SLOW; mount -t ext4 /dev/vda $SLOW; rmdir $SLOW/lost+found; chown 1000:1000 $SLOW; chmod 700 $SLOW
+tell desk-1000 locked; is 1000 "Some(Closed)"
+for f in $KEYS/*; do as 1000 cp $f $SLOW; done
+mount --move $SLOW $KEYS; anew
+check "(on a disk that can stand still)" again
+service 1000; OLD=$S
+# WORDS: with the disk still, until it waits to be written.
+stands() { fsfreeze -f $KEYS; rm -f /tmp/behind; tell desk-1000 "window-behind $P $1"; sleep $2; }
+goes_on() { fsfreeze -u $KEYS; }
+unlocks() { tell desk-1000 unlocked; tell desk-1000 "unlock $NEW"; is 1000 "Some(Open)"; }
+stands "$NEW show" 1.5
+tell desk-1000 locked; sleep 0.3; goes_on; sleep 0.5; SAID=$(cat /tmp/behind)
+check "a lock while a time of use is saved: the secret stays here" eval '[[ $SAID = *Closed* ]] && is 1000 "Some(Closed)"'
+check "and an unlock opens it" unlocks
+stands "$NEW show" 1.5
+( sleep 0.3; goes_on ) &
+seconds vdm before-sleep; SAID="$T ms, $(cat /tmp/behind)"
+check "sleep is heard as soon as the disk goes on" eval '[ $T -lt 900 ] && service 1000 && [ $S = $OLD ] && [[ $SAID != *secret* ]]'
+check "and an unlock opens it" unlocks
+stands "$NEW show" 1.5
+tell desk-1000 locked
+check "one that stands still for longer: closed" is 1000 "Some(Closed)"
+SAID=$(cat /tmp/behind)
+check "with nothing given out" eval '[[ $SAID = *Closed* ]]'
+check "and nothing left in memory" nowhere $OLD
+goes_on
+check "and an unlock opens it" eval 'unlocks && service 1000 && [ $S = $OLD ]'
+SUM=$(sha256sum <$KEYS/store); WAS=$PAPER
+stands "$NEW,$NEW new-key" 6
+tell desk-1000 locked; is 1000 "Some(Closed)"; sleep 1; SAID=$(cat /tmp/behind)
+check "a new recovery key that could not be written is said not to be" eval '[[ $SAID = *Closed* ]] && [ "$(cat /tmp/paper)" != $WAS ]'
+goes_on; sleep 1
+check "and is not written later" eval '[ "$(sha256sum <$KEYS/store)" = "$SUM" ]'
+check "and an unlock opens it" unlocks
+echo $WAS >/tmp/paper
+tell desk-1000 locked; is 1000 "Some(Closed)"
+umount $KEYS; SAID="umount: $?"; anew
+check "(back on the first)" again
+
+# What a program of the person's can do is written down, and is no more than that:
+# in a room of its own it can put itself in the window's place, and is asked about like it.
+rm -f /tmp/asked-1000
+tell desk-1000 "posing decline show"; echo "posing: $SAID; asked: $(cat /tmp/asked-1000 2>/dev/null)"
+check "one that poses as the window gets nothing without a yes" eval '[ -n "$SAID" ] && [[ $SAID != *secret* ]]'
+rest
+rm -f /tmp/asked-1000
+tell desk-1000 "apart $NEW show"
+check "one shut in a room of its own is not the window" eval '[[ $SAID = *NotHere* ]] && [ ! -e /tmp/asked-1000 ]'
+
 check "no recovery key is in the log" eval '! grep -q "$PAPER" /tmp/vdm.log'
 
 cat /tmp/vdm.log

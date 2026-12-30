@@ -131,9 +131,13 @@ impl Service {
 
     /// A window, once vdm has said that it is one; what it is told first.
     fn window(&self) -> (Link, State) {
-        let mut w = Link::connect(&self.socket()).unwrap();
+        let w = Link::connect(&self.socket()).unwrap();
         w.stream().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let Message::Look { number, process } = self.hear() else { panic!() };
+        self.greeted(w, number, process)
+    }
+
+    fn greeted(&self, mut w: Link, number: u64, process: u32) -> (Link, State) {
         assert_eq!(process, std::process::id());
         self.vdm().send(&Message::Looked { number, window: true }).unwrap();
         assert_eq!(w.read().unwrap(), (0, FromService::Hello(VERSION)));
@@ -1197,7 +1201,18 @@ fn nonsense_on_the_socket() {
         // Not a display server's, which could close the store.
         data.insert(0, keys::window::MARK);
         vergence_fuzz::trying("keys-window-socket", &data);
-        let (mut c, _) = s.window();
+        let c = Link::connect(&s.socket()).unwrap();
+        c.stream().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let (mut c, _) = loop {
+            match s.hear() {
+                Message::Look { number, process } => break s.greeted(c, number, process),
+                // Late, from the one before.
+                Message::Want(w) => {
+                    s.vdm().send(&Message::Refused { number: w.number, why: Refusal::Declined, wait: 0 }).unwrap();
+                }
+                _ => {}
+            }
+        };
         let _ = c.stream().write_all(&data);
         // Read to the end of it, or for a moment.
         let _ = c.say(8, &ToService::Cancel);

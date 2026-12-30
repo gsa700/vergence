@@ -337,6 +337,7 @@ impl Service {
             store.replaces_damaged();
         }
         let in_place = self.set_up.as_ref().is_some_and(|s| s.purpose == Purpose::Recover);
+        let older = in_place && self.is_older(&store);
         // What is open is what is kept, whatever became of its file.
         match self.store.as_mut().map_or(Ok(false), Store::keep_whole) {
             Ok(true) => store.replaces_whole(),
@@ -351,16 +352,17 @@ impl Service {
             false => store.with(Save::Change, |_| Ok(())).map_err(|e| refusal(&e)),
         };
         match saved {
-            Ok(()) => self.set_up_made(began, store),
+            Ok(()) => self.set_up_made(began, store, older),
             Err(why) => self.set_up_step(Err(why)),
         }
     }
 
-    fn set_up_made(&mut self, began: u64, mut store: Store) {
+    fn set_up_made(&mut self, began: u64, mut store: Store, older: bool) {
         store.set_waits(self.waits.clone());
         self.failed = None;
         if self.rules.yes(began) && self.rules.tried(began, true, now()) {
             self.store = Some(store);
+            self.older = older;
         }
         self.set_up_done();
     }
@@ -405,21 +407,23 @@ impl Service {
         }
         let purpose = self.set_up.as_ref().map_or(Purpose::Make, |s| s.purpose);
         let next = match result {
-            Some(Ok(Got::Store(store))) => return self.set_up_made(began, store),
+            Some(Ok(Got::Store(store))) => return self.set_up_made(began, store, false),
             Some(Ok(Got::Other(store))) => return self.other_opened(purpose, began, store),
             Some(Ok(Got::New(mut dir, fresh))) => {
                 dir.set_waits(Some(self.waits.clone()));
                 match Store::first(dir, fresh) {
-                    Ok(store) => return self.set_up_made(began, store),
+                    Ok(store) => return self.set_up_made(began, store, false),
                     Err(e) => Err(refusal(&e)),
                 }
             }
             Some(Ok(Got::Changed(mut store, fresh))) => {
                 store.set_waits(self.waits.clone());
+                // As it was found: a save counts on.
+                let older = self.is_older(&store);
                 match store.take(fresh) {
                     Ok(all_gone) => {
                         said_left(all_gone);
-                        return self.set_up_made(began, *store);
+                        return self.set_up_made(began, *store, older);
                     }
                     Err(e) => Err(refusal(&e)),
                 }

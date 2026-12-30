@@ -942,6 +942,8 @@ fn a_store_begun_anew() {
         };
         let stopped = make(Some(stop)).is_err();
         assert!(before.iter().all(|b| files().contains(b)), "stopped at {stop}");
+        // No room for the new one, or a disk that cannot be written: as it was.
+        assert!(stop >= 6 || fs::read(f.file("store")).unwrap() == b"bad", "stopped at {stop}");
         if stopped {
             // Seen, or nothing is there to be seen: never a new one over it.
             make(None).unwrap();
@@ -955,28 +957,64 @@ fn a_store_begun_anew() {
     panic!("it never came to an end");
 }
 
-/// Nobody waits for a disk that does not answer; what was given up may still be
-/// written, whole, and nobody else writes there meanwhile.
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
+}
+
+/// Nobody waits for a disk that does not answer. What was given up before it
+/// changed anything is never written; what had begun is said not to be known.
 #[test]
 fn a_disk_that_does_not_answer() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     let (f, k) = (Folder::new(), Keys::new());
-    let mut s = k.create(&f);
-    // A thread that is stopped for as long as this is held stands for the disk.
-    let given_up = Arc::new(Mutex::new(0));
-    let count = given_up.clone();
-    s.set_waits(Arc::new(move |_| {
-        *count.lock().unwrap() += 1;
-        false
-    }));
-    let made = s.with(Save::Change, |s| s.add(kind::WEB));
-    assert!(matches!(made, Err(Error::Hangs)) && s.entries().is_empty() && *given_up.lock().unwrap() == 1);
-    drop(s);
-    let s = loop {
-        match k.open(&f) {
-            Err(Error::Busy) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            s => break s.unwrap(),
+    let again = || {
+        loop {
+            match k.open(&f) {
+                Err(Error::Busy) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                s => break s.unwrap(),
+            }
         }
     };
-    assert!(s.entries().len() <= 1);
+    let mut s = k.create(&f);
+    let file = fs::read(f.file("store")).unwrap();
+    let still = s.dir().still.clone();
+    let held = still.lock().unwrap();
+    s.set_waits(Arc::new(|_| false));
+    let made = s.with(Save::Change, |s| s.add(kind::WEB));
+    assert!(matches!(made, Err(Error::Hangs)) && s.entries().is_empty());
+    // It is not asked again, and nobody waits for it again.
+    assert!(matches!(s.save(Save::Use), Err(Error::Hangs)));
+    let paper = RecoveryKey::random().unwrap();
+    let fresh = s.blank().fill(PASSWORD, &k.account, &paper).unwrap();
+    assert!(matches!(s.take(fresh), Err(Error::Hangs)));
+    drop((held, s));
+    let s = again();
+    assert!(s.entries().is_empty() && fs::read(f.file("store")).unwrap() == file, "the thread went on");
+    drop(s);
+
+    let mut s = again();
+    let at = f.file("store");
+    // Given up as soon as the new file is in its place.
+    s.set_waits(Arc::new(move |ended| {
+        while fs::read(&at).is_ok_and(|b| b == file) {
+            let mut p = PollFd { fd: ended, events: 1, revents: 0 };
+            // SAFETY: one pollfd we own.
+            if unsafe { poll(&mut p, 1, 0) } > 0 {
+                return true;
+            }
+        }
+        false
+    }));
+    let fresh = s.blank().fill(PASSWORD, &k.account, &paper).unwrap();
+    assert!(matches!(s.take(fresh), Err(Error::NotKnown)));
+    drop(s);
+    drop(again());
+    Store::open(&f.0, Unlock::Recovery(&paper)).unwrap();
 }

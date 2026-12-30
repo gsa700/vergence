@@ -143,13 +143,11 @@ impl Store {
 
     /// Writes the new store. Files that are there are put away first.
     pub fn first(dir: Dir, fresh: Fresh) -> Result<Store, Error> {
-        if dir.any() != (false, false) {
-            dir.put_away()?;
-        }
         let Fresh(header, key) = fresh;
         let mut body = Body::default();
         body.set_keys_since(1);
-        let mut store = Store { dir, header, key, body, read_only: false, put_back: None };
+        let put_back = Some(PutBack { keep: Keep::Anew });
+        let mut store = Store { dir, header, key, body, read_only: false, put_back };
         store.with(Save::Change, |_| Ok(()))?;
         Ok(store)
     }
@@ -560,7 +558,11 @@ impl Store {
             (None, Save::Change) => Keep::Version,
             (None, Save::Use) => Keep::Nothing,
         };
-        let counter = if self.put_back.is_some() { self.highest() } else { self.header.counter };
+        let counter = match keep {
+            Keep::Anew => 0,
+            _ if self.put_back.is_some() => self.highest(),
+            _ => self.header.counter,
+        };
         let mut body = self.body.clone();
         if what == Save::Change {
             body.changed();
