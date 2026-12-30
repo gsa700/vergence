@@ -291,9 +291,74 @@ struct State {
     /// Parts of its picture over its regions, x, y, width, height in the
     /// picture's points (bus v52): the pointer there is the window's.
     covers: Vec<[f64; 4]>,
+    /// Left out of pictures of the screen and of what agents read (bus v81);
+    /// `mask` stands in its place there, once one was taken.
+    private: Option<Counted>,
+    mask: Option<MemoryRenderBuffer>,
 }
 
+thread_local! {
+    /// What is drawn now is a picture to keep or pass on, not the screen.
+    static MASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many windows are private now.
+    static PRIVATE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A private window, counted for as long as it is one.
+struct Counted;
+
+impl Counted {
+    fn new() -> Counted {
+        PRIVATE.with(|p| p.set(p.get() + 1));
+        Counted
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        PRIVATE.with(|p| p.set(p.get() - 1));
+    }
+}
+
+/// Whether what is drawn now leaves something out that the screen shows: what
+/// is kept of the screen from one frame to the next (the frost) is not to be
+/// used for it, nor made from it.
+pub fn masks() -> bool {
+    MASKING.with(|m| m.get()) && any_private()
+}
+
+pub fn any_private() -> bool {
+    PRIVATE.with(|p| p.get()) > 0
+}
+
+/// While this lives, private windows give their mask for their picture: held
+/// around whatever draws a picture of the screen or of a window.
+pub struct Masking(bool);
+
+impl Masking {
+    pub fn when(on: bool) -> Masking {
+        Masking(MASKING.with(|m| m.replace(m.get() || on)))
+    }
+}
+
+impl Drop for Masking {
+    fn drop(&mut self) {
+        MASKING.with(|m| m.set(self.0));
+    }
+}
+
+/// The mask's side in pixels, and its color (BGRX): a gray that is plainly no window's.
+const MASK: i32 = 16;
+const MASK_COLOR: [u8; 4] = [128, 128, 128, 255];
+
 impl State {
+    /// Its meaning as agents and vctl are told it.
+    fn told(&self) -> Option<crate::meaning::WindowMeaning> {
+        let nothing = (0, None, Vec::new());
+        let own = self.meaning.as_ref().map(|m| if self.private.is_some() { &nothing } else { m });
+        with_menu(own, self.menu.as_ref())
+    }
+
     /// A window's state when it is made.
     fn new(title: String, size: Size<i32, Logical>, parent: u32) -> State {
         State {
@@ -341,6 +406,8 @@ impl State {
             grab_region: None,
             glass: 0,
             covers: Vec::new(),
+            private: None,
+            mask: None,
         }
     }
 }
@@ -412,7 +479,11 @@ fn offerable(kinds: Vec<String>) -> Vec<String> {
     use vergence_protocol::window::MAX_KINDS;
     /// The toolkit's own limit on a kind's name (vergence-ui lib.rs).
     const MAX_KIND_NAME: usize = 256;
-    kinds.into_iter().filter(|k| k.len() <= MAX_KIND_NAME).take(MAX_KINDS).collect()
+    let mut kinds: Vec<String> = kinds.into_iter().filter(|k| k.len() <= MAX_KIND_NAME).collect();
+    // A long list is cut, never of the word that it is a secret.
+    kinds.sort_by_key(|k| k != vergence_protocol::window::COPY_SECRET);
+    kinds.truncate(MAX_KINDS);
+    kinds
 }
 
 /// Who owns a selection the server holds for someone (Smithay's server-side
@@ -617,8 +688,15 @@ impl NativeWindow {
         Ok(())
     }
 
-    /// Its meaning: the program's, and the server's menu open over it.
+    /// Its meaning, for whoever asks: the program's, and the server's menu open
+    /// over it. Nothing but that menu for a private window.
     pub fn meaning(&self) -> Option<crate::meaning::WindowMeaning> {
+        self.state.lock().unwrap().told()
+    }
+
+    /// Its meaning, a private window's too: for what the server itself shows
+    /// (the focus ring, the magnifier), never to be passed on.
+    pub fn meaning_here(&self) -> Option<crate::meaning::WindowMeaning> {
         let s = self.state.lock().unwrap();
         with_menu(s.meaning.as_ref(), s.menu.as_ref())
     }
@@ -630,17 +708,39 @@ impl NativeWindow {
         menu: Option<(u64, Vec<vergence_protocol::window::Node>)>,
     ) -> (Option<crate::meaning::WindowMeaning>, Option<crate::meaning::WindowMeaning>) {
         let mut s = self.state.lock().unwrap();
-        let old = with_menu(s.meaning.as_ref(), s.menu.as_ref());
+        let old = s.told();
         s.menu = menu;
-        (old, with_menu(s.meaning.as_ref(), s.menu.as_ref()))
+        (old, s.told())
     }
 
     pub fn size(&self) -> Size<i32, Logical> {
         self.state.lock().unwrap().size
     }
 
+    /// Its picture, or a private window's mask while a picture is taken
+    /// ([`Masking`]). Everything that draws a window asks here.
     pub fn picture(&self) -> Option<Picture> {
-        self.state.lock().unwrap().picture.clone()
+        let s = &mut *self.state.lock().unwrap();
+        let p = s.picture.clone()?;
+        if !(s.private.is_some() && MASKING.with(|m| m.get())) {
+            return Some(p);
+        }
+        let px = Size::from((MASK, MASK));
+        let mask = s.mask.get_or_insert_with(|| {
+            let gray = MASK_COLOR.repeat((MASK * MASK) as usize);
+            let all = vec![Rectangle::from_size(px)];
+            MemoryRenderBuffer::from_slice(&gray, Fourcc::Xrgb8888, px, 1, Transform::Normal, Some(all))
+        });
+        Some(Picture { content: Content::Memory(mask.clone()), px, solid: true, ..p })
+    }
+
+    pub fn private(&self) -> bool {
+        self.state.lock().unwrap().private.is_some()
+    }
+
+    /// Whether its mask is to be drawn now, not its picture.
+    pub fn masked(&self) -> bool {
+        self.private() && MASKING.with(|m| m.get())
     }
 
     /// A scene of its refused: counted, the reason kept (for vctl).
@@ -1272,6 +1372,17 @@ impl Server {
                 self.energy.holds.set(who, hold);
                 self.holds_changed();
             }
+            WinRequest::Private { window, on } => {
+                let Some(w) = self.natives.get(&(client, window)).cloned() else { return };
+                let Some(n) = w.native() else { return };
+                {
+                    let mut s = n.state.lock().unwrap();
+                    if on != s.private.is_some() {
+                        s.private = on.then(Counted::new);
+                    }
+                }
+                self.thumbs.by_window.remove(&w);
+            }
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()
                     && self.keyboard_window().as_ref() != Some(&w)
@@ -1533,9 +1644,9 @@ impl Server {
                         self.agents.shell_windows.insert((client, window));
                     }
                     // Compared as readers see it: with any menu open over it.
-                    let old = n.meaning();
+                    let old = n.meaning_here();
                     n.state.lock().unwrap().meaning = Some(new.clone());
-                    let seen = n.meaning().unwrap_or_else(|| new.clone());
+                    let seen = n.meaning_here().unwrap_or_else(|| new.clone());
                     let origin = self.meaning_origin(&w);
                     self.meaning_changed(client, window, old.as_ref(), &seen, origin);
                     // A terminal started for an agent: its grant goes to its
@@ -1811,7 +1922,7 @@ impl Server {
                 .position(|e| e.native().is_some_and(|m| m.client == n.client && m.id == n.id))
                 .map_or("-".to_string(), |i| i.to_string());
             out.push(format!("window {index} {:?} ({}, client {} window {})", s.title, n.app_id, n.client, n.id));
-            let seen = with_menu(s.meaning.as_ref(), s.menu.as_ref());
+            let seen = s.told();
             let Some((focus, caret, nodes)) = &seen else {
                 out.push("  (no meaning sent)".into());
                 continue;
@@ -2772,7 +2883,16 @@ impl Server {
             return;
         }
         if !self.native_has_keyboard(client) || self.session_locked() {
-            return tracing::debug!("native: client {client} copied without the keyboard; ignored");
+            tracing::debug!("native: client {client} copied without the keyboard; ignored");
+            // Of a secret it is told, by what is there instead: the person was
+            // told it is on the clipboard, or will be.
+            if vergence_remote::clip::secret(&kinds) {
+                let mut there = self.clipboard_kinds().to_vec();
+                there.truncate(vergence_protocol::window::MAX_KINDS - 1);
+                there.push(vergence_protocol::window::COPY_REFUSED.into());
+                self.native_clipboard_tell(client, there);
+            }
+            return;
         }
         tracing::info!("native: client {client} copied {kinds:?}");
         self.server_holds(kinds, ClipOwner::Native(client));
@@ -3110,6 +3230,42 @@ impl Server {
             self.native_clipboard_tell(c, kinds.clone());
         }
         self.remote_clip_changed();
+        if self.clipboard_secret() {
+            self.secret_goes_in_time();
+        }
+    }
+
+    /// What is on the clipboard is a secret, by its kinds.
+    pub fn clipboard_secret(&self) -> bool {
+        vergence_remote::clip::secret(self.clipboard_kinds())
+    }
+
+    /// A secret copy goes after a while, if it is still that one.
+    fn secret_goes_in_time(&mut self) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let stays = std::time::Duration::from_secs(vergence_protocol::window::SECRET_STAYS);
+        let mark = vergence_remote::clip::copy_mark(self.clipboard_kinds());
+        let _ = self.loop_handle.insert_marked(Timer::from_duration(stays), move |_, _, st| {
+            if vergence_remote::clip::copy_mark(st.clipboard_kinds()) == mark {
+                st.secret_goes();
+            }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// A secret on the clipboard goes from it, whoever put it there.
+    pub fn secret_goes(&mut self) {
+        if self.clipboard_secret() {
+            tracing::info!("clipboard: the secret copied is let go");
+            // An X11 program that owns it would go on giving it to other X11
+            // programs: the server takes the selection from it, with nothing in it.
+            if self.selection_owner(SelectionTarget::Clipboard) == Some(ClipOwner::X11)
+                && let Some(xwm) = self.xwm.as_mut()
+            {
+                let _ = xwm.new_selection(SelectionTarget::Clipboard, Some(Vec::new()));
+            }
+            self.server_lets_go();
+        }
     }
 
     /// One client told what is on the clipboard; the copy's mark is for those

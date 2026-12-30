@@ -500,6 +500,10 @@ fn element_by(
     look: &Look,
     programs: Option<Programs>,
 ) -> Option<Backdrop> {
+    // A picture that leaves a private window out has textures of its own: the
+    // screen's hold that window blurred, and would be left holding its mask.
+    let mut apart = None;
+    let slot = if crate::native::masks() { &mut apart } else { slot };
     let shrink = if programs.is_some() { vergence_render::blur::shrink(look.radius) } else { 1 };
     if dst.size.w <= 0 || dst.size.h <= 0 {
         return None;

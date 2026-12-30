@@ -424,6 +424,9 @@ impl Server {
     ) -> Option<Alt> {
         use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
         use smithay::backend::renderer::ImportDma;
+        if n.masked() {
+            return None;
+        }
         let scene = n.scene()?;
         if alts_off() || self.scenes.no_alts.contains(&(n.client, n.id)) {
             return None;

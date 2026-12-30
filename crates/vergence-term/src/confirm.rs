@@ -126,7 +126,7 @@ impl Program for CloseDialog {
             max: (0.0, 0.0),
             alone: false,
             frosted: false,
-            glass: 0.0,
+            ..Default::default()
         }
     }
     fn scale(&mut self, _: f32) -> bool {

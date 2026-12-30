@@ -152,6 +152,17 @@ E
     press_share
     check "$(yes_if "grep -qx 'far on' '$kept/remote-clipboard' && until_ 5 has '$b' text/plain")" "Share Clipboard: shared again"
 
+    # A secret stays on its own computer, and what was there before goes.
+    go clip; near key t >/dev/null; sleep 0.3
+    go vergence-remote-viewer; until_ 5 has "$b" text/plain; was=$?
+    go clip; near key s >/dev/null; until_ 5 has "$a" passwordManagerHint; both=$?
+    go vergence-remote-viewer; sleep 1
+    check "$(yes_if "[ $was$both = 00 ] && ! has '$b' text/plain && ! has '$b' passwordManagerHint")" "a secret copied here is not named there"
+    check "$(empty near "$b")" "nor pasted there"
+    near key t >/dev/null; until_ 5 has "$a" x-vergence-copy; until_ 5 "! has '$a' passwordManagerHint"; was=$?
+    near key s >/dev/null; until_ 5 has "$b" passwordManagerHint; both=$?; sleep 1
+    check "$(yes_if "[ $was$both = 00 ] && ! has '$a' text/plain && ! has '$a' passwordManagerHint")" "and one copied there is not named here"
+
     # The connection over: neither keeps what was the other's.
     go vergence-remote-viewer; near key i >/dev/null; until_ 5 has "$a" image/png
     end viewer

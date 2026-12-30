@@ -176,6 +176,8 @@ impl Server {
         w: &Win,
         room: Size<i32, Physical>,
     ) -> Option<(GlesTexture, Size<i32, Physical>)> {
+        // Kept for whoever asks next, a screenshot among them: masked for all.
+        let _masking = crate::native::Masking::when(true);
         let content = content_size(w)?;
         let (k, px) = fit(content, room);
         let now = Instant::now();

@@ -249,7 +249,7 @@ impl Program for About {
             max: (0.0, 0.0),
             alone: false,
             frosted: false,
-            glass: 0.0,
+            ..Default::default()
         }
     }
 }

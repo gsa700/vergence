@@ -209,7 +209,9 @@ impl Server {
             Some((f, c, n)) => (Some(*f), *c, Some(n)),
             None => (None, None, None),
         };
-        if old_focus != Some(new.0) {
+        // Of a private window nobody is told what changes; the magnifier is.
+        let private = self.natives.get(&(client, window)).and_then(|w| w.native()).is_some_and(|n| n.private());
+        if old_focus != Some(new.0) && !private {
             self.meaning_log.push(Change::Focus { client, window, node: new.0 });
         }
         // The magnifier follows the window with the keyboard's focus and
@@ -233,9 +235,11 @@ impl Server {
                 self.zoom_follow("caret", (x + w / 2.0, y + h / 2.0));
             }
             let scope = if shell { Some(selected_scope(&new.2).map_or(0, |s| s.0)) } else { None };
-            self.meaning_log.push(Change::Caret { client, window, at, scope });
+            if !private {
+                self.meaning_log.push(Change::Caret { client, window, at, scope });
+            }
         }
-        if old_nodes != Some(&new.2) {
+        if old_nodes != Some(&new.2) && !private {
             let scopes = shell.then(|| changed_scopes(old_nodes.map(|n| n.as_slice()), &new.2));
             if scopes.as_ref().is_none_or(|s| !s.is_empty()) {
                 self.meaning_log.push(Change::Tree { client, window, scopes });

@@ -1893,11 +1893,18 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     if let Some(i) = state.shot_pending.iter().position(|n| *n == s.connector) {
         state.shot_pending.remove(i);
         let size = output.current_mode().map(|m| m.size).unwrap_or_default();
-        let shown =
-            s.relay.as_mut().filter(|r| r.turn.drawn).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
-        match shown
-            .unwrap_or_else(|| capture(&mut b.renderer, &elements, size, s.scale, state.background_color(&s.connector)))
-        {
+        // With a private window there it is drawn anew, without what that shows.
+        let taken = if crate::native::any_private() && !state.lock.on {
+            let _masking = crate::native::Masking::when(true);
+            screen_pixels(state, &mut b.renderer, &output, pointer_at).map(|(_, _, _, rgba)| rgba)
+        } else {
+            let shown =
+                s.relay.as_mut().filter(|r| r.turn.drawn).map(|r| read_back(&mut b.renderer, &mut r.buf.dmabuf, size));
+            shown.unwrap_or_else(|| {
+                capture(&mut b.renderer, &elements, size, s.scale, state.background_color(&s.connector))
+            })
+        };
+        match taken {
             Ok(rgba) => crate::control::save_png(s.connector.clone(), size.w as u32, size.h as u32, rgba),
             Err(e) => tracing::warn!("shot {}: {e}", s.connector),
         }
@@ -1908,6 +1915,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
 
     // The control socket's `picture`: windows' own pictures, alone, at scale 1.
     for (w, name) in std::mem::take(&mut state.picture_pending) {
+        let _masking = crate::native::Masking::when(true);
         match crate::decor::picture_elements(&mut b.renderer, &w) {
             Some((els, size)) => {
                 let els: Vec<OutputElements> = els.into_iter().map(OutputElements::Scene).collect();
@@ -3033,6 +3041,7 @@ fn run_captures(state: &mut Server, renderer: &mut GlesRenderer, pointer_at: Poi
     }
     let asked = std::mem::take(&mut state.capture_pending);
     state.capturing = true;
+    let _masking = crate::native::Masking::when(true);
     let outputs: Vec<Output> = state.space.outputs().cloned().collect();
     let geo_of = |state: &Server, o: &Output| state.space.output_geometry(o).unwrap_or_default();
     for (req, paths) in asked {
@@ -3559,6 +3568,7 @@ fn remote_frames(
         state.remote.drawing = !r.record;
         let was_capturing = state.capturing;
         state.capturing = was_capturing || r.record;
+        let masking = crate::native::Masking::when(r.record);
         // Far away: no pointer drawn (as a screenshot leaves it out).
         // One that is a program's own picture is drawn: it has no shape to tell.
         let named = matches!(state.pointer_image.status, smithay::input::pointer::CursorImageStatus::Named(_));
@@ -3567,6 +3577,7 @@ fn remote_frames(
         let p_at = if left_out { Point::from((-1.0e9, -1.0e9)) } else { pointer_at };
         let elements: Vec<OutputElements> =
             screen_elements(state, renderer, output, geo, scale, p_at).into_iter().map(to_output).collect();
+        drop(masking);
         state.remote.drawing = false;
         state.capturing = was_capturing;
         let (Some(tex), Some(damage)) = (r.tex.as_mut(), r.damage.as_mut()) else { continue };

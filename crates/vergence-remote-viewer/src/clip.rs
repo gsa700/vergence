@@ -11,7 +11,7 @@
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
-use vergence_remote::clip::{FILES_KIND, Files, Msg, Queue, Traffic, What, Why, copy_mark, kinds_of, new_mark};
+use vergence_remote::clip::{FILES_KIND, Files, Msg, Queue, Traffic, What, Why, copy_mark, kinds_of, new_mark, secret};
 use vergence_remote::files::Carry;
 
 use crate::carrying::{Carrying, Listed};
@@ -191,6 +191,8 @@ impl Clip {
     /// The clipboard here changed.
     pub fn changed(&mut self, kinds: &[String]) {
         let mark = copy_mark(kinds);
+        // A secret stays on this computer: the far side hears that there is nothing.
+        let kinds = if secret(kinds) { &[] } else { kinds };
         if mark.is_some() && mark == self.mark {
             return;
         }
@@ -401,6 +403,15 @@ mod tests {
             rx.try_recv(),
             Ok(Msg::Offer { offer: 2, text: false, picture: true, files: Files::None, copy: 11, seen: 0 })
         );
+    }
+
+    #[test]
+    fn a_secret_here_is_told_as_nothing() {
+        let (mut c, rx) = live();
+        c.changed(&kinds(&["text/plain", "x-vergence-copy/a"]));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Offer { text: true, .. })));
+        c.changed(&kinds(&["text/plain", vergence_remote::clip::SECRET, "x-vergence-copy/b"]));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Offer { text: false, picture: false, files: Files::None, .. })));
     }
 
     #[test]

@@ -555,6 +555,7 @@ enum Command {
     Minimize,
     Copy(String),
     CopyWith(String, Vec<String>, Giver),
+    CopySecret(String),
     Paste,
     Offer(Vec<String>),
     PasteAs(String),
@@ -778,6 +779,15 @@ impl Window {
         self.commands.push(Command::CopyWith(text.to_string(), kinds, give));
     }
 
+    /// [`Window::copy`] of a secret (a password): the server names it to no
+    /// remote viewer and lets go of it after a minute, or when the session
+    /// locks. [`App::clipboard`] hears what is there:
+    /// [`vergence_protocol::window::COPY_SECRET`] is among the kinds while a
+    /// secret is. Not copied at all with a server older than bus v81.
+    pub fn copy_secret(&mut self, text: &str) {
+        self.commands.push(Command::CopySecret(text.to_string()));
+    }
+
     /// Asks for the clipboard's text; it arrives as [`Input::Paste`], if
     /// there is any.
     pub fn paste(&mut self) {
@@ -923,6 +933,11 @@ pub struct Style {
     /// on the native road, so its regions show where it draws nothing. For
     /// a window drawing under its bar; 0: none.
     pub glass: f64,
+    /// The window shows secrets (bus v81): a plain ground stands in its place
+    /// in screenshots, recordings and small pictures of windows, and agents
+    /// cannot read it. With an older server the window does not open: its
+    /// program names that version with [`App::bus_needs`], to say why.
+    pub private: bool,
 }
 
 pub trait App {
