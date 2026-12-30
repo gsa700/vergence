@@ -396,7 +396,9 @@ limit.
   (`passwords.rs`); `rules.rs` in vergence-keys says when the store may be
   used. The window (vergence-passwords) gets a list of names, and each
   password only after a yes of its own at the elevation prompt; the recovery key
-  is shown in that prompt alone, never to a program. Two rules: a login or a lock never waits for it or fails because of
+  is shown and typed in that prompt alone, never told to a program. A copy of
+  the file is kept at each change, and going back to one, or taking over a
+  file from another machine, writes over nothing. Two rules: a login or a lock never waits for it or fails because of
   it, and whatever is not expected closes the store. When it is closed,
   `keys.open` asks for the password at the elevation prompt. A session with no
   monitors has none yet.
