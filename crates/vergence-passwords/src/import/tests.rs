@@ -170,3 +170,20 @@ fn only_the_file_that_was_read_is_deleted() {
     assert!(read(&dir).unwrap_err().contains("not a file") && read(&at).is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What the service writes for an export (vergence-keys, tests/service.rs).
+#[test]
+fn our_own_export_comes_back() {
+    let f = parse(
+        b"folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\r\n\
+          ,,login,\"Example Shop\",,,0,\"https://shop.example\",\"someone\",\"=a \"\"secret\"\",\",\r\n\
+          ,,note,\" =Wi-Fi\",\"one\n two\",,0,,,,\r\n",
+    )
+    .unwrap();
+    assert!(f.left.is_empty(), "{:?}", f.left);
+    let [shop, wifi] = &f.entries[..] else { panic!() };
+    let set = |t: &str| Edit::Set(Wiping(t.into()));
+    assert_eq!((shop.kind, shop.name.as_str(), shop.user.as_str()), (kind::WEB, "Example Shop", "someone"));
+    assert_eq!((&shop.password, shop.place.as_str()), (&set("=a \"secret\","), "https://shop.example"));
+    assert_eq!((wifi.kind, wifi.name.as_str(), &wifi.note), (kind::NOTE, "=Wi-Fi", &set("one\n two")));
+}

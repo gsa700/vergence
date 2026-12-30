@@ -536,6 +536,56 @@ fn an_import_that_does_not_go_through() {
 }
 
 #[test]
+fn an_export_and_what_becomes_of_its_file() {
+    let at = std::env::temp_dir().join(format!("vergence-passwords-model-{}", std::process::id()));
+    let made = |b: &mut Bench| {
+        assert!(b.m.can_export());
+        b.m.export(at.clone());
+        assert!(matches!(&b.m.effects()[..], [Effect::MakeFile(p)] if *p == at));
+        b.m.news(News::FileMade(at.clone(), Ok(File::create(&at).unwrap())));
+        assert!(!b.m.can_export() && b.m.asking());
+        let (n, ToService::Export) = b.one() else { panic!() };
+        n
+    };
+    let gone = |b: &mut Bench| matches!(&b.m.effects()[..], [Effect::Discard(p, _)] if *p == at);
+    let mut b = Bench::open(&two());
+    let n = made(&mut b);
+    b.says(n, FromService::Refused { why: Refusal::Declined, wait: 0 });
+    assert!(gone(&mut b) && b.m.note == "Nothing was exported. Not allowed.");
+    // A lock, whose refusal comes after it.
+    let n = made(&mut b);
+    b.state(State::Closed);
+    b.says(n, FromService::Refused { why: Refusal::Closed, wait: 0 });
+    assert!(gone(&mut b));
+    b.state(State::Open);
+    b.list(&two());
+    // Locked before the file was there.
+    b.m.export(at.clone());
+    b.m.effects();
+    b.state(State::Closed);
+    b.m.news(News::FileMade(at.clone(), Ok(File::create(&at).unwrap())));
+    assert!(gone(&mut b) && b.heard().is_empty());
+    b.state(State::Open);
+    b.list(&two());
+    let n = made(&mut b);
+    b.says(n, FromService::Exported { entries: 2, partly: 0 });
+    assert!(matches!(&b.m.effects()[..], [Effect::LookAt(_, _, 2, 0)]));
+    b.m.news(News::Exported(at.clone(), None, 2, 0));
+    // It is said of the file until the person has seen it, a lock between or not.
+    b.state(State::Closed);
+    b.state(State::Open);
+    b.list(&two());
+    assert!(b.m.exported.is_some() && !b.m.on_list() && !b.m.can_export());
+    b.m.news(News::Deleted(Ok("x.csv".into())));
+    assert!(b.m.on_list() && b.m.note.contains("x.csv"));
+    // The service ends in the middle.
+    made(&mut b);
+    b.m.news(News::Down);
+    assert!(gone(&mut b));
+    std::fs::remove_file(&at).unwrap();
+}
+
+#[test]
 fn no_service_an_old_one_and_not_this_window() {
     let mut b = Bench::open(&two());
     b.m.news(News::Down);

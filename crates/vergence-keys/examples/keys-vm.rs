@@ -2,6 +2,7 @@
 //! there, told line by line what to do, and a few looks from outside.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -170,6 +171,13 @@ fn desk() {
             let o = std::process::Command::new(program).arg("window").args(words).output().unwrap();
             String::from_utf8_lossy(&o.stdout).into_owned()
         }
+        // Not waited for: the desk goes on meanwhile.
+        ["window-behind", program, answers, words @ ..] => {
+            *answer.lock().unwrap() = answers.to_string();
+            let null = std::process::Stdio::null();
+            std::process::Command::new(program).arg("window").args(words).stdout(null).spawn().unwrap();
+            "started".into()
+        }
         ["quit"] => "bye".into(),
         _ => "what?".into(),
     });
@@ -230,6 +238,16 @@ fn window(words: &[&str]) -> std::io::Result<String> {
                 let bytes = std::fs::read("/tmp/backup")?;
                 ToService::Restore { from: 0, of: bytes.len() as u32, bytes }
             }
+            // To a new file; or to one on the drive below that answers no write.
+            "export" | "hang" => {
+                let new = *word == "export";
+                let at = if new { "/tmp/export" } else { "/tmp/drive/file" };
+                let mut how = std::fs::OpenOptions::new();
+                let file = how.write(true).create_new(new).mode(0o600).open(at)?;
+                link.hand(2, &ToService::Export, &file)?;
+                said = read(&mut link)?;
+                continue;
+            }
             // To the newest of the older copies.
             "back" => {
                 link.say(1, &ToService::Older)?;
@@ -267,6 +285,78 @@ fn window(words: &[&str]) -> std::io::Result<String> {
     Ok(said)
 }
 
+/// A drive with one file, 'file', that takes a write and never answers it, nor
+/// anything after it. As root: mounts itself (FUSE's own words, by their numbers).
+fn drive(at: &str) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn mount(what: *const i8, at: *const i8, kind: *const i8, flags: u64, data: *const i8) -> i32;
+    }
+    const FILE: u64 = 2;
+    let mut device = std::fs::OpenOptions::new().read(true).write(true).open("/dev/fuse")?;
+    let fd = device.as_raw_fd();
+    let text = |t: &str| std::ffi::CString::new(t).unwrap();
+    let data = text(&format!("fd={fd},rootmode=40000,user_id=1000,group_id=1000,allow_other"));
+    let (name, at) = (text("drive"), text(at));
+    // SAFETY: strings that live across the call.
+    if unsafe { mount(name.as_ptr().cast(), at.as_ptr().cast(), c"fuse".as_ptr().cast(), 0, data.as_ptr().cast()) } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    let attributes = |node: u64| {
+        let (mode, links) = if node == FILE { (0o100600u32, 1u32) } else { (0o040755, 2) };
+        let mut b = [node, 0, 0, 0, 0, 0].map(u64::to_le_bytes).concat();
+        b.extend([0, 0, 0, mode, links, 1000, 1000, 0, 4096, 0].map(u32::to_le_bytes).concat());
+        b
+    };
+    let mut room = vec![0; 1 << 20];
+    let mut silent = false;
+    loop {
+        let n = device.read(&mut room)?;
+        let word = |at: usize| u32::from_le_bytes(room[at..at + 4].try_into().unwrap());
+        let (what, node) = (word(4), u64::from_le_bytes(room[16..24].try_into().unwrap()));
+        let answer = match what {
+            // Forget, interrupt, and many to forget: no answer is due.
+            2 | 36 | 42 => continue,
+            16 => {
+                std::fs::write("/tmp/hangs", "")?;
+                silent = true;
+                continue;
+            }
+            _ if silent => continue,
+            26 => {
+                let mut b = [7u32, 31, 1 << 16, 0, 0, 1 << 16, 1].map(u32::to_le_bytes).concat();
+                b.resize(64, 0);
+                Some(b)
+            }
+            1 if &room[40..n] == b"file\0" => {
+                let mut b = [FILE, 0, 0, 0, 0].map(u64::to_le_bytes).concat();
+                b.extend(attributes(FILE));
+                Some(b)
+            }
+            3 | 4 => {
+                let mut b = [0u64; 2].map(u64::to_le_bytes).concat();
+                b.extend(attributes(node));
+                Some(b)
+            }
+            14 => Some(vec![0; 16]),
+            _ => None,
+        };
+        // Not there, or not known here.
+        let error = if answer.is_some() {
+            0
+        } else if what == 1 {
+            -2i32
+        } else {
+            -38
+        };
+        let answer = answer.unwrap_or_default();
+        let head = [&(16 + answer.len() as u32).to_le_bytes()[..], &error.to_le_bytes(), &room[8..16]].concat();
+        device.write_all(&[head, answer].concat())?;
+    }
+}
+
 /// Whether a process has the word in memory it can write.
 fn search(pid: &str, word: &[u8]) -> bool {
     use std::os::unix::fs::FileExt;
@@ -283,7 +373,7 @@ fn search(pid: &str, word: &[u8]) -> bool {
             page[..n].windows(word.len()).any(|w| w == word)
         })
     });
-    assert!(read > 100_000, "its memory was not read");
+    assert!(found || read > 100_000, "its memory was not read");
     found
 }
 
@@ -308,6 +398,7 @@ fn main() {
         }
         ["session"] => desk(),
         ["window", words @ ..] => println!("{}", window(words).unwrap_or_else(|e| format!("cut off: {e}"))),
+        ["drive", at] => println!("{:?}", drive(at)),
         ["ask", words @ ..] => println!("{:?}", elevate::request(words)),
         ["state", uid] => println!("{:?}", keys::state(&keys::socket(uid.parse().unwrap()))),
         // Not the word itself: it would be in this list of arguments.

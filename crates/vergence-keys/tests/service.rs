@@ -1213,3 +1213,147 @@ fn started_by_hand() {
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("vdm starts this"));
 }
+
+fn a_file(s: &Service, name: &str) -> (PathBuf, std::fs::File) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let at = s.home.join(name);
+    let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&at).unwrap();
+    (at, f)
+}
+
+/// What comes for that request.
+fn answer(w: &mut Link, n: u32) -> FromService {
+    loop {
+        match w.read().unwrap() {
+            (0, FromService::State { .. }) => {}
+            (got, m) => {
+                assert_eq!(got, n, "{m:?}");
+                return m;
+            }
+        }
+    }
+}
+
+const EXPORTED: &str = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\r\n\
+    ,,login,\"Example Shop\",,,0,\"https://shop.example\",\"someone\",\"=a \"\"secret\"\",\",\r\n\
+    ,,note,\" =Wi-Fi\",\"one\n two\",,0,,,,\r\n";
+
+#[test]
+fn everything_in_a_file() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    let (at, f) = a_file(&s, "none.csv");
+    w.hand(1, &ToService::Export, &f).unwrap();
+    assert_eq!(answer(&mut w, 1), refused(Refusal::Gone), "there is nothing to write");
+    add(&mut w, shop("=a \"secret\","));
+    add(
+        &mut w,
+        Put { kind: 4, name: "=Wi-Fi".into(), note: Edit::Set(Wiping(b"one\r\n two".to_vec())), ..Put::default() },
+    );
+    // What is no new file of the person's own is not asked about.
+    let refuses = |w: &mut Link, f: &std::fs::File, what: &str| {
+        w.hand(2, &ToService::Export, f).unwrap();
+        assert_eq!(answer(w, 2), refused(Refusal::NotSaved), "{what}");
+    };
+    refuses(&mut w, &std::fs::File::open(&at).unwrap(), "only to be read");
+    std::fs::hard_link(&at, s.home.join("twice")).unwrap();
+    refuses(&mut w, &f, "two names");
+    std::fs::remove_file(s.home.join("twice")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o640)).unwrap();
+    refuses(&mut w, &f, "read by others");
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600)).unwrap();
+    (&f).write_all(b"x").unwrap();
+    refuses(&mut w, &f, "not empty");
+    f.set_len(0).unwrap();
+    refuses(&mut w, &std::fs::File::options().write(true).open("/dev/null").unwrap(), "a device");
+    // Asked, and a no.
+    w.hand(3, &ToService::Export, &f).unwrap();
+    let want = s.want();
+    assert_eq!((want.purpose, want.about.count), (Purpose::Export, 2));
+    s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Declined, wait: 0 }).unwrap();
+    assert_eq!(answer(&mut w, 3), refused(Refusal::Declined));
+    // Given another name while it was asked.
+    w.hand(4, &ToService::Export, &f).unwrap();
+    let want = s.want();
+    std::fs::hard_link(&at, s.home.join("twice")).unwrap();
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(answer(&mut w, 4), refused(Refusal::NotSaved));
+    std::fs::remove_file(s.home.join("twice")).unwrap();
+    assert_eq!(f.metadata().unwrap().len(), 0);
+    // A yes: once.
+    w.hand(5, &ToService::Export, &f).unwrap();
+    let want = s.want();
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(answer(&mut w, 5), FromService::Exported { entries: 2, partly: 0 });
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), EXPORTED);
+    f.set_len(0).unwrap();
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    // More of them than the prompt said.
+    w.hand(6, &ToService::Export, &f).unwrap();
+    let want = s.want();
+    let (mut other, _) = s.window();
+    add(&mut other, named("another"));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(answer(&mut w, 6), refused(Refusal::Gone));
+    // Locked while it is asked: a yes after that writes nothing.
+    w.hand(7, &ToService::Export, &f).unwrap();
+    let want = s.want();
+    keys::ask(&desk, Ask::Locked).unwrap();
+    assert_eq!(answer(&mut w, 7), refused(Refusal::Closed));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    s.state();
+    w.hand(8, &ToService::Export, &f).unwrap();
+    assert_eq!(answer(&mut w, 8), refused(Refusal::Closed));
+    assert_eq!(f.metadata().unwrap().len(), 0);
+}
+
+/// A lock while it is written: what was written is taken back, or it was done before.
+#[test]
+fn a_lock_while_everything_is_written() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    let note = || Edit::Set(Wiping(vec![b'n'; 16 << 10]));
+    for n in 0..600 {
+        let put = Put { note: note(), ..named(&format!("n{n}")) };
+        assert_eq!(ask(&mut w, 1, ToService::Import { n, of: 600, put }), FromService::Done(None));
+    }
+    for wait in [0, 2, 5, 10, 20, 40] {
+        let (_, f) = a_file(&s, &format!("{wait}.csv"));
+        w.hand(2, &ToService::Export, &f).unwrap();
+        let want = s.want();
+        s.vdm().send(&Message::Granted(want.number)).unwrap();
+        std::thread::sleep(Duration::from_millis(wait));
+        s.vdm().send(&Message::Close).unwrap();
+        let said = answer(&mut w, 2);
+        while !matches!(s.hear(), Message::Closed) {}
+        let began = Instant::now();
+        let stopped = |said: &FromService| *said == refused(Refusal::Closed);
+        while stopped(&said) && f.metadata().unwrap().len() > 0 && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let len = f.metadata().unwrap().len();
+        match said {
+            FromService::Exported { entries: 600, .. } => assert!(len > 600 * (16 << 10)),
+            m => assert_eq!((m, len), (refused(Refusal::Closed), 0), "after {wait} ms"),
+        }
+        keys::ask(&desk, Ask::Unlocked).unwrap();
+        s.yes(&[PASSWORD]);
+        s.until(State::Open);
+    }
+}
+
+/// Files that come with other words, or none where one has to: the end of that connection.
+#[test]
+fn files_nobody_asked_for() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, _w) = s.open();
+    let (_, f) = a_file(&s, "x");
+    let (mut w, _) = s.window();
+    w.hand(1, &ToService::Older, &f).unwrap();
+    assert!(w.read().is_err());
+    let (mut w, _) = s.window();
+    w.say(1, &ToService::Export).unwrap();
+    assert!(w.read().is_err());
+    assert_eq!(s.state(), State::Open);
+}

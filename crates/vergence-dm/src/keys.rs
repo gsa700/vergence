@@ -35,7 +35,7 @@ pub mod window;
 pub const VERSION: u8 = 1;
 /// The private channel's. Apart from the socket's: a display server from before
 /// an update still has to be heard when it says that it locked.
-const CHANNEL: u8 = 2;
+const CHANNEL: u8 = 3;
 
 /// Where each person's socket is, by uid: root's folder, so nobody can put
 /// another in its place.
@@ -166,12 +166,14 @@ pub enum Purpose {
     Restore = 9,
     /// What the open store lacks, from a backup.
     AddMissing = 10,
+    /// Every entry with its secrets, in a plain file.
+    Export = 11,
 }
 
 impl Purpose {
     pub fn from_byte(b: u8) -> Option<Purpose> {
         use Purpose::*;
-        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing]
+        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing, Export]
             .into_iter()
             .find(|p| *p as u8 == b)
     }
@@ -213,6 +215,8 @@ pub struct About {
     pub new: [Option<String>; 3],
     /// When that version or backup was saved, in seconds since 1970.
     pub at: u64,
+    /// For [Purpose::Export]: how many entries.
+    pub count: u32,
 }
 
 /// The longest text of an entry in a [Want], in bytes: the prompt shows less.
@@ -222,6 +226,7 @@ impl About {
     fn to_bytes(&self) -> Vec<u8> {
         let mut b = vec![self.part as u8];
         b.extend(self.at.to_le_bytes());
+        b.extend(self.count.to_le_bytes());
         for t in [Some(&self.name), self.user.as_ref()].into_iter().chain(self.new.iter().map(Option::as_ref)) {
             b.push(u8::from(t.is_some()));
             let t = cut(t.map_or("", String::as_str), WANT_NAME);
@@ -233,7 +238,8 @@ impl About {
 
     fn parse(b: &[u8]) -> Option<About> {
         let (part, rest) = b.split_first()?;
-        let (at, mut rest) = rest.split_first_chunk::<8>()?;
+        let (at, rest) = rest.split_first_chunk::<8>()?;
+        let (count, mut rest) = rest.split_first_chunk::<4>()?;
         let mut next = || {
             let ([there, a, b], tail) = rest.split_first_chunk::<3>()?;
             let (t, tail) = tail.split_at_checked(u16::from_le_bytes([*a, *b]).into())?;
@@ -247,6 +253,7 @@ impl About {
             user: next()?,
             new: [next()?, next()?, next()?],
             at: u64::from_le_bytes(*at),
+            count: u32::from_le_bytes(*count),
         };
         rest.is_empty().then_some(about)
     }
@@ -717,7 +724,7 @@ mod tests {
             said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
             for purpose in (1..=10).map(|b| Purpose::from_byte(b).unwrap()) {
                 let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
-                let mut about = About { part, name: "Example Shop é".into(), ..About::default() };
+                let mut about = About { part, name: "Example Shop é".into(), count: 212, ..About::default() };
                 said(Message::Want(Want { number, purpose, process: 7, about: about.clone() }));
                 (about.user, about.at) = (Some(String::new()), u64::MAX);
                 about.new = [Some("a".into()), None, Some(String::new())];

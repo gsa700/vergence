@@ -2,7 +2,7 @@
 
 use crate::Msg;
 use crate::made::{LONGEST, SHORTEST};
-use crate::model::{Form, Import, Model, Page, Typed, web_link, when as when_exactly};
+use crate::model::{Exported, Form, Import, Model, Page, Typed, web_link, when as when_exactly};
 use std::time::{Duration, Instant, SystemTime};
 use vergence_dm::keys::State;
 use vergence_dm::keys::window::{Entry, kind};
@@ -62,6 +62,9 @@ pub fn view(m: &Model, t: &Theme) -> E {
             Some(n) => imported(m, i, n),
             None => import(m, i, t),
         };
+    }
+    if let Some(e) = m.exported.as_ref().filter(|_| m.page() == Page::List) {
+        return exported(m, e);
     }
     if let Some(b) = &m.back {
         return back(m, b.chosen, t);
@@ -528,6 +531,42 @@ fn imported(m: &Model, i: &Import, n: usize) -> E {
         ])
         .spacing(10.0),
     );
+    said_in_the_middle(m, all)
+}
+
+/// They are written.
+fn exported(m: &Model, e: &Exported) -> E {
+    let title =
+        if e.entries == 1 { "1 entry was exported".into() } else { format!("{} entries were exported", e.entries) };
+    let name = e.path.file_name().unwrap_or_default().to_string_lossy();
+    let mut words = vec![match &e.source {
+        Some(_) => format!(
+            "They are in “{name}”, for anyone who can read it. Delete it as soon as the other program has them."
+        ),
+        None => format!(
+            "They were written to “{name}”, and that file was moved or renamed meanwhile. Find it, and delete it as \
+             soon as the other program has them."
+        ),
+    }];
+    if e.partly > 0 {
+        words.push(format!(
+            "Not all of {} of them could be written: such a file has no place for it. Your passwords here are as they \
+             were.",
+            e.partly
+        ));
+    }
+    let mut all = vec![label(title).size(20.0).weight(700).wrap().align(Align::Center).width(Length::FILL)];
+    all.extend(words.into_iter().map(|w| label(w).dim().wrap().align(Align::Center).width(Length::FILL)));
+    let keep = if e.source.is_some() { "Keep It for Now" } else { "OK" };
+    let mut buttons = vec![button(label(keep)).look(ButtonLook::Accent).name(keep).on_press(Msg::Cancel)];
+    if e.source.is_some() {
+        buttons.insert(0, press("Delete the File…", Some(Msg::DeleteFile)));
+    }
+    all.push(row(buttons).spacing(10.0));
+    said_in_the_middle(m, all)
+}
+
+fn said_in_the_middle(m: &Model, mut all: Vec<E>) -> E {
     if !m.note.is_empty() {
         all.push(small(&m.note).align(Align::Center));
     }

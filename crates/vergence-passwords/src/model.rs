@@ -5,13 +5,17 @@ use crate::import::{self, Found, Source};
 use crate::link::News;
 use crate::made::{self, Recipe};
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Older, Part, Put, ToService, kind};
 use vergence_dm::keys::{Purpose, Refusal, State};
 use vergence_dm::secret::Wiping;
+use vergence_protocol::sock;
 use vergence_widgets::{AreaOptions, TextDoc};
 
 /// How long a secret stays in the window.
@@ -23,6 +27,12 @@ pub enum Effect {
     Unlock,
     /// A backup, to be written there.
     Write(u32, PathBuf, Vec<u8>),
+    /// A new file, to export to.
+    MakeFile(PathBuf),
+    /// It is written: so many entries, and so many not whole.
+    LookAt(PathBuf, Arc<File>, u32, u32),
+    /// It came to nothing.
+    Discard(PathBuf, Arc<File>),
 }
 
 /// A backup on its way to the service.
@@ -60,6 +70,7 @@ enum Asked {
     /// A part of a backup; true: the last one, which asks the person.
     Restore(bool),
     Import,
+    Export,
     Secret(Id, Purpose),
 }
 
@@ -110,6 +121,15 @@ impl Import {
     pub fn sending(&self) -> bool {
         self.sending.is_some()
     }
+}
+
+/// Every password is in a file now, for anyone to read.
+pub struct Exported {
+    pub path: PathBuf,
+    /// None: it is not where it was made.
+    pub source: Option<Source>,
+    pub entries: u32,
+    pub partly: u32,
 }
 
 /// An entry's secrets, for a while.
@@ -349,6 +369,9 @@ pub struct Model {
     pub older: Option<Vec<OldCopy>>,
     pub back: Option<Back>,
     pub import: Option<Import>,
+    pub exported: Option<Exported>,
+    /// Where an export goes, and the open file once it is made.
+    exporting: Option<(PathBuf, Option<Arc<File>>)>,
     /// When the last backup was made (0: never), and the changes since.
     pub backed_up: (u64, u32),
     /// The backup being made: its number, where to, and what has come of the file.
@@ -385,6 +408,8 @@ impl Model {
             older: None,
             back: None,
             import: None,
+            exported: None,
+            exporting: None,
             backed_up: (0, 0),
             making: None,
             backups: 0,
@@ -412,10 +437,9 @@ impl Model {
     /// The person is asked something at the prompt.
     pub fn asking(&self) -> bool {
         self.unlocking
-            || self
-                .asked
-                .values()
-                .any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(true)))
+            || self.asked.values().any(|a| {
+                matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(true) | Asked::Export)
+            })
     }
 
     /// A file is being read or written: one at a time.
@@ -423,17 +447,18 @@ impl Model {
         self.asking()
             || self.making.is_some()
             || self.sending.is_some()
+            || self.exporting.is_some()
             || self.import.as_ref().is_some_and(Import::sending)
     }
 
     /// The list, or the page there is without one, and nothing over it.
     fn plain(&self) -> bool {
-        self.form.is_none() && self.back.is_none() && self.import.is_none()
+        self.form.is_none() && self.back.is_none() && self.import.is_none() && self.exported.is_none()
     }
 
     /// The list is what is seen.
     pub fn on_list(&self) -> bool {
-        self.page == Page::List && self.back.is_none() && self.import.is_none()
+        self.page == Page::List && self.back.is_none() && self.import.is_none() && self.exported.is_none()
     }
 
     /// A form's answer is on its way.
@@ -442,11 +467,20 @@ impl Model {
     }
 
     fn send(&mut self, m: &ToService, asked: Asked) -> u32 {
+        self.hand(m, asked, None)
+    }
+
+    /// With an open file beside it.
+    fn hand(&mut self, m: &ToService, asked: Asked, file: Option<&File>) -> u32 {
         // 0 is for what nobody asked for.
         self.numbers = self.numbers.checked_add(1).unwrap_or(1);
         // An error shows as the end of the connection, on the thread that reads.
         if let Some(out) = &mut self.out
-            && out.write_all(&m.to_bytes(self.numbers)).is_ok()
+            && match file {
+                Some(f) => sock::send_all(out, &m.to_bytes(self.numbers), &[f.as_raw_fd()]),
+                None => out.write_all(&m.to_bytes(self.numbers)),
+            }
+            .is_ok()
         {
             self.asked.insert(self.numbers, asked);
         } else if let Some(out) = self.out.take() {
@@ -472,7 +506,9 @@ impl Model {
         self.older = None;
         self.back = None;
         self.making = None;
-        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_)));
+        // One the service has already is answered yet.
+        self.exporting.take_if(|(_, file)| file.is_none());
+        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_) | Asked::Export));
         self.search.clear();
     }
 
@@ -483,6 +519,7 @@ impl Model {
                 self.sending = None;
                 self.greeted = false;
                 self.asked.clear();
+                self.discard();
             }
             News::Written(number, path, done) => self.written(number, &path, done),
             News::Read(file) => match file {
@@ -497,6 +534,7 @@ impl Model {
                 self.out = None;
                 self.sending = None;
                 self.asked.clear();
+                self.discard();
                 self.forget();
                 if !matches!(self.page, Page::Old | Page::NotHere) {
                     self.page = Page::NoService;
@@ -513,8 +551,39 @@ impl Model {
                 Ok(_) => {}
                 Err(e) => self.note = e,
             },
+            News::FileMade(path, made) => {
+                let here =
+                    self.page == Page::List && self.exporting.as_ref().is_some_and(|(p, f)| *p == path && f.is_none());
+                match made {
+                    Ok(file) if here => {
+                        let file = Arc::new(file);
+                        self.exporting = Some((path, Some(file.clone())));
+                        self.hand(&ToService::Export, Asked::Export, Some(&file));
+                    }
+                    Ok(file) => self.effects.push(Effect::Discard(path, Arc::new(file))),
+                    Err(why) if here => {
+                        self.exporting = None;
+                        self.note = why;
+                    }
+                    Err(_) => {}
+                }
+            }
+            News::Exported(path, source, entries, partly) => {
+                self.exporting = None;
+                self.shown = None;
+                self.note.clear();
+                self.exported = Some(Exported { path, source, entries, partly });
+            }
             News::Deleted(done) => {
-                if self.import.as_ref().is_some_and(|i| i.done.is_some()) {
+                if self.exported.is_some() {
+                    self.note = match done {
+                        Ok(name) => {
+                            self.exported = None;
+                            format!("“{name}” is deleted.")
+                        }
+                        Err(why) => why,
+                    };
+                } else if self.import.as_ref().is_some_and(|i| i.done.is_some()) {
                     self.note = match done {
                         Ok(name) => {
                             self.import = None;
@@ -644,6 +713,11 @@ impl Model {
                 self.note = added_words(added, here, left);
                 self.fetch();
             }
+            (FromService::Exported { entries, partly }, Some(Asked::Export)) => {
+                if let Some((path, Some(file))) = &self.exporting {
+                    self.effects.push(Effect::LookAt(path.clone(), file.clone(), entries, partly));
+                }
+            }
             (FromService::Older { now, all }, Some(Asked::Older)) => {
                 let copy = |which: Older| OldCopy {
                     which,
@@ -721,6 +795,19 @@ impl Model {
                     i.sending = None;
                 }
                 self.note = format!("Nothing was imported. {words}");
+            }
+            Asked::Export => {
+                self.discard();
+                let words = match why {
+                    Refusal::Gone => "Your passwords were changed meanwhile. Export them again.".into(),
+                    Refusal::NotSaved => "It could not be written to the disk.".into(),
+                    Refusal::Busy => {
+                        "Another question waits for its answer, or the drive of an earlier export does not answer."
+                            .into()
+                    }
+                    _ => words,
+                };
+                self.note = format!("Nothing was exported. {words}");
             }
             // It is made; only the date here stays the old one.
             Asked::BackedUp => {}
@@ -851,6 +938,31 @@ impl Model {
 
     pub fn can_import(&self) -> bool {
         self.page == Page::List && self.listed && !self.read_only && self.plain() && !self.busy()
+    }
+
+    pub fn can_export(&self) -> bool {
+        self.page == Page::List && self.listed && !self.list.is_empty() && self.plain() && !self.busy()
+    }
+
+    /// The person has said where to.
+    pub fn export(&mut self, to: PathBuf) {
+        if self.can_export() {
+            self.note = "Exporting…".into();
+            self.exporting = Some((to.clone(), None));
+            self.effects.push(Effect::MakeFile(to));
+        }
+    }
+
+    /// The file of an export that came to nothing goes.
+    fn discard(&mut self) {
+        if let Some((path, Some(file))) = self.exporting.take() {
+            self.effects.push(Effect::Discard(path, file));
+        }
+    }
+
+    pub fn leave_exported(&mut self) {
+        self.exported = None;
+        self.note.clear();
     }
 
     pub fn import_also(&mut self) {

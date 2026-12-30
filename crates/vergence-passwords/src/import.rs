@@ -29,6 +29,10 @@ fn id(m: &Metadata) -> [i64; 5] {
 }
 
 impl Source {
+    pub fn of(path: &Path, m: &Metadata) -> Source {
+        Source { path: path.to_path_buf(), id: id(m) }
+    }
+
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
@@ -79,7 +83,7 @@ fn open(path: &Path) -> std::io::Result<(Source, Wiping)> {
     // Room for all of it at once: a buffer that grows leaves copies behind.
     let mut bytes = Wiping(Vec::with_capacity(meta.len() as usize + 1));
     file.take(meta.len()).read_to_end(&mut bytes.0)?;
-    Ok((Source { path: path.to_path_buf(), id: id(&meta) }, bytes))
+    Ok((Source::of(path, &meta), bytes))
 }
 
 const NOT_ONE: &str =

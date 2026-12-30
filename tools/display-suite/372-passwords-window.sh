@@ -2,7 +2,7 @@
 # every question): the list, an entry shown for a while and then not, a copy
 # that is marked a secret, one added, changed and removed, what was typed asked
 # about, and what the window says when the store is not open. What it shows of a
-# secret is in no tree. Another program's file is looked at, brought in and deleted. Pictures: import, imported, main, shown, add, edit, remove, closed, first,
+# secret is in no tree. Another program's file is looked at, brought in and deleted, and all of them written to one. Pictures: import, imported, export-ask, exported, main, shown, add, edit, remove, closed, first,
 # other, machine, damaged, back. Then once as it is installed: private, with nothing of it to be seen.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -93,6 +93,28 @@ END
     check "$(yes_if "asked 'import 1 2 forum.example' && has 'still holds every one of them' && has '1 is here already'")" "added, and what is said of the file"
     press 'Delete the File…'; wait_for 5 up Delete; sleep 0.4; press Delete Delete; wait_for 5 has 'is deleted'
     check "$(yes_if "[ ! -e '$h/exported.csv' ] && has 'button \"air.example\"' && has 'is deleted'")" "the file is deleted, and they are in the list"
+
+    # And all of them out again, in a file.
+    take_out() {
+        vctl focus "$(win)" >/dev/null; sleep 0.4; vctl key ctrl+shift+e >/dev/null
+        wait_for 5 up Export; sleep 0.4
+    }
+    find "$h" -name all-of-them.csv -delete
+    take_out; picture Export export-ask >/dev/null
+    press 'Choose a File…' Export; wait_for 5 up 'Export Passwords'
+    vctl focus "$(win 'Export Passwords')" >/dev/null; sleep 0.5
+    vctl key ctrl+a >/dev/null; vctl type 'all-of-them.csv' >/dev/null; sleep 0.4; vctl key Return >/dev/null
+    wait_for 5 has '9 entries were exported'; sleep 0.3; picture Passwords exported >/dev/null
+    at=$(find "$h" -name all-of-them.csv)
+    check "$(yes_if "asked Export && [ -s '$at' ] && [ \"\$(stat -c %a '$at')\" = 600 ] && has 'Delete it as soon as'")" "exported to a new file, the person's alone"
+    vctl key Escape >/dev/null; wait_for 5 has 'button "Add"'
+    # A file that is there is not written over.
+    take_out; press 'Choose a File…' Export; wait_for 5 up 'Export Passwords'
+    vctl focus "$(win 'Export Passwords')" >/dev/null; sleep 0.5
+    vctl key ctrl+a >/dev/null; vctl type 'all-of-them.csv' >/dev/null; sleep 0.4; vctl key Return >/dev/null; sleep 0.8
+    press Replace 'Export Passwords'
+    wait_for 5 has 'a file with that name already'
+    check "$(yes_if "has 'a file with that name already' && [ -s '$at' ]")" "never over a file that is there"
 
     press Add; wait_for 5 has 'The password made for you'
     vctl type 'library' >/dev/null; sleep 0.5; picture Passwords add >/dev/null

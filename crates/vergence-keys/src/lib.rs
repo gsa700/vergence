@@ -8,6 +8,7 @@
 //! - [`store`]: a store made, opened, changed and saved.
 //! - [`rules`]: when the open store may be used.
 //! - [`requests`]: what waits for the person's yes.
+//! - [`sheet`]: every entry as a plain file for other programs.
 //!
 //! The file opens with the login password **and** a key the machine keeps, or
 //! with the recovery key alone. A copied file by itself therefore tests no guess
@@ -20,6 +21,7 @@ mod header;
 pub mod recovery;
 pub mod requests;
 pub mod rules;
+pub mod sheet;
 pub mod store;
 
 #[cfg(test)]

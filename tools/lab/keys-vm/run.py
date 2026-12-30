@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WORK = Path.home() / ".cache/vergence-lab/keys-vm"
 TOOLS = """bash cat ls mkdir mkfifo mount sleep chmod grep sed tr tail setsid setpriv kill mknod readlink seq stat dd sha256sum head
- date chown rm rev cp""".split()
+ date chown rm rev cp insmod""".split()
 LIMIT = 500
 
 
@@ -66,6 +66,9 @@ def memory_disk(vdm, keys, example):
         f"{k} required pam_permit.so\n" for k in ("auth", "account", "session")))
     (root / "usr/share/wayland-sessions/vergence.desktop").write_text(
         "[Desktop Entry]\nName=Vergence\nExec=/usr/bin/vergence-server session\n")
+    # For a drive that does not answer; none where the kernel has it built in.
+    for m in Path("/lib/modules", platform.release(), "kernel/fs/fuse").glob("fuse.ko*"):
+        shutil.copy(m, root)
     shutil.copy(HERE / "guest.sh", root / "init")
     (root / "init").chmod(0o755)
     (root / "etc/passwd").write_text(

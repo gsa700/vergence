@@ -9,12 +9,13 @@
 //! A word written to SOCKET.say changes how the store is: open, closed, none,
 //! other, machine, damaged. What the window asks for is written to SOCKET.asked, a line each.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Older, Put, ToService, kind};
+use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Older, Put, ToService, WithFiles, kind};
 use vergence_dm::keys::{Purpose, State};
 use vergence_dm::secret::Wiping;
 
@@ -85,7 +86,7 @@ fn put(kept: &mut Kept, p: Put) -> Id {
 fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
     let mut kept = entries();
     let (mut counter, mut backed_up) = (1, (seconds() - 17 * 24 * 60 * 60, 3));
-    let mut incoming = Incoming::default();
+    let (mut incoming, mut files) = (Incoming::default(), VecDeque::new());
     let mut told = None;
     let _ = c.set_read_timeout(Some(Duration::from_millis(50)));
     let mut log = std::fs::File::create(asked).unwrap();
@@ -95,7 +96,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
             told = Some(now);
             let _ = c.write_all(&FromService::State { state: now, read_only: false }.to_bytes(0));
         }
-        let body = match incoming.read(&mut c) {
+        let body = match incoming.read(&mut WithFiles { from: &c, files: &mut files }) {
             Ok(Some(b)) => b,
             Ok(None) => continue,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
@@ -160,6 +161,12 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                     *state.lock().unwrap() = State::Open;
                     FromService::Done(None)
                 }
+            }
+            ToService::Export => {
+                std::thread::sleep(Duration::from_millis(700));
+                let mut file = std::fs::File::from(files.pop_front().unwrap());
+                writeln!(file, "not every password").unwrap();
+                FromService::Exported { entries: kept.len() as u32, partly: 0 }
             }
             ToService::Older => FromService::Older { now: [1; 16], all: older() },
             ToService::Back(_) => {
