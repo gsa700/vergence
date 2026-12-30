@@ -80,7 +80,7 @@ impl Secret {
 
 /// Bytes of any length, wiped when dropped: a message with a secret in it. Not
 /// locked, so for what passes through and not for what is kept.
-#[derive(Default, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
 pub struct Wiping(pub Vec<u8>);
 
 impl Drop for Wiping {

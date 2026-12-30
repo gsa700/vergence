@@ -1328,7 +1328,7 @@ struct Elevation {
     asker: Asker,
     /// The PAM check running for it: its worker and the server's connection.
     checking: Option<(c_int, UnixStream)>,
-    /// Declined while that ran: over when it ends, unless with a yes.
+    /// Declined while that ran: over when it ends, whatever PAM says.
     given_up: bool,
     since: std::time::Instant,
 }
@@ -2451,7 +2451,17 @@ fn main() {
                 let (_, mut server) = elevations[i].checking.take().expect("checking");
                 let _ = server.set_write_timeout(Some(Duration::from_secs(1)));
                 let uid = elevations[i].uid;
-                if code == 0 || code == UNOPENED {
+                if code == 0 && elevations[i].given_up && !elevations[i].action.done_in_the_check() {
+                    // The password was right, but the prompt was closed while it was checked.
+                    pauses.succeeded(uid);
+                    let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: false, wait: 0 });
+                    let e = elevations.remove(i);
+                    log(&format!("elevation: {} by {} through {}: declined", e.action.name(), e.name, e.who));
+                    said_no(&mut declined, uid);
+                    let no = Err(vergence_dm::elevate::DECLINED.into());
+                    let wait = wait_declined(&declined, uid);
+                    e.asker.finish(uid, &services, no, (keys::Refusal::Declined, wait));
+                } else if code == 0 || code == UNOPENED {
                     pauses.succeeded(uid);
                     declined.remove(&uid);
                     let e = elevations.remove(i);
@@ -2487,9 +2497,13 @@ fn main() {
                     ));
                     // After the server's answer: the keyboard is the window's again.
                     e.asker.finish(uid, &services, outcome, (keys::Refusal::Trouble, 0));
-                } else if code == UNMADE {
-                    pauses.succeeded(uid);
-                    declined.remove(&uid);
+                } else if code == UNMADE || code != 1 && elevations[i].action.sets_up() {
+                    // Not done, or its process ended in the middle: over either
+                    // way, since the prompt has no page to go on from.
+                    if code == UNMADE {
+                        pauses.succeeded(uid);
+                        declined.remove(&uid);
+                    }
                     let e = elevations.remove(i);
                     log(&format!("elevation: {} by {} through {}: not done", e.action.logged(), e.name, e.who));
                     let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: false, wait: 0 });
@@ -2751,7 +2765,8 @@ fn main() {
             };
             match m {
                 keys::Message::Look { number, process } => {
-                    let window = vergence_dm::elevate::is_passwords(process, uid);
+                    let window = vergence_dm::elevate::is_passwords(process, uid)
+                        && at_machine(&sessions, &session_pids, &logins, uid, process);
                     tell(keys::Message::Looked { number, window });
                 }
                 keys::Message::Drop(n) => {
@@ -2792,7 +2807,8 @@ fn main() {
                         no(Refusal::Trouble, 0);
                     } else {
                         let id = vergence_dm::elevate::random_id();
-                        let action = vergence_dm::elevate::Action::Keys { purpose: w.purpose, name: w.name };
+                        let action =
+                            vergence_dm::elevate::Action::Keys { purpose: w.purpose, part: w.part, name: w.name };
                         let who = vergence_dm::elevate::program_shown(w.process);
                         let ask = FromVdm::Ask { id, what: action.describe(), who: who.clone() };
                         if tell_servers(&mut sessions, uid, &ask) {

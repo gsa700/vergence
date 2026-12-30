@@ -31,7 +31,8 @@ const TICK: u64 = 1;
 /// A service that says nothing is from before an update.
 const SILENT: u64 = 2;
 
-#[derive(Debug, Clone)]
+/// No Debug: what is typed is in it.
+#[derive(Clone)]
 enum Msg {
     Search(String),
     Pick(vergence_dm::keys::window::Id),
@@ -71,12 +72,6 @@ struct Passwords {
     find: bool,
 }
 
-/// Whether a debugger was there before it could be refused (Linux).
-pub fn traced() -> bool {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status.lines().filter_map(|l| l.strip_prefix("TracerPid:")).any(|p| p.trim() != "0")
-}
-
 /// `private`: false only for a stand-in's invented entries, so that a picture
 /// can be taken of them.
 pub fn run(socket: PathBuf, private: bool) -> std::io::Result<()> {
@@ -114,6 +109,12 @@ impl Passwords {
                 }
             }
         }
+        // What it asks about went with the list.
+        if self.model.page() != Page::List
+            && let Some(q) = self.question.take()
+        {
+            q.close();
+        }
         match self.model.shown_until() {
             // On the second, so that the words count down evenly.
             Some(until) => {
@@ -126,12 +127,13 @@ impl Passwords {
         window.redraw();
     }
 
-    fn ask(&mut self, words: &str, detail: &str, go: &str, stay: &str, then: Asked, window: &mut Window) {
+    fn ask(&mut self, title: &str, words: [&str; 4], then: Asked, window: &mut Window) {
+        let [words, detail, go, stay] = words;
         if let Some(q) = self.question.as_ref().filter(|q| q.open()) {
             return q.bring();
         }
         let (answers, waker) = (self.answers.clone(), self.waker.clone());
-        let ask = Ask::new(APP_ID, words, detail, go, stay).private(self.private).answer(move |said| {
+        let ask = Ask::new(APP_ID, words, detail, go, stay).private(title, self.private).answer(move |said| {
             if said == Said::Go {
                 answers.borrow_mut().push(then);
                 if let Some(w) = &waker {
@@ -149,12 +151,15 @@ impl Passwords {
         } else {
             "Discard the new entry?"
         };
-        self.ask(words, "What you typed is not saved.", "Discard", "Keep editing", Asked::Discard { close }, window);
+        let words = [words, "What you typed is not saved.", "Discard", "Keep editing"];
+        self.ask("Discard", words, Asked::Discard { close }, window);
     }
 
     /// Escape, or Cancel: asked about where something was typed.
     fn leave_form(&mut self, window: &mut Window) {
-        if self.model.form.as_ref().is_some_and(|f| f.touched) {
+        if self.model.saving() {
+            // Its answer is on the way, and would be taken for the next one's.
+        } else if self.model.form.as_ref().is_some_and(|f| f.touched) {
             self.discard(false, window);
         } else {
             self.model.form = None;
@@ -215,12 +220,9 @@ impl Program for Passwords {
         for a in answers {
             match a {
                 Asked::Remove(id) => self.model.remove(id),
-                Asked::Discard { close } => {
-                    self.model.form = None;
-                    if close {
-                        window.close();
-                    }
-                }
+                Asked::Discard { close: true } => window.close(),
+                Asked::Discard { close: false } if self.model.saving() => {}
+                Asked::Discard { close: false } => self.model.form = None,
             }
         }
         self.follow(window);
@@ -258,6 +260,7 @@ impl Program for Passwords {
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
             Msg::Search(t) => self.model.search = t,
+            Msg::Pick(_) | Msg::Add if self.model.saving() => {}
             // The list is still there while something is typed.
             Msg::Pick(_) if self.model.form.as_ref().is_some_and(|f| f.touched) => self.discard(false, window),
             Msg::Pick(id) => {
@@ -281,7 +284,7 @@ impl Program for Passwords {
                         (false, true) => "Its note goes with it.",
                         (false, false) => "It cannot be brought back.",
                     };
-                    self.ask(&words, detail, "Remove", "Cancel", Asked::Remove(id), window);
+                    self.ask("Remove", [&words, detail, "Remove", "Cancel"], Asked::Remove(id), window);
                 }
             }
             Msg::Open => {

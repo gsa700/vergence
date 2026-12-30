@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vergence_dm::keys::Refusal;
@@ -16,6 +16,8 @@ pub enum News {
     Said(u32, FromService),
     /// Not connected, or no more.
     Down,
+    /// It hangs up at the first word, each time: it is from before an update.
+    Old,
     /// vdm's prompt to open the store is over; and what went wrong.
     Unlocked(Option<String>),
 }
@@ -34,34 +36,44 @@ impl Queue {
 }
 
 pub fn start(socket: PathBuf, news: Queue, waker: Waker) {
-    std::thread::spawn(move || {
-        let mut wait = 1;
-        let mut first = true;
-        loop {
-            let mut up = false;
-            let last = connection(&socket, |n| {
-                up = true;
-                news.push(n);
-                waker.wake();
-            });
-            if up || first {
-                news.push(News::Down);
-                waker.wake();
-            }
-            if last {
-                return;
-            }
-            // Soon at first (a service that starts again), then seldom: a
-            // window left open on a machine that has none is at rest.
-            wait = if up { 1 } else { (wait * 2).min(16) };
-            first = false;
-            std::thread::sleep(Duration::from_secs(wait));
+    std::thread::spawn(move || keep(&socket, &news, &|| waker.wake(), Duration::from_secs(1)));
+}
+
+/// Connects, again and again, `second` being a second but in a test.
+fn keep(socket: &Path, news: &Queue, wake: &dyn Fn(), second: Duration) {
+    let say = |n| {
+        news.push(n);
+        wake();
+    };
+    let (mut wait, mut mute, mut first) = (1, 0, true);
+    loop {
+        let (mut up, mut heard) = (false, false);
+        let last = connection(socket, |n| {
+            up = true;
+            heard |= matches!(n, News::Said(..));
+            say(n);
+        });
+        if up || first {
+            say(News::Down);
         }
-    });
+        if last {
+            return;
+        }
+        // Once may be one that was just being stopped.
+        mute = if up && !heard { mute + 1 } else { 0 };
+        if mute == 2 {
+            say(News::Old);
+        }
+        // Soon at first (a service that starts again), then seldom: a window left
+        // open on a machine that has none is at rest.
+        wait = if heard { 1 } else { (wait * 2).min(16) };
+        first = false;
+        std::thread::sleep(second * wait);
+    }
 }
 
 /// One connection, to its end. True: another would end the same way.
-fn connection(socket: &std::path::Path, mut tell: impl FnMut(News)) -> bool {
+fn connection(socket: &Path, mut tell: impl FnMut(News)) -> bool {
     let Ok(mut link) = Link::connect(socket) else { return false };
     let Ok(ours) = link.stream().try_clone() else { return false };
     // The window writes, and must not wait long for a service that hangs.
@@ -79,4 +91,34 @@ fn connection(socket: &std::path::Path, mut tell: impl FnMut(News)) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// The service from before hangs up on this window's first byte; the new
+    /// one, started later, is found.
+    #[test]
+    fn an_old_service_and_then_a_new_one() {
+        let socket = std::env::temp_dir().join(format!("vergence-passwords-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let news = Queue::default();
+        let (at, theirs) = (socket.clone(), news.clone());
+        let window = std::thread::spawn(move || keep(&at, &theirs, &|| {}, Duration::from_millis(1)));
+        for _ in 0..3 {
+            drop(listener.accept().unwrap());
+        }
+        let (stream, _) = listener.accept().unwrap();
+        let old = news.take().into_iter().filter(|n| matches!(n, News::Old)).count();
+        assert_eq!(old, 1, "said once");
+        // Another version yet: that is the end of it.
+        let mut stream = stream;
+        std::io::Write::write_all(&mut stream, &FromService::Hello(window::VERSION + 1).to_bytes(1)).unwrap();
+        window.join().unwrap();
+        assert!(news.take().iter().any(|n| matches!(n, News::Said(1, FromService::Hello(_)))));
+        let _ = std::fs::remove_file(&socket);
+    }
 }

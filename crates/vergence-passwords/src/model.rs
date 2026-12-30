@@ -64,6 +64,8 @@ impl Drop for Shown {
 /// An entry being written, a new one or one that is there.
 pub struct Form {
     pub id: Option<Id>,
+    /// When the entry was changed last, as the list had it.
+    changed: u64,
     pub kind: u16,
     pub name: String,
     pub place: String,
@@ -90,7 +92,8 @@ impl Drop for Form {
     }
 }
 
-#[derive(Debug, Clone)]
+/// No Debug: a password is in it.
+#[derive(Clone)]
 pub enum Typed {
     Kind(u16),
     Name(String),
@@ -111,6 +114,7 @@ impl Form {
     fn new() -> Form {
         let mut f = Form {
             id: None,
+            changed: 0,
             kind: kind::WEB,
             name: String::new(),
             place: String::new(),
@@ -189,6 +193,7 @@ impl Form {
         };
         let p = Put {
             id: self.id,
+            changed: self.changed,
             kind: self.kind,
             name: name.into(),
             place: self.place.trim().into(),
@@ -320,6 +325,11 @@ impl Model {
         self.unlocking || self.asked.values().any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp))
     }
 
+    /// A form's answer is on its way.
+    pub fn saving(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.saving)
+    }
+
     fn send(&mut self, m: &ToService, asked: Asked) -> u32 {
         // 0 is for what nobody asked for.
         self.numbers = self.numbers.checked_add(1).unwrap_or(1);
@@ -369,6 +379,7 @@ impl Model {
                     _ => String::new(),
                 };
             }
+            News::Old => self.page = Page::Old,
             News::Said(number, m) => self.said(number, m),
         }
     }
@@ -466,7 +477,11 @@ impl Model {
             Asked::Put => {
                 if let Some(f) = &mut self.form {
                     f.saving = false;
-                    f.error = words;
+                    f.error = if why == Refusal::Gone {
+                        "This entry was changed or removed meanwhile. Cancel, and edit it as it is now.".into()
+                    } else {
+                        words
+                    };
                 }
             }
             // It closed meanwhile, which is said on its own.
@@ -542,6 +557,7 @@ impl Model {
         let Some(e) = self.entry() else { return };
         let mut f = Form {
             id: Some(e.id),
+            changed: e.changed,
             kind: e.kind,
             name: e.name.clone(),
             place: e.place.clone(),

@@ -41,7 +41,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    if traced() {
+    if sys::traced() {
         return Err("a debugger is attached".into());
     }
     let (listener, vdm) = given().ok_or("vdm starts this, with its two sockets")?;
@@ -97,12 +97,6 @@ fn given() -> Option<(UnixListener, Channel)> {
     unsafe {
         Some((UnixListener::from_raw_fd(keys::LISTENER_FD), Channel::from(OwnedFd::from_raw_fd(keys::CHANNEL_FD))))
     }
-}
-
-/// Whether a debugger was there before we could refuse it (Linux).
-fn traced() -> bool {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status.lines().filter_map(|l| l.strip_prefix("TracerPid:")).any(|p| p.trim() != "0")
 }
 
 /// Everything out of swap, Argon2's working memory too. vdm raises the limit
@@ -189,22 +183,28 @@ impl Service {
             // SAFETY: pollfds we own, as many as we pass.
             unsafe { poll(fds.as_mut_ptr(), fds.len() as u64, wait) };
             // vdm first: a Close before anything a program asks.
+            let mut granted = Vec::new();
             loop {
                 match self.vdm.receive() {
+                    // Not before the desks have spoken: one may have locked.
+                    Ok(Some(Message::Granted(number))) => granted.push(number),
                     Ok(Some(m)) => self.vdm_said(m),
                     Ok(None) => break,
                     // vdm is gone, or not one we understand.
                     Err(_) => return self.close(),
                 }
             }
-            // Desks next: a lock before anything a program asks.
-            let mut ready: Vec<(RawFd, i16)> =
-                fds.iter().filter(|f| f.revents != 0).map(|f| (f.fd, f.revents)).collect();
-            ready.sort_by_key(|(fd, _)| !self.clients.get(fd).is_some_and(|c| c.desk));
-            for (fd, what) in ready {
-                if self.clients.contains_key(&fd) {
-                    self.client_ready(fd, what);
+            // Desks next: a lock before a yes, and before anything a program asks.
+            let ready = fds.iter().filter(|f| f.revents != 0).map(|f| (f.fd, f.revents));
+            let (desks, others): (Vec<(RawFd, i16)>, Vec<_>) =
+                ready.partition(|(fd, _)| self.clients.get(fd).is_some_and(|c| c.desk));
+            for ready in [desks, others] {
+                for (fd, what) in ready {
+                    if self.clients.contains_key(&fd) {
+                        self.client_ready(fd, what);
+                    }
                 }
+                granted.drain(..).for_each(|number| self.granted(number));
             }
             self.set_up_said();
             self.end_try();
@@ -261,7 +261,6 @@ impl Service {
                 self.say_closed();
             }
             Message::Looked { number, window } => self.looked(number, window),
-            Message::Granted(number) => self.granted(number),
             Message::Refused { number, why, wait } => {
                 // The line's last word came before this one, and says why.
                 self.set_up_said();

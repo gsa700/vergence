@@ -49,6 +49,16 @@ fn converse(socket: &str, first: &[ToVdm], answers: &[&str]) -> String {
                 let _ = proto::send_to_vdm(&mut s, &secret(a));
             }
             Ok(FromVdm::Prompt { text, .. }) => {
+                // Closed with Escape while the password is checked: vdm hears it first.
+                if answers.last() == Some(&"escape")
+                    && let Some(ToVdm::Answering(id)) = first.last()
+                {
+                    let mut s = UnixStream::connect(socket).unwrap();
+                    for m in [hello(Service::Elevate), ToVdm::Decline(*id)] {
+                        proto::send_to_vdm(&mut s, &m).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
                 let new = text.starts_with("New") || text.starts_with("Retype");
                 let a = if new { answers.last() } else { answers.first() };
                 let _ = proto::send_to_vdm(&mut s, &secret(a.unwrap_or(&"")));
@@ -184,17 +194,26 @@ fn window(words: &[&str]) -> std::io::Result<String> {
             link.say(1, &ToService::List(0))?;
             loop {
                 if let (1, FromService::Page { entries, .. }) = link.read()? {
-                    return Ok(entries.first().map_or([9; 16], |e| e.id));
+                    return Ok(entries.first().map_or(([9; 16], 0), |e| (e.id, e.changed)));
                 }
             }
         };
-        let (part, id) = (Part::Password, if matches!(*word, "show" | "copy") { first(&mut link)? } else { [0; 16] });
+        let named = word.strip_prefix("name=");
+        let there = named.is_some() || matches!(*word, "show" | "copy");
+        let (part, (id, changed)) = (Part::Password, if there { first(&mut link)? } else { ([0; 16], 0) });
         let m = match *word {
             "make" => ToService::SetUp(Purpose::Make),
             "change" => ToService::SetUp(Purpose::Change),
             "list" => ToService::List(0),
             "show" => ToService::Secret { id, part, purpose: Purpose::Show },
             "copy" => ToService::Secret { id, part, purpose: Purpose::Copy },
+            _ if named.is_some() => ToService::Put(Put {
+                id: Some(id),
+                changed,
+                kind: 1,
+                name: named.unwrap_or_default().into(),
+                ..Put::default()
+            }),
             // Backwards: what it is told is in its arguments, which others can read.
             word => ToService::Put(Put {
                 kind: 1,

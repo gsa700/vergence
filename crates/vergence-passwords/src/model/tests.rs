@@ -8,7 +8,7 @@ struct Bench {
 }
 
 fn entry(n: u8, kind: u16, name: &str) -> Entry {
-    Entry { id: [n; 16], kind, name: name.into(), has_password: true, ..Entry::default() }
+    Entry { id: [n; 16], kind, name: name.into(), changed: 7, has_password: true, ..Entry::default() }
 }
 
 impl Bench {
@@ -211,7 +211,8 @@ fn a_change_keeps_what_the_window_does_not_know() {
     b.m.typed(Typed::User("me".into()));
     b.m.save();
     let (_, ToService::Put(p)) = b.one() else { panic!() };
-    assert_eq!((p.id, p.password, p.note), (Some([1; 16]), Edit::Keep, Edit::Keep));
+    assert_eq!((p.id, p.changed, p.password, p.note), (Some([1; 16]), 7, Edit::Keep, Edit::Keep));
+    assert!(b.m.saving());
     // Shown first: it is there to be put right. Emptied, it goes.
     b.m.form = None;
     b.m.ask_secret(Purpose::Show);
@@ -300,6 +301,14 @@ fn no_service_an_old_one_and_not_this_window() {
     b.m.news(News::Up(ours));
     b.m.silent();
     assert_eq!(b.m.page(), Page::Old);
+    // One that hangs up at the first word.
+    let mut b = Bench::new();
+    b.m.news(News::Down);
+    b.m.news(News::Old);
+    b.m.news(News::Down);
+    assert_eq!(b.m.page(), Page::Old);
+    b.state(State::Closed);
+    assert_eq!(b.m.page(), Page::Store(State::Closed), "the new one is there");
     let mut b = Bench::new();
     b.m.silent();
     assert_eq!(b.m.page(), Page::Waiting, "it has said hello");

@@ -33,7 +33,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
 };
 use vergence_dm::proto::{self, Service, ToVdm};
-use vergence_dm::secret::Secret;
+use vergence_dm::secret::{Secret, Wiping};
 use vergence_scene::{Color, Point as ScenePoint, Rect as SceneRect, Scene};
 
 use crate::{
@@ -452,7 +452,7 @@ impl Server {
             recovery: e.page.as_ref().and_then(|p| p.key.clone()),
             yes: if e.page.is_some() { "Continue" } else { "Allow" },
             dots: e.field.as_ref().map_or(0, |f| f.chars()),
-            shown: e.field.as_ref().filter(|_| e.echo).map(|f| String::from_utf8_lossy(f.as_bytes()).into_owned()),
+            shown: e.field.as_ref().filter(|_| e.echo).map(|f| Wiping(f.as_bytes().to_vec())),
             message: e.message.clone(),
             waiting: e.waiting,
             paused,
@@ -506,6 +506,31 @@ impl Server {
     }
 }
 
+/// Words in lines that fit. One longer than a line is broken: a name's end has
+/// to be seen, or it could pass for another's.
+fn wrapped(words: &str, mut fits: impl FnMut(&str) -> bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in words.split_whitespace() {
+        if let Some(l) = lines.last_mut() {
+            let longer = format!("{l} {word}");
+            if fits(&longer) {
+                *l = longer;
+                continue;
+            }
+        }
+        let mut line = String::new();
+        for c in word.chars() {
+            line.push(c);
+            if line.chars().nth(1).is_some() && !fits(&line) {
+                line.pop();
+                lines.push(std::mem::replace(&mut line, c.to_string()));
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 /// What the panel shows, whole: the same again needs no new picture.
 #[derive(Hash)]
 struct Drawn {
@@ -515,9 +540,11 @@ struct Drawn {
     /// The recovery key, in the field's place.
     recovery: Option<proto::ShownKey>,
     yes: &'static str,
-    /// What is typed: how much of it, or itself where that is wanted.
+    /// What is typed: how much of it, or itself where that is wanted (a
+    /// recovery key, from its paper). Our copy is wiped; the picture of it goes
+    /// with the prompt.
     dots: usize,
-    shown: Option<String>,
+    shown: Option<Wiping>,
     message: Option<(String, bool)>,
     waiting: bool,
     paused: u64,
@@ -541,16 +568,7 @@ impl Drawn {
         let bold = fonts.face("sans-serif", 600, false).unwrap_or(face);
         // What is asked, wrapped to the panel.
         let pad = 22.0f32;
-        let mut lines: Vec<String> = Vec::new();
-        for word in what.split_whitespace() {
-            match lines.last_mut() {
-                Some(l) if fonts.layout(face, 13.5, &format!("{l} {word}")).1 <= W - 2.0 * pad => {
-                    l.push(' ');
-                    l.push_str(word);
-                }
-                _ => lines.push(word.to_string()),
-            }
-        }
+        let lines = wrapped(what, |t| fonts.layout(face, 13.5, t).1 <= W - 2.0 * pad);
         let what_top = 58.0f32;
         let field_top = what_top + lines.len() as f32 * 19.0 + 30.0;
         // The key takes the field's place, in two lines.
@@ -617,6 +635,7 @@ impl Drawn {
             );
             match shown {
                 Some(t) => {
+                    let t = std::str::from_utf8(t).unwrap_or_default();
                     let m = fonts.metrics(face, 14.0);
                     vergence_render::text(
                         &mut scene,
@@ -728,6 +747,14 @@ mod tests {
     /// Every page has its room. The prompt is in no screenshot, so this is
     /// where to see it: VERGENCE_PICTURES names a folder for the pictures.
     #[test]
+    fn long_words_are_broken() {
+        let fits = |t: &str| t.chars().count() <= 6;
+        assert_eq!(wrapped("a bc defghijklmnop q", fits), ["a bc", "defghi", "jklmno", "p q"]);
+        assert_eq!(wrapped("ab", |_| false), ["a", "b"]);
+        assert!(wrapped(" ", fits).is_empty());
+    }
+
+    #[test]
     fn pages_drawn() {
         let mut fonts = vergence_text::Fonts::system();
         let words = "Keep it on paper, away from this computer. It opens your passwords without your login password. \
@@ -744,7 +771,7 @@ mod tests {
         write.focus = 2;
         assert!(write.recovery.is_some());
         let mut back = page("Type your recovery key", "From the paper.", "Recovery key");
-        back.shown = Some(key.into());
+        back.shown = Some(Wiping(key.into()));
         for (name, mut p) in [("ask", ask), ("write", write), ("back", back)] {
             for light in [false, true] {
                 p.light = light;

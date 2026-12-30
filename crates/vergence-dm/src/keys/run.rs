@@ -476,8 +476,10 @@ pub fn deliver(channel: &Channel, uid: u32, typed: Option<Yes>, changed: bool) -
 pub const SET_UP_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// And one page of it. The server gives up a little sooner.
 const PAGE_LIMIT: Duration = Duration::from_secs(proto::PAGE_SECONDS + 30);
-/// How long the service may work at one thing: hardening, twice, on a slow machine.
-const WORK_LIMIT: Duration = Duration::from_secs(60);
+/// How long the service may work at one thing: hardening, twice, on a slow
+/// machine. Long, since what is given up here may still be done there; the
+/// server waits 150 seconds for the next page.
+const WORK_LIMIT: Duration = Duration::from_secs(140);
 /// How often the login password may be mistyped after it was right for PAM.
 const TRIES: usize = 5;
 

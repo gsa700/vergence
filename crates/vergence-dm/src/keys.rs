@@ -26,6 +26,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use vergence_protocol::sock;
+use window::Part;
 
 pub mod run;
 pub mod window;
@@ -150,11 +151,16 @@ pub enum Purpose {
     Make = 3,
     /// The store opened with the new login password from now on.
     Change = 4,
+    /// An entry under another name or address, with the secrets it has. Asked,
+    /// or a secret would soon be asked for under a name that is not its own.
+    Alter = 5,
 }
 
 impl Purpose {
     pub fn from_byte(b: u8) -> Option<Purpose> {
-        [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change].into_iter().find(|p| *p as u8 == b)
+        [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter]
+            .into_iter()
+            .find(|p| *p as u8 == b)
     }
 
     /// Set up in the prompt itself, over a line of its own.
@@ -170,6 +176,8 @@ pub struct Want {
     pub purpose: Purpose,
     /// The process at the other end of the connection that asked.
     pub process: u32,
+    /// What of the entry it is about; nothing where a store is made or changed.
+    pub part: Part,
     /// The entry's name, for the prompt; empty where there is none.
     pub name: String,
 }
@@ -241,9 +249,9 @@ pub enum Message {
         why: Refusal,
         wait: u16,
     },
-    /// The person said yes to a request that is set up in the prompt: the line
-    /// to the check's process, whose first word is a [Message::Yes] with the
-    /// login password alone. Its end is the end of it.
+    /// The person answered the prompt of a request that is set up there: the
+    /// line to the check's process. Its first word, once PAM has agreed, is a
+    /// [Message::Yes] with the login password alone. Its end is the end of it.
     Talk {
         number: u64,
         line: Channel,
@@ -403,7 +411,7 @@ impl Channel {
             Message::Want(w) => {
                 let name = cut(&w.name, WANT_NAME);
                 let (number, process) = (w.number.to_le_bytes(), w.process.to_le_bytes());
-                one(kind::WANT, &[&number, &process, &[w.purpose as u8], name.as_bytes()])
+                one(kind::WANT, &[&number, &process, &[w.purpose as u8, w.part as u8], name.as_bytes()])
             }
             Message::Drop(n) => one(kind::DROP, &[&n.to_le_bytes()]),
             Message::Typed(s) => self.send_secret(kind::TYPED, s),
@@ -494,11 +502,12 @@ fn parse(kind: u8, body: &[u8], beside: Option<OwnedFd>) -> Option<Message> {
         (kind::LOOK, b) if b.len() == 12 => {
             Some(Message::Look { number: number(&b[..8])?, process: u32::from_le_bytes(b[8..].try_into().ok()?) })
         }
-        (kind::WANT, b) if (13..=13 + WANT_NAME).contains(&b.len()) => Some(Message::Want(Want {
+        (kind::WANT, b) if (14..=14 + WANT_NAME).contains(&b.len()) => Some(Message::Want(Want {
             number: number(&b[..8])?,
             process: u32::from_le_bytes(b[8..12].try_into().ok()?),
             purpose: Purpose::from_byte(b[12])?,
-            name: std::str::from_utf8(&b[13..]).ok()?.to_string(),
+            part: Part::from_byte(b[13])?,
+            name: std::str::from_utf8(&b[14..]).ok()?.to_string(),
         })),
         (kind::DROP, n) => number(n).map(Message::Drop),
         (kind::TYPED, _) => secret().map(Message::Typed),
@@ -632,14 +641,16 @@ mod tests {
             said(Message::Granted(number));
             said(Message::Drop(number));
             said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
-            for purpose in [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change] {
-                said(Message::Want(Want { number, purpose, process: 7, name: "Example Shop é".into() }));
+            for purpose in [Purpose::Show, Purpose::Copy, Purpose::Make, Purpose::Change, Purpose::Alter] {
+                let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
+                said(Message::Want(Want { number, purpose, process: 7, part, name: "Example Shop é".into() }));
             }
         }
         [Message::Old, Message::Again, Message::Made, Message::Failed(Refusal::NotSaved)].into_iter().for_each(said);
         // A long name is cut at a character.
         let name = "é".repeat(WANT_NAME);
-        a.send(&Message::Want(Want { number: 1, purpose: Purpose::Show, process: 1, name })).unwrap();
+        let part = Part::Note;
+        a.send(&Message::Want(Want { number: 1, purpose: Purpose::Show, process: 1, part, name })).unwrap();
         assert!(matches!(b.receive(), Ok(Some(Message::Want(w))) if w.name == "é".repeat(WANT_NAME / 2)));
         // The line that goes with a yes works from the other side.
         let (ours, theirs) = channel().unwrap();

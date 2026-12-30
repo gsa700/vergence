@@ -43,9 +43,12 @@ scenario() {
     press Show; wait_for 5 has 'Hidden again in'
     began=$(date +%s); wait_for 40 lacks 'Hidden again in'; took=$(($(date +%s) - began))
     check "$(yes_if "[ $took -ge 27 ] && [ $took -le 33 ]")" "by itself after 30 seconds ($took)"
+    vctl focus "$(win)" >/dev/null; sleep 0.4
     press Show; wait_for 5 has 'Hidden again in'
+    press 'Copy Password'
+    check "$(yes_if "wait_for 5 has 'Copied.' && has 'button \"Hide\"'")" "copied while it is shown: said, and still shown"
     vctl minimize "$(win)" >/dev/null; sleep 0.6; vctl restore >/dev/null; sleep 0.6
-    check "$(yes_if "lacks 'Hidden again in'")" "minimized: hidden"
+    check "$(yes_if "lacks 'button \"Hide\"'")" "minimized: hidden"
 
     vctl focus "$(win)" >/dev/null; sleep 0.4
     press 'Copy Password'; wait_for 5 has 'Copied.'
@@ -64,7 +67,7 @@ scenario() {
     check "$(yes_if "has 'text field \"Name\" = \"library\"' && ! app_tree vergence-passwords | grep 'text field \"Password\"' | grep -q '= '")" "a new one: typed into, its password told to nobody"
     vctl key Escape >/dev/null; wait_for 5 has 'Discard the new entry?'
     check "$(yes_if "has 'Discard the new entry?'")" "Escape asks before what was typed goes"
-    press 'Keep editing' 'Discard the new entry'; sleep 0.5
+    press 'Keep editing' Discard; sleep 0.5
     press Save; wait_for 5 has 'Saved.'
     check "$(yes_if "asked 'put library' && has 'button \"library\"' && has 'Saved.'")" "saved, and chosen"
     press Edit; wait_for 5 has 'button "Replace Password"'
@@ -73,11 +76,15 @@ scenario() {
     press Cancel; wait_for 5 has 'button "Remove…"'
     press 'Remove…'; wait_for 5 has 'Remove “library”?'
     sleep 0.5; shot MEM-1 remove >/dev/null
-    press Remove 'Remove “library”'; wait_for 5 lacks 'button "library"'
+    check "$(yes_if "! vctl windows | grep -q library")" "its name in no window's title"
+    press Remove Remove; wait_for 5 lacks 'button "library"'
     check "$(yes_if "asked Remove && lacks 'button \"library\"'")" "removed, after a question"
 
     press Add; wait_for 5 has 'The password made for you'; vctl type 'lost' >/dev/null; sleep 0.4
+    press Cancel; wait_for 5 win Discard
+    check "$(yes_if "[ -n '$(win Discard)' ]")" "a question is up"
     store closed; wait_for 5 has 'Your passwords are closed'
+    check "$(yes_if "[ -z '$(win Discard)' ]")" "and goes with what it asked about"
     check "$(yes_if "has 'Your passwords are closed' && has 'was not saved' && lacks 'Example Bank'")" "it closes: nothing is left, and it says what was lost"
     sleep 0.3; picture Passwords closed >/dev/null
     store other; wait_for 5 has 'login password was changed'; sleep 0.3; picture Passwords other >/dev/null

@@ -15,8 +15,8 @@ struct Asked<W> {
     client: u64,
     /// The client's number for it.
     reply: u32,
-    what: W,
-    live: bool,
+    /// None once nobody waits for it: it may hold a secret.
+    what: Option<W>,
     until: Time,
 }
 
@@ -45,7 +45,7 @@ impl<W> Asked<W> {
     }
 
     fn end(&mut self) -> Ended {
-        self.live = false;
+        self.what = None;
         Ended { number: self.number, to: self.to() }
     }
 }
@@ -63,23 +63,23 @@ impl<W> Requests<W> {
             return None;
         }
         self.last = self.last.wrapping_add(1);
-        self.asked = Some(Asked { number: self.last, client: to.client, reply: to.reply, what, live: true, until });
+        self.asked = Some(Asked { number: self.last, client: to.client, reply: to.reply, what: Some(what), until });
         Some(self.last)
     }
 
     /// What that number asks for, while somebody waits for it.
     pub fn waiting(&self, number: u64) -> Option<&W> {
-        self.asked.as_ref().filter(|a| a.number == number && a.live).map(|a| &a.what)
+        self.asked.as_ref().filter(|a| a.number == number)?.what.as_ref()
     }
 
     /// vdm's yes: what to do and for whom, once.
     pub fn granted(&mut self, number: u64) -> Option<(To, W)> {
-        self.answered(number).filter(|a| a.live).map(|a| (a.to(), a.what))
+        self.answered(number).and_then(|a| Some((a.to(), a.what?)))
     }
 
     /// vdm's no: who is to be told.
     pub fn refused(&mut self, number: u64) -> Option<To> {
-        self.answered(number).filter(|a| a.live).map(|a| a.to())
+        self.answered(number).filter(|a| a.what.is_some()).map(|a| a.to())
     }
 
     fn answered(&mut self, number: u64) -> Option<Asked<W>> {
@@ -88,17 +88,17 @@ impl<W> Requests<W> {
 
     /// The connection is gone, or gives up what it asked for.
     pub fn given_up(&mut self, client: u64) -> Option<Ended> {
-        self.asked.as_mut().filter(|a| a.live && a.client == client).map(Asked::end)
+        self.asked.as_mut().filter(|a| a.what.is_some() && a.client == client).map(Asked::end)
     }
 
     /// The store is closed.
     pub fn close(&mut self) -> Option<Ended> {
-        self.asked.as_mut().filter(|a| a.live).map(Asked::end)
+        self.asked.as_mut().filter(|a| a.what.is_some()).map(Asked::end)
     }
 
     /// It waited too long: vdm did not answer.
     pub fn late(&mut self, now: Time) -> Option<Ended> {
-        self.asked.take_if(|a| now >= a.until).filter(|a| a.live).map(|mut a| a.end())
+        self.asked.take_if(|a| now >= a.until).filter(|a| a.what.is_some()).map(|mut a| a.end())
     }
 
     /// When to look at [Requests::late] again.
@@ -146,7 +146,7 @@ mod tests {
         assert!(r.granted(n).is_none());
     }
 
-    /// Every order of eight events, against the plain rule: a secret goes out
+    /// Every order of seven events, against the plain rule: a secret goes out
     /// only for a yes to the newest request, made and not given up since.
     #[test]
     fn in_every_order() {

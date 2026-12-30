@@ -39,6 +39,8 @@ pub enum What {
         name: String,
     },
     SetUp(Purpose),
+    /// An entry's new name or address, where its secrets stay.
+    Put(Put),
 }
 
 pub struct Client {
@@ -163,7 +165,17 @@ fn line(e: &vergence_keys::Entry) -> Entry {
     }
 }
 
+/// The entry as the window saw it when it made this change: gone, or changed
+/// since, it is not that one.
+fn meant<'a>(store: &'a Store, id: &Id, p: &Put) -> Option<&'a vergence_keys::Entry> {
+    store.entries().iter().find(|e| e.id == *id && e.time(tag::CHANGED).unwrap_or(0) == p.changed)
+}
+
 fn put(store: &mut Store, p: &Put) -> Result<Id, Error> {
+    let old = match &p.id {
+        Some(id) => Some(line(meant(store, id, p).ok_or(Error::Missing)?).fitted()),
+        None => None,
+    };
     let id = match p.id {
         Some(id) if store.set_kind(&id, p.kind)? => id,
         Some(_) => return Err(Error::Missing),
@@ -174,8 +186,15 @@ fn put(store: &mut Store, p: &Put) -> Result<Id, Error> {
         }
     };
     store.set(&id, tag::CHANGED, &seconds())?;
-    for (t, text) in [(tag::NAME, &p.name), (tag::PLACE, &p.place), (tag::USER, &p.user)] {
-        if text.is_empty() {
+    let had = |f: fn(&Entry) -> &String| old.as_ref().map(f);
+    for (t, text, had) in [
+        (tag::NAME, &p.name, had(|e| &e.name)),
+        (tag::PLACE, &p.place, had(|e| &e.place)),
+        (tag::USER, &p.user, had(|e| &e.user)),
+    ] {
+        if had == Some(text) {
+            // As the window was told it, which may be cut short: the whole stays.
+        } else if text.is_empty() {
             store.clear(&id, t)?;
         } else {
             store.set(&id, t, text.as_bytes())?;
@@ -328,7 +347,7 @@ impl Service {
             (m, Check::Yes) => {
                 let said = match m {
                     ToService::List(from) => self.list(from),
-                    ToService::Put(p) => self.change(|s| put(s, &p)).map(|id| Some(FromService::Done(Some(id)))),
+                    ToService::Put(p) => self.put(to, process, p),
                     ToService::Remove(id) => {
                         let removed = |s: &mut Store| if s.remove(&id)? { Ok(()) } else { Err(Error::Missing) };
                         self.change(removed).map(|()| Some(FromService::Done(None)))
@@ -421,12 +440,34 @@ impl Service {
             return Err(Refusal::Gone);
         }
         let name = entry.text(tag::NAME).unwrap_or_default().to_string();
-        self.want(to, process, purpose, name.clone(), What::Secret { id, part, name }, REQUEST)
+        self.want(to, process, purpose, (part, name.clone()), What::Secret { id, part, name }, REQUEST)
+    }
+
+    /// A change takes no yes, but for one: a secret under another name or
+    /// address. The prompt names an entry by its name, and that has to be the
+    /// one the person gave it, whatever program speaks for the window.
+    fn put(&mut self, to: To, process: Option<u32>, p: Put) -> Result<Option<FromService>, Refusal> {
+        if let Some(id) = &p.id {
+            let entry = meant(self.open_store()?, id, &p).ok_or(Refusal::Gone)?;
+            let stays = |edit: &Edit, t| *edit == Edit::Keep && entry.has(t);
+            let part = match (stays(&p.password, tag::PASSWORD), stays(&p.note, tag::NOTE)) {
+                (true, true) => Some(Part::Both),
+                (true, false) => Some(Part::Password),
+                (false, true) => Some(Part::Note),
+                (false, false) => None,
+            };
+            let old = line(entry).fitted();
+            if let Some(part) = part.filter(|_| (&old.name, &old.place) != (&p.name, &p.place)) {
+                let name = entry.text(tag::NAME).unwrap_or_default().to_string();
+                return self.want(to, process, Purpose::Alter, (part, name), What::Put(p), REQUEST);
+            }
+        }
+        self.change(|s| put(s, &p)).map(|id| Some(FromService::Done(Some(id))))
     }
 
     fn ask_set_up(&mut self, to: To, process: Option<u32>, purpose: Purpose) -> Result<Option<FromService>, Refusal> {
         self.may_set_up(purpose)?;
-        self.want(to, process, purpose, String::new(), What::SetUp(purpose), SET_UP)
+        self.want(to, process, purpose, (Part::Password, String::new()), What::SetUp(purpose), SET_UP)
     }
 
     /// Whether there is something to make or change now, with someone at the desk.
@@ -444,13 +485,13 @@ impl Service {
         to: To,
         process: Option<u32>,
         purpose: Purpose,
-        name: String,
+        (part, name): (Part, String),
         what: What,
         most: u64,
     ) -> Result<Option<FromService>, Refusal> {
         let process = process.ok_or(Refusal::NotHere)?;
         let number = self.requests.ask(to, what, now() + most).ok_or(Refusal::Busy)?;
-        if self.vdm.send(&Message::Want(Want { number, purpose, process, name })).is_err() {
+        if self.vdm.send(&Message::Want(Want { number, purpose, process, part, name })).is_err() {
             let _ = self.requests.refused(number);
             return Err(Refusal::Trouble);
         }
@@ -469,6 +510,7 @@ impl Service {
         let answer = match what {
             What::SetUp(_) => Ok(FromService::Done(None)),
             What::Secret { id, part, name } => self.secret(&id, part, &name),
+            What::Put(p) => self.change(|s| put(s, &p)).map(|id| FromService::Done(Some(id))),
         };
         self.answer(to, &answer.unwrap_or_else(|why| FromService::Refused { why, wait: 0 }));
     }

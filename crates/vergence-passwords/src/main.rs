@@ -8,7 +8,7 @@ fn main() {
     // The file is one others may run and not read, so the kernel lets nobody of
     // the same user attach. One that was there from the start is the exception.
     vergence_dm::sys::no_core_files();
-    if !vergence_dm::sys::no_debugger() || vergence_passwords::traced() {
+    if !vergence_dm::sys::no_debugger() || vergence_dm::sys::traced() {
         eprintln!("vergence-passwords: another program watches this one: not started");
         std::process::exit(1);
     }

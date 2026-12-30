@@ -71,6 +71,9 @@ pub enum Edit {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Put {
     pub id: Option<Id>,
+    /// When the entry was changed last, as the list had it: one that has been
+    /// changed since is not written over. 0 for a new one.
+    pub changed: u64,
     pub kind: u16,
     pub name: String,
     pub place: String,
@@ -87,6 +90,12 @@ pub enum Part {
     Note = 2,
     /// Both, for Show.
     Both = 3,
+}
+
+impl Part {
+    pub fn from_byte(b: u8) -> Option<Part> {
+        [Part::Password, Part::Note, Part::Both].into_iter().find(|p| *p as u8 == b)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,8 +300,9 @@ impl ToService {
             ToService::Put(p) => {
                 let edit = |e: &Edit| if let Edit::Set(b) = e { b.len() } else { 0 };
                 let text = p.name.len() + p.place.len() + p.user.len();
-                let mut w = Writer::new(3, number, 40 + text + edit(&p.password) + edit(&p.note));
+                let mut w = Writer::new(3, number, 48 + text + edit(&p.password) + edit(&p.note));
                 w.raw(&p.id.unwrap_or_default());
+                w.raw(&p.changed.to_le_bytes());
                 w.raw(&p.kind.to_le_bytes());
                 for t in [&p.name, &p.place, &p.user] {
                     w.bytes(t.as_bytes());
@@ -330,6 +340,7 @@ impl ToService {
             2 => ToService::List(u32::from_le_bytes(r.array()?)),
             3 => ToService::Put(Put {
                 id: some(r.array()?),
+                changed: u64::from_le_bytes(r.array()?),
                 kind: u16::from_le_bytes(r.array()?),
                 name: r.text(NAME_MOST)?,
                 place: r.text(PLACE_MOST)?,
@@ -340,14 +351,14 @@ impl ToService {
             4 => ToService::Remove(r.array()?),
             5 => {
                 let id = r.array()?;
-                let part = match r.byte()? {
-                    1 => Part::Password,
-                    2 => Part::Note,
-                    3 => Part::Both,
-                    _ => return Err(Bad::Kind),
+                let part = Part::from_byte(r.byte()?).ok_or(Bad::Kind)?;
+                // A note is read in the window, not copied: a copy is one secret.
+                let fits = |p: &Purpose| match p {
+                    Purpose::Show => true,
+                    Purpose::Copy => part == Part::Password,
+                    _ => false,
                 };
-                let purpose = Purpose::from_byte(r.byte()?).filter(|p| !p.sets_up()).ok_or(Bad::Kind)?;
-                ToService::Secret { id, part, purpose }
+                ToService::Secret { id, part, purpose: Purpose::from_byte(r.byte()?).filter(fits).ok_or(Bad::Kind)? }
             }
             6 => ToService::SetUp(Purpose::from_byte(r.byte()?).filter(|p| p.sets_up()).ok_or(Bad::Kind)?),
             7 => ToService::Cancel,
@@ -543,6 +554,7 @@ mod tests {
     fn put() -> Put {
         Put {
             id: Some([3; 16]),
+            changed: 1_800_000_000,
             kind: 1,
             name: "Example Shop".into(),
             place: "https://shop.example".into(),

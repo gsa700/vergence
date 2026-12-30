@@ -177,15 +177,16 @@ fn entry(m: &Model, e: &Entry, t: &Theme) -> Vec<E> {
     ];
     // One line of news, in its place whether there is any or not.
     let said = match shown {
-        Some(s) => {
+        // What has just happened says more than the seconds left.
+        Some(s) if m.note.is_empty() && !m.asking() => {
             let left = s.until.saturating_duration_since(Instant::now()).as_secs_f32().round().max(1.0);
             format!("Hidden again in {left} {}.", if left == 1.0 { "second" } else { "seconds" })
         }
-        None if m.asking() => "Waiting for your answer…".into(),
-        None if m.note.is_empty() && m.read_only => {
+        _ if m.asking() => "Waiting for your answer…".into(),
+        _ if m.note.is_empty() && m.read_only => {
             "A newer version wrote this file: it can be read here, and not changed.".into()
         }
-        None => m.note.clone(),
+        _ => m.note.clone(),
     };
     all.push(small(&said));
     if e.has_note {
@@ -221,10 +222,10 @@ fn form(f: &Form, t: &Theme) -> Vec<E> {
     // Another version's kind stays what it is.
     let chosen = KINDS.iter().position(|(k, _)| *k == f.kind);
     let kinds = choice(KINDS.map(|(_, n)| n.to_string()).to_vec(), chosen, |i| Msg::Form(Typed::Kind(KINDS[i].0)));
-    let mut first = text("Name", &f.name, Typed::Name);
-    if f.id.is_none() {
-        first = first.autofocus();
-    }
+    // Another field in a new entry than in one that is changed, so that it
+    // takes the keyboard where the one follows the other.
+    let first = text("Name", &f.name, Typed::Name);
+    let first = if f.id.is_none() { first.key(1).autofocus() } else { first.key(2) };
     let password = match &f.password {
         Some(p) => line(
             "Password",
@@ -286,7 +287,10 @@ fn form(f: &Form, t: &Theme) -> Vec<E> {
             ],
         ));
     }
-    let said = if f.error.is_empty() {
+    let said = if f.saving {
+        // At once, unless the prompt asks: a kept secret under another name.
+        small("Another name or address for a saved password is asked about first.")
+    } else if f.error.is_empty() {
         small("If the screen locks before you save, what you typed here is lost.")
     } else {
         label(f.error.clone()).color(t.red).wrap().width(Length::FILL)

@@ -373,11 +373,21 @@ fn entries_put_changed_and_removed() {
     assert_eq!((e.id, e.name.as_str(), e.user.as_str()), (id, "Example Shop", "someone"));
     assert!(e.has_password && !e.has_note && e.made > 0 && e.changed >= e.made && e.used == 0);
     // Changed without its password being known; the kind too.
-    let p =
-        Put { id: Some(id), kind: 2, name: "Shop".into(), note: Edit::Set(Wiping(b"n".to_vec())), ..Put::default() };
+    let p = Put {
+        id: Some(id),
+        changed: e.changed,
+        kind: 2,
+        user: "another".into(),
+        password: Edit::Keep,
+        note: Edit::Set(Wiping(b"n".to_vec())),
+        ..shop("")
+    };
     assert_eq!(ask(&mut w, 1, ToService::Put(p)), FromService::Done(Some(id)));
     let e = &list(&mut w)[0];
-    assert_eq!((e.kind, e.name.as_str(), e.place.as_str(), e.has_password, e.has_note), (2, "Shop", "", true, true));
+    assert_eq!((e.kind, e.user.as_str(), e.has_password, e.has_note), (2, "another", true, true));
+    // From a list that is not the store's any more: not written over.
+    let old = Put { id: Some(id), changed: e.changed - 1, ..shop("x") };
+    assert_eq!(ask(&mut w, 2, ToService::Put(old)), refused(Refusal::Gone));
     let nobody = Put { id: Some([1; 16]), ..shop("x") };
     assert_eq!(ask(&mut w, 2, ToService::Put(nobody)), refused(Refusal::Gone));
     assert_eq!(ask(&mut w, 3, ToService::Remove(id)), FromService::Done(None));
@@ -390,6 +400,62 @@ fn entries_put_changed_and_removed() {
     assert_eq!(w.read().unwrap(), (0, FromService::State { state: State::Closed, read_only: false }));
     assert_eq!(ask(&mut w, 5, ToService::List(0)), refused(Refusal::Closed));
     assert_eq!(ask(&mut w, 6, ToService::Put(shop("x"))), refused(Refusal::Closed));
+}
+
+fn changed(w: &mut Link, id: [u8; 16]) -> u64 {
+    list(w).iter().find(|e| e.id == id).unwrap().changed
+}
+
+/// Else a program that speaks for the window could have the bank's password
+/// asked for as another's.
+#[test]
+fn a_secret_under_another_name_takes_a_yes() {
+    let s = Service::start(Some(QUICK));
+    let (_desk, mut w) = s.open();
+    let id = add(&mut w, Put { note: Edit::Set(Wiping(b"n".to_vec())), ..shop("the secret") });
+    let at = changed(&mut w, id);
+    let kept = Put { id: Some(id), changed: at, password: Edit::Keep, ..shop("") };
+    for (n, name, place) in [(1, "Newsletter", "https://shop.example"), (2, "Example Shop", "https://else.example")] {
+        w.say(n, &ToService::Put(Put { name: name.into(), place: place.into(), ..kept.clone() })).unwrap();
+        let want = s.want();
+        assert_eq!((want.purpose, want.part, want.name.as_str()), (Purpose::Alter, Part::Both, "Example Shop"));
+        s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Declined, wait: 0 }).unwrap();
+        assert_eq!(w.read().unwrap(), (n, refused(Refusal::Declined)));
+        assert_eq!(list(&mut w)[0].name, "Example Shop");
+    }
+    // The password another, and the note still there: the same.
+    w.say(3, &ToService::Put(Put { name: "Newsletter".into(), changed: at, id: Some(id), ..shop("x") })).unwrap();
+    let want = s.want();
+    assert_eq!((want.purpose, want.part), (Purpose::Alter, Part::Note));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(w.read().unwrap(), (3, FromService::Done(Some(id))));
+    assert_eq!(list(&mut w)[0].name, "Newsletter");
+    // Another user name, or nothing left of it: no question.
+    let at = changed(&mut w, id);
+    let p = Put { user: "me".into(), name: "Newsletter".into(), changed: at, ..kept.clone() };
+    assert_eq!(ask(&mut w, 4, ToService::Put(p)), FromService::Done(Some(id)));
+    let at = changed(&mut w, id);
+    let p = Put { name: "New".into(), changed: at, id: Some(id), note: Edit::Clear, ..shop("y") };
+    assert_eq!(ask(&mut w, 5, ToService::Put(p)), FromService::Done(Some(id)));
+    assert!(s.vdm().receive().unwrap().is_none());
+}
+
+#[test]
+fn a_yes_that_comes_with_the_lock_gives_nothing() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    let id = add(&mut w, shop("the secret"));
+    w.say(1, &SHOW(id)).unwrap();
+    let want = s.want();
+    let pid = s.child.id() as c_int;
+    // Both are there when it looks.
+    // SAFETY: a child of ours, not waited for yet.
+    unsafe { kill(pid, SIGSTOP) };
+    std::thread::sleep(Duration::from_millis(100));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    unsafe { kill(pid, SIGCONT) };
+    assert_eq!(w.read().unwrap(), (1, refused(Refusal::Closed)));
 }
 
 #[test]
@@ -418,10 +484,11 @@ fn a_secret_takes_a_yes_each_time() {
     s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Declined, wait: 10 }).unwrap();
     assert_eq!(w.read().unwrap(), (3, FromService::Refused { why: Refusal::Declined, wait: 10 }));
     s.vdm().send(&Message::Granted(want.number)).unwrap();
-    // Renamed while the prompt named it: not what the person said yes to.
+    // Renamed while the prompt named it (under a new password, which takes no
+    // yes): not what the person said yes to.
     w.say(4, &SHOW(id)).unwrap();
     let want = s.want();
-    let renamed = Put { id: Some(id), name: "Another".into(), password: Edit::Keep, ..shop("") };
+    let renamed = Put { id: Some(id), changed: changed(&mut other, id), name: "Another".into(), ..shop("new") };
     assert_eq!(ask(&mut other, 5, ToService::Put(renamed)), FromService::Done(Some(id)));
     s.vdm().send(&Message::Granted(want.number)).unwrap();
     assert_eq!(w.read().unwrap(), (4, refused(Refusal::Gone)));
@@ -522,6 +589,11 @@ fn a_window_that_does_not_read() {
     let start = Instant::now();
     assert_eq!(list(&mut w).len(), 300);
     assert!(start.elapsed() < Duration::from_secs(2));
+    // And after half a minute it is let go.
+    std::thread::sleep(Duration::from_secs(31));
+    idle.stream().set_nonblocking(false).unwrap();
+    while idle.read().is_ok() {}
+    assert_eq!(list(&mut w).len(), 300);
 }
 
 #[test]
