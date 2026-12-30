@@ -19,7 +19,7 @@ use vergence_protocol::sock;
 
 /// Never a version of the display server's words.
 pub const MARK: u8 = 0x57;
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 /// The longest message, kind and all.
 pub const MOST: usize = 64 << 10;
 /// How much of the list goes in one message, about.
@@ -172,6 +172,8 @@ pub enum FromService {
     State {
         state: State,
         read_only: bool,
+        /// It is an older one than was open here last, which nobody asked for.
+        older: bool,
     },
     Page {
         /// Another at every change of the store: a list whose pages differ in
@@ -520,9 +522,9 @@ impl FromService {
                 w.raw(&[*v]);
                 w.done()
             }
-            FromService::State { state, read_only } => {
-                let mut w = Writer::new(2, number, 2);
-                w.raw(&[*state as u8, u8::from(*read_only)]);
+            FromService::State { state, read_only, older } => {
+                let mut w = Writer::new(2, number, 3);
+                w.raw(&[*state as u8, u8::from(*read_only), u8::from(*older)]);
                 w.done()
             }
             FromService::Sealed { of, bytes } => {
@@ -594,7 +596,11 @@ impl FromService {
         let (kind, number) = (r.byte()?, u32::from_le_bytes(r.array()?));
         let m = match kind {
             1 => FromService::Hello(r.byte()?),
-            2 => FromService::State { state: State::from_byte(r.byte()?).ok_or(Bad::Kind)?, read_only: r.flag()? },
+            2 => FromService::State {
+                state: State::from_byte(r.byte()?).ok_or(Bad::Kind)?,
+                read_only: r.flag()?,
+                older: r.flag()?,
+            },
             3 => {
                 let counter = u64::from_le_bytes(r.array()?);
                 let (from, of) = (u32::from_le_bytes(r.array()?), u32::from_le_bytes(r.array()?));
@@ -815,7 +821,7 @@ mod tests {
     fn answers() -> Vec<FromService> {
         vec![
             FromService::Hello(1),
-            FromService::State { state: State::Open, read_only: true },
+            FromService::State { state: State::Open, read_only: true, older: false },
             FromService::Page { counter: 5, from: 1, of: 3, backed_up: (9, 2), entries: vec![entry(1), entry(2)] },
             FromService::Done(None),
             FromService::Done(Some([4; 16])),

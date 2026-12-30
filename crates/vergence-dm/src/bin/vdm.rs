@@ -2901,7 +2901,13 @@ fn main() {
                         let id = vergence_dm::elevate::random_id();
                         let action = vergence_dm::elevate::Action::Keys { purpose: w.purpose, about: w.about };
                         let who = vergence_dm::elevate::program_shown(w.process);
-                        let ask = FromVdm::Ask { id, what: action.describe(), who: who.clone() };
+                        let what = action.describe();
+                        // It would be cut, and the person would say yes to half of it.
+                        if what.len() > proto::MAX_TEXT {
+                            no(Refusal::TooBig, 0);
+                            continue;
+                        }
+                        let ask = FromVdm::Ask { id, what, who: who.clone() };
                         if tell_servers(&mut sessions, uid, &ask) {
                             log(&format!("elevation: {who} asks for {} ({})", action.name(), person.name));
                             elevations.push(Elevation {

@@ -94,7 +94,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
         let now = *state.lock().unwrap();
         if told.is_some_and(|t| t != now) {
             told = Some(now);
-            let _ = c.write_all(&FromService::State { state: now, read_only: false }.to_bytes(0));
+            let _ = c.write_all(&FromService::State { state: now, read_only: false, older: false }.to_bytes(0));
         }
         let body = match incoming.read(&mut WithFiles { from: &c, files: &mut files }) {
             Ok(Some(b)) => b,
@@ -115,7 +115,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
             ToService::Hello(_) => {
                 told = Some(now);
                 let _ = c.write_all(&FromService::Hello(window::VERSION).to_bytes(n));
-                FromService::State { state: now, read_only: false }
+                FromService::State { state: now, read_only: false, older: false }
             }
             ToService::List(from) => FromService::Page {
                 counter,

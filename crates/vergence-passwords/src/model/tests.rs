@@ -30,7 +30,7 @@ impl Bench {
     }
 
     fn state(&mut self, state: State) {
-        self.m.news(News::Said(0, FromService::State { state, read_only: false }));
+        self.m.news(News::Said(0, FromService::State { state, read_only: false, older: false }));
     }
 
     /// What the window has asked, all of it.
@@ -243,6 +243,48 @@ fn a_change_keeps_what_the_window_does_not_know() {
     b.m.typed(Typed::Password(long));
     b.m.save();
     assert!(b.heard().is_empty() && b.m.form.as_ref().unwrap().error.contains("password"));
+}
+
+/// Shown and then edited: what nobody touched goes when its time is up.
+#[test]
+fn what_was_shown_does_not_stay_in_the_form() {
+    let late = || Instant::now() + SHOWN + Duration::from_secs(1);
+    let form = |b: &Bench| {
+        let f = b.m.form.as_ref().unwrap();
+        (f.password.clone(), f.note.as_ref().map(|n| n.borrow().text()))
+    };
+    let mut b = Bench::open(&two());
+    b.m.pick([1; 16]);
+    for touch in [None, Some(Typed::User("me".into())), Some(Typed::Note), Some(Typed::Password("new".into()))] {
+        b.m.ask_secret(Purpose::Show);
+        let (n, _) = b.one();
+        b.says(n, secret("p", "n"));
+        b.list(&two());
+        b.m.edit();
+        assert!(b.m.shown_until().is_some());
+        b.m.tick(Instant::now());
+        assert_eq!(form(&b), (Some("p".into()), Some("n".into())));
+        let typed = touch.clone();
+        touch.into_iter().for_each(|t| b.m.typed(t));
+        b.m.tick(late());
+        let left = match typed {
+            Some(Typed::Note) => (None, Some("n".into())),
+            Some(Typed::Password(_)) => (Some("new".into()), None),
+            _ => (None, None),
+        };
+        assert_eq!(form(&b), left);
+        assert!(b.m.shown_until().is_none());
+        b.m.form = None;
+    }
+}
+
+#[test]
+fn an_older_store_is_said_to_be_one() {
+    let mut b = Bench::open(&two());
+    b.state(State::Closed);
+    b.m.news(News::Said(0, FromService::State { state: State::Open, read_only: false, older: true }));
+    b.list(&two());
+    assert_eq!(b.m.note, PUT_BACK);
 }
 
 #[test]

@@ -137,7 +137,7 @@ impl Service {
         assert_eq!(process, std::process::id());
         self.vdm().send(&Message::Looked { number, window: true }).unwrap();
         assert_eq!(w.read().unwrap(), (0, FromService::Hello(VERSION)));
-        let (0, FromService::State { state, read_only: false }) = w.read().unwrap() else { panic!() };
+        let (0, FromService::State { state, read_only: false, .. }) = w.read().unwrap() else { panic!() };
         (w, state)
     }
 
@@ -396,7 +396,7 @@ fn entries_put_changed_and_removed() {
     assert!(s.vdm().receive().unwrap().is_none(), "none of this asks the person");
     s.vdm().send(&Message::Close).unwrap();
     assert!(matches!(s.hear(), Message::Closed));
-    assert_eq!(w.read().unwrap(), (0, FromService::State { state: State::Closed, read_only: false }));
+    assert_eq!(w.read().unwrap(), (0, FromService::State { state: State::Closed, read_only: false, older: false }));
     assert_eq!(ask(&mut w, 5, ToService::List(0)), refused(Refusal::Closed));
     assert_eq!(ask(&mut w, 6, ToService::Put(shop("x"))), refused(Refusal::Closed));
 }
@@ -697,7 +697,7 @@ fn a_store_made_in_the_prompt() {
     s.until(State::Open);
     let mut said = [w.read().unwrap(), w.read().unwrap()];
     said.sort_by_key(|(n, _)| *n);
-    let open = FromService::State { state: State::Open, read_only: false };
+    let open = FromService::State { state: State::Open, read_only: false, older: false };
     assert_eq!(said, [(0, open), (5, FromService::Done(None))]);
     add(&mut w, shop("kept"));
     assert_eq!(ask(&mut w, 6, ToService::SetUp(Purpose::Make)), refused(Refusal::Exists));

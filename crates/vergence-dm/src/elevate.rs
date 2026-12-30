@@ -329,7 +329,7 @@ impl Action {
             Action::Keys { purpose, about } => {
                 // The person's own words, but a program could have put them there.
                 let quoted = |t: &str, none: &str| {
-                    let t = entry_shown(t);
+                    let t = if t.contains("://") { address_shown(t) } else { entry_shown(t) };
                     if t.trim().is_empty() { none.into() } else { format!("\u{201c}{t}\u{201d}") }
                 };
                 let mut entry = quoted(&about.name, "an entry without a name");
@@ -509,6 +509,34 @@ fn moment(secs: u64) -> Option<String> {
 /// tells entries apart has to compare these: two long names can shorten to one.
 pub fn entry_shown(text: &str) -> String {
     shortened(&shown_name(crate::keys::cut(text, crate::keys::WANT_NAME)), 60)
+}
+
+/// The longest computer's name shown, with what stands before it.
+pub const HOST_MOST: usize = 200;
+
+/// An address up to the end of the computer's name.
+pub fn host_of(address: &str) -> &str {
+    let from = address.find("://").map_or(0, |i| i + 3);
+    let end = address[from..].find(['/', '?', '#', '\\']).map_or(address.len(), |i| from + i);
+    &address[..end]
+}
+
+/// An address as the prompt shows it: where it goes to is never what is left out.
+fn address_shown(address: &str) -> String {
+    let host = host_of(address);
+    let all = shown_name(crate::keys::cut(address, crate::keys::WANT_NAME));
+    if all.chars().count() <= 60 || host.len() > HOST_MOST {
+        return shortened(&all, 60);
+    }
+    let whole = host.len() == address.len();
+    let host = shown_name(host);
+    if whole {
+        return host;
+    }
+    // The end of it says which page, where there is room for that.
+    let room = 60usize.saturating_sub(host.chars().count() + 2);
+    let end: String = all.chars().skip(all.chars().count() - room).collect();
+    format!("{host}/\u{2026}{end}")
 }
 
 /// A character that is invisible, reorders text or breaks lines in a prompt.
@@ -792,6 +820,16 @@ mod tests {
             says(Purpose::Alter, &new),
             "Change \u{201c}a\u{201d}: the name to \u{201c}b\u{201d}, the user name to nothing. It keeps its password and note"
         );
+        // Where it goes to is said whole, however long the rest is.
+        let host = format!("https://{}example.org", "a.".repeat(60));
+        let long = format!("{host}/{}?id=7", "x".repeat(400));
+        let said = says(Purpose::Alter, &About { name: "a".into(), new: [None, Some(long), None], ..About::default() });
+        assert!(said.contains(&format!("\u{201c}{host}/\u{2026}")) && said.len() < crate::proto::MAX_TEXT, "{said}");
+        assert_eq!(address_shown("https://example.org/a"), "https://example.org/a");
+        let page = address_shown(&format!("https://example.org/{}/sign-in", "x".repeat(80)));
+        assert!(page.starts_with("https://example.org/\u{2026}x") && page.ends_with("/sign-in"), "{page}");
+        assert_eq!(address_shown(&host), host);
+        assert_eq!(host_of("https://bank.example@other.example?x/y"), "https://bank.example@other.example");
         assert!(keys(Purpose::Show, " ").describe().ends_with("an entry without a name"));
         assert!(keys(Purpose::Show, &"x".repeat(256)).describe().chars().count() < 90);
         let back = |at| says(Purpose::Back, &About { at, ..About::default() });

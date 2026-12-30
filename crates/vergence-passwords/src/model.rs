@@ -172,6 +172,10 @@ pub struct Form {
     pub password: Option<String>,
     pub note: Option<TextDoc>,
     had: (bool, bool),
+    /// The password and the note were shown when this was begun, and were not
+    /// touched since: they go when what is shown would have gone.
+    shown: (bool, bool),
+    until: Option<Instant>,
     pub recipe: Recipe,
     /// The password is one made here, and made again as the recipe changes.
     pub made: bool,
@@ -220,6 +224,8 @@ impl Form {
             password: None,
             note: Some(note("")),
             had: (false, false),
+            shown: (false, false),
+            until: None,
             recipe: Recipe::default(),
             made: false,
             saving: false,
@@ -230,9 +236,24 @@ impl Form {
         f
     }
 
+    /// What was only shown goes back to being as it was.
+    fn hide(&mut self) {
+        self.until = None;
+        if std::mem::take(&mut self.shown.0) {
+            self.password.iter_mut().for_each(wipe);
+            self.password = None;
+        }
+        if std::mem::take(&mut self.shown.1)
+            && let Some(note) = self.note.take()
+        {
+            note.borrow_mut().set_text("");
+        }
+    }
+
     fn make(&mut self) {
         match made::password(&self.recipe) {
             Some(p) => {
+                self.shown.0 = false;
                 self.password.iter_mut().for_each(wipe);
                 self.password = Some(p);
                 self.made = true;
@@ -254,8 +275,9 @@ impl Form {
                 self.password.iter_mut().for_each(wipe);
                 self.password = Some(t);
                 self.made = false;
+                self.shown.0 = false;
             }
-            Typed::Note => {}
+            Typed::Note => self.shown.1 = false,
             Typed::Make => self.make(),
             Typed::ReplaceNote => self.note = Some(note("")),
             Typed::Length(n) => recipe.length = n,
@@ -641,7 +663,7 @@ impl Model {
             (FromService::Hello(window::VERSION), _) => self.greeted = true,
             (FromService::Hello(_), _) => self.page = Page::Old,
             (FromService::Refused { why: Refusal::NotHere, .. }, None) if number == 0 => self.page = Page::NotHere,
-            (FromService::State { state, read_only }, _) => {
+            (FromService::State { state, read_only, older }, _) => {
                 self.read_only = read_only;
                 let open = state == State::Open;
                 if !open || self.page != Page::List {
@@ -650,6 +672,9 @@ impl Model {
                 }
                 self.page = if open { Page::List } else { Page::Store(state) };
                 let mut kept = std::mem::take(&mut self.note_open);
+                if older && kept.is_empty() {
+                    kept = PUT_BACK.into();
+                }
                 // Known only by now, where the answer came first.
                 if read_only && kept == RECOVERED {
                     kept = ONLY_READ.into();
@@ -801,7 +826,12 @@ impl Model {
     }
 
     fn refused(&mut self, why: Refusal, wait: u16, asked: &Asked) {
-        let words = refusal(why, wait);
+        let mut words = refusal(why, wait);
+        // One was shown, perhaps, and written down.
+        let keys = [Purpose::Make, Purpose::NewKey, Purpose::Change, Purpose::StartAgain];
+        if why == Refusal::Closed && matches!(asked, Asked::SetUp(p) if keys.contains(p)) {
+            words += " If a new recovery key was shown, it is not used.";
+        }
         match asked {
             Asked::Sealed => {
                 self.making = None;
@@ -889,6 +919,19 @@ impl Model {
             _ => false,
         };
         there && self.plain() && !self.busy()
+    }
+
+    /// Where nothing opens the file, or the person has nothing that does.
+    pub fn can_start_over(&self) -> bool {
+        matches!(self.page, Page::Store(State::Damaged | State::OtherPassword | State::OtherMachine))
+            && self.plain()
+            && !self.busy()
+    }
+
+    pub fn start_over(&mut self) {
+        if self.can_start_over() {
+            self.set_up(Purpose::StartAgain);
+        }
     }
 
     pub fn open_back(&mut self) {
@@ -1107,14 +1150,17 @@ impl Model {
 
     pub fn hide(&mut self) {
         self.shown = None;
+        self.form.iter_mut().filter(|f| !f.saving).for_each(Form::hide);
     }
 
     pub fn shown_until(&self) -> Option<Instant> {
-        self.shown.as_ref().map(|s| s.until)
+        self.shown.as_ref().map(|s| s.until).or_else(|| self.form.as_ref()?.until)
     }
 
     pub fn tick(&mut self, now: Instant) {
-        self.shown.take_if(|s| now >= s.until);
+        if self.shown_until().is_some_and(|until| now >= until) {
+            self.hide();
+        }
     }
 
     pub fn ask_secret(&mut self, purpose: Purpose) {
@@ -1154,6 +1200,8 @@ impl Model {
             password: (!e.has_password).then(String::new),
             note: (!e.has_note).then(|| note("")),
             had: (e.has_password, e.has_note),
+            shown: (false, false),
+            until: None,
             recipe: Recipe::default(),
             made: false,
             saving: false,
@@ -1162,6 +1210,8 @@ impl Model {
         };
         // Shown already: it can be put right a letter at a time.
         if let Some(s) = self.shown.take() {
+            f.shown = (s.password.is_some(), s.note.is_some());
+            f.until = Some(s.until);
             if let Some(p) = &s.password {
                 f.password = Some(p.clone());
             }
@@ -1242,6 +1292,8 @@ fn group_of(k: u16) -> u8 {
 }
 
 const RECOVERED: &str = "They open with your login password here from now on. Your recovery key stays the same.";
+const PUT_BACK: &str = "These are older than the ones that were open last: the file was exchanged for a copy. If you did \
+                        not do that, look whether something is missing.";
 const ONLY_READ: &str = "They can be read until the next lock. A newer version of Vergence saved them, and only that one \
                          can make them open with your login password here.";
 

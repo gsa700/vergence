@@ -80,6 +80,8 @@ fn run() -> Result<(), String> {
         added: None,
         done: None,
         failed: None,
+        last: None,
+        older: false,
         clients: HashMap::new(),
         connections: 0,
         looking: None,
@@ -164,6 +166,10 @@ struct Service {
     done: Option<u64>,
     /// Why the last try failed.
     failed: Option<State>,
+    /// Which store was open last, and its count of saves.
+    last: Option<([u8; 16], u64)>,
+    /// The one open now counts less than that: another copy was put there.
+    older: bool,
     clients: HashMap<RawFd, Client>,
     /// How many there were: the newest one's number.
     connections: u64,
@@ -272,7 +278,10 @@ impl Service {
     /// for the person's yes is over, and so is a store being made.
     fn close(&mut self) {
         self.rules.close(now());
-        self.store = None;
+        if let Some(s) = self.store.take() {
+            self.last = Some((s.id(), s.counter()));
+        }
+        self.older = false;
         self.jobs.clear();
         self.set_up = None;
         if let Some(e) = self.requests.close() {
@@ -386,6 +395,10 @@ impl Service {
         match result {
             Some(Ok(Got::Store(mut store))) if keep => {
                 store.set_waits(self.waits.clone());
+                self.older = self.last.is_some_and(|(id, counter)| id == store.id() && store.counter() < counter);
+                if self.older {
+                    eprintln!("vergence-keys: the store is an older one than was open last");
+                }
                 self.store = Some(store);
             }
             // Closed meanwhile: wiped as it is dropped.

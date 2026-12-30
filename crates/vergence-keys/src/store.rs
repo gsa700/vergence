@@ -455,6 +455,11 @@ impl Store {
         self.header.counter
     }
 
+    /// The same for as long as the store lives, whatever its keys.
+    pub fn id(&self) -> [u8; 16] {
+        self.header.store_id
+    }
+
     pub fn saved_at(&self) -> u64 {
         self.header.saved_at
     }

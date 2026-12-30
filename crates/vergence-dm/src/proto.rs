@@ -169,8 +169,19 @@ pub enum FromVdm {
 }
 
 /// A recovery key on its way to the screen.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ShownKey(pub crate::secret::Wiping);
+#[derive(Clone)]
+pub struct ShownKey {
+    page: std::sync::Arc<crate::sys::LockedPage>,
+    len: usize,
+}
+
+impl PartialEq for ShownKey {
+    fn eq(&self, other: &ShownKey) -> bool {
+        self.text() == other.text()
+    }
+}
+
+impl Eq for ShownKey {}
 
 impl ShownKey {
     /// Letters, digits and dashes alone.
@@ -178,11 +189,13 @@ impl ShownKey {
         let fits = !bytes.is_empty()
             && bytes.len() <= 64
             && bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'-');
-        fits.then(|| ShownKey(crate::secret::Wiping(bytes.to_vec())))
+        let mut page = crate::sys::LockedPage::new().filter(|_| fits)?;
+        page.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+        Some(ShownKey { page: std::sync::Arc::new(page), len: bytes.len() })
     }
 
     pub fn text(&self) -> &str {
-        std::str::from_utf8(&self.0).unwrap_or_default()
+        std::str::from_utf8(&self.page.bytes()[..self.len]).unwrap_or_default()
     }
 }
 
@@ -500,7 +513,7 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
         }
         FromVdm::Page { title, words, label, echo, key } => {
             let texts = [clean(title), clean(words), clean(label)];
-            let key: &[u8] = key.as_ref().map_or(&[], |k| &k.0);
+            let key: &[u8] = key.as_ref().map_or(&[], |k| k.text().as_bytes());
             header(w, kind::PAGE, 1 + texts.iter().map(|t| 2 + t.len()).sum::<usize>() + key.len())?;
             w.write_all(&[u8::from(*echo)])?;
             for t in &texts {

@@ -300,6 +300,8 @@ impl Drop for LockedPage {
 
 // A page belongs to one owner at a time; sending it to another thread moves it.
 unsafe impl Send for LockedPage {}
+// Shared, it can only be read.
+unsafe impl Sync for LockedPage {}
 
 /// No core files from this process (review I1): they could hold a password.
 pub fn no_core_files() {
