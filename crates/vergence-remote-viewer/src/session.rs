@@ -32,6 +32,7 @@ use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
 use vergence_ui::{App, Bar, BarButton, BarRow, Button, Cursor, Frame, Input, Waker, Window};
 use vergence_widgets::ask::{Ask, Front, Said};
+use vergence_widgets::toolbar::Icon;
 
 /// A tile's side in pixels.
 const TILE: u32 = 256;
@@ -115,9 +116,12 @@ pub struct Viewer {
     /// Only looking, no input sent: a view of this very session, where input
     /// would come back to this window and go out again, round and round.
     view_only: bool,
-    /// The bar's privacy button as last described (the host's answer, and
-    /// whether the session is live): asked again only when it changed.
-    bar_said: Option<(bool, bool, String, Option<bool>, Option<bool>)>,
+    /// What the bar was last described from: described again only when it changed.
+    bar_said: Option<BarSays>,
+    /// The window has the whole screen; and Ctrl+Alt gave the keyboard back
+    /// with the pointer still in it, which shows the bar there.
+    whole: bool,
+    given_back: bool,
     /// The clipboard shared with the far computer, once there is a session.
     clip: Option<Clip>,
     /// What is on the clipboard here, for the next one to begin with.
@@ -158,6 +162,30 @@ pub struct Viewer {
     locks_told: Option<(bool, bool)>,
 }
 
+/// What the window's bar shows, and when.
+#[derive(PartialEq)]
+struct BarSays {
+    /// There is a session, and it takes input from here.
+    live: bool,
+    /// Its desk can be blanked from here, and is: None for a session with no
+    /// monitors, which has no desk (and before that is known).
+    desk: Option<bool>,
+    host: String,
+    /// Its sound is heard here; None: not to be had.
+    sound: Option<bool>,
+    /// The clipboard is shared; None: it cannot be.
+    shared: Option<bool>,
+    whole: bool,
+    /// Left out in the whole screen until the pointer rests at its top.
+    hidden: bool,
+}
+
+/// The bar's buttons, by id.
+const LOCK: u32 = 1;
+const SOUND: u32 = 2;
+const CLIPBOARD: u32 = 3;
+const WHOLE: u32 = 4;
+
 fn this_host() -> String {
     let mut buf = [0u8; 256];
     unsafe extern "C" {
@@ -185,6 +213,8 @@ impl Viewer {
             command,
             view_only,
             bar_said: None,
+            whole: false,
+            given_back: false,
             clip: None,
             clip_first: Vec::new(),
             word: None,
@@ -587,6 +617,10 @@ impl App for Viewer {
 
     fn keys_captured(&mut self, on: bool, window: &mut Window) {
         self.captured = on;
+        // Taken back as the pointer left the window, it is no wish for the bar.
+        self.given_back = !on && self.inside && self.focused;
+        // The bar is asked for with a frame.
+        window.redraw();
         // The far machine's lock keys put in step as it takes the keyboard.
         if on && let Some(l) = self.locks_seen {
             self.send(ToHost::Locks { caps: l.0, num: l.1 });
@@ -818,43 +852,74 @@ impl App for Viewer {
     }
 
     /// The bar's own buttons: the far computer's sound heard here, or not; the
-    /// clipboard shared with it, or not; and
+    /// clipboard shared with it, or not;
     /// the host's desk blanked (its monitors locked behind a curtain while
-    /// this window goes on using it), or shown.
+    /// this window goes on using it), or shown, where there is one; and the
+    /// whole screen, where the bar goes away while the far computer has the keyboard.
     fn bar(&mut self) -> Option<Bar> {
-        let (live, privacy, host) = self
+        let (live, desk, host) = self
             .session
             .as_ref()
-            .and_then(|s| s.shared.lock().ok().map(|sh| (sh.state == State::Live, sh.privacy, sh.host.clone())))
-            .unwrap_or((false, false, String::new()));
-        // The machine named, not "remote" (from the far side, this one is the
-        // remote): "Lock HOST's Screen" says what happens there.
-        let host = if host.is_empty() { self.host.clone() } else { host };
-        let sound = (live && !self.view_only && self.sound.is_some()).then(|| self.hearing());
-        let shared = self.clip.as_ref().filter(|_| live).and_then(Clip::shared);
-        let now = (live && !self.view_only, privacy, host, sound, shared);
+            .and_then(|s| s.shared.lock().ok())
+            .map(|sh| {
+                let desk = !sh.screens.is_empty() && !sh.no_monitors();
+                (sh.state == State::Live, desk.then_some(sh.privacy), sh.host.clone())
+            })
+            .unwrap_or((false, None, String::new()));
+        let now = BarSays {
+            live: live && !self.view_only,
+            desk,
+            // The machine named, not "remote" (from the far side, this one is the
+            // remote): "Lock HOST's Screen" says what happens there.
+            host: if host.is_empty() { self.host.clone() } else { host },
+            sound: (live && !self.view_only && self.sound.is_some()).then(|| self.hearing()),
+            shared: self.clip.as_ref().filter(|_| live).and_then(Clip::shared),
+            whole: self.whole,
+            hidden: live && !self.given_back,
+        };
         if self.bar_said.as_ref() == Some(&now) {
             return None;
         }
-        let name = if now.1 { format!("Unlock {}'s Screen", now.2) } else { format!("Lock {}'s Screen", now.2) };
-        let enabled = now.0;
-        let sound = if now.3 == Some(true) { "Mute" } else { "Play Sound" };
-        let sound = BarButton { enabled: now.3.is_some(), ..BarRow::label(2, sound) };
-        let clip = if now.4 == Some(true) { "Unshare Clipboard" } else { "Share Clipboard" };
+        let sound = if now.sound == Some(true) { "Mute" } else { "Play Sound" };
+        let sound = BarButton { enabled: now.sound.is_some(), ..BarRow::label(SOUND, sound) };
+        let clip = if now.shared == Some(true) { "Unshare Clipboard" } else { "Share Clipboard" };
         // (Where it cannot be shared it is not grayed out, with no reason to be
         // seen: a press says why.)
-        let clip = BarButton { enabled, ..BarRow::label(3, clip) };
+        let clip = BarButton { enabled: now.live, ..BarRow::label(CLIPBOARD, clip) };
+        let mut row = BarRow::title().trail(sound).trail(clip);
+        if let Some(blanked) = now.desk {
+            let name = format!("{} {}'s Screen", if blanked { "Unlock" } else { "Lock" }, now.host);
+            row = row.trail(BarButton { enabled: now.live, ..BarRow::label(LOCK, &name) });
+        }
+        if vergence_ui::bar_tools() {
+            let name = if now.whole { "Leave the whole screen" } else { "Whole screen" };
+            row = row.trail(BarRow::toggle(WHOLE, Icon::Fullscreen, name, now.whole));
+        }
+        let row = row.height(BarRow::WITH_TOOLS).hidden(now.hidden);
         self.bar_said = Some(now);
-        Some(
-            BarRow::title().trail(sound).trail(clip).trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar(),
-        )
+        Some(row.into_bar())
+    }
+
+    /// The server took the window out of the whole screen (its bar's own button).
+    fn fullscreen(&mut self, on: bool, window: &mut Window) {
+        self.whole = on;
+        window.redraw();
     }
 
     fn bar_button(&mut self, id: u32, window: &mut Window) {
+        if id == WHOLE {
+            self.whole = !self.whole;
+            window.set_fullscreen(self.whole);
+            if self.whole && self.bar_said.as_ref().is_some_and(|b| b.hidden) {
+                self.word = Some("Rest the pointer at the top of the screen for the bar".into());
+                window.wake_after(WORD, std::time::Duration::from_secs(6));
+            }
+            return window.redraw();
+        }
         if self.view_only {
             return;
         }
-        if id == 3 {
+        if id == CLIPBOARD {
             if let Some(c) = &mut self.clip
                 && let Some(on) = c.shared()
             {
@@ -862,14 +927,14 @@ impl App for Viewer {
                 crate::machines::keep_clipboard(&self.host, !on);
                 window.redraw();
             } else if self.clip.is_some() {
-                let host = self.bar_said.as_ref().map_or(&self.host, |b| &b.2);
+                let host = self.bar_said.as_ref().map_or(&self.host, |b| &b.host);
                 self.word = Some(older(host));
                 window.wake_after(WORD, std::time::Duration::from_secs(12));
                 window.redraw();
             }
             return;
         }
-        if id == 2 {
+        if id == SOUND {
             let on = !self.hearing();
             if let Some(e) = self.ear.take() {
                 e.close();
@@ -881,7 +946,7 @@ impl App for Viewer {
             }
             return;
         }
-        if id != 1 {
+        if id != LOCK {
             return;
         }
         let privacy = self.session.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| sh.privacy)).unwrap_or(false);

@@ -28,6 +28,10 @@ pub struct BarRow {
 }
 
 impl BarRow {
+    /// The [`BarRow::height`] of a bar with the window's own tools in it, in
+    /// points: more than the desktop's, so that they have room.
+    pub const WITH_TOOLS: u8 = 44;
+
     fn with(middle: BarMiddle) -> BarRow {
         BarRow { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look: None, hidden: false, height: 0 }
     }
@@ -161,7 +165,10 @@ impl BarRow {
 
     /// No bar over the window's picture now, for a window that draws under its
     /// bar (a player whose own controls have faded): the server still shows it
-    /// while the pointer is in its strip or one of its menus is open.
+    /// while the pointer is in its strip or one of its menus is open. For one
+    /// that does not, it counts in the whole screen: the bar comes over the
+    /// picture's top once the pointer rests at the screen's edge, and until
+    /// then the window has every press up there.
     pub fn hidden(mut self, hidden: bool) -> BarRow {
         self.hidden = hidden;
         self

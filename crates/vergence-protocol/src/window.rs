@@ -159,7 +159,9 @@ pub enum Bar {
     /// `hidden` (bus v66): a window that draws under its bar asks for no bar
     /// over its picture now (a player whose own controls have faded); the
     /// server still shows it while the pointer is in its strip or one of its
-    /// menus is open, so the window's buttons are never out of reach.
+    /// menus is open, so the window's buttons are never out of reach. A window
+    /// that does not draw under its bar has it left out in the whole screen
+    /// alone, where it comes once the pointer rests at the screen's very top.
     /// `height` (bus v68): the row taller than the desktop's bar, in points at
     /// the Standard size of controls, in the desktop's look (0: the desktop's
     /// height; never shorter, at most [`BrandLook::MAX_HEIGHT`]); a `look`'s
