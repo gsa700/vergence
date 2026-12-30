@@ -383,6 +383,7 @@ impl Server {
                 }
             }
             "shelf" => self.shelf_report(),
+            "menu" => self.menu_report(),
             "tiles" => self.tiles_report(),
             "tile-action" => {
                 let (Some(tile), Some(control)) = (args.first(), args.get(1)) else { return "tile-action <tile> <control> [value]".into() };

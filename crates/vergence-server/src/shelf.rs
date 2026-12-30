@@ -238,6 +238,8 @@ pub enum Act {
     Unfavorite(String),
     /// Start the application (again): the entry's id.
     Start(String),
+    /// Start it with one of its own rows' argument (vergence_types::dockrows).
+    Row(String, String),
     Close(Vec<Win>),
     /// Ask about forgetting an app's window places (its name in window
     /// memory): the settings app opens at its Windows page with the question.
@@ -1577,7 +1579,7 @@ impl Server {
             // The apps button or an empty part: the dock's own menu.
             let side = self.shelf_size();
             let head = Rectangle::new(dock.loc, (side, side).into());
-            self.open_shelf_menu(head, towards, vec![(Act::MoveDock, "Move dock".to_string())]);
+            self.open_shelf_menu(head, towards, Vec::new(), vec![(Act::MoveDock, "Move dock".to_string())]);
             return;
         };
         let (item, windows) = &items[index];
@@ -1607,7 +1609,10 @@ impl Server {
         }
         acts.push((Act::MoveDock, "Move dock".to_string()));
         let slot = running::slot(rect(dock), index, upright).map_or(dock, rectangle);
-        self.open_shelf_menu(slot, towards, acts);
+        // What the application itself has put there, above what every icon has.
+        let rows = if known { vergence_types::dockrows::read(&item.key) } else { Vec::new() };
+        let own = rows.into_iter().map(|r| (Act::Row(item.key.clone(), r.arg), r.name)).collect();
+        self.open_shelf_menu(slot, towards, own, acts);
     }
 
     /// Do what an entry of an icon's menu says (or a click on a pinned
@@ -1639,6 +1644,12 @@ impl Server {
             Act::Start(key) => {
                 let Some(entry) = self.shelf.apps.iter().find(|e| e.id == key).cloned() else { return };
                 if let Err(e) = self.start_entry(&entry, &[]) {
+                    tracing::warn!("shelf: {e}");
+                }
+            }
+            Act::Row(key, arg) => {
+                let Some(entry) = self.shelf.apps.iter().find(|e| e.id == key).cloned() else { return };
+                if let Err(e) = self.start_entry(&entry, &[arg]) {
                     tracing::warn!("shelf: {e}");
                 }
             }
@@ -2730,7 +2741,7 @@ impl Server {
 
 /// `text` as it fits in `max` points by `width`: whole, or cut at a character
 /// with an ellipsis after it (just the ellipsis when nothing else fits).
-fn fit_line(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> String {
+pub(crate) fn fit_line(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> String {
     if width(text) <= max {
         return text.to_string();
     }

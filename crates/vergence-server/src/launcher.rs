@@ -563,7 +563,7 @@ impl Server {
             acts.push((Act::Favorite(id), "Add to favorites".to_string()));
         }
         let at = Rectangle::new(pos.to_i32_floor(), (1, 1).into());
-        self.open_shelf_menu(at, Edge::Bottom, acts);
+        self.open_shelf_menu(at, Edge::Bottom, Vec::new(), acts);
         self.redraw_all();
     }
 

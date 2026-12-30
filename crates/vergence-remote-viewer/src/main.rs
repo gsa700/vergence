@@ -21,13 +21,17 @@ mod session;
 mod sound;
 mod unlisted;
 
-use vergence_types::shortcut::{Shortcut, To};
+use vergence_types::shortcut::To;
 
 /// The list's size at first.
 const LIST: (u32, u32) = (420, 480);
 
 fn main() -> std::process::ExitCode {
     let arg = std::env::args().nth(1);
+    // The Dock's menu follows a list changed by hand, or by a version before it.
+    if !matches!(arg.as_deref(), Some("--help" | "-h" | "--command")) {
+        machines::tell_dock();
+    }
     let result = match arg.as_deref() {
         Some("--help" | "-h") => {
             println!(
@@ -40,24 +44,26 @@ fn main() -> std::process::ExitCode {
             let command: Vec<String> = std::env::args().skip(2).collect();
             vergence_ui::run(&mut session::Viewer::with_command("stand-in", command), (1280, 760))
         }
-        // A shortcut's file ('/' is in no destination).
-        Some(file) if file.starts_with('/') => match vergence_types::shortcut::read(std::path::Path::new(file)) {
-            Some(Shortcut { to: To::Computer(host), .. }) => {
-                if door::knock(&host) {
-                    return std::process::ExitCode::SUCCESS;
-                }
-                if machines::listed(&host) {
+        // A shortcut's file, or its address from the Dock's menu ('/' and that
+        // beginning are in no destination).
+        Some(from) if from.starts_with('/') || from.starts_with("vergence-remote:") => {
+            let to = match from.starts_with('/') {
+                true => vergence_types::shortcut::read(std::path::Path::new(from)).map(|s| s.to),
+                false => To::from_address(from),
+            };
+            match to {
+                Some(To::Computer(host)) if door::knock(&host) => return std::process::ExitCode::SUCCESS,
+                Some(To::Computer(host)) if machines::listed(&host) => {
                     vergence_ui::run(&mut session::Viewer::new(&host), (1280, 760))
-                } else {
+                }
+                Some(To::Computer(host)) => {
                     let ask = unlisted::Unlisted::new(&host);
                     let size = ask.size();
                     vergence_widgets::run(ask, size)
                 }
+                _ => vergence_widgets::run(machines::Machines::with_notice("That is no shortcut to a computer."), LIST),
             }
-            _ => {
-                vergence_widgets::run(machines::Machines::with_notice("That file is no shortcut to a computer."), LIST)
-            }
-        },
+        }
         Some(host) if door::knock(host) => {
             println!("{host} is open already.");
             return std::process::ExitCode::SUCCESS;

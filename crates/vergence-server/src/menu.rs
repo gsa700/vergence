@@ -211,6 +211,21 @@ fn configured_apps() -> Vec<Item> {
         .unwrap_or_default()
 }
 
+impl Entry {
+    fn label(&self) -> String {
+        match self {
+            Entry::App(item) => item.name.clone(),
+            Entry::Window(_, title) => title.clone(),
+            Entry::Shelf(_, label) => label.clone(),
+            Entry::Tab(_, _, _, label) | Entry::TabsFrom(_, _, _, label) => label.clone(),
+            Entry::Layout(_, _, label) => label.clone(),
+            Entry::Command(_, _, label) => label.clone(),
+            Entry::Run(label, _) => label.clone(),
+            Entry::Separator => String::new(),
+        }
+    }
+}
+
 impl OpenMenu {
     fn height(&self) -> i32 {
         PAD * 2 + self.entries.iter().map(|e| if *e == Entry::Separator { SEP_H } else { ITEM_H }).sum::<i32>()
@@ -253,6 +268,17 @@ impl Server {
                 _ => false,
             })
         })
+    }
+
+    /// The open menu's lines and where their middles are (the control socket's
+    /// `menu`).
+    pub fn menu_report(&self) -> String {
+        let Some(m) = self.menu.as_ref() else { return "no menu".into() };
+        let line = |(e, r): (&Entry, Rectangle<i32, Logical>)| match e {
+            Entry::Separator => "-".to_string(),
+            e => format!("{:?} at {},{}", e.label(), r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2),
+        };
+        m.entries.iter().zip(m.rows()).map(line).collect::<Vec<_>>().join("\n")
     }
 
     /// Is `pos` on the open menu (dispatch.rs: a press elsewhere closes it)?
@@ -418,9 +444,16 @@ impl Server {
         &mut self,
         slot: Rectangle<i32, Logical>,
         towards: vergence_shell::Edge,
+        own: Vec<(crate::shelf::Act, String)>,
         acts: Vec<(crate::shelf::Act, String)>,
     ) {
-        self.open_beside(slot, towards, acts.into_iter().map(|(act, label)| Entry::Shelf(act, label)).collect());
+        let entry = |(act, label)| Entry::Shelf(act, label);
+        let mut entries: Vec<Entry> = own.into_iter().map(entry).collect();
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.extend(acts.into_iter().map(entry));
+        self.open_beside(slot, towards, entries);
     }
 
     fn open_beside(&mut self, slot: Rectangle<i32, Logical>, towards: vergence_shell::Edge, entries: Vec<Entry>) {
@@ -664,19 +697,9 @@ impl Server {
         if !rect.overlaps(out) {
             return Vec::new();
         }
-        let label = |e: &Entry| match e {
-            Entry::App(item) => item.name.clone(),
-            Entry::Window(_, title) => title.clone(),
-            Entry::Shelf(_, label) => label.clone(),
-            Entry::Tab(_, _, _, label) | Entry::TabsFrom(_, _, _, label) => label.clone(),
-            Entry::Layout(_, _, label) => label.clone(),
-            Entry::Command(_, _, label) => label.clone(),
-            Entry::Run(label, _) => label.clone(),
-            Entry::Separator => String::new(),
-        };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for e in &m.entries {
-            label(e).hash(&mut hasher);
+            e.label().hash(&mut hasher);
             matches!(e, Entry::Separator).hash(&mut hasher);
         }
         (m.hover, light, scale.to_bits(), accent.r, accent.g, accent.b, rect.size.w, rect.size.h).hash(&mut hasher);
@@ -745,7 +768,13 @@ impl Server {
                 if let Some(face) = face {
                     let size = vergence_look::MENU_TEXT;
                     let mt = fonts.metrics(face, size);
-                    scene.push_clip(SceneRect::new(r.x + 10.0 + indent, r.y, r.w - 20.0 - indent, r.h), 0.0);
+                    let room = r.w - 20.0 - indent;
+                    let mut words = e.label();
+                    // An application's own words are of any length.
+                    if matches!(e, Entry::Shelf(crate::shelf::Act::Row(..), _)) {
+                        words = crate::shelf::fit_line(&words, room, |t| fonts.layout(face, size, t).1);
+                    }
+                    scene.push_clip(SceneRect::new(r.x + 10.0 + indent, r.y, room, r.h), 0.0);
                     vergence_render::text(
                         &mut scene,
                         fonts,
@@ -756,7 +785,7 @@ impl Server {
                             r.x + 10.0 + indent,
                             (r.y + (r.h - mt.ascent - mt.descent) / 2.0 + mt.ascent).round(),
                         ),
-                        &label(e),
+                        &words,
                     );
                     scene.pop_clip();
                 }

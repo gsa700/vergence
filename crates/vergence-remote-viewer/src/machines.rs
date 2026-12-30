@@ -14,6 +14,7 @@
 
 use std::path::PathBuf;
 
+use vergence_types::dockrows::{self, Row};
 use vergence_types::shortcut::{self, To, destination as sane};
 use vergence_ui::MenuLine;
 
@@ -159,6 +160,31 @@ fn write_choices(file: &str, all: &[(String, bool)]) {
     }
 }
 
+/// The list's computers for the menu of the Dock's icon, in its order: by their
+/// short names, the whole address where two would read the same.
+fn dock_rows(list: &[String]) -> Vec<Row> {
+    let short: Vec<String> = list.iter().map(|h| shortcut::short_name(h)).collect();
+    (list.iter().zip(&short))
+        .map(|(h, s)| Row {
+            name: if short.iter().filter(|o| *o == s).count() > 1 { h.clone() } else { s.clone() },
+            arg: To::Computer(h.clone()).address(),
+        })
+        .collect()
+}
+
+/// Gives the Dock the list as it is now.
+pub fn tell_dock() {
+    let Some(p) = dockrows::path(APP_ID) else { return };
+    let text = dockrows::text(&dock_rows(&list()));
+    // (Written only when it says something new: this is asked at each start.)
+    if std::fs::read_to_string(&p).unwrap_or_default() == text {
+        return;
+    }
+    if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
+        eprintln!("vergence-remote-viewer: {}: {e}", p.display());
+    }
+}
+
 /// Whether `host` is on the list, as it is written there.
 pub fn listed(host: &str) -> bool {
     list().iter().any(|h| h == host)
@@ -242,6 +268,7 @@ impl Machines {
         if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
             self.notice = Some(format!("The list could not be saved: {e}"));
         }
+        tell_dock();
     }
 
     fn save_desktops(&mut self) {
@@ -491,5 +518,19 @@ impl Program for Machines {
                 self.notice = Some(format!("The picture changes the next time you open {host}."));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dock_has_short_names_unless_two_are_alike() {
+        let list = ["kepler", "a@vger.example", "b@vger.example", "a@192.0.2.7"].map(String::from);
+        let rows = dock_rows(&list);
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["kepler", "a@vger.example", "b@vger.example", "192.0.2.7"]);
+        assert_eq!(rows[1].arg, "vergence-remote:a@vger.example");
     }
 }
