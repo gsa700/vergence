@@ -14,10 +14,10 @@ is not tested now (its code paths remain; a port is welcome).
 
 ## In progress
 
-- **Vergence Remote** (remote milestone 1, for a later release): steps 1
-  to 4 and the first part of step 6 built, the far computer's sound and the shared clipboard; next in the order of
-  work (below). Left: files (the rest of step 5), the desk login taking the monitorless
-  session onto the monitors, and full screen for every app (proposed).
+- **0.7.2**, in testing as a release candidate: nothing new goes in, only
+  fixes.
+- **Passwords** (passwords milestone 1), a preview in it: built and reviewed
+  by us, still being tried by hand. Not for real passwords yet.
 
 ## History
 
@@ -26,29 +26,20 @@ last one, is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Next
 
-The order after 0.7.1:
+The order after 0.7.2, toward 0.8.0. New features are kept to a minimum:
 
-1. **Navigate basics**: history under the Back button, Bookmarks and
-   History refinements.
-2. **Vergence Remote**, the rest of it (remote milestone 1, redrafted;
-   Connect, connect milestone 1): an app to use a Vergence machine from
-   another as if at it (a KVM for use, not hardware), over SSH (WireGuard
-   as the path), our own protocol only: display lists and compressed
-   pixels, input, clipboard, files by SFTP, the login screen, the
-   Dockworker's "viewing" tile, no prompt for the same user. The Vergence
-   viewer first, then the Mac through the toolkit's portable build. Sound
-   compressed for slow links, and video, later, with the recording
-   milestone's encoder.
-3. **The Vergence system** (live ISO milestone 1, answered): try Vergence
-   live from a USB stick, our own installer (LUKS2 root), which also
-   decides what a base install holds.
-4. **Passwords** (passwords milestone 1): the desktop's own password store.
-   The encrypted file, the service that opens it with the login and closes
-   it with the lock, the window, the ways back in, backup, import and export
-   are built. Not for real passwords before a security review.
+1. **The Vergence system** (live ISO milestone 1, answered): try Vergence
+   live from a USB stick, and install it from there with our own installer
+   (an encrypted LUKS2 root by a checkbox), which also decides what a base
+   install holds.
+2. **Testing** by hand on more machines, and what it finds.
+3. **Passwords** for real use, once the trials by hand are done.
+4. **What Vergence Remote lacks** (remote and connect milestone 1): signing
+   in and setting up a key from the window, reconnecting by itself, the desk
+   login taking the monitorless session, sound compressed for slow links.
 
-After those: the rest of **Disks** milestone 1 (writing an image
-to a stick, then burning one to a disc, and health behind Advanced);
+After those: the rest of **Disks** milestone 1 (burning an image to a disc,
+and health behind Advanced);
 what AlbumWall's milestone 2 left (compact mode, the equalizer); Mail on the web component.
 
 ## Built

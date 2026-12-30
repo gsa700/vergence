@@ -33,8 +33,9 @@ license (below) is there so the BSDs can carry Vergence: a port is welcome.
   Look-style preview), Navigate (the web browser, on WebKit), AlbumWall (a
   wall of your albums that plays them), Edit, Reader (PDF on its own engine),
   Close-Up (pictures), Terminal (with suggestions from each command's manual
-  as you type), Settings, Calculator, System Monitor, Disks, Remote Viewer,
-  Force Quit and Screenshot.
+  as you type), Media Player, Marginal (tags and art), Deadwax (a CD ripper),
+  Disks, Remote Viewer (another Vergence computer in a window), Settings,
+  Calculator, System Monitor, Force Quit and Screenshot.
 - **A login and lock screen** of its own (vdm).
 - **Agents as first-class users**: every widget publishes what it means, and
   an AI agent (or a screen reader) can act on an app by name, with the
