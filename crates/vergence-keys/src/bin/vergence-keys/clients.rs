@@ -78,6 +78,10 @@ struct Window {
     sealed: Option<(Vec<u8>, u64)>,
     /// A backup, as far as it has come.
     coming: Vec<u8>,
+    /// The entries to be brought in together, as far as they have come, and
+    /// their size. Not past a close.
+    batch: Vec<Put>,
+    batch_size: usize,
 }
 
 #[derive(PartialEq)]
@@ -287,6 +291,8 @@ impl Service {
                         told: None,
                         sealed: None,
                         coming: Vec::new(),
+                        batch: Vec::new(),
+                        batch_size: 0,
                     });
                 }
                 Ok(1) => c.speaks = Speaks::Short(Some(first[0])),
@@ -381,6 +387,7 @@ impl Service {
                 let said = match m {
                     ToService::List(from) => self.list(from),
                     ToService::Put(p) => self.put(to, process, p),
+                    ToService::Import { n, of, put } => self.import(fd, n, of, put),
                     ToService::Remove(id) => {
                         let removed = |s: &mut Store| if s.remove(&id)? { Ok(()) } else { Err(Error::Missing) };
                         self.change(removed).map(|()| Some(FromService::Done(None)))
@@ -526,6 +533,31 @@ impl Service {
         let at = Store::backup_saved_at(&file).map_err(|e| refusal(&e))?;
         let what = What::From(purpose, Source::Backup(Arc::new(file)));
         self.want(to, process, purpose, About { at, ..About::default() }, what, SET_UP)
+    }
+
+    /// One more of the entries brought in together. Like one that is added by
+    /// hand, they take no yes: nothing that is here is changed.
+    fn import(&mut self, fd: RawFd, n: u32, of: u32, p: Put) -> Result<Option<FromService>, Refusal> {
+        if self.open_store()?.read_only() {
+            return Err(Refusal::ReadOnly);
+        }
+        let w = self.clients.get_mut(&fd).and_then(Client::window).ok_or(Refusal::Gone)?;
+        if n == 0 {
+            (w.batch, w.batch_size) = (Vec::new(), 0);
+        }
+        w.batch_size += p.size();
+        let fits = of as usize <= window::IMPORT_MOST && w.batch_size <= window::SEALED_MOST;
+        if !fits || p.id.is_some() || n as usize != w.batch.len() || n >= of {
+            w.batch = Vec::new();
+            return Err(if fits { Refusal::Trouble } else { Refusal::TooBig });
+        }
+        w.batch.push(p);
+        if n + 1 < of {
+            return Ok(Some(FromService::Done(None)));
+        }
+        let batch = std::mem::take(&mut w.batch);
+        self.change(|s| batch.iter().try_for_each(|p| put(s, p).map(|_| ())))?;
+        Ok(Some(FromService::Done(None)))
     }
 
     fn change<T>(&mut self, change: impl FnOnce(&mut Store) -> Result<T, Error>) -> Result<T, Refusal> {
@@ -751,6 +783,7 @@ impl Service {
                     cut.push(*fd);
                 }
                 w.out.retain(|o| !o.secret);
+                w.batch = Vec::new();
             }
         }
         cut.into_iter().for_each(|fd| self.gone(fd));

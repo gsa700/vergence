@@ -1,6 +1,7 @@
 //! The connection to the service. A thread of its own reads it and makes it
 //! again when it ends; the window writes to it.
 
+use crate::import::{Found, Source};
 use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ pub enum News {
     Written(u32, PathBuf, Result<(), String>),
     /// A backup as it was read.
     Read(Result<Vec<u8>, String>),
+    /// Another program's file, as it was read; or what is wrong with it.
+    ToImport(Result<(Source, Found), String>),
+    /// That file is deleted, by its name; or why not.
+    Deleted(Result<String, String>),
     /// vdm's prompt to open the store is over; and what went wrong.
     Unlocked(Option<String>),
 }

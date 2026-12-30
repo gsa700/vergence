@@ -2502,6 +2502,7 @@ name = "vergence-passwords"
 version = "0.7.1"
 dependencies = [
  "vergence-dm",
+ "vergence-fuzz",
  "vergence-protocol",
  "vergence-ui",
  "vergence-widgets",

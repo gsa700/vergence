@@ -17,7 +17,7 @@ impl Bench {
         service.set_nonblocking(true).unwrap();
         let mut m = Model::new();
         m.news(News::Up(ours));
-        m.news(News::Said(0, FromService::Hello(1)));
+        m.news(News::Said(0, FromService::Hello(window::VERSION)));
         Bench { m, service, counter: 1 }
     }
 
@@ -457,6 +457,82 @@ fn a_backup_goes_in_parts() {
     assert!(!b.m.can_restore());
     b.m.news(News::Read(Err("not a file".into())));
     assert!(b.m.note.contains("could not be read: not a file"));
+}
+
+fn a_file(rows: &str) -> News {
+    let at = std::env::temp_dir().join(format!("vergence-passwords-model-{}-{}", std::process::id(), rows.len()));
+    std::fs::write(&at, format!("name,url,username,password\n{rows}")).unwrap();
+    let read = import::read(&at);
+    std::fs::remove_file(&at).unwrap();
+    News::ToImport(read)
+}
+
+#[test]
+fn a_file_is_looked_at_and_then_brought_in() {
+    let list = [Entry { place: "https://shop.example".into(), user: "pat".into(), ..entry(1, kind::WEB, "shop") }];
+    let rows = "Shop,https://shop.example,pat,a\nBank,https://bank.example,pat,b\nClub,https://club.example,pat,c\n";
+    let mut b = Bench::open(&list);
+    assert!(b.m.can_import());
+    b.m.news(a_file(rows));
+    let i = b.m.import.as_ref().unwrap();
+    assert_eq!((i.count(), i.here().count()), (2, 1));
+    assert!(b.heard().is_empty() && !b.m.can_import() && !b.m.can_back_up() && !b.m.on_list());
+    // Left, and nothing was sent.
+    b.m.leave_import();
+    assert!(b.m.on_list() && b.heard().is_empty());
+    // All of it, one by one, the one that is here already beside it.
+    b.m.news(a_file(rows));
+    b.m.import_also();
+    b.m.import_now();
+    b.m.import_now();
+    for (n, name) in ["Bank", "Club", "Shop (imported)"].into_iter().enumerate() {
+        let (number, ToService::Import { n: i, of: 3, put }) = b.one() else { panic!() };
+        assert_eq!((i as usize, put.name.as_str(), put.id), (n, name, None));
+        b.m.leave_import();
+        assert!(b.m.import.as_ref().unwrap().done.is_none(), "not while it is on its way");
+        b.says(number, FromService::Done(None));
+    }
+    b.list(&list);
+    let i = b.m.import.as_ref().unwrap();
+    assert_eq!(i.done, Some(3));
+    assert!(i.found.entries.iter().all(|p| p.password == Edit::Keep), "no secret stays");
+    // The page about the file is still there after a lock.
+    b.state(State::Closed);
+    b.state(State::Open);
+    b.list(&list);
+    assert!(b.m.import.is_some());
+    b.m.news(News::Deleted(Err("no".into())));
+    assert!(b.m.import.is_some() && b.m.note == "no");
+    b.m.news(News::Deleted(Ok("x.csv".into())));
+    assert!(b.m.on_list() && b.m.note.contains("x.csv"));
+}
+
+#[test]
+fn an_import_that_does_not_go_through() {
+    let rows = "Bank,https://bank.example,pat,b\nClub,https://club.example,pat,c\n";
+    let mut b = Bench::open(&two());
+    b.m.news(a_file(rows));
+    b.m.import_now();
+    let (n, _) = b.one();
+    b.says(n, FromService::Refused { why: Refusal::TooBig, wait: 0 });
+    assert_eq!(b.m.note, "Nothing was imported. There is no room for more in the file.");
+    // Again, all of it from the start.
+    b.m.import_now();
+    let (n, ToService::Import { n: 0, of: 2, .. }) = b.one() else { panic!() };
+    // A lock on the way: what was in the file goes, and that is said.
+    b.state(State::Closed);
+    assert!(b.m.import.is_none() && b.m.note.contains("nothing was imported"));
+    b.says(n, FromService::Done(None));
+    assert!(b.heard().is_empty());
+    // None that is new: nothing to do.
+    b.state(State::Open);
+    b.list(&[Entry { place: "bank.example".into(), user: "pat".into(), ..entry(1, kind::WEB, "b") }]);
+    b.m.news(a_file("Bank,https://bank.example,pat,b\n"));
+    b.m.import_now();
+    assert!(b.heard().is_empty() && b.m.import.is_some());
+    b.m.leave_import();
+    b.m.news(News::ToImport(Err("no such file".into())));
+    assert!(b.m.on_list() && b.m.note == "no such file");
 }
 
 #[test]

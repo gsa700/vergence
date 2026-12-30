@@ -1,6 +1,7 @@
 //! What the window knows, and what becomes of it: no window in here, and no
 //! waiting. What is to be done outside comes out as [Effect]s.
 
+use crate::import::{self, Found, Source};
 use crate::link::News;
 use crate::made::{self, Recipe};
 use std::collections::HashMap;
@@ -58,6 +59,7 @@ enum Asked {
     BackedUp,
     /// A part of a backup; true: the last one, which asks the person.
     Restore(bool),
+    Import,
     Secret(Id, Purpose),
 }
 
@@ -73,6 +75,41 @@ pub struct OldCopy {
 /// The page to go back from.
 pub struct Back {
     pub chosen: usize,
+}
+
+/// Another program's file, looked at before it is brought in and after.
+pub struct Import {
+    pub source: Source,
+    pub found: Found,
+    /// Which of its entries are here already.
+    pub here: Vec<bool>,
+    /// Those are to be added too.
+    pub also: bool,
+    /// Every one is shown, and not the first few.
+    pub all: bool,
+    /// What is on its way, and how many of them went.
+    sending: Option<(Vec<Put>, usize)>,
+    /// How many were added, once they are.
+    pub done: Option<usize>,
+}
+
+impl Import {
+    /// What would be added now.
+    pub fn fresh(&self) -> impl Iterator<Item = &Put> {
+        self.found.entries.iter().zip(&self.here).filter(|(_, h)| !**h).map(|(p, _)| p)
+    }
+
+    pub fn here(&self) -> impl Iterator<Item = &Put> {
+        self.found.entries.iter().zip(&self.here).filter(|(_, h)| **h).map(|(p, _)| p)
+    }
+
+    pub fn count(&self) -> usize {
+        if self.also { self.found.entries.len() } else { self.fresh().count() }
+    }
+
+    pub fn sending(&self) -> bool {
+        self.sending.is_some()
+    }
 }
 
 /// An entry's secrets, for a while.
@@ -311,6 +348,7 @@ pub struct Model {
     /// The older copies, the newest first, once they are known.
     pub older: Option<Vec<OldCopy>>,
     pub back: Option<Back>,
+    pub import: Option<Import>,
     /// When the last backup was made (0: never), and the changes since.
     pub backed_up: (u64, u32),
     /// The backup being made: its number, where to, and what has come of the file.
@@ -346,6 +384,7 @@ impl Model {
             form: None,
             older: None,
             back: None,
+            import: None,
             backed_up: (0, 0),
             making: None,
             backups: 0,
@@ -381,7 +420,20 @@ impl Model {
 
     /// A file is being read or written: one at a time.
     fn busy(&self) -> bool {
-        self.asking() || self.making.is_some() || self.sending.is_some()
+        self.asking()
+            || self.making.is_some()
+            || self.sending.is_some()
+            || self.import.as_ref().is_some_and(Import::sending)
+    }
+
+    /// The list, or the page there is without one, and nothing over it.
+    fn plain(&self) -> bool {
+        self.form.is_none() && self.back.is_none() && self.import.is_none()
+    }
+
+    /// The list is what is seen.
+    pub fn on_list(&self) -> bool {
+        self.page == Page::List && self.back.is_none() && self.import.is_none()
     }
 
     /// A form's answer is on its way.
@@ -407,6 +459,11 @@ impl Model {
     fn forget(&mut self) {
         if self.form.take().is_some_and(|f| f.touched) {
             self.note = "The store closed, and what you were typing was not saved.".into();
+        }
+        // What is still to be said of a file that was brought in stays: it holds
+        // the passwords for anyone to read.
+        if self.import.take_if(|i| i.done.is_none()).is_some() {
+            self.note = "The store closed, and nothing was imported.".into();
         }
         self.shown = None;
         self.list.clear();
@@ -443,6 +500,28 @@ impl Model {
                 self.forget();
                 if !matches!(self.page, Page::Old | Page::NotHere) {
                     self.page = Page::NoService;
+                }
+            }
+            News::ToImport(found) => match found {
+                Ok((source, found)) if self.can_import() => {
+                    self.note.clear();
+                    self.shown = None;
+                    let here = import::here(&found.entries, &self.list);
+                    self.import =
+                        Some(Import { source, found, here, also: false, all: false, sending: None, done: None });
+                }
+                Ok(_) => {}
+                Err(e) => self.note = e,
+            },
+            News::Deleted(done) => {
+                if self.import.as_ref().is_some_and(|i| i.done.is_some()) {
+                    self.note = match done {
+                        Ok(name) => {
+                            self.import = None;
+                            format!("“{name}” is deleted.")
+                        }
+                        Err(why) => why,
+                    };
                 }
             }
             News::Unlocked(error) => {
@@ -517,6 +596,10 @@ impl Model {
                     self.list.sort_by_cached_key(|e| (e.name.to_lowercase(), e.id));
                     self.listed = true;
                     self.backed_up = backed_up;
+                    // It may have changed since the file was looked at.
+                    if let Some(i) = self.import.as_mut().filter(|i| i.done.is_none() && !i.sending()) {
+                        i.here = import::here(&i.found.entries, &self.list);
+                    }
                     if self.entry().is_none() {
                         self.shown = None;
                         let first = self.sorted().next().and_then(|(_, l)| l.first().map(|e| e.id));
@@ -531,6 +614,7 @@ impl Model {
                 self.note = "Saved.".into();
                 self.fetch();
             }
+            (FromService::Done(_), Some(Asked::Import)) => self.import_next(),
             (FromService::Sealed { of, bytes }, Some(Asked::Sealed)) => {
                 let Some((_, _, file)) = &mut self.making else { return };
                 file.extend_from_slice(&bytes);
@@ -632,6 +716,12 @@ impl Model {
                     _ => format!("No backup was made. {words}"),
                 };
             }
+            Asked::Import => {
+                if let Some(i) = &mut self.import {
+                    i.sending = None;
+                }
+                self.note = format!("Nothing was imported. {words}");
+            }
             // It is made; only the date here stays the old one.
             Asked::BackedUp => {}
             Asked::Restore(_) => {
@@ -686,7 +776,7 @@ impl Model {
             Page::Store(_) => self.older.as_ref().is_some_and(|o| !o.is_empty()),
             _ => false,
         };
-        there && self.form.is_none() && self.back.is_none() && !self.busy()
+        there && self.plain() && !self.busy()
     }
 
     pub fn open_back(&mut self) {
@@ -718,7 +808,7 @@ impl Model {
     }
 
     pub fn can_back_up(&self) -> bool {
-        self.page == Page::List && self.listed && self.form.is_none() && self.back.is_none() && !self.busy()
+        self.page == Page::List && self.listed && self.plain() && !self.busy()
     }
 
     /// The person has said where to.
@@ -756,7 +846,61 @@ impl Model {
             Page::Store(s) => !matches!(s, State::Closed | State::Open),
             _ => false,
         };
-        here && self.form.is_none() && self.back.is_none() && !self.busy()
+        here && self.plain() && !self.busy()
+    }
+
+    pub fn can_import(&self) -> bool {
+        self.page == Page::List && self.listed && !self.read_only && self.plain() && !self.busy()
+    }
+
+    pub fn import_also(&mut self) {
+        if let Some(i) = self.import.as_mut().filter(|i| !i.sending()) {
+            i.also ^= true;
+        }
+    }
+
+    pub fn import_all(&mut self) {
+        if let Some(i) = &mut self.import {
+            i.all = true;
+        }
+    }
+
+    pub fn import_now(&mut self) {
+        let Some(i) = self.import.as_mut().filter(|i| i.done.is_none() && !i.sending() && i.count() > 0) else {
+            return;
+        };
+        let mut all: Vec<Put> = i.fresh().cloned().collect();
+        if i.also {
+            all.extend(i.here().map(import::beside));
+        }
+        i.sending = Some((all, 0));
+        self.note.clear();
+        self.import_next();
+    }
+
+    /// The next of them; or, the last one answered, all are in.
+    fn import_next(&mut self) {
+        let Some(i) = &mut self.import else { return };
+        let Some((all, sent)) = &mut i.sending else { return };
+        let of = all.len();
+        if *sent == of {
+            i.done = Some(of);
+            i.sending = None;
+            // Only the names of what stayed behind are needed from here on.
+            for p in &mut i.found.entries {
+                (p.password, p.note) = (Edit::Keep, Edit::Keep);
+            }
+            return self.fetch();
+        }
+        let m = ToService::Import { n: *sent as u32, of: of as u32, put: std::mem::take(&mut all[*sent]) };
+        *sent += 1;
+        self.send(&m, Asked::Import);
+    }
+
+    pub fn leave_import(&mut self) {
+        if self.import.take_if(|i| !i.sending()).is_some() {
+            self.note.clear();
+        }
     }
 
     fn send_part(&mut self) {
@@ -769,7 +913,7 @@ impl Model {
     }
 
     pub fn can_make_key(&self) -> bool {
-        self.page == Page::List && !self.read_only && self.form.is_none() && self.back.is_none() && !self.busy()
+        self.page == Page::List && !self.read_only && self.plain() && !self.busy()
     }
 
     pub fn new_key(&mut self) {

@@ -6,12 +6,13 @@
 //!
 //! link.rs is the connection, on a thread; model.rs what the window knows and
 //! what becomes of it, with no window in it; view.rs what is drawn; made.rs the
-//! passwords made for a person.
+//! passwords made for a person; import.rs another program's file.
 //!
 //! Rule: a secret is kept only in `Shown` and `Form`, which wipe it as they go.
 //! What the toolkit and the display server draw from is out of reach here.
 
 mod backup;
+mod import;
 mod link;
 mod made;
 mod model;
@@ -53,6 +54,11 @@ enum Msg {
     GoBack,
     BackUp,
     Restore,
+    Import,
+    ImportAlso,
+    ImportAll,
+    ImportNow,
+    DeleteFile,
     Form(model::Typed),
     Cancel,
     Save,
@@ -66,6 +72,9 @@ enum Asked {
     /// Which one is to be read, and whether to ask first.
     Restore(PathBuf),
     Add(PathBuf),
+    /// Another program's file to look at.
+    Import(PathBuf),
+    DeleteFile(import::Source),
     Remove(vergence_dm::keys::window::Id),
     /// Let go of what was typed, and close the window after.
     Discard {
@@ -149,7 +158,7 @@ impl Passwords {
     }
 
     /// The panel to say which file; the answer comes as the questions' do.
-    fn choose(&self, save: bool, then: fn(PathBuf) -> Asked, window: &mut Window) {
+    fn choose(&self, title: &str, save: bool, then: fn(PathBuf) -> Asked, window: &mut Window) {
         let (answers, waker) = (self.answers.clone(), self.waker.clone());
         let done = move |paths: Vec<PathBuf>| {
             if let Some(path) = paths.into_iter().next() {
@@ -160,9 +169,9 @@ impl Passwords {
             }
         };
         let dialog = if save {
-            FileDialog::save(APP_ID, "Back Up", &backup::name(), self.theme(), done)
+            FileDialog::save(APP_ID, title, &backup::name(), self.theme(), done)
         } else {
-            FileDialog::open(APP_ID, "Restore from a Backup", self.theme(), done).accept("Choose")
+            FileDialog::open(APP_ID, title, self.theme(), done).accept("Choose")
         };
         window.open_window(vergence_widgets::window(dialog));
     }
@@ -237,11 +246,7 @@ impl Program for Passwords {
     }
 
     fn bar_row(&self) -> Option<BarRow> {
-        Some(if self.model.page() == Page::List && self.model.back.is_none() {
-            BarRow::title().from(view::SIDEBAR)
-        } else {
-            BarRow::title()
-        })
+        Some(if self.model.on_list() { BarRow::title().from(view::SIDEBAR) } else { BarRow::title() })
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
@@ -273,6 +278,10 @@ impl Program for Passwords {
                 }
                 Asked::Restore(path) | Asked::Add(path) => {
                     self.beside(move || News::Read(backup::read(&path).map_err(|e| e.to_string())));
+                }
+                Asked::Import(path) => self.beside(move || News::ToImport(import::read(&path))),
+                Asked::DeleteFile(source) => {
+                    self.beside(move || News::Deleted(source.delete().map(|()| source.name())));
                 }
                 Asked::Discard { close: true } => window.close(),
                 Asked::Discard { close: false } if self.model.saving() => {}
@@ -361,9 +370,24 @@ impl Program for Passwords {
             Msg::Form(typed) => self.model.typed(typed),
             Msg::OldCopy(i) => self.model.choose_copy(i),
             Msg::GoBack => self.model.go_back(),
-            Msg::BackUp if self.model.can_back_up() => self.choose(true, Asked::BackUp, window),
-            Msg::Restore if self.model.can_restore() => self.choose(false, Asked::Restore, window),
-            Msg::BackUp | Msg::Restore => {}
+            Msg::BackUp if self.model.can_back_up() => self.choose("Back Up", true, Asked::BackUp, window),
+            Msg::Restore if self.model.can_restore() => {
+                self.choose("Restore from a Backup", false, Asked::Restore, window)
+            }
+            Msg::Import if self.model.can_import() => self.choose("Import Passwords", false, Asked::Import, window),
+            Msg::BackUp | Msg::Restore | Msg::Import => {}
+            Msg::ImportAlso => self.model.import_also(),
+            Msg::ImportAll => self.model.import_all(),
+            Msg::ImportNow => self.model.import_now(),
+            Msg::DeleteFile => {
+                if let Some(i) = &self.model.import {
+                    let (words, source) = (format!("Delete “{}”?", i.source.name()), i.source.clone());
+                    let detail =
+                        "It does not go to the Trash: it is gone for good. Copies in backups of your files stay.";
+                    self.ask("Delete", [&words, detail, "Delete", "Cancel"], Asked::DeleteFile(source), window);
+                }
+            }
+            Msg::Cancel if self.model.import.is_some() => self.model.leave_import(),
             Msg::Cancel if self.model.back.is_some() => self.model.leave_back(),
             Msg::Cancel => self.leave_form(window),
             Msg::Save => self.model.save(),
@@ -373,7 +397,9 @@ impl Program for Passwords {
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, .. } = input else { return false };
-        if self.model.back.is_some() {
+        if self.model.import.is_some() {
+            self.model.leave_import();
+        } else if self.model.back.is_some() {
             // One that is asked about has the prompt to say no in.
             if !self.model.asking() {
                 self.model.leave_back();
@@ -400,12 +426,13 @@ impl Program for Passwords {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        let list = self.model.page() == Page::List && self.model.back.is_none();
+        let list = self.model.on_list();
         Some((
             false,
             vec![
                 C::role(1, Role::About),
                 C::own(2, "File", "New Password", "Ctrl+N").enabled(list && !self.model.read_only).featured(),
+                C::own(9, "File", "Import…", "Ctrl+Shift+I").enabled(self.model.can_import()),
                 C::own(7, "File", "Back Up…", "").enabled(self.model.can_back_up()),
                 C::own(8, "File", "Restore from a Backup…", "").enabled(self.model.can_restore()),
                 C::own(5, "File", "Go Back…", "").enabled(self.model.can_go_back()),
@@ -419,12 +446,13 @@ impl Program for Passwords {
     fn command(&mut self, id: u32, window: &mut Window) {
         match id {
             1 => vergence_widgets::about::open_vergence_about(),
-            2 if self.model.page() == Page::List && self.model.back.is_none() => self.update(Msg::Add, window),
+            2 if self.model.on_list() => self.update(Msg::Add, window),
             3 => {
                 self.find = true;
                 window.redraw();
             }
             4 if self.close_asked(window) => window.close(),
+            9 => self.update(Msg::Import, window),
             7 => self.update(Msg::BackUp, window),
             8 => self.update(Msg::Restore, window),
             5 | 6 => {

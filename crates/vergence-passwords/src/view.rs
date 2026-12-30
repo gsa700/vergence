@@ -2,7 +2,7 @@
 
 use crate::Msg;
 use crate::made::{LONGEST, SHORTEST};
-use crate::model::{Form, Model, Page, Typed, web_link, when as when_exactly};
+use crate::model::{Form, Import, Model, Page, Typed, web_link, when as when_exactly};
 use std::time::{Duration, Instant, SystemTime};
 use vergence_dm::keys::State;
 use vergence_dm::keys::window::{Entry, kind};
@@ -57,6 +57,12 @@ fn title(words: &str) -> E {
 }
 
 pub fn view(m: &Model, t: &Theme) -> E {
+    if let Some(i) = m.import.as_ref().filter(|_| m.page() == Page::List) {
+        return match i.done {
+            Some(n) => imported(m, i, n),
+            None => import(m, i, t),
+        };
+    }
     if let Some(b) = &m.back {
         return back(m, b.chosen, t);
     }
@@ -67,7 +73,15 @@ pub fn view(m: &Model, t: &Theme) -> E {
         (Some(f), _) => form(f, t),
         (None, Some(e)) => entry(m, e, t),
         (None, None) if !m.listed => vec![],
-        (None, None) => vec![title("No passwords yet"), label("Add keeps the first one here.").dim(), small(&m.note)],
+        (None, None) => vec![
+            title("No passwords yet"),
+            label("Add keeps the first one here. Import brings them in from another program: export them there as CSV first.")
+                .dim()
+                .wrap()
+                .width(Length::FILL),
+            row(vec![press("Import…", m.can_import().then_some(Msg::Import))]),
+            small(&m.note),
+        ],
     };
     let page = scroll(
         panel(column(all).spacing(14.0).width(Length::FILL))
@@ -401,6 +415,124 @@ fn back(m: &Model, chosen: usize, t: &Theme) -> E {
     )
     .width(Length::FILL)
     .height(Length::FILL)
+}
+
+/// How many rows of a file are shown at first.
+const FEW: usize = 8;
+
+/// What is in another program's file, before anything of it is added.
+fn import(m: &Model, i: &Import, t: &Theme) -> E {
+    let count = i.count();
+    let ask = match count {
+        0 => "Nothing to import".to_string(),
+        1 => "Import 1 password?".into(),
+        n => format!("Import {n} passwords?"),
+    };
+    let by = i.found.program.map_or(String::new(), |p| format!(", written by {p}"));
+    let mut all = vec![title(&ask), label(format!("From “{}”{by}.", i.source.name())).dim().wrap().width(Length::FILL)];
+    let also: Vec<_> = if i.also { i.here().collect() } else { Vec::new() };
+    let shown = if i.all { count } else { FEW };
+    let mut lines: Vec<E> = i
+        .fresh()
+        .chain(also)
+        .take(shown)
+        .map(|p| {
+            let cell = |t: &str, w| label(t).elide().width(w);
+            let user = if p.user.is_empty() { "No user name" } else { &p.user };
+            let row = row(vec![
+                cell(&p.name, Length::Fixed(230.0)),
+                cell(&p.place, Length::FILL).dim(),
+                cell(user, Length::Fixed(200.0)).dim(),
+            ]);
+            panel(row.spacing(10.0).width(Length::FILL)).padding(Padding::hv(6.0, 0.0)).width(Length::FILL)
+        })
+        .collect();
+    if count > shown {
+        let words = format!("Show all {count}");
+        lines.push(row(vec![press(&words, Some(Msg::ImportAll))]).padding(Padding::hv(5.0, 0.0)));
+    }
+    if !lines.is_empty() {
+        all.push(head("To be added"));
+        all.push(card(t, lines));
+    }
+    let two = |words: String, detail: &str| {
+        column(vec![label(words), label(detail).size(11.0).dim().wrap().width(Length::FILL)])
+            .spacing(1.0)
+            .width(Length::FILL)
+    };
+    let mut left = Vec::new();
+    let here: Vec<&str> = i.here().map(|p| p.name.as_str()).collect();
+    if !here.is_empty() {
+        let words =
+            if here.len() == 1 { "1 is here already".into() } else { format!("{} are here already", here.len()) };
+        let mut names = here.iter().take(FEW).copied().collect::<Vec<_>>().join(", ");
+        if here.len() > FEW {
+            names += &format!(" and {} more", here.len() - FEW);
+        }
+        let detail = format!("{names}. The same site and user name; the password in the file may be another");
+        let also = checkbox(i.also, "Add them too").on_press(Msg::ImportAlso);
+        left.push(row(vec![two(words, &detail), also]).spacing(12.0).align(Align::Center).width(Length::FILL));
+    }
+    left.extend(i.found.left.iter().map(|l| two(l.words.clone(), &l.detail)));
+    if !left.is_empty() {
+        all.push(head(if i.also && i.found.left.is_empty() { "Here already" } else { "Left out" }));
+        let line = |e: E| panel(e).padding(Padding::hv(6.0, 0.0)).width(Length::FILL);
+        all.push(card(t, left.into_iter().map(line).collect()));
+    }
+    let said = match (i.sending(), m.note.is_empty()) {
+        (true, _) => "Importing…",
+        (_, false) => &m.note,
+        _ => "Nothing you have here is changed.",
+    };
+    let go = button(label("Import")).look(ButtonLook::Accent).name("Import");
+    all.push(
+        row(vec![
+            small(said),
+            press("Cancel", (!i.sending()).then_some(Msg::Cancel)),
+            if count > 0 && !i.sending() { go.on_press(Msg::ImportNow) } else { go },
+        ])
+        .spacing(8.0)
+        .align(Align::Center)
+        .width(Length::FILL),
+    );
+    scroll(
+        panel(column(all).spacing(14.0).width(Length::FILL))
+            .padding(Padding { top: 18.0 + t.top, bottom: 22.0, left: 22.0, right: 22.0 })
+            .width(Length::FILL),
+    )
+    .width(Length::FILL)
+    .height(Length::FILL)
+}
+
+/// They are in; the file is still there.
+fn imported(m: &Model, i: &Import, n: usize) -> E {
+    let title = if n == 1 { "1 password was added".into() } else { format!("{n} passwords were added") };
+    let mut words = vec![format!("The file “{}” still holds every one of them, for anyone to read.", i.source.name())];
+    let mut left: Vec<String> = i.found.left.iter().filter(|l| l.only_there).map(|l| l.words.clone()).collect();
+    if !i.also && i.here().next().is_some() {
+        let n = i.here().count();
+        left.insert(0, if n == 1 { "1 is here already".into() } else { format!("{n} are here already") });
+    }
+    if !left.is_empty() {
+        words.push(format!(
+            "Not all of it was brought in: {}. If you delete the file, make sure you do not need those from it.",
+            left.join("; ")
+        ));
+    }
+    let mut all = vec![label(title).size(20.0).weight(700).wrap().align(Align::Center).width(Length::FILL)];
+    all.extend(words.into_iter().map(|w| label(w).dim().wrap().align(Align::Center).width(Length::FILL)));
+    all.push(
+        row(vec![
+            press("Delete the File…", Some(Msg::DeleteFile)),
+            button(label("Keep It for Now")).look(ButtonLook::Accent).name("Keep It for Now").on_press(Msg::Cancel),
+        ])
+        .spacing(10.0),
+    );
+    if !m.note.is_empty() {
+        all.push(small(&m.note).align(Align::Center));
+    }
+    let middle = column(all).spacing(16.0).align(Align::Center).width(Length::Fixed(460.0));
+    panel(middle).align_x(Align::Center).align_y(Align::Center).padding(20.0).width(Length::FILL).height(Length::FILL)
 }
 
 /// A page with one thing to say, and one to do at most.

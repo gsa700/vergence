@@ -496,7 +496,7 @@ of its entry file saying what it is for and where to start.
 | vergence-calc | Calculator with exact decimal arithmetic | `src/main.rs`, `src/lib.rs` |
 | vergence-quit | Force Quit | `src/main.rs` |
 | vergence-transfers | Transfers: every copy and download of the session in one window, with Pause and Cancel; the list and each drive's turns are the server's (its `transfers.rs`), the work each program's own (FileView's `report.rs`, the web service's `landing.rs`) | `src/main.rs` |
-| vergence-passwords | Passwords: the window to the saved passwords. A private window that asks vergence-keys for one secret at a time, each with a yes at the server's prompt, and lets go of it after half a minute | `src/lib.rs`, `src/model.rs`, `src/view.rs` |
+| vergence-passwords | Passwords: the window to the saved passwords. A private window that asks vergence-keys for one secret at a time, each with a yes at the server's prompt, and lets go of it after half a minute; it makes backups, and brings in the file another program wrote | `src/lib.rs`, `src/model.rs`, `src/view.rs`, `src/import.rs` |
 | vergence-hw | System Monitor: the machine and what runs on it (graphs, processes) | `src/main.rs` |
 
 **Helpers and file formats**

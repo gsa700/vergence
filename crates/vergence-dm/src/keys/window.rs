@@ -16,7 +16,7 @@ use std::os::unix::net::UnixStream;
 
 /// Never a version of the display server's words.
 pub const MARK: u8 = 0x57;
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// The longest message, kind and all.
 pub const MOST: usize = 64 << 10;
 /// How much of the list goes in one message, about.
@@ -33,6 +33,8 @@ pub const NOTE_MOST: usize = 16 << 10;
 pub const PART_MOST: usize = 32 << 10;
 /// A sealed file.
 pub const SEALED_MOST: usize = 17 << 20;
+/// Entries brought in together, at most: as many as a store holds.
+pub const IMPORT_MOST: usize = 10_000;
 
 pub type Id = [u8; 16];
 
@@ -139,6 +141,14 @@ pub enum ToService {
     Sealed(u32),
     /// What was read that way is in a backup, and was looked at there.
     BackedUp,
+    /// One of the entries brought in together, the number n of so many: each
+    /// once the one before is answered. With the last one all are kept, in one
+    /// save, or none.
+    Import {
+        n: u32,
+        of: u32,
+        put: Put,
+    },
     /// A part of a backup, one after the other, each once the one before is
     /// answered. The last one asks the person.
     Restore {
@@ -347,6 +357,38 @@ pub fn page(entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
         .collect()
 }
 
+impl Put {
+    /// As it goes over the socket, about; its text and its secrets.
+    pub fn size(&self) -> usize {
+        let edit = |e: &Edit| if let Edit::Set(b) = e { b.len() } else { 0 };
+        48 + self.name.len() + self.place.len() + self.user.len() + edit(&self.password) + edit(&self.note)
+    }
+
+    fn write(&self, w: &mut Writer) {
+        w.raw(&self.id.unwrap_or_default());
+        w.raw(&self.changed.to_le_bytes());
+        w.raw(&self.kind.to_le_bytes());
+        for t in [&self.name, &self.place, &self.user] {
+            w.bytes(t.as_bytes());
+        }
+        put_edit(w, &self.password);
+        put_edit(w, &self.note);
+    }
+
+    fn read(r: &mut Reader) -> Result<Put, Bad> {
+        Ok(Put {
+            id: some(r.array()?),
+            changed: u64::from_le_bytes(r.array()?),
+            kind: u16::from_le_bytes(r.array()?),
+            name: r.text(NAME_MOST)?,
+            place: r.text(PLACE_MOST)?,
+            user: r.text(USER_MOST)?,
+            password: read_edit(r, PASSWORD_MOST)?,
+            note: read_edit(r, NOTE_MOST)?,
+        })
+    }
+}
+
 impl ToService {
     pub fn to_bytes(&self, number: u32) -> Wiping {
         match self {
@@ -361,17 +403,15 @@ impl ToService {
                 w.done()
             }
             ToService::Put(p) => {
-                let edit = |e: &Edit| if let Edit::Set(b) = e { b.len() } else { 0 };
-                let text = p.name.len() + p.place.len() + p.user.len();
-                let mut w = Writer::new(3, number, 48 + text + edit(&p.password) + edit(&p.note));
-                w.raw(&p.id.unwrap_or_default());
-                w.raw(&p.changed.to_le_bytes());
-                w.raw(&p.kind.to_le_bytes());
-                for t in [&p.name, &p.place, &p.user] {
-                    w.bytes(t.as_bytes());
-                }
-                put_edit(&mut w, &p.password);
-                put_edit(&mut w, &p.note);
+                let mut w = Writer::new(3, number, p.size());
+                p.write(&mut w);
+                w.done()
+            }
+            ToService::Import { n, of, put } => {
+                let mut w = Writer::new(13, number, 8 + put.size());
+                w.raw(&n.to_le_bytes());
+                w.raw(&of.to_le_bytes());
+                put.write(&mut w);
                 w.done()
             }
             ToService::Remove(id) => {
@@ -422,16 +462,12 @@ impl ToService {
         let m = match kind {
             1 => ToService::Hello(r.byte()?),
             2 => ToService::List(u32::from_le_bytes(r.array()?)),
-            3 => ToService::Put(Put {
-                id: some(r.array()?),
-                changed: u64::from_le_bytes(r.array()?),
-                kind: u16::from_le_bytes(r.array()?),
-                name: r.text(NAME_MOST)?,
-                place: r.text(PLACE_MOST)?,
-                user: r.text(USER_MOST)?,
-                password: read_edit(&mut r, PASSWORD_MOST)?,
-                note: read_edit(&mut r, NOTE_MOST)?,
-            }),
+            3 => ToService::Put(Put::read(&mut r)?),
+            13 => ToService::Import {
+                n: u32::from_le_bytes(r.array()?),
+                of: u32::from_le_bytes(r.array()?),
+                put: Put::read(&mut r)?,
+            },
             4 => ToService::Remove(r.array()?),
             5 => {
                 let id = r.array()?;
@@ -726,6 +762,7 @@ mod tests {
             ToService::Sealed(70_000),
             ToService::BackedUp,
             ToService::Restore { from: 0, of: 3, bytes: vec![1, 2, 3] },
+            ToService::Import { n: 1, of: 2, put: Put { id: None, ..put() } },
         ]
     }
 

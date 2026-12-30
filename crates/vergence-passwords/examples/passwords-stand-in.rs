@@ -105,10 +105,11 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
         // Never the words of a secret.
         let _ = match &m {
             ToService::Put(p) => writeln!(log, "put {}", p.name),
+            ToService::Import { n, of, put } => writeln!(log, "import {n} {of} {}", put.name),
             ToService::Restore { from, of, bytes } => writeln!(log, "restore {from} {of} {}", bytes.len()),
             m => writeln!(log, "{m:?}"),
         };
-        counter += u64::from(matches!(m, ToService::Put(_) | ToService::Remove(_)));
+        counter += u64::from(matches!(m, ToService::Put(_) | ToService::Remove(_) | ToService::Import { .. }));
         let answer = match m {
             ToService::Hello(_) => {
                 told = Some(now);
@@ -123,6 +124,10 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                 entries: window::page(kept.iter().skip(from as usize).map(|(e, ..)| e.clone())),
             },
             ToService::Put(p) => FromService::Done(Some(put(&mut kept, p))),
+            ToService::Import { put: p, .. } => {
+                put(&mut kept, p);
+                FromService::Done(None)
+            }
             ToService::Remove(id) => {
                 kept.retain(|(e, ..)| e.id != id);
                 FromService::Done(None)
