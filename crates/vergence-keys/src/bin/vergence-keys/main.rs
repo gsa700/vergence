@@ -13,6 +13,7 @@ mod clients;
 mod confine;
 mod export;
 mod set_up;
+mod waits;
 
 use clients::{Client, What};
 use set_up::{Got, Job, SetUp};
@@ -22,12 +23,14 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use vergence_dm::keys::{self, Channel, Message, Refusal, State, now};
 use vergence_dm::sys;
 use vergence_keys::requests::Requests;
 use vergence_keys::rules::Rules;
-use vergence_keys::{Added, Error, Store};
+use vergence_keys::{Added, Error, Store, Waits};
+use waits::Early;
 
 fn main() {
     // First of all: no debugger, no core file, also none piped to a program.
@@ -60,7 +63,12 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", folder.display()))?;
     }
     confine::enter(&folder).map_err(|e| format!("could not be shut in: {e}"))?;
+    let early = Early::default();
+    let vdm = Arc::new(vdm);
+    let waits = waits::while_it_works(vdm.clone(), early.clone());
     let mut service = Service {
+        early,
+        waits,
         uid: sys::euid(),
         folder,
         rules: Rules::default(),
@@ -134,9 +142,13 @@ struct Try {
 }
 
 struct Service {
+    /// What came while the disk was waited for.
+    early: Early,
+    /// How it is waited for.
+    waits: Waits,
     uid: u32,
     folder: PathBuf,
-    vdm: Channel,
+    vdm: Arc<Channel>,
     rules: Rules,
     store: Option<Store>,
     trying: Option<Try>,
@@ -172,14 +184,17 @@ struct PollFd {
     revents: i16,
 }
 
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
+}
+
+const CLIENTS_A_TURN: usize = 16;
+
 const READ: i16 = 1;
 const WRITE: i16 = 4;
 
 impl Service {
     fn serve(&mut self, listener: &UnixListener) {
-        unsafe extern "C" {
-            fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
-        }
         loop {
             let others = [
                 self.trying.as_ref().map(|t| t.ended.as_raw_fd()),
@@ -199,7 +214,7 @@ impl Service {
             // vdm first: a Close before anything a program asks.
             let mut granted = Vec::new();
             loop {
-                match self.vdm.receive() {
+                match self.early.next().unwrap_or_else(|| self.vdm.receive()) {
                     // Not before the desks have spoken: one may have locked.
                     Ok(Some(Message::Granted(number))) => granted.push(number),
                     Ok(Some(m)) => self.vdm_said(m),
@@ -214,13 +229,20 @@ impl Service {
             // Desks next, each asked whatever poll said, since vdm was heard
             // after it: a lock before a yes, and before anything a program asks.
             let desks: Vec<RawFd> = self.clients.iter().filter(|(_, c)| c.desk).map(|(fd, _)| *fd).collect();
+            self.early.desks(&desks);
             desks.into_iter().for_each(|fd| self.client_ready(fd, READ));
-            granted.into_iter().for_each(|number| self.granted(number));
+            for number in granted {
+                self.granted(number);
+                self.given_up_waiting();
+            }
             for f in fds.iter().filter(|f| f.revents != 0) {
                 self.client_ready(f.fd, f.revents);
+                self.given_up_waiting();
             }
             self.set_up_said();
+            self.given_up_waiting();
             self.end_try();
+            self.given_up_waiting();
             self.end_export();
             if self.rules.late(now()) {
                 self.close();
@@ -229,10 +251,20 @@ impl Service {
                 self.given_up(e, Refusal::NoAnswer);
             }
             self.let_go_of_the_slow();
-            while let Ok((stream, _)) = listener.accept() {
+            // A few each time round: a flood of them must not keep a lock waiting.
+            for (stream, _) in std::iter::from_fn(|| listener.accept().ok()).take(CLIENTS_A_TURN) {
                 self.connected(stream);
             }
             self.tell_state();
+        }
+    }
+
+    /// A disk that does not answer was waited for until something else was more
+    /// pressing. What the file holds is not known then, and will be read.
+    fn given_up_waiting(&mut self) {
+        if self.early.gave_up() {
+            eprintln!("vergence-keys: the disk does not answer; closed");
+            self.close();
         }
     }
 
@@ -352,7 +384,10 @@ impl Service {
         let opened = matches!(result, Some(Ok(_)));
         let keep = self.rules.tried(began, opened, now());
         match result {
-            Some(Ok(Got::Store(store))) if keep => self.store = Some(store),
+            Some(Ok(Got::Store(mut store))) if keep => {
+                store.set_waits(self.waits.clone());
+                self.store = Some(store);
+            }
             // Closed meanwhile: wiped as it is dropped.
             Some(Ok(_)) => {}
             Some(Err(e)) => {

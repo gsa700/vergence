@@ -356,6 +356,10 @@ impl Action {
                     Purpose::Make => {
                         "Start keeping passwords on this computer. You will get a recovery key to write down".into()
                     }
+                    Purpose::StartAgain => "Start over with no saved passwords. The ones you had, which this computer \
+                                            cannot open, are put away in the same folder and not deleted. You will get \
+                                            a new recovery key to write down"
+                        .into(),
                     Purpose::Change => "Open your saved passwords with your new login password from now on. The older \
                                         copies on this computer, which open with the old one, are deleted"
                         .into(),
@@ -456,6 +460,7 @@ impl Action {
                 Purpose::Restore => "keys.restore",
                 Purpose::AddMissing => "keys.add-missing",
                 Purpose::Export => "keys.export",
+                Purpose::StartAgain => "keys.start-again",
             },
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",

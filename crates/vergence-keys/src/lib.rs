@@ -29,7 +29,7 @@ mod against_openssl;
 
 pub use body::{Entry, Field, Id, kind, tag};
 pub use crypto::{Key, Locked};
-pub use disk::Dir;
+pub use disk::{Dir, Waits};
 pub use header::Hardening;
 pub use recovery::RecoveryKey;
 pub use store::{Added, Blank, Fresh, Older, Paper, Save, Store, Unlock};
@@ -72,6 +72,8 @@ pub enum Error {
     NotSaved,
     /// The file or its folder is not the person's alone.
     NotPrivate(&'static str),
+    /// The disk does not answer. Whether it was written will be seen.
+    Hangs,
     Io(std::io::Error),
 }
 
@@ -101,6 +103,7 @@ impl std::fmt::Display for Error {
             Error::ReadOnly => f.write_str("this version can only read the store"),
             Error::NotSaved => f.write_str("the older version has to be saved first"),
             Error::NotPrivate(what) => write!(f, "not private: {what}"),
+            Error::Hangs => f.write_str("the disk does not answer"),
             Error::Io(e) => write!(f, "{e}"),
         }
     }

@@ -168,12 +168,14 @@ pub enum Purpose {
     AddMissing = 10,
     /// Every entry with its secrets, in a plain file.
     Export = 11,
+    /// A store made where there is one that nothing opens; its files are put away.
+    StartAgain = 12,
 }
 
 impl Purpose {
     pub fn from_byte(b: u8) -> Option<Purpose> {
         use Purpose::*;
-        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing, Export]
+        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing, Export, StartAgain]
             .into_iter()
             .find(|p| *p as u8 == b)
     }
@@ -181,7 +183,7 @@ impl Purpose {
     /// Set up in the prompt itself, over a line of its own.
     pub fn sets_up(self) -> bool {
         use Purpose::*;
-        matches!(self, Make | Change | Recover | Back | NewKey | Restore | AddMissing)
+        matches!(self, Make | Change | Recover | Back | NewKey | Restore | AddMissing | StartAgain)
     }
 
     /// For a file that mostly opens with what was typed already, or with the

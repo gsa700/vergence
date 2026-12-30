@@ -156,7 +156,7 @@ fn why(e: &Error) -> Refusal {
         Error::TooNew => Refusal::TooNew,
         // The other thread is at work on the store.
         Error::Busy => Refusal::Busy,
-        Error::Io(_) | Error::NotSaved | Error::NotPrivate(_) => Refusal::NotSaved,
+        Error::Io(_) | Error::Hangs | Error::NotSaved | Error::NotPrivate(_) => Refusal::NotSaved,
         _ => Refusal::Trouble,
     }
 }
@@ -671,6 +671,9 @@ impl Service {
             (Purpose::Make, State::None)
             | (Purpose::Change, State::OtherPassword)
             | (Purpose::Recover, State::OtherMachine) => Ok(()),
+            // Nothing is lost by it: the files are put away. Not a newer version's,
+            // which that one opens.
+            (Purpose::StartAgain, State::Damaged | State::OtherPassword | State::OtherMachine) => Ok(()),
             (Purpose::Make, _) => Err(Refusal::Exists),
             (Purpose::NewKey, _) => match self.open_store_seen()? {
                 s if s.read_only() => Err(Refusal::ReadOnly),
@@ -769,11 +772,14 @@ impl Service {
             password: get(part != Part::Note, tag::PASSWORD)?,
             note: get(part != Part::Password, tag::NOTE)?,
         };
-        // A time that could not be noted is no reason to refuse.
-        if let Err(e) = store.with(Save::Use, |s| s.set(id, tag::USED, &seconds()))
-            && !matches!(e, Error::ReadOnly)
-        {
-            eprintln!("vergence-keys: the time of use was not saved: {e}");
+        // A time that could not be noted is no reason to refuse; a lock that came
+        // while the disk did not answer is.
+        match store.with(Save::Use, |s| s.set(id, tag::USED, &seconds())) {
+            Err(e @ Error::Hangs) => return Err(refusal(&e)),
+            Err(e) if !matches!(e, Error::ReadOnly) => {
+                eprintln!("vergence-keys: the time of use was not saved: {e}");
+            }
+            _ => {}
         }
         Ok(answer)
     }

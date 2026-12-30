@@ -876,3 +876,107 @@ fn a_backup_gives_no_version_up() {
     drop(k.open(&f).unwrap());
     assert_eq!(names(&open_at(&f, 1, k.unlock(PASSWORD)).unwrap()), ["1", "2"]);
 }
+
+/// A newer version's file, and one this version only half understands, are kept
+/// whole for that version, however many changes come after.
+#[test]
+fn a_newer_versions_file_is_kept() {
+    let k = Keys::new();
+    let f = with_versions(&k);
+    let mut newer = fs::read(f.file("store")).unwrap();
+    newer[8] ^= 0x40;
+    fs::write(f.file("store"), &newer).unwrap();
+    assert!(matches!(k.open(&f), Err(Error::TooNew)));
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    for _ in 0..6 {
+        s.save(Save::Change).unwrap();
+    }
+    assert_eq!(fs::read(f.file("store.newer")).unwrap(), newer);
+    assert!(s.dir().older().len() == 3 && !f.file("store.refused").exists());
+    // Another recovery key gives up older versions, and not that one.
+    s.change_keys(PASSWORD, &k.account, Paper::New(&RecoveryKey::random().unwrap())).unwrap();
+    assert!(f.file("store.newer").exists());
+
+    // Only read: the same.
+    let id = add(&mut s, "a", "x");
+    s.set(&id, tag::MUST_KNOW | 50, b"?").unwrap();
+    s.save(Save::Change).unwrap();
+    let whole = fs::read(f.file("store")).unwrap();
+    drop(s);
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    s.save(Save::Change).unwrap();
+    assert_eq!(fs::read(f.file("store.newer.2")).unwrap(), whole);
+    // Where there is no room for one more, nothing is written.
+    drop(s);
+    for n in 3..=8 {
+        fs::write(f.file(&format!("store.newer.{n}")), b"?").unwrap();
+    }
+    let mut now = fs::read(f.file("store")).unwrap();
+    now[8] ^= 0x40;
+    fs::write(f.file("store"), &now).unwrap();
+    let mut s = open_at(&f, 1, k.unlock(PASSWORD)).unwrap();
+    assert!(matches!(s.save(Save::Change), Err(Error::TooBig(_))));
+    assert_eq!(fs::read(f.file("store")).unwrap(), now);
+}
+
+/// Begun anew where nothing opens: every file is put away whole, also where the
+/// machine stops anywhere in it.
+#[test]
+fn a_store_begun_anew() {
+    for stop in 0..40 {
+        let k = Keys::new();
+        let f = with_versions(&k);
+        fs::write(f.file("store"), b"bad").unwrap();
+        let files = || {
+            let mut all: Vec<Vec<u8>> =
+                fs::read_dir(&f.0).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+            all.sort();
+            all
+        };
+        let before: Vec<_> = files().into_iter().filter(|b| !b.is_empty()).collect();
+        assert!(matches!(Store::begin(&f.0, LEAST, false), Err(Error::Exists)));
+        let make = |stop| {
+            let (dir, blank) = Store::begin(&f.0, LEAST, true)?;
+            dir.stop_before.set(stop);
+            Store::first(dir, blank.fill(PASSWORD, &k.account, &k.recovery)?)
+        };
+        let stopped = make(Some(stop)).is_err();
+        assert!(before.iter().all(|b| files().contains(b)), "stopped at {stop}");
+        if stopped {
+            // Seen, or nothing is there to be seen: never a new one over it.
+            make(None).unwrap();
+            assert!(before.iter().all(|b| files().contains(b)), "after {stop}");
+        }
+        assert!(k.open(&f).unwrap().entries().is_empty());
+        if !stopped {
+            return;
+        }
+    }
+    panic!("it never came to an end");
+}
+
+/// Nobody waits for a disk that does not answer; what was given up may still be
+/// written, whole, and nobody else writes there meanwhile.
+#[test]
+fn a_disk_that_does_not_answer() {
+    use std::sync::{Arc, Mutex};
+    let (f, k) = (Folder::new(), Keys::new());
+    let mut s = k.create(&f);
+    // A thread that is stopped for as long as this is held stands for the disk.
+    let given_up = Arc::new(Mutex::new(0));
+    let count = given_up.clone();
+    s.set_waits(Arc::new(move |_| {
+        *count.lock().unwrap() += 1;
+        false
+    }));
+    let made = s.with(Save::Change, |s| s.add(kind::WEB));
+    assert!(matches!(made, Err(Error::Hangs)) && s.entries().is_empty() && *given_up.lock().unwrap() == 1);
+    drop(s);
+    let s = loop {
+        match k.open(&f) {
+            Err(Error::Busy) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            s => break s.unwrap(),
+        }
+    };
+    assert!(s.entries().len() <= 1);
+}
