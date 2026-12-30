@@ -101,7 +101,7 @@ fn draw(renderer: &mut GlesRenderer, w: &Win, k: f64, px: Size<i32, Physical>) -
         // draws them (decor.rs): in front of its picture, or behind it with
         // glass, on white, the picture's band frosted over them. Without them
         // the picture shows only the window's frame around a hole.
-        let embeds = crate::decor::embed_elements(renderer, n, Point::from((0, 0)), k, None, n.scale());
+        let embeds = crate::decor::embed_elements(renderer, n, Point::from((0, 0)), k, None);
         let mut behind = Vec::new();
         if n.glass() == 0 {
             elements.extend(embeds);
