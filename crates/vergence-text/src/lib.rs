@@ -520,8 +520,9 @@ impl Fonts {
             match runs.last_mut() {
                 Some(run) if run.face == f => run.glyphs.push(Placed { glyph: g, x: pen, y: 0.0 }),
                 _ => {
-                    // Room for all at once: what grows leaves copies behind.
-                    let mut glyphs = Vec::with_capacity(text.len().min(1024));
+                    // Room for a line at once: what grows leaves copies behind.
+                    // Less for those after it, of which there can be many.
+                    let mut glyphs = Vec::with_capacity(text.len().min(if runs.is_empty() { 1024 } else { 32 }));
                     glyphs.push(Placed { glyph: g, x: pen, y: 0.0 });
                     runs.push(Run { face: f, glyphs });
                 }

@@ -185,6 +185,23 @@ impl Drop for Run {
     }
 }
 
+/// A scene's bytes, wiped for the same reason.
+pub struct Wiped(pub Vec<u8>);
+
+impl std::ops::Deref for Wiped {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(self.0.as_ptr());
+    }
+}
+
 /// One cell of a [`Command::Cells`] grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Cell {

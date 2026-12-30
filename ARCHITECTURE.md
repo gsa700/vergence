@@ -412,7 +412,9 @@ limit.
   prompts are held up, no one else's. Root can read everything.
   A password that is shown is seen by a viewer of the same screen over Remote;
   the recovery key is not. The names of entries, which are no secrets here, may
-  stay in the memory of every program they went through. The service is kept out
+  stay in the memory of every program they went through. What drew a shown
+  password is wiped after it, but pieces of it may stay for a while in memory
+  that was given back, the graphics card's too. The service is kept out
   of swap (all of it, or where the system does not let it, the keys alone), but
   the window and the clipboard are not, so swap should be encrypted.
 - **Elevation:** vdm can carry out a short list of named actions for a

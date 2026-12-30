@@ -759,7 +759,11 @@ fn what_is_not_known_is_still_said_after_it_closed() {
     // The first of two may be the one that counts.
     b.state(State::OtherPassword);
     b.heard();
-    for (why, says) in [(Refusal::NotKnown, "or it was not"), (Refusal::Closed, "from the try before")] {
+    for (why, says) in [
+        (Refusal::NotKnown, "or it was not"),
+        (Refusal::Declined, "from the try before"),
+        (Refusal::Closed, "from the try before"),
+    ] {
         b.m.set_up(Purpose::Change);
         let (n, _) = b.one();
         b.says(n, FromService::Refused { why, wait: 0 });

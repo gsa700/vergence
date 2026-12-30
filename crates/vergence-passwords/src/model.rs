@@ -850,12 +850,17 @@ impl Model {
         let mut words = refusal(why, wait);
         // One was shown, perhaps, and written down.
         let keys = [Purpose::Make, Purpose::NewKey, Purpose::Change, Purpose::StartAgain];
-        if why == Refusal::Closed && matches!(asked, Asked::SetUp(p) if keys.contains(p)) {
-            words += " If a new recovery key was shown, it is not used.";
-            if self.key_not_known {
-                words += " The one from the try before it may be: keep that, and the old one too.";
+        if why != Refusal::NotKnown && matches!(asked, Asked::SetUp(p) if keys.contains(p)) {
+            if why == Refusal::Closed {
+                words += " If a new recovery key was shown, it is not used.";
             }
-            self.note_after = words.clone();
+            if self.key_not_known {
+                words +=
+                    " The recovery key from the try before may be the one that counts: keep it, and the old one too.";
+            }
+            if why == Refusal::Closed || self.key_not_known {
+                self.note_after = words.clone();
+            }
         }
         let put_back =
             " It was put back, or it was not. Keep both recovery keys, the one you have now and the one from then.";

@@ -691,7 +691,7 @@ impl NativeWindow {
         if self.scenes_off() {
             return Err("its scenes are no longer drawn; pixels expected".into());
         }
-        let bytes = read_memfd(fd, len)?;
+        let bytes = vergence_scene::Wiped(read_memfd(fd, len)?);
         let mut st = self.state.lock().unwrap();
         let st = &mut *st;
         let scene = take_keyed(&mut st.scene_images, &mut st.scene_image_bytes, &bytes, forget)?;

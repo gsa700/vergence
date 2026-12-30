@@ -1486,7 +1486,7 @@ impl<'a> Native<'a> {
             keys.push(key);
         }
         let sent = &w.scene_sent;
-        let bytes = scene.encode_keyed(&keys, &|k| sent.contains(&k)).map_err(other)?;
+        let bytes = vergence_scene::Wiped(scene.encode_keyed(&keys, &|k| sent.contains(&k)).map_err(other)?);
         // Pictures this frame does not show: the server lets them go.
         let used: std::collections::HashSet<u64> = keys.iter().copied().collect();
         let forget: Vec<u64> = w
