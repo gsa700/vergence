@@ -44,8 +44,8 @@ The order after 0.7.1:
    decides what a base install holds.
 4. **Passwords** (passwords milestone 1): the desktop's own password store.
    The encrypted file, the service that opens it with the login and closes
-   it with the lock, and the window are built; backup and import are next.
-   Not for real passwords before those and a security review.
+   it with the lock, the window, the ways back in, backup and import are built;
+   export is next. Not for real passwords before a security review.
 
 After those: the rest of **Disks** milestone 1 (writing an image
 to a stick, then burning one to a disc, and health behind Advanced);

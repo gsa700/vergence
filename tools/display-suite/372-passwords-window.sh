@@ -2,7 +2,7 @@
 # every question): the list, an entry shown for a while and then not, a copy
 # that is marked a secret, one added, changed and removed, what was typed asked
 # about, and what the window says when the store is not open. What it shows of a
-# secret is in no tree. Pictures: main, shown, add, edit, remove, closed, first,
+# secret is in no tree. Another program's file is looked at, brought in and deleted. Pictures: import, imported, main, shown, add, edit, remove, closed, first,
 # other, machine, damaged, back. Then once as it is installed: private, with nothing of it to be seen.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -70,6 +70,29 @@ scenario() {
     b=$(ls "$h" | grep '^Passwords 20')
     check "$(yes_if "[ \"\$(stat -c %s \"$h/$b\")\" = 40000 ] && asked BackedUp && has 'Backed up today' && has 'Nothing changed since'")" "a backup, all of it, and then it is said to be one"
     sleep 0.3; picture Passwords backed-up >/dev/null
+
+    # Another program's file: two that are new, one that is here, one twice.
+    cat >"$h/exported.csv" <<'END'
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"https://air.example","pat@mail.example","kite-Meadow-17",,"https://air.example","{1}","1","2","3"
+"http://air.example","pat@mail.example","kite-Meadow-17",,"","{2}","1","2","3"
+"https://forum.example","pat_88","ferry-Orchard-31","Members",,"{3}","1","2","3"
+"https://www.shop.example","pat@mail.example","other-Window-90",,,"{4}","1","2","3"
+END
+    import() {
+        vctl focus "$(win)" >/dev/null; sleep 0.4; vctl key ctrl+shift+i >/dev/null
+        wait_for 5 up 'Import Passwords'; vctl focus "$(win 'Import Passwords')" >/dev/null; sleep 0.5
+        vctl type 'exported' >/dev/null; sleep 0.4; vctl key Return >/dev/null; wait_for 5 has 'written by Firefox'
+    }
+    import; sleep 0.3; picture Passwords import >/dev/null
+    check "$(yes_if "has 'Import 2 passwords?' && has '1 is here already' && has '1 is in the file twice' && ! asked 'import 0'")" "another program's file: looked at first"
+    check "$(yes_if "lacks kite-Meadow && lacks ferry-Orchard")" "and no password of it is shown"
+    vctl key Escape >/dev/null; wait_for 5 has 'button "Add"'
+    check "$(yes_if "has 'button \"Add\"' && ! asked 'import 0'")" "left: nothing is added"
+    import; press Import; wait_for 5 has '2 passwords were added'; sleep 0.3; picture Passwords imported >/dev/null
+    check "$(yes_if "asked 'import 1 2 forum.example' && has 'still holds every one of them' && has '1 is here already'")" "added, and what is said of the file"
+    press 'Delete the File…'; wait_for 5 up Delete; sleep 0.4; press Delete Delete; wait_for 5 has 'is deleted'
+    check "$(yes_if "[ ! -e '$h/exported.csv' ] && has 'button \"air.example\"' && has 'is deleted'")" "the file is deleted, and they are in the list"
 
     press Add; wait_for 5 has 'The password made for you'
     vctl type 'library' >/dev/null; sleep 0.5; picture Passwords add >/dev/null

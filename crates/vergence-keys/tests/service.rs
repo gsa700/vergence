@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vergence_dm::keys::window::{Edit, FromService, Link, Older, PART_MOST, Part, Put, ToService};
+use vergence_dm::keys::window::{Edit, FromService, Link, Older, PART_MOST, Part, Put, ToService, VERSION};
 use vergence_dm::keys::{self, About, Ask, Channel, Message, Purpose, Refusal, Shown, State, Want, Yes, now};
 use vergence_dm::secret::Wiping;
 use vergence_keys::{Hardening, Key, RecoveryKey, Store, Unlock};
@@ -136,7 +136,7 @@ impl Service {
         let Message::Look { number, process } = self.hear() else { panic!() };
         assert_eq!(process, std::process::id());
         self.vdm().send(&Message::Looked { number, window: true }).unwrap();
-        assert_eq!(w.read().unwrap(), (0, FromService::Hello(1)));
+        assert_eq!(w.read().unwrap(), (0, FromService::Hello(VERSION)));
         let (0, FromService::State { state, read_only: false }) = w.read().unwrap() else { panic!() };
         (w, state)
     }
@@ -584,7 +584,7 @@ fn only_the_installed_window() {
         s.vdm().send(&Message::Looked { number, window: true }).unwrap();
     }
     for w in &mut many {
-        assert_eq!(w.read().unwrap(), (0, FromService::Hello(1)));
+        assert_eq!(w.read().unwrap(), (0, FromService::Hello(VERSION)));
     }
     // Before it says hello; another version is told which this is.
     let mut w = Link::connect(&s.socket()).unwrap();
@@ -596,7 +596,7 @@ fn only_the_installed_window() {
     raw.write_all(&ToService::Hello(9).to_bytes(0)).unwrap();
     let mut got = Vec::new();
     let _ = raw.read_to_end(&mut got);
-    assert_eq!(got, FromService::Hello(1).to_bytes(0).to_vec());
+    assert_eq!(got, FromService::Hello(VERSION).to_bytes(0).to_vec());
     w.stream().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     assert!(w.read().is_err());
 }
@@ -1009,6 +1009,48 @@ fn a_backup_and_what_it_brings_back() {
     assert!(at > 0 && since == 0, "the backup it came from");
     let kept = std::fs::read_dir(s.folder()).unwrap().any(|f| std::fs::read(f.unwrap().path()).unwrap() == bad);
     assert!(kept, "the damaged file is gone");
+}
+
+/// Brought in together: one save, or nothing.
+#[test]
+fn many_at_once() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    add(&mut w, named("before"));
+    let changes = |w: &mut Link| {
+        let FromService::Page { counter, backed_up, .. } = ask(w, 94, ToService::List(0)) else { panic!() };
+        (counter, backed_up.1)
+    };
+    let was = changes(&mut w);
+    let one = |n: u32, of: u32| ToService::Import { n, of, put: named(&format!("n{n}")) };
+    for n in 0..3 {
+        assert_eq!(names(&mut w), ["before"], "none before the last");
+        assert_eq!(ask(&mut w, n, one(n, 3)), FromService::Done(None));
+    }
+    assert_eq!(names(&mut w), ["before", "n0", "n1", "n2"]);
+    assert_eq!(changes(&mut w), (was.0 + 1, was.1 + 1), "one save, and one older version");
+    // Out of order, too many, or one that is to change what is there.
+    let id = list(&mut w)[0].id;
+    let odd = [
+        (one(1, 3), Refusal::Trouble),
+        (one(0, 0), Refusal::Trouble),
+        (one(0, 10_001), Refusal::TooBig),
+        (ToService::Import { n: 0, of: 1, put: Put { id: Some(id), ..named("x") } }, Refusal::Trouble),
+    ];
+    for (m, why) in odd {
+        assert_eq!(ask(&mut w, 9, m), refused(why));
+    }
+    // Begun again, and a lock in the middle: what had come is forgotten.
+    assert_eq!(ask(&mut w, 1, one(0, 3)), FromService::Done(None));
+    assert_eq!(ask(&mut w, 1, one(0, 2)), FromService::Done(None));
+    keys::ask(&desk, Ask::Locked).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    w.say(7, &one(1, 2)).unwrap();
+    while w.read().unwrap() != (7, refused(Refusal::Trouble)) {}
+    assert_eq!(names(&mut w).len(), 4);
 }
 
 /// Locked between the end of the work and vdm's word for it: it was done.
