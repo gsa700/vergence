@@ -10,6 +10,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 unsafe extern "C" {
     safe fn geteuid() -> u32;
@@ -21,13 +22,37 @@ pub(crate) const KEPT: u8 = 3;
 pub(crate) const SPARE: u8 = KEPT + 1;
 /// A file in the store's place that could not be used, set aside.
 pub(crate) const REFUSED: u8 = SPARE + 1;
+/// There is room for eight of them.
+pub(crate) const LAST: u8 = REFUSED + 7;
 
-pub(crate) struct Dir {
+/// What becomes of the file a save replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    Nothing,
+    /// It is the newest older version from now on.
+    Version,
+    /// It is damaged. It stays beside the versions, and pushes none of them out.
+    Aside,
+}
+
+/// The store's folder, and the lock on it. A clone shares the lock.
+#[derive(Clone)]
+pub struct Dir {
     path: PathBuf,
     /// Held while the store is open: two writers would undo each other.
-    _lock: File,
+    _lock: Arc<File>,
     #[cfg(test)]
-    pub stop_before: std::cell::Cell<Option<usize>>,
+    pub(crate) stop_before: std::cell::Cell<Option<usize>>,
+}
+
+/// The store itself (0), an older version (1 the newest), or one set aside.
+pub(crate) fn name(version: u8) -> String {
+    match version {
+        0 => "store".into(),
+        REFUSED => "store.refused".into(),
+        v if v > REFUSED => format!("store.refused.{}", v - REFUSED + 1),
+        v => format!("store.{v}"),
+    }
 }
 
 impl Dir {
@@ -58,19 +83,14 @@ impl Dir {
         }
         Ok(Dir {
             path: path.to_path_buf(),
-            _lock: lock,
+            _lock: Arc::new(lock),
             #[cfg(test)]
             stop_before: std::cell::Cell::new(None),
         })
     }
 
-    /// The store itself (0), an older version (1 the newest), or the one set aside.
     fn name(&self, version: u8) -> PathBuf {
-        self.path.join(match version {
-            0 => "store".to_string(),
-            REFUSED => "store.refused".to_string(),
-            v => format!("store.{v}"),
-        })
+        self.path.join(name(version))
     }
 
     fn there(&self, version: u8) -> bool {
@@ -78,7 +98,7 @@ impl Dir {
     }
 
     /// A version's bytes, or None when there is none.
-    pub fn read(&self, version: u8) -> Result<Option<Vec<u8>>, Error> {
+    pub(crate) fn read(&self, version: u8) -> Result<Option<Vec<u8>>, Error> {
         let path = self.name(version);
         // Looked at before it is opened, so a link is not followed and a pipe
         // does not make us wait; then the opened file is compared with it.
@@ -97,7 +117,7 @@ impl Dir {
         }
         // The one set aside is there because of this; only its header is looked at.
         let private = meta.uid() == geteuid() && meta.nlink() == 1 && meta.mode() & 0o022 == 0;
-        if !private && version != REFUSED {
+        if !private && version < REFUSED {
             return Err(Error::NotPrivate("the file"));
         }
         let mut bytes = Vec::new();
@@ -109,32 +129,29 @@ impl Dir {
     }
 
     /// Whether any version is in a folder that is not opened.
-    pub fn any_in(path: &Path) -> bool {
-        ["store", "store.1", "store.2", "store.3", "store.4", "store.refused"]
-            .iter()
-            .any(|n| fs::symlink_metadata(path.join(n)).is_ok())
+    pub(crate) fn any_in(path: &Path) -> bool {
+        (0..=LAST).any(|v| fs::symlink_metadata(path.join(name(v))).is_ok())
     }
 
     /// Whether the store is there, and whether an older version is.
-    pub fn any(&self) -> (bool, bool) {
-        (self.there(0), (1..=REFUSED).any(|v| self.there(v)))
+    pub(crate) fn any(&self) -> (bool, bool) {
+        (self.there(0), (1..=LAST).any(|v| self.there(v)))
     }
 
-    /// Puts bytes in the store's place. With keep, what was there becomes the
-    /// newest older version. An error means the old store is still there; one
+    /// Puts bytes in the store's place. An error means the old store is still there; one
     /// inside the answer came after the new one took its place.
     ///
     /// The oldest version goes last, and nothing is written over another:
     /// stopped anywhere, everything that was there still is.
-    pub fn save(&self, bytes: &[u8], keep: bool) -> Result<Result<(), Error>, Error> {
+    pub(crate) fn save(&self, bytes: &[u8], keep: Keep) -> Result<Result<(), Error>, Error> {
         let new = self.path.join("store.new");
         self.write_new(&new, bytes)?;
-        let (old, refused) = match self.read(0) {
+        let (old, aside) = match self.read(0) {
             Err(Error::Damaged(_) | Error::NotPrivate(_)) => (None, true),
-            old => (old?, false),
+            old => (old?, keep == Keep::Aside && self.there(0)),
         };
         // The same in the first place already: a save that was cut short put it there.
-        if keep
+        if keep == Keep::Version
             && let Some(old) = old
             && !self.read(1).is_ok_and(|v| v.as_ref() == Some(&old))
         {
@@ -154,29 +171,31 @@ impl Dir {
             self.rename(&copy, 1)?;
             self.sync()?;
         }
-        if refused {
-            self.rename(&self.name(0), REFUSED)?;
+        if aside {
+            // The last place is used again when all are taken.
+            let free = (REFUSED..LAST).find(|v| !self.there(*v)).unwrap_or(LAST);
+            self.rename(&self.name(0), free)?;
         }
         self.rename(&new, 0)?;
-        let after = self.sync().and_then(|()| if keep { self.remove(SPARE) } else { Ok(()) });
+        let after = self.sync().and_then(|()| if keep == Keep::Version { self.remove(SPARE) } else { Ok(()) });
         Ok(after)
     }
 
     /// Puts bytes in the store's place and in the newest version's, and removes
     /// the others: they open with a key that was given up. Errors as in save.
-    pub fn save_alone(&self, bytes: &[u8]) -> Result<Result<(), Error>, Error> {
-        let placed = self.save(bytes, false)?;
+    pub(crate) fn save_alone(&self, bytes: &[u8]) -> Result<Result<(), Error>, Error> {
+        let placed = self.save(bytes, Keep::Nothing)?;
         Ok(placed.and_then(|()| {
             let copy = self.path.join("copy.new");
             self.write_new(&copy, bytes)?;
             self.rename(&copy, 1)?;
-            (2..=REFUSED).try_for_each(|v| self.remove(v))?;
+            (2..=LAST).try_for_each(|v| self.remove(v))?;
             self.sync()
         }))
     }
 
     /// Removes what a save that was cut short was still writing.
-    pub fn remove_unfinished(&self) {
+    pub(crate) fn remove_unfinished(&self) {
         for name in ["store.new", "copy.new"] {
             let _ = fs::remove_file(self.path.join(name));
         }
@@ -187,7 +206,7 @@ impl Dir {
         Ok(fs::rename(from, self.name(to))?)
     }
 
-    pub fn remove(&self, version: u8) -> Result<(), Error> {
+    pub(crate) fn remove(&self, version: u8) -> Result<(), Error> {
         self.step()?;
         match fs::remove_file(self.name(version)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),

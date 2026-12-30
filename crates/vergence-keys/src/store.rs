@@ -6,7 +6,7 @@
 use crate::Error;
 use crate::body::{Body, ENTRIES_MOST, Entry, FIELD_MOST, Field, Id, tag};
 use crate::crypto::{Key, Locked, TAG, Wiped, open, open_with_nonce, random_array, seal, seal_with_nonce, stretch};
-use crate::disk::{Dir, REFUSED, SPARE};
+use crate::disk::{Dir, Keep, LAST, SPARE};
 use crate::header::{Hardening, Header, LEN, WRAP};
 use crate::recovery::RecoveryKey;
 use std::path::Path;
@@ -42,14 +42,45 @@ pub enum Save {
     Use,
 }
 
+/// One of the older versions. The places they are in move at every save, so it
+/// is known by what is in it. Read from the file's header, which nothing has
+/// checked before the version is opened.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Older {
+    pub counter: u64,
+    pub key_id: [u8; 16],
+    pub saved_at: u64,
+}
+
+/// New keys for a store, made without it: that takes a while, and the store may
+/// be changed meanwhile.
+pub struct Fresh(Header, Key<32>);
+
+/// What [`Fresh`] is made from.
+pub struct Blank(Header);
+
+impl Blank {
+    /// The recovery key was written down before, as for [`Paper::New`].
+    pub fn fill(self, password: &[u8], account: &Key<32>, recovery: &RecoveryKey) -> Result<Fresh, Error> {
+        new_keys(&self.0, password, account, recovery).map(|(h, k)| Fresh(h, k))
+    }
+}
+
+/// An older version, or another file's store, that has not taken the store's
+/// place yet.
+#[derive(Clone, Copy)]
+struct PutBack {
+    /// The file that is in that place is damaged.
+    aside: bool,
+}
+
 pub struct Store {
     dir: Dir,
     header: Header,
     key: Key<32>,
     body: Body,
     read_only: bool,
-    /// An older version that has not taken the store's place yet.
-    put_back: bool,
+    put_back: Option<PutBack>,
 }
 
 impl Store {
@@ -88,7 +119,7 @@ impl Store {
         let (header, key) = new_keys(&header, password, account, recovery)?;
         let mut body = Body::default();
         body.set_keys_since(1);
-        let mut store = Store { dir, header, key, body, read_only: false, put_back: false };
+        let mut store = Store { dir, header, key, body, read_only: false, put_back: None };
         store.save(Save::Change)?;
         Ok(store)
     }
@@ -102,9 +133,13 @@ impl Store {
         let store = Store::read(dir, &file, unlock)?;
         // What a change of keys that was cut short left: versions from before
         // this store's key was made. Others under another key stay: then this is
-        // an old store that was put back. A failure is not the person's concern.
-        for v in 1..=REFUSED {
-            if store.other(v).is_some_and(|h| h.key_id != store.header.key_id && h.counter < store.body.keys_since()) {
+        // an old store that was put back. So does another store, whose count
+        // says nothing here. A failure is not the person's concern.
+        let own = &store.header;
+        for v in 1..=LAST {
+            let left =
+                |h: Header| h.store_id == own.store_id && h.key_id != own.key_id && h.counter < store.body.keys_since();
+            if other(&store.dir, v).is_some_and(left) {
                 let _ = store.dir.remove(v);
             }
         }
@@ -112,18 +147,74 @@ impl Store {
         Ok(store)
     }
 
-    /// Opens an older version (1 the newest), to take the store's place at the
-    /// next save, whichever kind that is. Nothing on the disk changes before.
-    pub fn open_older(folder: &Path, version: u8, unlock: Unlock) -> Result<Store, Error> {
-        let dir = Dir::open(folder)?;
-        if !(1..=SPARE).contains(&version) {
-            return Err(Error::Missing);
-        }
-        let file = dir.read(version)?.ok_or(Error::Missing)?;
-        let mut store = Store::read(dir, &file, unlock)?;
-        store.header.counter = store.highest();
-        store.put_back = true;
+    /// Opens an older version, to take the store's place at the next save,
+    /// whichever kind that is. Nothing on the disk changes before.
+    pub fn open_older(dir: &Dir, which: &Older, unlock: Unlock) -> Result<Store, Error> {
+        let file = find(dir, which)?;
+        let mut store = Store::read(dir.clone(), &file, unlock)?;
+        store.put_back = Some(PutBack { aside: store.replaces_a_damaged_one() });
         Ok(store)
+    }
+
+    /// The same with this open store's own key, where that is the version's too.
+    /// None: it takes the password or the recovery key of its time.
+    pub fn go_back(&self, which: &Older) -> Result<Option<Store>, Error> {
+        if which.key_id != self.header.key_id || which.counter == self.header.counter {
+            return Ok(None);
+        }
+        let file = find(&self.dir, which)?;
+        let header = Header::parse(&file)?;
+        let key = Key::from_slice(self.key.bytes())?.ok_or(Error::Library("a key's length"))?;
+        let body = open_body(&header, &key, &file[LEN..])?;
+        let (dir, read_only) = (self.dir.clone(), body.read_only());
+        let mut store = Store { dir, header, key, body, read_only, put_back: None };
+        store.put_back = Some(PutBack { aside: store.replaces_a_damaged_one() });
+        Ok(Some(store))
+    }
+
+    /// Whether the file in the store's place cannot be opened by anyone. One
+    /// under another key cannot be judged, and is taken for whole.
+    fn replaces_a_damaged_one(&self) -> bool {
+        let Ok(Some(file)) = self.dir.read(0) else { return false };
+        match Header::parse(&file) {
+            Ok(h) => h.key_id == self.header.key_id && open_body(&h, &self.key, &file[LEN..]).is_err(),
+            Err(e) => matches!(e, Error::Damaged(_)),
+        }
+    }
+
+    /// Makes a store that the recovery key opened this person's here: a new
+    /// store key, this login password and this machine's key, hardened as new
+    /// stores are. The recovery key stays the same.
+    ///
+    /// In memory alone: the next save writes it, once, and keeps the file it
+    /// replaces. Not [`Store::change_keys`], which gives the old keys up and so
+    /// removes every older version; here one of those may be all there is.
+    pub fn adopt(
+        &mut self,
+        password: &[u8],
+        account: &Key<32>,
+        recovery: &RecoveryKey,
+        hardening: Hardening,
+    ) -> Result<(), Error> {
+        self.writable()?;
+        if !hardening.sane() {
+            return Err(Error::TooBig("hardening"));
+        }
+        self.is_ours(recovery)?;
+        let aside = self.put_back.is_some_and(|p| p.aside);
+        let (header, key) = new_keys(&Header { hardening, ..self.header.clone() }, password, account, recovery)?;
+        let mut body = resealed(&self.body, (&self.header, &self.key), (&header, &key))?;
+        // Nothing was given up: no older version is to go because of this.
+        body.set_keys_since(0);
+        (self.header, self.key, self.body) = (header, key, body);
+        self.put_back = Some(PutBack { aside });
+        Ok(())
+    }
+
+    fn is_ours(&self, recovery: &RecoveryKey) -> Result<(), Error> {
+        let wrap = recovery_wrap_key(&self.header, recovery)?;
+        unwrap(&wrap, &self.header.recovery_bound(), &self.header.recovery_wrap)?.ok_or(Error::WrongRecoveryKey)?;
+        Ok(())
     }
 
     /// Whether there is a store, or an older version of one, whatever is in it.
@@ -131,27 +222,16 @@ impl Store {
         Dir::any_in(folder)
     }
 
-    /// The versions there are, when no store is open: which, and when each was
-    /// saved. The time is not checked before the version is opened.
-    pub fn older_in(folder: &Path) -> Result<Vec<(u8, u64)>, Error> {
-        Ok(older(&Dir::open(folder)?))
-    }
-
-    /// The same beside this open store.
-    pub fn older(&self) -> Vec<(u8, u64)> {
-        older(&self.dir)
-    }
-
-    /// Another file's header, whatever it is worth: nothing has checked it.
-    fn other(&self, version: u8) -> Option<Header> {
-        Header::parse(&self.dir.read(version).ok()??).ok()
+    /// The folder, for what is done beside this open store.
+    pub fn dir(&self) -> &Dir {
+        &self.dir
     }
 
     /// The highest counter there is, so that the count never goes back. One
     /// absurdly far ahead was planted, and would leave no room to count on.
     fn highest(&self) -> u64 {
         let own = self.header.counter;
-        let others = (0..=REFUSED).filter_map(|v| self.other(v)).map(|h| h.counter);
+        let others = (0..=LAST).filter_map(|v| other(&self.dir, v)).map(|h| h.counter);
         others.filter(|c| *c < own + (1 << 32)).fold(own, u64::max)
     }
 
@@ -172,7 +252,7 @@ impl Store {
         };
         let body = open_body(&header, &key, &file[LEN..])?;
         let read_only = body.read_only();
-        Ok(Store { dir, header, key, body, read_only, put_back: false })
+        Ok(Store { dir, header, key, body, read_only, put_back: None })
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -280,10 +360,16 @@ impl Store {
     /// the last flush failed, the new one; both are whole.
     pub fn save(&mut self, what: Save) -> Result<(), Error> {
         self.writable()?;
-        let (header, file) = sealed_file(&self.header, &self.key, &self.body)?;
-        // An older version put back pushes out the store of now, so that is kept.
-        let after = self.dir.save(&file, what == Save::Change || self.put_back)?;
-        (self.header, self.put_back) = (header, false);
+        let keep = match (self.put_back, what) {
+            (Some(PutBack { aside: true }), _) => Keep::Aside,
+            // It pushes out the store of now, so that is kept.
+            (Some(_), _) | (None, Save::Change) => Keep::Version,
+            (None, Save::Use) => Keep::Nothing,
+        };
+        let counter = if self.put_back.is_some() { self.highest() } else { self.header.counter };
+        let (header, file) = sealed_file(&Header { counter, ..self.header.clone() }, &self.key, &self.body)?;
+        let after = self.dir.save(&file, keep)?;
+        (self.header, self.put_back) = (header, None);
         after
     }
 
@@ -299,20 +385,32 @@ impl Store {
     /// versions that open with the old keys could not all be removed: opening
     /// the store again tries once more.
     pub fn change_keys(&mut self, password: &[u8], account: &Key<32>, paper: Paper) -> Result<bool, Error> {
-        self.writable()?;
-        if self.put_back {
-            return Err(Error::NotSaved);
-        }
         let recovery = match paper {
             Paper::New(key) => key,
             Paper::Same(key) => {
-                let wrap = recovery_wrap_key(&self.header, key)?;
-                unwrap(&wrap, &self.header.recovery_bound(), &self.header.recovery_wrap)?
-                    .ok_or(Error::WrongRecoveryKey)?;
+                self.is_ours(key)?;
                 key
             }
         };
-        let (mut header, key) = new_keys(&self.header, password, account, recovery)?;
+        let fresh = self.blank().fill(password, account, recovery)?;
+        self.take(fresh)
+    }
+
+    /// The first half of [`Store::change_keys`], for another thread.
+    pub fn blank(&self) -> Blank {
+        Blank(self.header.clone())
+    }
+
+    /// The second half, with the store as it is by now.
+    pub fn take(&mut self, fresh: Fresh) -> Result<bool, Error> {
+        self.writable()?;
+        if self.put_back.is_some() {
+            return Err(Error::NotSaved);
+        }
+        let Fresh(mut header, key) = fresh;
+        if header.store_id != self.header.store_id {
+            return Err(Error::Missing);
+        }
         header.counter = self.highest();
         let mut body = resealed(&self.body, (&self.header, &self.key), (&header, &key))?;
         body.set_keys_since(header.counter + 1);
@@ -327,9 +425,28 @@ impl Store {
     }
 }
 
-fn older(dir: &Dir) -> Vec<(u8, u64)> {
-    let saved = |v| Header::parse(&dir.read(v).ok()??).ok().map(|h| (v, h.saved_at));
-    (1..=SPARE).filter_map(saved).collect()
+impl Dir {
+    /// The older versions, the newest first. Not one that is the store of now
+    /// over again: a change of keys leaves a copy there.
+    pub fn older(&self) -> Vec<Older> {
+        let now = other(self, 0).map(|h| older(&h));
+        (1..=SPARE).filter_map(|v| other(self, v)).map(|h| older(&h)).filter(|o| Some(*o) != now).collect()
+    }
+}
+
+fn older(h: &Header) -> Older {
+    Older { counter: h.counter, key_id: h.key_id, saved_at: h.saved_at }
+}
+
+/// Another file's header, whatever it is worth: nothing has checked it.
+fn other(dir: &Dir, version: u8) -> Option<Header> {
+    Header::parse(&dir.read(version).ok()??).ok()
+}
+
+/// That version's bytes, wherever it is by now.
+fn find(dir: &Dir, which: &Older) -> Result<Vec<u8>, Error> {
+    let bytes = |v| dir.read(v).ok()?.filter(|b| Header::parse(b).is_ok_and(|h| older(&h) == *which));
+    (1..=SPARE).find_map(bytes).ok_or(Error::Missing)
 }
 
 /// The key the password wrap is sealed with: from the password made slow to

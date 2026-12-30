@@ -82,6 +82,13 @@ fn secret(store: &Store, id: &Id) -> Vec<u8> {
     store.secret(id, tag::PASSWORD).unwrap().unwrap().to_vec()
 }
 
+/// The version in that place now.
+fn open_at(f: &Folder, version: u8, unlock: Unlock) -> Result<Store, Error> {
+    let dir = Dir::open(&f.0)?;
+    let which = older(&other(&dir, version).unwrap());
+    Store::open_older(&dir, &which, unlock)
+}
+
 fn holds(bytes: &[u8], piece: &[u8]) -> bool {
     bytes.windows(piece.len()).any(|w| w == piece)
 }
@@ -179,19 +186,19 @@ fn older_versions_are_kept_and_uses_push_none_out() {
     }
     let counter = s.counter();
     drop(s);
-    assert_eq!(Store::older_in(&f.0).unwrap().iter().map(|v| v.0).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(Dir::open(&f.0).unwrap().older().iter().map(|v| v.counter).collect::<Vec<_>>(), [4, 3, 2]);
     for (version, count) in [(1, 3), (2, 2), (3, 1)] {
-        let s = Store::open_older(&f.0, version, k.unlock(PASSWORD)).unwrap();
-        assert_eq!((names(&s).len(), s.counter()), (count, counter), "version {version}");
+        let s = open_at(&f, version, k.unlock(PASSWORD)).unwrap();
+        assert_eq!(names(&s).len(), count, "version {version}");
     }
     // Put back: the counter goes on, and what was there is an older version.
-    let mut s = Store::open_older(&f.0, 3, k.unlock(PASSWORD)).unwrap();
+    let mut s = open_at(&f, 3, k.unlock(PASSWORD)).unwrap();
     s.save(Save::Change).unwrap();
     drop(s);
     let s = k.open(&f).unwrap();
     assert_eq!((names(&s), s.counter()), (vec!["1"], counter + 1));
     drop(s);
-    assert_eq!(names(&Store::open_older(&f.0, 1, k.unlock(PASSWORD)).unwrap()), ["1", "2", "3", "4"]);
+    assert_eq!(names(&open_at(&f, 1, k.unlock(PASSWORD)).unwrap()), ["1", "2", "3", "4"]);
 }
 
 #[test]
@@ -246,7 +253,7 @@ fn contents(f: &Folder, k: &Keys) -> Vec<String> {
         let file = dir.read(v).ok()??;
         Store::read(dir, &file, Unlock::Recovery(&k.recovery)).ok().map(|s| names(&s).concat())
     };
-    (0..=REFUSED).filter_map(read).collect()
+    (0..=LAST).filter_map(read).collect()
 }
 
 /// Holds "123", with "12", "1" and "" as older versions.
@@ -270,7 +277,7 @@ fn stopped_anywhere_nothing_is_lost() {
     let before = with_versions(&k);
     // The oldest is put back: only this save's own file and that version hold it.
     let put_back = |f: &Folder, version, stop| {
-        let mut s = Store::open_older(&f.0, version, Unlock::Recovery(&k.recovery)).unwrap();
+        let mut s = open_at(f, version, Unlock::Recovery(&k.recovery)).unwrap();
         s.dir.stop_before.set(stop);
         s.save(Save::Use).is_ok()
     };
@@ -309,8 +316,8 @@ fn stopped_anywhere_nothing_is_lost() {
         }
         for second in 0.. {
             let f = f.copy();
-            let version = contents(&f, &k).iter().skip(1).position(String::is_empty).unwrap();
-            let version = Store::older_in(&f.0).unwrap()[version].0;
+            let version = (1..=LAST).filter(|v| f.file(&crate::disk::name(*v)).exists());
+            let version = version.zip(contents(&f, &k).iter().skip(1)).find(|(_, c)| c.is_empty()).unwrap().0;
             let done = put_back(&f, version, Some(second));
             let now = contents(&f, &k);
             assert!(has(&now, &["123", "12", "1", ""]), "stops {first}, {second}: {now:?}");
@@ -347,7 +354,7 @@ fn a_change_of_keys_stopped_anywhere() {
         assert!(!f.file("store.new").exists() && !f.file("copy.new").exists(), "stop {stop}");
         if changed {
             new += 1;
-            for v in 1..=REFUSED {
+            for v in 1..=LAST {
                 let Ok(Some(file)) = Dir::open(&f.0).unwrap().read(v) else { continue };
                 assert!(Header::parse(&file).unwrap().key_id != old_id, "stop {stop}: version {v} under the old key");
             }
@@ -384,13 +391,170 @@ fn newer_versions_outlive_an_old_store_put_back() {
     // As a version, and put back from there.
     fs::rename(f.file("store"), f.file("store.3")).unwrap();
     fs::rename(f.file("store.1"), f.file("store")).unwrap();
-    let mut s = Store::open_older(&f.0, 3, k.unlock(PASSWORD)).unwrap();
+    let mut s = open_at(&f, 3, k.unlock(PASSWORD)).unwrap();
     assert!(matches!(s.change_keys(b"x", &k.account, Paper::Same(&k.recovery)), Err(Error::NotSaved)));
     s.save(Save::Use).unwrap();
     drop(s);
     let newer = contents(&f, &k).len();
     drop(k.open(&f).unwrap());
     assert_eq!(contents(&f, &k).len(), newer, "opening it removed nothing");
+}
+
+/// The folder on another machine: the recovery key opens it there, and it is
+/// that machine's from then on. Nothing it came with is lost, wherever it stops.
+#[test]
+fn adopted_by_another_machine() {
+    let (k, mut there) = (Keys::new(), Keys::new());
+    let before = with_versions(&k);
+    let (mut old, mut new) = (0, 0);
+    for stop in 0.. {
+        let f = before.copy();
+        assert!(matches!(there.open(&f), Err(Error::OtherMachine)));
+        let mut s = Store::open(&f.0, Unlock::Recovery(&k.recovery)).unwrap();
+        let id = s.entries()[0].id;
+        assert!(matches!(s.adopt(b"x", &there.account, &there.recovery, LEAST), Err(Error::WrongRecoveryKey)));
+        s.adopt(PASSWORD, &there.account, &k.recovery, LEAST).unwrap();
+        assert_eq!(secret(&s, &id), b"x");
+        assert!(matches!(there.open(&before.copy()), Err(Error::OtherMachine)), "in memory alone so far");
+        s.dir.stop_before.set(Some(stop));
+        let done = s.save(Save::Use).is_ok();
+        drop(s);
+        let now = contents(&f, &k);
+        for what in ["123", "12", "1"] {
+            assert!(now.iter().any(|n| n == what), "stop {stop}: {now:?}");
+        }
+        match there.open(&f) {
+            Ok(s) => {
+                assert_eq!((names(&s), secret(&s, &id)), (vec!["1", "2", "3"], b"x".to_vec()));
+                new += 1;
+            }
+            Err(Error::OtherMachine) => old += 1,
+            Err(e) => panic!("stop {stop}: {e}"),
+        }
+        assert_eq!(contents(&f, &k).len(), now.len(), "opening it removed nothing");
+        if done {
+            // The recovery key is the one on the paper.
+            there.recovery = RecoveryKey::parse(&k.recovery.to_text().unwrap()).unwrap();
+            assert_eq!(contents(&f, &there), ["123", "123", "12", "1"]);
+            break;
+        }
+        assert!(stop < 40);
+    }
+    assert!(old > 3 && new > 0, "{old} old, {new} new");
+}
+
+/// Back to a version under another key, and back from there: nothing is lost.
+#[test]
+fn back_and_forth_across_keys() {
+    let (k, there) = (Keys::new(), Keys::new());
+    let f = with_versions(&k);
+    let adopt = |mut s: Store| {
+        s.adopt(PASSWORD, &there.account, &k.recovery, LEAST).unwrap();
+        s.save(Save::Change).unwrap();
+        s
+    };
+    let mut s = adopt(Store::open(&f.0, Unlock::Recovery(&k.recovery)).unwrap());
+    assert_eq!(contents_beside(&s, &k), ["123", "123", "12", "1"]);
+    // One from before: this store's key does not open it, nor the password here.
+    let older = s.dir().older();
+    assert!(s.go_back(&older[1]).unwrap().is_none());
+    let unlock = there.unlock(PASSWORD);
+    assert!(matches!(Store::open_older(s.dir(), &older[1], unlock), Err(Error::OtherMachine)));
+    add(&mut s, "4", "x");
+    s.save(Save::Change).unwrap();
+    // Found again, though every version has moved by one.
+    let back = Store::open_older(s.dir(), &older[1], Unlock::Recovery(&k.recovery)).unwrap();
+    let was = std::mem::replace(&mut s, adopt(back));
+    drop(was);
+    assert_eq!(contents_beside(&s, &k), ["12", "1234", "123", "123"]);
+    // And forth: the login password opens that one.
+    let last = s.dir().older()[0];
+    let mut forth = Store::open_older(s.dir(), &last, there.unlock(PASSWORD)).unwrap();
+    forth.save(Save::Change).unwrap();
+    drop((s, forth));
+    for _ in 0..2 {
+        drop(there.open(&f).unwrap());
+        assert_eq!(contents(&f, &k), ["1234", "12", "1234", "123"]);
+    }
+}
+
+fn contents_beside(s: &Store, k: &Keys) -> Vec<String> {
+    let read = |v| {
+        let file = s.dir.read(v).ok()??;
+        Store::read(s.dir.clone(), &file, Unlock::Recovery(&k.recovery)).ok().map(|s| names(&s).concat())
+    };
+    (0..=LAST).filter_map(read).collect()
+}
+
+/// With the store open, no password is needed for a version under its own key.
+#[test]
+fn back_with_the_open_store() {
+    let k = Keys::new();
+    let f = with_versions(&k);
+    let s = k.open(&f).unwrap();
+    let older = s.dir().older();
+    let mut back = s.go_back(&older[1]).unwrap().unwrap();
+    assert_eq!((names(&back), secret(&back, &back.entries()[0].id)), (vec!["1"], b"x".to_vec()));
+    back.save(Save::Use).unwrap();
+    assert_eq!(back.counter(), s.counter() + 1);
+    let gone = Older { counter: 77, ..older[0] };
+    assert!(matches!(back.go_back(&gone), Err(Error::Missing)));
+    drop((s, back));
+    assert_eq!(contents(&f, &k), ["1", "123", "12", "1"]);
+}
+
+/// A damaged store is set aside whole, pushes no version out, and stays.
+#[test]
+fn a_damaged_store_is_kept_beside() {
+    let k = Keys::new();
+    let before = with_versions(&k);
+    let len = fs::metadata(before.file("store")).unwrap().len() as usize;
+    // The magic, the salt, the account's number, the body.
+    for (at, back) in [(0, true), (40, true), (250, true), (LEN + 9, true), (len - 1, false)] {
+        let f = before.copy();
+        let mut bytes = fs::read(f.file("store")).unwrap();
+        bytes[at] ^= 1;
+        fs::write(f.file("store"), &bytes).unwrap();
+        assert!(k.open(&f).is_err(), "{at}");
+        let unlock = if back { k.unlock(PASSWORD) } else { Unlock::Recovery(&k.recovery) };
+        let mut s = open_at(&f, 1, unlock).unwrap();
+        if !back {
+            s.adopt(PASSWORD, &k.account, &k.recovery, LEAST).unwrap();
+        }
+        s.save(Save::Change).unwrap();
+        drop(s);
+        for _ in 0..2 {
+            drop(k.open(&f).unwrap());
+            assert_eq!(contents(&f, &k)[..4], ["12", "12", "1", ""], "{at}");
+            assert_eq!(fs::read(f.file("store.refused")).unwrap(), bytes, "{at}");
+        }
+        // A second one has a place of its own.
+        fs::write(f.file("store"), b"nothing").unwrap();
+        open_at(&f, 1, k.unlock(PASSWORD)).unwrap().save(Save::Change).unwrap();
+        assert_eq!(fs::read(f.file("store.refused")).unwrap(), bytes);
+        assert_eq!(fs::read(f.file("store.refused.2")).unwrap(), b"nothing");
+    }
+}
+
+/// New keys made while the store was changed: nothing of that is lost.
+#[test]
+fn keys_made_beside_the_store() {
+    let (k, new) = (Keys::new(), Keys::new());
+    let f = with_versions(&k);
+    let mut s = k.open(&f).unwrap();
+    let fresh = s.blank().fill(PASSWORD, &k.account, &new.recovery).unwrap();
+    let id = add(&mut s, "4", "y");
+    s.save(Save::Change).unwrap();
+    assert!(s.take(fresh).unwrap());
+    assert_eq!(secret(&s, &id), b"y");
+    drop(s);
+    assert_eq!(names(&k.open(&f).unwrap()), ["1", "2", "3", "4"]);
+    assert!(contents(&f, &k).is_empty(), "the old recovery key opens nothing");
+    assert_eq!(contents(&f, &new), ["1234", "1234"]);
+    // Another store's are not taken.
+    let other = Folder::new();
+    let fresh = k.create(&other).blank().fill(PASSWORD, &k.account, &k.recovery).unwrap();
+    assert!(k.open(&f).unwrap().take(fresh).is_err());
 }
 
 fn has_content(f: &Folder, k: &Keys, what: &str) -> bool {
@@ -404,10 +568,10 @@ fn a_planted_counter_leaves_room_to_count() {
     let mut planted = fs::read(f.file("store.1")).unwrap();
     planted[200..208].copy_from_slice(&((1u64 << 62) - 1).to_le_bytes());
     fs::write(f.file("store.1"), &planted).unwrap();
-    let mut s = Store::open_older(&f.0, 2, k.unlock(PASSWORD)).unwrap();
+    let mut s = open_at(&f, 2, k.unlock(PASSWORD)).unwrap();
     s.save(Save::Change).unwrap();
     s.save(Save::Change).unwrap();
-    assert_eq!(s.older().len(), 3);
+    assert_eq!(s.dir().older().len(), 3);
 }
 
 #[test]
@@ -447,7 +611,7 @@ fn files_that_are_not_the_persons_alone() {
     let refused = fs::read(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o664)).unwrap();
     assert!(matches!(k.open(&f), Err(Error::NotPrivate(_))));
-    Store::open_older(&f.0, 1, k.unlock(PASSWORD)).unwrap().save(Save::Change).unwrap();
+    open_at(&f, 1, k.unlock(PASSWORD)).unwrap().save(Save::Change).unwrap();
     k.open(&f).unwrap();
     assert_eq!(fs::read(f.file("store.refused")).unwrap(), refused);
     fs::remove_file(f.file("lock")).unwrap();
