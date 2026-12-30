@@ -29,6 +29,10 @@ pub const PLACE_MOST: usize = 1024;
 pub const USER_MOST: usize = 256;
 pub const PASSWORD_MOST: usize = 1024;
 pub const NOTE_MOST: usize = 16 << 10;
+/// Of a sealed file, in one message.
+pub const PART_MOST: usize = 32 << 10;
+/// A sealed file.
+pub const SEALED_MOST: usize = 17 << 20;
 
 pub type Id = [u8; 16];
 
@@ -130,6 +134,18 @@ pub enum ToService {
     Older,
     /// Puts that one in the store's place, once the person has said yes.
     Back(Older),
+    /// The store's file from there on, for a backup. From 0: as it is now; the
+    /// rest is of that same one.
+    Sealed(u32),
+    /// What was read that way is in a backup, and was looked at there.
+    BackedUp,
+    /// A part of a backup, one after the other, each once the one before is
+    /// answered. The last one asks the person.
+    Restore {
+        from: u32,
+        of: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +164,8 @@ pub enum FromService {
         from: u32,
         /// How many entries there are in all.
         of: u32,
+        /// When the last backup was made (0: never), and the changes since.
+        backed_up: (u64, u32),
         entries: Vec<Entry>,
     },
     /// Done, with the entry's id where one was put.
@@ -165,6 +183,17 @@ pub enum FromService {
     Older {
         now: [u8; 16],
         all: Vec<Older>,
+    },
+    Sealed {
+        of: u32,
+        bytes: Vec<u8>,
+    },
+    /// Entries added from a backup, here already, and left out because a newer
+    /// version made them.
+    Added {
+        added: u32,
+        here: u32,
+        left: u32,
     },
 }
 
@@ -363,6 +392,19 @@ impl ToService {
             }
             ToService::Cancel => Writer::new(7, number, 0).done(),
             ToService::Older => Writer::new(8, number, 0).done(),
+            ToService::Sealed(from) => {
+                let mut w = Writer::new(10, number, 4);
+                w.raw(&from.to_le_bytes());
+                w.done()
+            }
+            ToService::BackedUp => Writer::new(11, number, 0).done(),
+            ToService::Restore { from, of, bytes } => {
+                let mut w = Writer::new(12, number, 12 + bytes.len());
+                w.raw(&from.to_le_bytes());
+                w.raw(&of.to_le_bytes());
+                w.bytes(bytes);
+                w.done()
+            }
             ToService::Back(o) => {
                 let mut w = Writer::new(9, number, 32);
                 w.older(o);
@@ -375,8 +417,8 @@ impl ToService {
     pub fn parse(body: &[u8]) -> Result<(u32, ToService), Bad> {
         let mut r = Reader(body);
         let (kind, number) = (r.byte()?, u32::from_le_bytes(r.array()?));
-        // Which version it goes back to has to be said with it.
-        let alone = |p: &Purpose| p.sets_up() && *p != Purpose::Back;
+        // Which version, or the backup, has to come with it.
+        let alone = |p: &Purpose| p.sets_up() && !matches!(p, Purpose::Back | Purpose::Restore | Purpose::AddMissing);
         let m = match kind {
             1 => ToService::Hello(r.byte()?),
             2 => ToService::List(u32::from_le_bytes(r.array()?)),
@@ -406,6 +448,13 @@ impl ToService {
             7 => ToService::Cancel,
             8 => ToService::Older,
             9 => ToService::Back(r.older()?),
+            10 => ToService::Sealed(u32::from_le_bytes(r.array()?)),
+            11 => ToService::BackedUp,
+            12 => ToService::Restore {
+                from: u32::from_le_bytes(r.array()?),
+                of: u32::from_le_bytes(r.array()?),
+                bytes: r.bytes(PART_MOST)?.to_vec(),
+            },
             _ => return Err(Bad::Kind),
         };
         r.end()?;
@@ -426,11 +475,24 @@ impl FromService {
                 w.raw(&[*state as u8, u8::from(*read_only)]);
                 w.done()
             }
-            FromService::Page { counter, from, of, entries } => {
-                let mut w = Writer::new(3, number, 20 + entries.iter().map(Entry::size).sum::<usize>());
+            FromService::Sealed { of, bytes } => {
+                let mut w = Writer::new(8, number, 8 + bytes.len());
+                w.raw(&of.to_le_bytes());
+                w.bytes(bytes);
+                w.done()
+            }
+            FromService::Added { added, here, left } => {
+                let mut w = Writer::new(9, number, 12);
+                [added, here, left].iter().for_each(|n| w.raw(&n.to_le_bytes()));
+                w.done()
+            }
+            FromService::Page { counter, from, of, backed_up, entries } => {
+                let mut w = Writer::new(3, number, 32 + entries.iter().map(Entry::size).sum::<usize>());
                 w.raw(&counter.to_le_bytes());
                 w.raw(&from.to_le_bytes());
                 w.raw(&of.to_le_bytes());
+                w.raw(&backed_up.0.to_le_bytes());
+                w.raw(&backed_up.1.to_le_bytes());
                 w.raw(&(entries.len() as u32).to_le_bytes());
                 for e in entries {
                     w.raw(&e.id);
@@ -481,6 +543,7 @@ impl FromService {
             3 => {
                 let counter = u64::from_le_bytes(r.array()?);
                 let (from, of) = (u32::from_le_bytes(r.array()?), u32::from_le_bytes(r.array()?));
+                let backed_up = (u64::from_le_bytes(r.array()?), u32::from_le_bytes(r.array()?));
                 let count = u32::from_le_bytes(r.array()?);
                 let mut entries = Vec::new();
                 for _ in 0..count {
@@ -497,7 +560,7 @@ impl FromService {
                         has_note: r.flag()?,
                     });
                 }
-                FromService::Page { counter, from, of, entries }
+                FromService::Page { counter, from, of, backed_up, entries }
             }
             4 => FromService::Done(some(r.array()?)),
             5 => {
@@ -506,6 +569,12 @@ impl FromService {
             6 => FromService::Refused {
                 why: Refusal::from_byte(r.byte()?).ok_or(Bad::Kind)?,
                 wait: u16::from_le_bytes(r.array()?),
+            },
+            8 => FromService::Sealed { of: u32::from_le_bytes(r.array()?), bytes: r.bytes(PART_MOST)?.to_vec() },
+            9 => FromService::Added {
+                added: u32::from_le_bytes(r.array()?),
+                here: u32::from_le_bytes(r.array()?),
+                left: u32::from_le_bytes(r.array()?),
             },
             7 => FromService::Older {
                 now: r.array()?,
@@ -654,6 +723,9 @@ mod tests {
             ToService::Cancel,
             ToService::Older,
             ToService::Back(older(1)),
+            ToService::Sealed(70_000),
+            ToService::BackedUp,
+            ToService::Restore { from: 0, of: 3, bytes: vec![1, 2, 3] },
         ]
     }
 
@@ -661,11 +733,13 @@ mod tests {
         vec![
             FromService::Hello(1),
             FromService::State { state: State::Open, read_only: true },
-            FromService::Page { counter: 5, from: 1, of: 3, entries: vec![entry(1), entry(2)] },
+            FromService::Page { counter: 5, from: 1, of: 3, backed_up: (9, 2), entries: vec![entry(1), entry(2)] },
             FromService::Done(None),
             FromService::Done(Some([4; 16])),
             FromService::Secret { password: Wiping(b"p".to_vec()), note: Wiping::default() },
             FromService::Refused { why: Refusal::Wait, wait: 300 },
+            FromService::Sealed { of: 3, bytes: vec![1, 2, 3] },
+            FromService::Added { added: 1, here: 2, left: 3 },
             FromService::Older { now: [0; 16], all: vec![] },
             FromService::Older { now: [3; 16], all: vec![older(3), older(2)] },
         ]
@@ -730,12 +804,16 @@ mod tests {
         };
         for entries in [page((0..10_000).map(entry)), page(std::iter::repeat_n(widest, 1000))] {
             assert!(entries.len() > 10);
-            let b = FromService::Page { counter: 1, from: 0, of: 10_000, entries: entries.clone() }.to_bytes(1);
+            let b = FromService::Page { counter: 1, from: 0, of: 10_000, backed_up: (0, 0), entries: entries.clone() }
+                .to_bytes(1);
             assert!(b.len() - 5 <= MOST);
             assert!(
                 matches!(FromService::parse(&b[5..]), Ok((1, FromService::Page { entries: e, .. })) if e == entries)
             );
         }
+        let bytes = vec![1; PART_MOST];
+        assert!(ToService::Restore { from: 0, of: 1, bytes: bytes.clone() }.to_bytes(1).len() - 5 <= MOST);
+        assert!(FromService::Sealed { of: 1, bytes }.to_bytes(1).len() - 5 <= MOST);
         // The longest secret and the longest entry too.
         let set = |n| Edit::Set(Wiping(vec![b'x'; n]));
         let p = Put { password: set(PASSWORD_MOST), note: set(NOTE_MOST), ..put() };

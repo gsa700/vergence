@@ -11,6 +11,7 @@ scenario() {
     lacks() { ! has "$1"; }
     asked() { grep -qF -- "$1" "$s.asked"; }
     win() { vctl windows | grep "native \"${1:-Passwords}\" \"vergence-passwords\"" | head -1 | cut -d' ' -f1; }
+    up() { [ -n "$(win "$1")" ]; }
     node() { vctl tree "$1" | grep -F "$2" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
     press() { # press <button> [window's title]
         w=$(win "${2:-Passwords}")
@@ -62,6 +63,14 @@ scenario() {
     press 'Copy User Name'; sleep 0.6
     check "$(yes_if "no_secret")" "a user name is no secret"
 
+    check "$(yes_if "has 'Backed up Dec' || has 'Backed up Nov' && has '3 changes since'")" "how old the last backup is"
+    h=$HEADLESS_HOME; rm -f "$h"/Passwords*
+    press 'Back Up…'; wait_for 5 up 'Back Up'; sleep 0.5; press Save 'Back Up'
+    wait_for 5 has 'Backed up as'; wait_for 5 has 'Nothing changed since'
+    b=$(ls "$h" | grep '^Passwords 20')
+    check "$(yes_if "[ \"\$(stat -c %s \"$h/$b\")\" = 40000 ] && asked BackedUp && has 'Backed up today' && has 'Nothing changed since'")" "a backup, all of it, and then it is said to be one"
+    sleep 0.3; picture Passwords backed-up >/dev/null
+
     press Add; wait_for 5 has 'The password made for you'
     vctl type 'library' >/dev/null; sleep 0.5; picture Passwords add >/dev/null
     check "$(yes_if "has 'text field \"Name\" = \"library\"' && ! app_tree vergence-passwords | grep 'text field \"Password\"' | grep -q '= '")" "a new one: typed into, its password told to nobody"
@@ -81,15 +90,15 @@ scenario() {
     check "$(yes_if "asked Remove && lacks 'button \"library\"'")" "removed, after a question"
 
     press Add; wait_for 5 has 'The password made for you'; vctl type 'lost' >/dev/null; sleep 0.4
-    press Cancel; wait_for 5 win Discard
-    check "$(yes_if "[ -n '$(win Discard)' ]")" "a question is up"
+    press Cancel; wait_for 5 up Discard
+    check "$(yes_if "up Discard")" "a question is up"
     store closed; wait_for 5 has 'Your passwords are closed'
     check "$(yes_if "[ -z '$(win Discard)' ]")" "and goes with what it asked about"
     check "$(yes_if "has 'Your passwords are closed' && has 'was not saved' && lacks 'Example Bank'")" "it closes: nothing is left, and it says what was lost"
     sleep 0.3; picture Passwords closed >/dev/null
     store other; wait_for 5 has 'login password was changed'; sleep 0.3; picture Passwords other >/dev/null
     check "$(yes_if "has 'button \"Go On…\"'")" "a changed login password: what to do"
-    store machine; wait_for 5 has 'from another computer'; wait_for 5 has 'from the File menu'
+    store machine; wait_for 5 has 'from another computer'; wait_for 5 has 'or restore a backup, from the File menu'
     sleep 0.3; picture Passwords machine >/dev/null
     check "$(yes_if "has 'button \"Open with Recovery Key…\"' && has 'from the File menu'")" "another computer's: the recovery key, or an older copy"
     store damaged; wait_for 5 has 'button "Go Back…"'; sleep 0.3; picture Passwords damaged >/dev/null
@@ -104,6 +113,11 @@ scenario() {
     wait_for 5 has 'as they were'
     check "$(yes_if "asked 'Back(Older { counter: 9' && has 'as they were' && has 'Example Bank' && lacks 'Example Shop'")" "and then it is as it was"
     store none; wait_for 5 has 'Keep your passwords here'; sleep 0.3; picture Passwords first >/dev/null
+    press 'Restore from a Backup…'; wait_for 5 up 'Restore from a Backup'; sleep 0.5
+    vctl focus "$(win 'Restore from a Backup')" >/dev/null; sleep 0.3
+    vctl type 'passwords' >/dev/null; sleep 0.4; vctl key Return >/dev/null
+    check "$(yes_if "wait_for 5 has 'as they were in the backup' && asked 'restore 32768 40000 7232'")" "where there are none, a backup is restored"
+    store none; wait_for 5 has 'Keep your passwords here'
     press 'Start…'; wait_for 5 has 'No passwords yet'
     check "$(yes_if "asked 'SetUp(Make)' && has 'No passwords yet'")" "Start makes a store"
     spstop -f "$TARGET/examples/passwords-stand-in"

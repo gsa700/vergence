@@ -11,6 +11,7 @@
 //! Rule: a secret is kept only in `Shown` and `Form`, which wipe it as they go.
 //! What the toolkit and the display server draw from is out of reach here.
 
+mod backup;
 mod link;
 mod made;
 mod model;
@@ -23,6 +24,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use vergence_ui::{AppCommand as C, Role};
 use vergence_widgets::ask::{Ask, Said};
+use vergence_widgets::filedialog::FileDialog;
 use vergence_widgets::{BarRow, Element, Input, Program, Theme, Waker, Window};
 
 const APP_ID: &str = "vergence-passwords";
@@ -49,14 +51,21 @@ enum Msg {
     /// One of the older copies.
     OldCopy(usize),
     GoBack,
+    BackUp,
+    Restore,
     Form(model::Typed),
     Cancel,
     Save,
 }
 
 /// A question's answer, on its way back from the question's window.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Asked {
+    /// Where a backup is to go.
+    BackUp(PathBuf),
+    /// Which one is to be read, and whether to ask first.
+    Restore(PathBuf),
+    Add(PathBuf),
     Remove(vergence_dm::keys::window::Id),
     /// Let go of what was typed, and close the window after.
     Discard {
@@ -100,16 +109,14 @@ impl Passwords {
                     Ok(t) => window.copy_secret(t),
                     Err(_) => self.model.note = "This password is not text, and cannot be copied.".into(),
                 },
-                Effect::Unlock => {
-                    let (news, waker) = (self.news.clone(), self.waker.clone());
-                    std::thread::spawn(move || {
-                        let said = vergence_dm::elevate::request(&["keys.open"]);
-                        news.push(News::Unlocked(said.err()));
-                        if let Some(w) = waker {
-                            w.wake();
-                        }
-                    });
-                }
+                Effect::Unlock => self.beside(|| {
+                    let said = vergence_dm::elevate::request(&["keys.open"]);
+                    News::Unlocked(said.err())
+                }),
+                Effect::Write(path, bytes) => self.beside(move || {
+                    let done = backup::write(&path, &bytes).map_err(|e| e.to_string());
+                    News::Written(path, done)
+                }),
             }
         }
         // What it asks about went with the list.
@@ -130,6 +137,36 @@ impl Passwords {
         window.redraw();
     }
 
+    /// What takes a while, on a thread of its own.
+    fn beside(&self, work: impl FnOnce() -> News + Send + 'static) {
+        let (news, waker) = (self.news.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            news.push(work());
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+    }
+
+    /// The panel to say which file; the answer comes as the questions' do.
+    fn choose(&self, save: bool, then: fn(PathBuf) -> Asked, window: &mut Window) {
+        let (answers, waker) = (self.answers.clone(), self.waker.clone());
+        let done = move |paths: Vec<PathBuf>| {
+            if let Some(path) = paths.into_iter().next() {
+                answers.borrow_mut().push(then(path));
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            }
+        };
+        let dialog = if save {
+            FileDialog::save(APP_ID, "Back Up", &backup::name(), self.theme(), done)
+        } else {
+            FileDialog::open(APP_ID, "Restore from a Backup", self.theme(), done).accept("Choose")
+        };
+        window.open_window(vergence_widgets::window(dialog));
+    }
+
     fn ask(&mut self, title: &str, words: [&str; 4], then: Asked, window: &mut Window) {
         let [words, detail, go, stay] = words;
         if let Some(q) = self.question.as_ref().filter(|q| q.open()) {
@@ -138,7 +175,7 @@ impl Passwords {
         let (answers, waker) = (self.answers.clone(), self.waker.clone());
         let ask = Ask::new(APP_ID, words, detail, go, stay).private(title, self.private).answer(move |said| {
             if said == Said::Go {
-                answers.borrow_mut().push(then);
+                answers.borrow_mut().push(then.clone());
                 if let Some(w) = &waker {
                     w.wake();
                 }
@@ -227,6 +264,16 @@ impl Program for Passwords {
         for a in answers {
             match a {
                 Asked::Remove(id) => self.model.remove(id),
+                Asked::BackUp(path) => self.model.back_up(path),
+                Asked::Restore(path) if self.model.page() == Page::List => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let words = format!("Add what is missing from “{name}”?");
+                    let detail = "Entries you removed since it was made come back. Nothing you have now is changed.";
+                    self.ask("Restore", [&words, detail, "Add…", "Cancel"], Asked::Add(path), window);
+                }
+                Asked::Restore(path) | Asked::Add(path) => {
+                    self.beside(move || News::Read(backup::read(&path).map_err(|e| e.to_string())));
+                }
                 Asked::Discard { close: true } => window.close(),
                 Asked::Discard { close: false } if self.model.saving() => {}
                 Asked::Discard { close: false } => self.model.form = None,
@@ -314,6 +361,9 @@ impl Program for Passwords {
             Msg::Form(typed) => self.model.typed(typed),
             Msg::OldCopy(i) => self.model.choose_copy(i),
             Msg::GoBack => self.model.go_back(),
+            Msg::BackUp if self.model.can_back_up() => self.choose(true, Asked::BackUp, window),
+            Msg::Restore if self.model.can_restore() => self.choose(false, Asked::Restore, window),
+            Msg::BackUp | Msg::Restore => {}
             Msg::Cancel if self.model.back.is_some() => self.model.leave_back(),
             Msg::Cancel => self.leave_form(window),
             Msg::Save => self.model.save(),
@@ -356,6 +406,8 @@ impl Program for Passwords {
             vec![
                 C::role(1, Role::About),
                 C::own(2, "File", "New Password", "Ctrl+N").enabled(list && !self.model.read_only).featured(),
+                C::own(7, "File", "Back Up…", "").enabled(self.model.can_back_up()),
+                C::own(8, "File", "Restore from a Backup…", "").enabled(self.model.can_restore()),
                 C::own(5, "File", "Go Back…", "").enabled(self.model.can_go_back()),
                 C::own(6, "File", "New Recovery Key…", "").enabled(self.model.can_make_key()),
                 C::role(3, Role::Find).enabled(list),
@@ -373,6 +425,8 @@ impl Program for Passwords {
                 window.redraw();
             }
             4 if self.close_asked(window) => window.close(),
+            7 => self.update(Msg::BackUp, window),
+            8 => self.update(Msg::Restore, window),
             5 | 6 => {
                 if id == 5 {
                     self.model.open_back()

@@ -5,11 +5,13 @@
 //! No client is waited for. One that does not read its answers is asked nothing
 //! more until it has, and after a while it is let go.
 
+use crate::set_up::Source;
 use crate::{READ, Service, WRITE};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vergence_dm::elevate::entry_shown;
 use vergence_dm::keys::window::{self, Edit, Entry, FromService, Incoming, Part, Put, ToService};
@@ -33,7 +35,8 @@ const SET_UP: u64 = 35 * 60 * SECOND;
 
 /// What the window waits for a yes to.
 pub enum What {
-    Back(Older),
+    /// An older version, or a backup, for that.
+    From(Purpose, Source),
     Secret {
         id: Id,
         part: Part,
@@ -70,6 +73,11 @@ struct Window {
     waits: Option<Time>,
     /// What it was told of the store last.
     told: Option<(State, bool)>,
+    /// The store's file as it was when this window began to read it for a
+    /// backup, and the changes there were.
+    sealed: Option<(Vec<u8>, u64)>,
+    /// A backup, as far as it has come.
+    coming: Vec<u8>,
 }
 
 #[derive(PartialEq)]
@@ -133,6 +141,7 @@ fn why(e: &Error) -> Refusal {
         Error::TooBig(_) => Refusal::TooBig,
         Error::Exists | Error::OnlyOlder => Refusal::Exists,
         Error::Damaged(_) => Refusal::Damaged,
+        Error::TooNew => Refusal::TooNew,
         // The other thread is at work on the store.
         Error::Busy => Refusal::Busy,
         Error::Io(_) | Error::NotSaved | Error::NotPrivate(_) => Refusal::NotSaved,
@@ -276,6 +285,8 @@ impl Service {
                         out: VecDeque::new(),
                         waits: None,
                         told: None,
+                        sealed: None,
+                        coming: Vec::new(),
                     });
                 }
                 Ok(1) => c.speaks = Speaks::Short(Some(first[0])),
@@ -392,6 +403,9 @@ impl Service {
                         })
                         .map(Some),
                     ToService::Back(o) => self.ask_back(to, process, &o),
+                    ToService::Sealed(from) => self.sealed(fd, from),
+                    ToService::BackedUp => self.backed_up(fd),
+                    ToService::Restore { from, of, bytes } => self.restore(to, fd, from, of, &bytes),
                     ToService::Hello(_) => return self.gone(fd),
                 };
                 match said {
@@ -464,7 +478,54 @@ impl Service {
         self.may_set_up(Purpose::Back)?;
         let which = self.with_dir(Dir::older)?.into_iter().find(|o| told(o) == *which).ok_or(Refusal::Gone)?;
         let about = About { at: which.saved_at, ..About::default() };
-        self.want(to, process, Purpose::Back, about, What::Back(which), SET_UP)
+        self.want(to, process, Purpose::Back, about, What::From(Purpose::Back, Source::Older(which)), SET_UP)
+    }
+
+    /// The file as it is, in parts, all of one save.
+    fn sealed(&mut self, fd: RawFd, from: u32) -> Result<Option<FromService>, Refusal> {
+        let store = self.open_store_seen()?;
+        let new = if from == 0 { Some((store.sealed().map_err(|e| refusal(&e))?, store.changes())) } else { None };
+        let w = self.clients.get_mut(&fd).and_then(Client::window).ok_or(Refusal::Gone)?;
+        if new.is_some() {
+            w.sealed = new;
+        }
+        let (file, _) = w.sealed.as_ref().ok_or(Refusal::Gone)?;
+        let rest = file.get(from as usize..).ok_or(Refusal::Gone)?;
+        let bytes = rest[..rest.len().min(window::PART_MOST)].to_vec();
+        Ok(Some(FromService::Sealed { of: file.len() as u32, bytes }))
+    }
+
+    fn backed_up(&mut self, fd: RawFd) -> Result<Option<FromService>, Refusal> {
+        let w = self.clients.get_mut(&fd).and_then(Client::window).ok_or(Refusal::Gone)?;
+        let (_, changes) = w.sealed.take().ok_or(Refusal::Gone)?;
+        let at = u64::from_le_bytes(seconds());
+        let noted = self.open_store()?.with(Save::Use, |s| s.set_backed_up(at, changes));
+        noted.map(|()| Some(FromService::Done(None))).map_err(|e| refusal(&e))
+    }
+
+    /// One more part of a backup; with the last one the person is asked.
+    fn restore(&mut self, to: To, fd: RawFd, from: u32, of: u32, bytes: &[u8]) -> Result<Option<FromService>, Refusal> {
+        let purpose = if self.store.is_some() { Purpose::AddMissing } else { Purpose::Restore };
+        self.may_set_up(purpose)?;
+        let c = self.clients.get_mut(&fd).ok_or(Refusal::Gone)?;
+        let process = c.process;
+        let w = c.window().ok_or(Refusal::Gone)?;
+        if from == 0 {
+            w.coming.clear();
+        }
+        let fits = of as usize <= window::SEALED_MOST && w.coming.len() + bytes.len() <= of as usize;
+        if from as usize != w.coming.len() || bytes.is_empty() || !fits {
+            w.coming = Vec::new();
+            return Err(Refusal::Damaged);
+        }
+        w.coming.extend_from_slice(bytes);
+        if w.coming.len() < of as usize {
+            return Ok(Some(FromService::Done(None)));
+        }
+        let file = std::mem::take(&mut w.coming);
+        let at = Store::backup_saved_at(&file).map_err(|e| refusal(&e))?;
+        let what = What::From(purpose, Source::Backup(Arc::new(file)));
+        self.want(to, process, purpose, About { at, ..About::default() }, what, SET_UP)
     }
 
     fn change<T>(&mut self, change: impl FnOnce(&mut Store) -> Result<T, Error>) -> Result<T, Refusal> {
@@ -474,7 +535,15 @@ impl Service {
     fn list(&mut self, from: u32) -> Result<Option<FromService>, Refusal> {
         let store = self.open_store()?;
         let entries = window::page(store.entries().iter().skip(from as usize).map(line));
-        Ok(Some(FromService::Page { counter: store.counter(), from, of: store.entries().len() as u32, entries }))
+        let (at, since) = store.backed_up();
+        let backed_up = (at, u32::try_from(since).unwrap_or(u32::MAX));
+        Ok(Some(FromService::Page {
+            counter: store.counter(),
+            from,
+            of: store.entries().len() as u32,
+            backed_up,
+            entries,
+        }))
     }
 
     fn ask_secret(
@@ -545,6 +614,13 @@ impl Service {
                 s if s.read_only() => Err(Refusal::ReadOnly),
                 _ => Ok(()),
             },
+            (Purpose::AddMissing, _) => match self.open_store_seen()? {
+                s if s.read_only() => Err(Refusal::ReadOnly),
+                _ => Ok(()),
+            },
+            // One that opens with the next login password is not in need of it.
+            (Purpose::Restore, State::Closed | State::Open) => Err(Refusal::Exists),
+            (Purpose::Restore, _) => Ok(()),
             // Whether that version is there is looked at with the version.
             (Purpose::Back, state) if state != State::None => Ok(()),
             _ => Err(Refusal::Gone),
@@ -579,7 +655,11 @@ impl Service {
     pub fn granted(&mut self, number: u64) {
         let Some((to, what)) = self.requests.granted(number) else { return };
         let answer = match what {
-            What::SetUp(_) | What::Back(_) => Ok(FromService::Done(None)),
+            What::From(Purpose::AddMissing, _) => {
+                let a = self.added.take().unwrap_or_default();
+                Ok(FromService::Added { added: a.added, here: a.here, left: a.left })
+            }
+            What::SetUp(_) | What::From(..) => Ok(FromService::Done(None)),
             What::Secret { id, part, name } => self.secret(&id, part, &name),
             What::Put(p) => self.change(|s| put(s, &p)).map(|id| FromService::Done(Some(id))),
         };

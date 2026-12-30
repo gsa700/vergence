@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vergence_dm::keys::window::{Edit, FromService, Link, Older, Part, Put, ToService};
+use vergence_dm::keys::window::{Edit, FromService, Link, Older, PART_MOST, Part, Put, ToService};
 use vergence_dm::keys::{self, About, Ask, Channel, Message, Purpose, Refusal, Shown, State, Want, Yes, now};
 use vergence_dm::secret::Wiping;
 use vergence_keys::{Hardening, Key, RecoveryKey, Store, Unlock};
@@ -907,6 +907,156 @@ fn a_store_from_another_machine() {
     assert!(matches!(next(&line), Message::Made));
     done(&s, &mut w, 5, number);
     assert_eq!(list(&mut w).len(), 1);
+}
+
+/// The store's file as a window gets it for a backup.
+fn backup(w: &mut Link) -> Vec<u8> {
+    let mut file = Vec::new();
+    loop {
+        let FromService::Sealed { of, bytes } = ask(w, 92, ToService::Sealed(file.len() as u32)) else { panic!() };
+        assert!(!bytes.is_empty());
+        file.extend(bytes);
+        if file.len() == of as usize {
+            return file;
+        }
+    }
+}
+
+/// Sends a backup, all of it but the answer to the last part.
+fn send(w: &mut Link, n: u32, file: &[u8]) {
+    let of = file.len() as u32;
+    let part = |i: usize| ToService::Restore {
+        from: (i * PART_MOST) as u32,
+        of,
+        bytes: file[i * PART_MOST..].iter().take(PART_MOST).copied().collect(),
+    };
+    let parts = file.len().div_ceil(PART_MOST);
+    for i in 0..parts - 1 {
+        assert_eq!(ask(w, 93, part(i)), FromService::Done(None));
+    }
+    w.say(n, &part(parts - 1)).unwrap();
+}
+
+fn backed_up(w: &mut Link) -> (u64, u32) {
+    let FromService::Page { backed_up, .. } = ask(w, 94, ToService::List(0)) else { panic!() };
+    backed_up
+}
+
+#[test]
+fn a_backup_and_what_it_brings_back() {
+    let s = Service::start(Some(QUICK));
+    let (desk, mut w) = s.open();
+    let note = Edit::Set(Wiping(vec![b'n'; 16_000]));
+    for name in ["one", "two", "three"] {
+        add(&mut w, Put { note: note.clone(), ..named(name) });
+    }
+    assert_eq!(ask(&mut w, 1, ToService::BackedUp), refused(Refusal::Gone), "nothing was read");
+    let file = backup(&mut w);
+    assert!(file.len() > PART_MOST && file == std::fs::read(s.folder().join("store")).unwrap());
+    assert_eq!(backed_up(&mut w).0, 0);
+    // Changed between the reading and the word that it is made.
+    add(&mut w, Put { user: "sam".into(), ..named("four") });
+    assert_eq!(ask(&mut w, 1, ToService::BackedUp), FromService::Done(None));
+    assert!(backed_up(&mut w).0 > 0 && backed_up(&mut w).1 == 1);
+    // Added from, with the open store's own key: what was removed comes back.
+    let id = list(&mut w)[0].id;
+    assert_eq!(ask(&mut w, 1, ToService::Remove(id)), FromService::Done(None));
+    send(&mut w, 2, &file);
+    let want = s.want();
+    assert_eq!(want.purpose, Purpose::AddMissing);
+    assert!(want.about.at > 1_700_000_000);
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Made));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    assert_eq!(w.read().unwrap(), (2, FromService::Added { added: 1, here: 2, left: 0 }));
+    assert_eq!(names(&mut w).len(), 4);
+    // Damaged, cut short, out of order, or something else altogether.
+    let mut bad = file.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    send(&mut w, 3, &bad);
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Failed(Refusal::Damaged)));
+    s.vdm().send(&Message::Refused { number: want.number, why: Refusal::Trouble, wait: 0 }).unwrap();
+    assert_eq!(w.read().unwrap(), (3, refused(Refusal::Damaged)));
+    for bad in [b"a letter".to_vec(), file[..file.len() - 1].to_vec()] {
+        send(&mut w, 4, &bad);
+        assert_eq!(w.read().unwrap(), (4, refused(Refusal::Damaged)));
+    }
+    let odd = [(5, 9, 2), (0, 1, 2), (0, u32::MAX, 2), (0, 2, 0)];
+    for (from, of, len) in odd {
+        let part = ToService::Restore { from, of, bytes: vec![1; len] };
+        assert_eq!(ask(&mut w, 5, part), refused(Refusal::Damaged));
+    }
+    // The store damaged: the backup takes its place, by the login password.
+    keys::ask(&desk, Ask::Locked).unwrap();
+    s.until(State::Closed);
+    std::fs::write(s.folder().join("store"), &bad).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    let part = ToService::Restore { from: 0, of: 9, bytes: vec![1] };
+    assert_eq!(ask(&mut w, 6, part), refused(Refusal::Exists), "it may open yet");
+    s.yes(&[PASSWORD]);
+    s.until(State::Damaged);
+    send(&mut w, 7, &file);
+    let want = s.want();
+    assert_eq!(want.purpose, Purpose::Restore);
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 7, want.number);
+    assert_eq!(names(&mut w), ["one", "two", "three"]);
+    let (at, since) = backed_up(&mut w);
+    assert!(at > 0 && since == 0, "the backup it came from");
+    let kept = std::fs::read_dir(s.folder()).unwrap().any(|f| std::fs::read(f.unwrap().path()).unwrap() == bad);
+    assert!(kept, "the damaged file is gone");
+}
+
+#[test]
+fn a_backup_from_another_machine() {
+    let (paper, there) = (RecoveryKey::random().unwrap(), Key::from_slice(&[6; 32]).unwrap().unwrap());
+    let text = paper.to_text().unwrap().to_vec();
+    let s = Service::start(None);
+    let elsewhere = s.home.join("elsewhere");
+    let mut store = Store::create(&elsewhere, b"another password", &there, &paper, QUICK).unwrap();
+    store.with(vergence_keys::Save::Change, |s| s.add(1)).unwrap();
+    let file = store.sealed().unwrap();
+    drop(store);
+    let desk = s.desk();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    let (mut w, state) = s.window();
+    assert_eq!(state, State::None);
+    // Where there is nothing: the login password by name, then the paper.
+    send(&mut w, 1, &file);
+    let want = s.want();
+    assert_eq!(want.purpose, Purpose::Restore);
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Name));
+    let mut y = Yes::new(now()).unwrap();
+    y.account_mut().copy_from_slice(&ACCOUNT);
+    y.push(PASSWORD);
+    line.send(&Message::Yes(y)).unwrap();
+    assert!(matches!(next(&line), Message::Old));
+    typed(&line, b"another password");
+    assert!(matches!(next(&line), Message::Again));
+    assert!(!s.folder().join("store").exists());
+    typed(&line, &text);
+    assert!(matches!(next(&line), Message::Made));
+    done(&s, &mut w, 1, want.number);
+    assert_eq!(list(&mut w).len(), 1);
+    keys::ask(&desk, Ask::Locked).unwrap();
+    keys::ask(&desk, Ask::Unlocked).unwrap();
+    s.state();
+    s.yes(&[PASSWORD]);
+    s.until(State::Open);
+    // Added from: the paper alone, and what is here already stays.
+    send(&mut w, 2, &file);
+    let want = s.want();
+    let line = s.talk(want.number, PASSWORD);
+    assert!(matches!(next(&line), Message::Old));
+    typed(&line, &text);
+    assert!(matches!(next(&line), Message::Made));
+    s.vdm().send(&Message::Granted(want.number)).unwrap();
+    while !matches!(w.read().unwrap(), (2, FromService::Added { added: 0, here: 1, left: 0 })) {}
 }
 
 #[test]

@@ -364,6 +364,17 @@ impl Action {
                         let at = moment(about.at).unwrap_or("an unknown time".into());
                         format!("Go back to your saved passwords as they were on {at}. What you have now is kept too")
                     }
+                    Purpose::Restore => {
+                        let at = moment(about.at).unwrap_or("an unknown time".into());
+                        format!("Restore your saved passwords from the backup made on {at}")
+                    }
+                    Purpose::AddMissing => {
+                        let at = moment(about.at).unwrap_or("an unknown time".into());
+                        format!(
+                            "Add to your saved passwords what is missing, from the backup made on {at}. Nothing you \
+                             have now is changed"
+                        )
+                    }
                     Purpose::NewKey => "Make a new recovery key for your saved passwords. The one you have will not \
                                         open them any more, and the older copies on this computer are deleted"
                         .into(),
@@ -429,6 +440,8 @@ impl Action {
                 Purpose::Recover => "keys.recover",
                 Purpose::Back => "keys.back",
                 Purpose::NewKey => "keys.new-key",
+                Purpose::Restore => "keys.restore",
+                Purpose::AddMissing => "keys.add-missing",
             },
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",

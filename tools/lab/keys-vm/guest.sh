@@ -296,6 +296,22 @@ check "and an older copy takes its place" eval '[[ $SAID = Done* ]] && is 1000 "
 window $P $NEW show
 check "with what was in it" eval '[ "$SAID" = "secret the-secret" ]'
 check "the damaged file is kept" eval '[ -n "$SUM" ] && [ "$(sha256sum <$KEYS/store)" != "$SUM" ] && sha256sum $KEYS/* | grep -q "^${SUM%% *}"'
+# A backup, opened by another person, whose machine's key is another.
+window $P $NEW back-up
+check "a backup is made, and asks nobody" eval '[[ $SAID = Done* ]] && [ -s /tmp/backup ]'
+chmod 644 /tmp/backup
+rm -rf /home/other/.local/share/vergence
+setsid -c setpriv --reuid 1001 --regid 1001 --init-groups $LOOK session </dev/tty9 >/dev/null 2>&1 &
+check "(someone who has none)" eval 'appears 1001 && is 1001 "Some(None)"'
+tell desk-1001 unlocked
+OTHER=other-pass-2
+tell desk-1001 "window $P $OTHER,$OTHER,$PAPER restore"
+check "with the recovery key it opens there" eval '[[ $SAID = Done* ]] && is 1001 "Some(Open)"'
+tell desk-1001 "window $P $OTHER show"
+check "and has what was in it" eval '[ "$SAID" = "secret the-secret" ]'
+tell desk-1001 "window $P $OTHER,$OTHER,$PAPER restore"
+check "the same once more adds nothing" eval '[[ $SAID = "Added { added: 0, here: 1,"* ]]'
+tell desk-1001 quit
 check "no recovery key is in the log" eval '! grep -q "$PAPER" /tmp/vdm.log'
 
 cat /tmp/vdm.log

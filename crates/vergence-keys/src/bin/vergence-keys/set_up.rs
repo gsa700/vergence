@@ -1,7 +1,7 @@
 //! What is set up in vdm's prompt, over a line of its own between the check's
 //! process and this: a store made, one opened with the new login password after
-//! that was changed, one from another machine, an older version put back, and
-//! another recovery key. The window, and vdm itself, see nothing of it.
+//! that was changed, one from another machine, an older version put back, a
+//! backup restored or added from, and another recovery key. The window, and vdm itself, see nothing of it.
 //!
 //! A new recovery key is made here and typed back before anything is written:
 //! until then the store is as it was. The thread only opens and hardens; where
@@ -12,14 +12,14 @@ use crate::clients::{What, refusal};
 use crate::{Error, Service, now};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
+use std::sync::Arc;
 use vergence_dm::keys::{Channel, Message, Purpose, Refusal, Shown, State, Yes};
 use vergence_keys::{Blank, Dir, Fresh, Key, Older, Paper, RecoveryKey, Save, Store, Unlock};
 
 pub struct SetUp {
     pub number: u64,
     purpose: Purpose,
-    /// For [Purpose::Back]: to which version.
-    older: Option<Older>,
+    from: Option<Source>,
     line: Channel,
     step: Step,
 }
@@ -27,7 +27,7 @@ pub struct SetUp {
 enum Step {
     /// The login password is still to come.
     Start,
-    /// No answer opened the older version: which of them is the login password
+    /// No answer opened that file: which of them is the login password
     /// is asked for, to make it this person's.
     Name,
     /// What was asked for: the old password or the recovery key.
@@ -36,6 +36,30 @@ enum Step {
     Paper(Yes, RecoveryKey, Option<Box<Store>>),
     /// On the other thread, for the yes that began then.
     Works(u64),
+}
+
+/// The file that is to be the store, or to add to it.
+#[derive(Clone)]
+pub enum Source {
+    Older(Older),
+    Backup(Arc<Vec<u8>>),
+}
+
+impl Source {
+    fn open(&self, dir: &Dir, unlock: Unlock) -> Result<Store, Error> {
+        match self {
+            Source::Older(which) => Store::open_older(dir, which, unlock),
+            Source::Backup(file) => Store::open_backup(dir, file, unlock),
+        }
+    }
+
+    /// With the open store's own key, where that opens it.
+    fn open_own(&self, store: &Store) -> Result<Option<Store>, Error> {
+        match self {
+            Source::Older(which) => store.go_back(which),
+            Source::Backup(file) => store.open_own_backup(file),
+        }
+    }
 }
 
 impl SetUp {
@@ -51,10 +75,11 @@ pub enum Job {
     Old(Yes, Shown),
     Make(Yes, RecoveryKey),
     Change(Yes, RecoveryKey, Box<Store>),
-    /// The older version, with all that was typed.
-    Back(Yes, Place, Older),
-    /// With the recovery key: the older version, or the store as it is.
-    Recover(Yes, Shown, Place, Option<Older>),
+    /// That file, with all that was typed.
+    Other(Yes, Place, Source),
+    /// With the recovery key: that file, or the store as it is. True: made this
+    /// person's here.
+    Recover(Yes, Shown, Place, Option<Source>, bool),
     Fill(Yes, RecoveryKey, Blank),
 }
 
@@ -72,17 +97,17 @@ pub enum Got {
     /// The old password was right: a new recovery key is to be written down.
     Opened(Yes, Box<Store>),
     NotRight(Yes),
-    /// None of the answers opened the older version.
-    NoAnswer,
-    /// To take the store's place, at a save.
-    Instead(Store),
+    /// None of the answers opened that file.
+    NoAnswer(Yes),
+    /// To take the store's place at a save, or to add from.
+    Other(Store),
     Fresh(Fresh),
 }
 
 impl Job {
     pub fn began(&self) -> u64 {
         use Job::*;
-        let (Open(y) | Old(y, _) | Make(y, _) | Change(y, ..) | Back(y, ..) | Recover(y, ..) | Fill(y, ..)) = self;
+        let (Open(y) | Old(y, _) | Make(y, _) | Change(y, ..) | Other(y, ..) | Recover(y, ..) | Fill(y, ..)) = self;
         y.began()
     }
 
@@ -98,17 +123,17 @@ impl Job {
                 Ok(Got::Store(*store))
             }
             Job::Fill(yes, paper, blank) => blank.fill(password(&yes)?, &account(&yes)?, &paper).map(Got::Fresh),
-            Job::Back(yes, place, which) => {
+            Job::Other(yes, place, source) => {
                 let dir = place.dir(folder)?;
-                match with_each(&yes, |unlock| Store::open_older(&dir, &which, unlock)) {
-                    Err(Error::WrongPassword | Error::OtherMachine) => Ok(Got::NoAnswer),
-                    opened => opened.map(Got::Instead),
+                match with_each(&yes, |unlock| source.open(&dir, unlock)) {
+                    Err(Error::WrongPassword | Error::OtherMachine) => Ok(Got::NoAnswer(yes)),
+                    opened => opened.map(Got::Other),
                 }
             }
-            Job::Recover(yes, typed, place, which) => {
+            Job::Recover(yes, typed, place, source, adopt) => {
                 let Ok(key) = RecoveryKey::parse(typed.0.as_bytes()) else { return Ok(Got::NotRight(yes)) };
-                let opened = match which {
-                    Some(which) => Store::open_older(&place.dir(folder)?, &which, Unlock::Recovery(&key)),
+                let opened = match source {
+                    Some(source) => source.open(&place.dir(folder)?, Unlock::Recovery(&key)),
                     None => Store::open(folder, Unlock::Recovery(&key)),
                 };
                 let mut store = match opened {
@@ -116,10 +141,10 @@ impl Job {
                     opened => opened?,
                 };
                 // One that can only be read is, and stays as it is.
-                if !store.read_only() {
+                if adopt && !store.read_only() {
                     store.adopt(password(&yes)?, &account(&yes)?, &key, Default::default())?;
                 }
-                Ok(Got::Instead(store))
+                Ok(Got::Other(store))
             }
             Job::Old(yes, typed) => {
                 let (typed, account) = (typed.0.as_bytes(), account(&yes)?);
@@ -171,14 +196,14 @@ fn with_each(yes: &Yes, open: impl Fn(Unlock) -> Result<Store, Error>) -> Result
 impl Service {
     /// The person said yes to one of these.
     pub fn begin_set_up(&mut self, number: u64, line: Channel) {
-        let (purpose, older) = match self.requests.waiting(number) {
+        let (purpose, from) = match self.requests.waiting(number) {
             Some(What::SetUp(purpose)) => (*purpose, None),
-            Some(What::Back(older)) => (Purpose::Back, Some(*older)),
+            Some(What::From(purpose, source)) => (*purpose, Some(source.clone())),
             _ => return,
         };
         // Looked at again: the prompt was there for a while.
         match self.may_set_up(purpose) {
-            Ok(()) => self.set_up = Some(SetUp { number, purpose, older, line, step: Step::Start }),
+            Ok(()) => self.set_up = Some(SetUp { number, purpose, from, line, step: Step::Start }),
             Err(why) => {
                 self.refused = Some((number, why));
                 let _ = line.send(&Message::Failed(why));
@@ -196,22 +221,21 @@ impl Service {
                     return;
                 }
             };
-            let (purpose, older) = (s.purpose, s.older);
+            let (purpose, from) = (s.purpose, s.from.clone());
             let next = match (std::mem::replace(&mut s.step, Step::Works(0)), m) {
-                (Step::Start, Message::Yes(yes)) => match (purpose, older) {
+                (Step::Start, Message::Yes(yes)) => match (purpose, from) {
                     (Purpose::Make | Purpose::NewKey, _) => self.show_paper(yes, None),
-                    (Purpose::Back, Some(older)) => match self.store.as_ref().map(|s| s.go_back(&older)) {
-                        // The open store's own key opens it.
-                        Some(Ok(Some(store))) => return self.take_the_place(yes.began(), store),
+                    (_, Some(source)) => match self.store.as_ref().map(|s| source.open_own(s)) {
+                        Some(Ok(Some(store))) => return self.other_opened(purpose, yes.began(), store),
                         Some(Err(e)) => Err(refusal(&e)),
-                        Some(Ok(None)) | None => Ok(self.works(Job::Back(yes, self.place(), older))),
+                        Some(Ok(None)) | None => Ok(self.works(Job::Other(yes, self.place(), source))),
                     },
                     _ => self.set_up_say(&Message::Old).map(|()| Step::Old(yes)),
                 },
                 (Step::Name, Message::Yes(yes)) => self.set_up_say(&Message::Old).map(|()| Step::Old(yes)),
                 (Step::Old(yes), Message::Typed(typed)) => Ok(self.works(match purpose {
                     Purpose::Change => Job::Old(yes, typed),
-                    _ => Job::Recover(yes, typed, self.place(), older),
+                    _ => Job::Recover(yes, typed, self.place(), from, purpose != Purpose::AddMissing),
                 })),
                 (Step::Paper(yes, paper, store), Message::Typed(typed)) => {
                     if RecoveryKey::parse(typed.0.as_bytes()).is_ok_and(|k| k.same(&paper)) {
@@ -244,6 +268,24 @@ impl Service {
         let began = job.began();
         self.start(job);
         Step::Works(began)
+    }
+
+    fn other_opened(&mut self, purpose: Purpose, began: u64, store: Store) {
+        if purpose != Purpose::AddMissing {
+            return self.take_the_place(began, store);
+        }
+        let added = match &mut self.store {
+            Some(open) => open.with(Save::Change, |s| s.add_missing(&store)).map_err(|e| refusal(&e)),
+            None => Err(Refusal::Closed),
+        };
+        match added {
+            Ok(added) => {
+                self.added = Some(added);
+                let _ = self.set_up_say(&Message::Made);
+                self.set_up = None;
+            }
+            Err(why) => self.set_up_step(Err(why)),
+        }
     }
 
     /// Puts this store where the one of now is, which is kept as an older
@@ -310,9 +352,10 @@ impl Service {
         if !self.set_up.as_ref().is_some_and(|s| matches!(s.step, Step::Works(b) if b == began)) {
             return;
         }
+        let purpose = self.set_up.as_ref().map_or(Purpose::Make, |s| s.purpose);
         let next = match result {
             Some(Ok(Got::Store(store))) => return self.set_up_made(began, store),
-            Some(Ok(Got::Instead(store))) => return self.take_the_place(began, store),
+            Some(Ok(Got::Other(store))) => return self.other_opened(purpose, began, store),
             Some(Ok(Got::Fresh(fresh))) => match self.store.as_mut().map(|s| s.take(fresh)) {
                 Some(Ok(all_gone)) => {
                     if !all_gone {
@@ -326,11 +369,16 @@ impl Service {
                 None => Err(Refusal::Closed),
             },
             Some(Ok(Got::Opened(yes, store))) => self.show_paper(yes, Some(store)),
-            Some(Ok(Got::NoAnswer)) => self.set_up_say(&Message::Name).map(|()| Step::Name),
+            // The login password is for making it this person's here.
+            Some(Ok(Got::NoAnswer(yes))) if purpose == Purpose::AddMissing => {
+                self.set_up_say(&Message::Old).map(|()| Step::Old(yes))
+            }
+            Some(Ok(Got::NoAnswer(_))) => self.set_up_say(&Message::Name).map(|()| Step::Name),
             Some(Ok(Got::NotRight(yes))) => self.set_up_say(&Message::Again).map(|()| Step::Old(yes)),
             Some(Err(e)) => {
                 // Only a key that fits shows it. The window has other ways then.
-                if matches!(e, Error::Damaged(_)) && self.store.is_none() {
+                let own = matches!(purpose, Purpose::Change | Purpose::Recover);
+                if own && matches!(e, Error::Damaged(_)) {
                     self.failed = Some(State::Damaged);
                 }
                 Err(refusal(&e))

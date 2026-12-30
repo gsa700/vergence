@@ -212,6 +212,24 @@ fn window(words: &[&str]) -> std::io::Result<String> {
             "recover" => ToService::SetUp(Purpose::Recover),
             "new-key" => ToService::SetUp(Purpose::NewKey),
             "older" => ToService::Older,
+            // The store's file to /tmp/backup, and from there; one part is enough here.
+            "back-up" => {
+                link.say(1, &ToService::Sealed(0))?;
+                loop {
+                    match link.read()? {
+                        (1, FromService::Sealed { bytes, of }) if bytes.len() == of as usize => {
+                            std::fs::write("/tmp/backup", bytes)?;
+                            break ToService::BackedUp;
+                        }
+                        (1, m) => return Ok(format!("{m:?}")),
+                        _ => {}
+                    }
+                }
+            }
+            "restore" => {
+                let bytes = std::fs::read("/tmp/backup")?;
+                ToService::Restore { from: 0, of: bytes.len() as u32, bytes }
+            }
             // To the newest of the older copies.
             "back" => {
                 link.say(1, &ToService::Older)?;

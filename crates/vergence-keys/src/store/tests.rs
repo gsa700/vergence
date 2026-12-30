@@ -690,3 +690,106 @@ fn fuzz_file() {
         }
     }
 }
+
+#[test]
+fn a_backup_takes_the_place_of_what_is_there() {
+    let (f, there, k, here) = (Folder::new(), Folder::new(), Keys::new(), Keys::new());
+    let mut s = k.create(&f);
+    let id = add(&mut s, "a", "one");
+    s.save(Save::Change).unwrap();
+    assert_eq!(s.backed_up(), (0, 2), "never");
+    let file = s.sealed().unwrap();
+    assert_eq!(file, fs::read(f.file("store")).unwrap());
+    s.set_backed_up(500, s.changes()).unwrap();
+    s.save(Save::Use).unwrap();
+    assert_eq!(s.backed_up(), (500, 0));
+    s.with(Save::Change, |s| s.remove(&id)).unwrap();
+    assert_eq!(s.backed_up(), (500, 1));
+    // With its own key, at once; what it replaces is kept.
+    let mut back = s.open_own_backup(&file).unwrap().unwrap();
+    back.save(Save::Change).unwrap();
+    assert_eq!((names(&back), back.backed_up().1), (vec!["a"], 0), "the file it came from is its backup");
+    drop((s, back));
+    assert_eq!(names(&k.open(&f).unwrap()), ["a"]);
+    assert_eq!(names(&open_at(&f, 1, k.unlock(PASSWORD)).unwrap()), [""; 0]);
+    // On another machine, where there is nothing: by the recovery key alone.
+    let dir = Dir::open(&there.0).unwrap();
+    assert!(matches!(Store::open_backup(&dir, &file, here.unlock(PASSWORD)), Err(Error::OtherMachine)));
+    assert!(matches!(Store::open_backup(&dir, &file, Unlock::Recovery(&here.recovery)), Err(Error::WrongRecoveryKey)));
+    let mut s = Store::open_backup(&dir, &file, Unlock::Recovery(&k.recovery)).unwrap();
+    s.adopt(b"new", &here.account, &k.recovery, LEAST).unwrap();
+    assert!(!there.file("store").exists(), "nothing is written before the save");
+    s.save(Save::Change).unwrap();
+    drop((s, dir));
+    let s = Store::open(&there.0, here.unlock(b"new")).unwrap();
+    assert_eq!((names(&s), secret(&s, &id)), (vec!["a"], b"one".to_vec()));
+}
+
+#[test]
+fn a_backup_is_of_the_file_that_is_open() {
+    let (f, k) = (Folder::new(), Keys::new());
+    let mut s = k.create(&f);
+    let first = fs::read(f.file("store")).unwrap();
+    add(&mut s, "a", "one");
+    s.save(Save::Change).unwrap();
+    let whole = fs::read(f.file("store")).unwrap();
+    let mut bad = whole.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    for other in [&first, &bad, &whole[..whole.len() - 1].to_vec()] {
+        fs::write(f.file("store"), other).unwrap();
+        assert!(matches!(s.sealed(), Err(Error::Damaged(_))));
+    }
+    fs::write(f.file("store"), &whole).unwrap();
+    assert_eq!(s.sealed().unwrap(), whole);
+    // Any bit of a backup changed: not opened, whichever key is tried.
+    let mut rng = Rng::new(0x6261_636b);
+    for _ in 0..200 {
+        let mut bad = whole.clone();
+        bad[rng.below(whole.len())] ^= 1 << rng.below(8);
+        assert!(!matches!(s.open_own_backup(&bad), Ok(Some(_))));
+    }
+}
+
+#[test]
+fn only_what_is_missing_is_added() {
+    let (f, g, k, l) = (Folder::new(), Folder::new(), Keys::new(), Keys::new());
+    let mut s = k.create(&f);
+    let both = add(&mut s, "both", "here");
+    let site = add(&mut s, "Shop", "here");
+    s.set(&site, tag::PLACE, b"https://Shop.example/").unwrap();
+    s.set(&site, tag::USER, b"pat").unwrap();
+    s.save(Save::Change).unwrap();
+    let mut o = l.create(&g);
+    let copy = |o: &mut Store, name: &str, place: &str, user: &str| {
+        let id = add(o, name, "theirs");
+        o.set(&id, tag::PLACE, place.as_bytes()).unwrap();
+        o.set(&id, tag::USER, user.as_bytes()).unwrap();
+        id
+    };
+    copy(&mut o, "another name", "https://shop.example", "pat");
+    let other_user = copy(&mut o, "Shop", "https://shop.example", "sam");
+    let (one, _two) = (copy(&mut o, "note one", "", ""), copy(&mut o, "note two", "", ""));
+    let same_id = copy(&mut o, "renamed", "", "");
+    o.body.entries.last_mut().unwrap().id = both;
+    let newer = copy(&mut o, "from the future", "x", "");
+    let field = |tag| Field { tag, bytes: Wiped(vec![1; 40]) };
+    o.body.entries.last_mut().unwrap().fields.push(field(tag::MUST_KNOW | 99));
+    let done = s.with(Save::Change, |s| s.add_missing(&o)).unwrap();
+    assert_eq!(done, Added { added: 3, here: 2, left: 1 });
+    assert_eq!(names(&s), ["both", "Shop", "Shop", "note one", "note two"]);
+    assert_eq!((secret(&s, &both), secret(&s, &site)), (b"here".to_vec(), b"here".to_vec()));
+    assert_eq!((secret(&s, &other_user), secret(&s, &one)), (b"theirs".to_vec(), b"theirs".to_vec()));
+    assert!(!s.read_only() && s.entries().iter().all(|e| e.id != newer && e.id != same_id));
+    // The same once more adds nothing; and it opens again with all of it.
+    let done = s.with(Save::Change, |s| s.add_missing(&o)).unwrap();
+    assert_eq!(done, Added { added: 0, here: 5, left: 1 });
+    drop(s);
+    let mut s = k.open(&f).unwrap();
+    assert_eq!(secret(&s, &one), b"theirs");
+    // One secret that does not open: nothing is added at all.
+    o.body.entries[1].id = [7; 16];
+    s.with(Save::Change, |s| s.remove(&other_user)).unwrap();
+    let before = names(&s).len();
+    assert!(s.with(Save::Change, |s| s.add_missing(&o)).is_err());
+    assert_eq!(names(&s).len(), before);
+}

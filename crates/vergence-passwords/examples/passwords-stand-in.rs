@@ -18,6 +18,8 @@ use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Incoming, Ol
 use vergence_dm::keys::{Purpose, State};
 use vergence_dm::secret::Wiping;
 
+const SEALED: &[u8] = &[0x5a; 40_000];
+
 type Kept = Vec<(Entry, String, String)>;
 
 fn beside(socket: &Path, end: &str) -> PathBuf {
@@ -82,7 +84,7 @@ fn put(kept: &mut Kept, p: Put) -> Id {
 
 fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
     let mut kept = entries();
-    let mut counter = 1;
+    let (mut counter, mut backed_up) = (1, (seconds() - 17 * 24 * 60 * 60, 3));
     let mut incoming = Incoming::default();
     let mut told = None;
     let _ = c.set_read_timeout(Some(Duration::from_millis(50)));
@@ -103,6 +105,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
         // Never the words of a secret.
         let _ = match &m {
             ToService::Put(p) => writeln!(log, "put {}", p.name),
+            ToService::Restore { from, of, bytes } => writeln!(log, "restore {from} {of} {}", bytes.len()),
             m => writeln!(log, "{m:?}"),
         };
         counter += u64::from(matches!(m, ToService::Put(_) | ToService::Remove(_)));
@@ -116,6 +119,7 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                 counter,
                 from,
                 of: kept.len() as u32,
+                backed_up,
                 entries: window::page(kept.iter().skip(from as usize).map(|(e, ..)| e.clone())),
             },
             ToService::Put(p) => FromService::Done(Some(put(&mut kept, p))),
@@ -128,6 +132,29 @@ fn serve(mut c: UnixStream, state: Arc<Mutex<State>>, asked: PathBuf) {
                 std::thread::sleep(Duration::from_millis(700));
                 let (_, password, note) = kept.iter().find(|(e, ..)| e.id == id).cloned().unwrap();
                 FromService::Secret { password: Wiping(password.into()), note: Wiping(note.into()) }
+            }
+            // What a sealed file looks like from here: bytes, more than one part of them.
+            ToService::Sealed(from) => {
+                let rest = &SEALED[from as usize..];
+                let bytes = rest[..rest.len().min(window::PART_MOST)].to_vec();
+                FromService::Sealed { of: SEALED.len() as u32, bytes }
+            }
+            ToService::BackedUp => {
+                backed_up = (seconds(), 0);
+                FromService::Done(None)
+            }
+            ToService::Restore { from, of, bytes } if from as usize + bytes.len() < of as usize => {
+                FromService::Done(None)
+            }
+            ToService::Restore { .. } => {
+                std::thread::sleep(Duration::from_millis(700));
+                if now == State::Open {
+                    FromService::Added { added: 2, here: 7, left: 0 }
+                } else {
+                    kept = entries();
+                    *state.lock().unwrap() = State::Open;
+                    FromService::Done(None)
+                }
             }
             ToService::Older => FromService::Older { now: [1; 16], all: older() },
             ToService::Back(_) => {

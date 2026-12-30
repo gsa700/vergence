@@ -9,6 +9,7 @@ use crate::crypto::{Key, Locked, TAG, Wiped, open, open_with_nonce, random_array
 use crate::disk::{Dir, Keep, LAST, SPARE};
 use crate::header::{Hardening, Header, LEN, WRAP};
 use crate::recovery::RecoveryKey;
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,6 +56,17 @@ pub struct Older {
 /// New keys for a store, made without it: that takes a while, and the store may
 /// be changed meanwhile.
 pub struct Fresh(Header, Key<32>);
+
+/// What came of [`Store::add_missing`], in entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Added {
+    pub added: u32,
+    /// They were here already.
+    pub here: u32,
+    /// Not taken: a newer version made them, and this one would have to let
+    /// the whole store be read only for them.
+    pub left: u32,
+}
 
 /// What [`Fresh`] is made from.
 pub struct Blank(Header);
@@ -156,20 +168,112 @@ impl Store {
         Ok(store)
     }
 
+    /// When the file with these bytes was saved, by its own word.
+    pub fn backup_saved_at(file: &[u8]) -> Result<u64, Error> {
+        Header::parse(file).map(|h| h.saved_at)
+    }
+
+    /// Opens a backup's bytes, to take the store's place as an older version does.
+    pub fn open_backup(dir: &Dir, file: &[u8], unlock: Unlock) -> Result<Store, Error> {
+        let mut store = Store::read(dir.clone(), file, unlock)?;
+        store.is_a_backup();
+        Ok(store)
+    }
+
+    /// The same with this open store's own key. None: it is not under that one.
+    pub fn open_own_backup(&self, file: &[u8]) -> Result<Option<Store>, Error> {
+        let mut store = self.with_own_key(file)?;
+        store.iter_mut().for_each(Store::is_a_backup);
+        Ok(store)
+    }
+
+    fn is_a_backup(&mut self) {
+        self.put_back = Some(PutBack { aside: self.replaces_a_damaged_one() });
+        // The file it came from is a backup of it. Putting it in place counts
+        // as a change, and is none.
+        self.body.set_backed_up(self.header.saved_at, self.body.changes() + 1);
+    }
+
+    fn with_own_key(&self, file: &[u8]) -> Result<Option<Store>, Error> {
+        let header = Header::parse(file)?;
+        if (header.key_id, header.store_id) != (self.header.key_id, self.header.store_id) {
+            return Ok(None);
+        }
+        let key = Key::from_slice(self.key.bytes())?.ok_or(Error::Library("a key's length"))?;
+        let body = open_body(&header, &key, &file[LEN..])?;
+        let read_only = body.read_only();
+        Ok(Some(Store { dir: self.dir.clone(), header, key, body, read_only, put_back: None }))
+    }
+
+    /// The file as it is on the disk, for a backup: sealed, so it gives nothing
+    /// away. Only if it is the one that is open and is whole.
+    pub fn sealed(&self) -> Result<Vec<u8>, Error> {
+        let file = self.dir.read(0)?.ok_or(Error::Missing)?;
+        if Header::parse(&file)? != self.header {
+            return Err(Error::Damaged("the file is not the one that was written last"));
+        }
+        open_body(&self.header, &self.key, &file[LEN..])?;
+        Ok(file)
+    }
+
+    /// How many times something was changed here.
+    pub fn changes(&self) -> u64 {
+        self.body.changes()
+    }
+
+    /// When the last backup was made (0: never), and the changes since.
+    pub fn backed_up(&self) -> (u64, u64) {
+        let [at, changes] = self.body.backed_up();
+        (at, self.body.changes().saturating_sub(changes))
+    }
+
+    /// A backup was made then, of the store as it was after so many changes.
+    pub fn set_backed_up(&mut self, at: u64, changes: u64) -> Result<(), Error> {
+        self.writable()?;
+        self.body.set_backed_up(at, changes);
+        Ok(())
+    }
+
+    /// Takes in the other store's entries that are missing here. Nothing that
+    /// is here is changed, and a password that differs is not spoken of.
+    pub fn add_missing(&mut self, other: &Store) -> Result<Added, Error> {
+        self.writable()?;
+        let (from, to) = (secret_key(&other.header, &other.key)?, secret_key(&self.header, &self.key)?);
+        let ids: HashSet<Id> = self.body.entries.iter().map(|e| e.id).collect();
+        // One that is in the other store too stands for itself there, and not for
+        // another with the same place and user name, which may have been removed.
+        let theirs: HashSet<Id> = other.body.entries.iter().map(|e| e.id).collect();
+        let places: HashSet<_> = self.body.entries.iter().filter(|e| !theirs.contains(&e.id)).map(same_place).collect();
+        let mut done = Added::default();
+        for e in &other.body.entries {
+            if ids.contains(&e.id) || places.contains(&same_place(e)) {
+                done.here += 1;
+            } else if e.must_be_left() {
+                done.left += 1;
+            } else {
+                let mut e = e.clone();
+                reseal(&e.id, &mut e.fields, (&other.header, &from), (&self.header, &to))?;
+                self.body.entries.push(e);
+                done.added += 1;
+            }
+        }
+        if self.body.entries.len() > ENTRIES_MOST {
+            return Err(Error::TooBig("too many entries"));
+        }
+        Ok(done)
+    }
+
     /// The same with this open store's own key, where that is the version's too.
     /// None: it takes the password or the recovery key of its time.
     pub fn go_back(&self, which: &Older) -> Result<Option<Store>, Error> {
         if which.key_id != self.header.key_id || which.counter == self.header.counter {
             return Ok(None);
         }
-        let file = find(&self.dir, which)?;
-        let header = Header::parse(&file)?;
-        let key = Key::from_slice(self.key.bytes())?.ok_or(Error::Library("a key's length"))?;
-        let body = open_body(&header, &key, &file[LEN..])?;
-        let (dir, read_only) = (self.dir.clone(), body.read_only());
-        let mut store = Store { dir, header, key, body, read_only, put_back: None };
-        store.put_back = Some(PutBack { aside: store.replaces_a_damaged_one() });
-        Ok(Some(store))
+        let mut store = self.with_own_key(&find(&self.dir, which)?)?;
+        if let Some(s) = &mut store {
+            s.put_back = Some(PutBack { aside: s.replaces_a_damaged_one() });
+        }
+        Ok(store)
     }
 
     /// Whether the file in the store's place cannot be opened by anyone. One
@@ -367,9 +471,13 @@ impl Store {
             (None, Save::Use) => Keep::Nothing,
         };
         let counter = if self.put_back.is_some() { self.highest() } else { self.header.counter };
-        let (header, file) = sealed_file(&Header { counter, ..self.header.clone() }, &self.key, &self.body)?;
+        let mut body = self.body.clone();
+        if what == Save::Change {
+            body.changed();
+        }
+        let (header, file) = sealed_file(&Header { counter, ..self.header.clone() }, &self.key, &body)?;
         let after = self.dir.save(&file, keep)?;
-        (self.header, self.put_back) = (header, None);
+        (self.header, self.body, self.put_back) = (header, body, None);
         after
     }
 
@@ -414,6 +522,7 @@ impl Store {
         header.counter = self.highest();
         let mut body = resealed(&self.body, (&self.header, &self.key), (&header, &key))?;
         body.set_keys_since(header.counter + 1);
+        body.changed();
         let (header, file) = sealed_file(&header, &key, &body)?;
         let after = self.dir.save_alone(&file)?;
         (self.header, self.key, self.body) = (header, key, body);
@@ -513,13 +622,28 @@ fn resealed(body: &Body, old: (&Header, &Key<32>), new: (&Header, &Key<32>)) -> 
     let mut own = [([0; 16], &mut body.fields)];
     let entries = body.entries.iter_mut().map(|e| (e.id, &mut e.fields));
     for (id, fields) in own.iter_mut().map(|(id, f)| (*id, &mut **f)).chain(entries) {
-        for f in fields.iter_mut().filter(|f| f.tag & tag::SEALED != 0) {
-            let plain = open_with_nonce(&from, &secret_bound(old.0, &id, f.tag), &f.bytes)?;
-            let plain = plain.ok_or(Error::Damaged("a secret"))?;
-            f.bytes = Wiped(seal_with_nonce(&to, &secret_bound(new.0, &id, f.tag), &plain)?);
-        }
+        reseal(&id, fields, (old.0, &from), (new.0, &to))?;
     }
     Ok(body)
+}
+
+/// One entry's sealed fields; the keys are the stores' secret keys.
+fn reseal(id: &Id, fields: &mut [Field], old: (&Header, &Key<32>), new: (&Header, &Key<32>)) -> Result<(), Error> {
+    for f in fields.iter_mut().filter(|f| f.tag & tag::SEALED != 0) {
+        let plain = open_with_nonce(old.1, &secret_bound(old.0, id, f.tag), &f.bytes)?;
+        let plain = plain.ok_or(Error::Damaged("a secret"))?;
+        f.bytes = Wiped(seal_with_nonce(new.1, &secret_bound(new.0, id, f.tag), &plain)?);
+    }
+    Ok(())
+}
+
+/// What tells whether an entry is here already under another id: the place and
+/// the user name, and the name where there is no place.
+fn same_place(e: &Entry) -> (String, String, String) {
+    let text = |t| e.text(t).unwrap_or_default().trim().to_string();
+    let place = text(tag::PLACE).trim_end_matches('/').to_lowercase();
+    let name = if place.is_empty() { text(tag::NAME).to_lowercase() } else { String::new() };
+    (place, text(tag::USER), name)
 }
 
 /// The whole file for the next save, and its header.

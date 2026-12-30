@@ -113,12 +113,47 @@ fn side(m: &Model, t: &Theme) -> E {
     if !any && !m.list.is_empty() {
         side.push(panel(label("Nothing found").dim()).padding(Padding::hv(10.0, 10.0)));
     }
-    panel(scroll(column(side).spacing(2.0).width(Length::FILL)).name("Entries"))
+    let mut all = vec![scroll(column(side).spacing(2.0).width(Length::FILL)).height(Length::FILL).name("Entries")];
+    if !m.list.is_empty() {
+        all.push(rule());
+        all.push(backed_up(m));
+    }
+    panel(column(all).spacing(10.0).width(Length::FILL).height(Length::FILL))
         .color(t.sidebar)
         .padding(Padding { top: 6.0 + t.top, bottom: 12.0, left: 10.0, right: 10.0 })
         .radius(0.0)
         .width(Length::Fixed(SIDEBAR))
         .height(Length::FILL)
+}
+
+/// How old the last backup is, and the way to a new one.
+fn backed_up(m: &Model) -> E {
+    let (at, since) = m.backed_up;
+    // The day alone: it is about days, and there is little room.
+    let day = |at| {
+        let at = when(at, "");
+        match at.split(' ').next() {
+            Some("Today") => "today".into(),
+            Some("Yesterday") => "yesterday".into(),
+            _ => at,
+        }
+    };
+    let (at, since) = match since {
+        _ if at == 0 => ("No backup yet".into(), String::new()),
+        0 => (day(at), "Nothing changed since".into()),
+        1 => (day(at), "1 change since".into()),
+        n => (day(at), format!("{n} changes since")),
+    };
+    let mut words = vec![
+        label(if m.backed_up.0 == 0 { at } else { format!("Backed up {at}") }).size(12.0).wrap().width(Length::FILL),
+    ];
+    if !since.is_empty() {
+        words.push(label(since).size(11.0).dim());
+    }
+    row(vec![column(words).spacing(1.0).width(Length::FILL), press("Back Up…", m.can_back_up().then_some(Msg::BackUp))])
+        .spacing(8.0)
+        .align(Align::Center)
+        .width(Length::FILL)
 }
 
 fn name(e: &Entry) -> String {
@@ -444,13 +479,27 @@ fn alone(m: &Model) -> E {
             "Open…",
         ),
     };
-    let other_way = m.can_go_back() && m.page() != Page::Store(State::Damaged);
-    let also = if other_way { "Or go back to an older copy, from the File menu." } else { "" };
+    // Beside the one button where a backup is the likely thing to have, and in
+    // a line where it is not.
+    let restore = matches!(m.page(), Page::Store(State::None | State::Damaged)).then(|| {
+        let b = button(label("Restore from a Backup…")).name("Restore from a Backup…");
+        if m.can_restore() { b.on_press(Msg::Restore) } else { b }
+    });
+    let also = match (restore.is_none() && m.can_restore(), m.can_go_back()) {
+        (true, true) => "Or go back to an older copy, or restore a backup, from the File menu.",
+        (true, false) => "Or restore a backup, from the File menu.",
+        _ => "",
+    };
     let mut all = vec![label(title).size(20.0).weight(700).wrap().align(Align::Center).width(Length::FILL)];
     all.extend(words.iter().map(|w| label(*w).dim().wrap().align(Align::Center).width(Length::FILL)));
+    let mut buttons = Vec::new();
     if !go.is_empty() {
         let b = button(label(go)).look(ButtonLook::Accent).name(go);
-        all.push(if m.asking() { b } else { b.on_press(Msg::Go) });
+        buttons.push(if m.asking() { b } else { b.on_press(Msg::Go) });
+    }
+    buttons.extend(restore);
+    if !buttons.is_empty() {
+        all.push(row(buttons).spacing(10.0));
         let said = if m.asking() { "Waiting for your answer…" } else { &m.note };
         all.push(small(if said.is_empty() { also } else { said }).align(Align::Center));
     } else if !m.note.is_empty() || !also.is_empty() {

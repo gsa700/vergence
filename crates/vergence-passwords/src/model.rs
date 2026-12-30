@@ -6,6 +6,7 @@ use crate::made::{self, Recipe};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use vergence_dm::keys::window::{self, Edit, Entry, FromService, Id, Older, Part, Put, ToService, kind};
 use vergence_dm::keys::{Purpose, Refusal, State};
@@ -19,6 +20,14 @@ pub enum Effect {
     Copy(Wiping),
     /// Asks vdm to open the store: it waits for the person, so not here.
     Unlock,
+    /// A backup, to be written there.
+    Write(PathBuf, Vec<u8>),
+}
+
+/// A backup on its way to the service.
+struct Sending {
+    file: Vec<u8>,
+    sent: usize,
 }
 
 /// What the whole window is about.
@@ -44,6 +53,11 @@ enum Asked {
     /// Which older copies there are.
     Older,
     Back(OldCopy),
+    /// The store's file, for a backup.
+    Sealed,
+    BackedUp,
+    /// A part of a backup; true: the last one, which asks the person.
+    Restore(bool),
     Secret(Id, Purpose),
 }
 
@@ -297,6 +311,11 @@ pub struct Model {
     /// The older copies, the newest first, once they are known.
     pub older: Option<Vec<OldCopy>>,
     pub back: Option<Back>,
+    /// When the last backup was made (0: never), and the changes since.
+    pub backed_up: (u64, u32),
+    /// The backup being made: where to, and what has come of the file.
+    making: Option<(PathBuf, Vec<u8>)>,
+    sending: Option<Sending>,
     /// The last thing that happened, in a line.
     pub note: String,
     /// The same, for the list that comes once the store is said to be open.
@@ -325,6 +344,9 @@ impl Model {
             form: None,
             older: None,
             back: None,
+            backed_up: (0, 0),
+            making: None,
+            sending: None,
             note: String::new(),
             note_open: String::new(),
             copied: Copied::No,
@@ -347,7 +369,16 @@ impl Model {
 
     /// The person is asked something at the prompt.
     pub fn asking(&self) -> bool {
-        self.unlocking || self.asked.values().any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_)))
+        self.unlocking
+            || self
+                .asked
+                .values()
+                .any(|a| matches!(a, Asked::Secret(..) | Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(true)))
+    }
+
+    /// A file is being read or written: one at a time.
+    fn busy(&self) -> bool {
+        self.asking() || self.making.is_some() || self.sending.is_some()
     }
 
     /// A form's answer is on its way.
@@ -380,7 +411,8 @@ impl Model {
         self.coming = Coming::default();
         self.older = None;
         self.back = None;
-        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_)));
+        self.making = None;
+        self.asked.retain(|_, a| matches!(a, Asked::SetUp(_) | Asked::Back(_) | Asked::Restore(_)));
         self.search.clear();
     }
 
@@ -391,8 +423,18 @@ impl Model {
                 self.greeted = false;
                 self.asked.clear();
             }
+            News::Written(path, done) => self.written(&path, done),
+            News::Read(file) => match file {
+                Ok(file) if !self.busy() => {
+                    self.sending = Some(Sending { file, sent: 0 });
+                    self.send_part();
+                }
+                Ok(_) => {}
+                Err(e) => self.note = format!("The backup could not be read: {e}."),
+            },
             News::Down => {
                 self.out = None;
+                self.sending = None;
                 self.asked.clear();
                 self.forget();
                 if !matches!(self.page, Page::Old | Page::NotHere) {
@@ -446,7 +488,9 @@ impl Model {
                     _ => self.ask_older(),
                 }
             }
-            (FromService::Page { counter, from, of, entries }, Some(Asked::List)) if number == self.coming.number => {
+            (FromService::Page { counter, from, of, backed_up, entries }, Some(Asked::List))
+                if number == self.coming.number =>
+            {
                 let c = &mut self.coming;
                 if from == 0 {
                     c.counter = counter;
@@ -464,6 +508,7 @@ impl Model {
                     self.list = std::mem::take(&mut c.entries);
                     self.list.sort_by_cached_key(|e| (e.name.to_lowercase(), e.id));
                     self.listed = true;
+                    self.backed_up = backed_up;
                     if self.entry().is_none() {
                         self.shown = None;
                         let first = self.sorted().next().and_then(|(_, l)| l.first().map(|e| e.id));
@@ -476,6 +521,35 @@ impl Model {
                 self.chosen = id;
                 self.shown = None;
                 self.note = "Saved.".into();
+                self.fetch();
+            }
+            (FromService::Sealed { of, bytes }, Some(Asked::Sealed)) => {
+                let Some((_, file)) = &mut self.making else { return };
+                file.extend_from_slice(&bytes);
+                let have = file.len() as u32;
+                if have < of && !bytes.is_empty() {
+                    self.send(&ToService::Sealed(have), Asked::Sealed);
+                } else if let Some((path, file)) = &mut self.making {
+                    // Its place stays taken until it is written.
+                    self.effects.push(Effect::Write(path.clone(), std::mem::take(file)));
+                }
+            }
+            (FromService::Done(_), Some(Asked::BackedUp)) => self.fetch(),
+            (FromService::Done(_), Some(Asked::Restore(false))) => self.send_part(),
+            (FromService::Done(_), Some(Asked::Restore(true))) => {
+                self.sending = None;
+                self.say_open(
+                    "These are your passwords as they were in the backup. The recovery key you had then is the one to \
+                     keep."
+                        .into(),
+                );
+                if self.page == Page::List {
+                    self.fetch();
+                }
+            }
+            (FromService::Added { added, here, left }, Some(Asked::Restore(_))) => {
+                self.sending = None;
+                self.note = added_words(added, here, left);
                 self.fetch();
             }
             (FromService::Older { now, all }, Some(Asked::Older)) => {
@@ -499,7 +573,9 @@ impl Model {
                 }
             }
             (FromService::Done(_), Some(Asked::SetUp(Purpose::Recover))) => {
-                self.say_open("They open with your login password here from now on. Your recovery key stays the same.".into());
+                self.say_open(
+                    "They open with your login password here from now on. Your recovery key stays the same.".into(),
+                );
             }
             (FromService::Done(_), Some(Asked::SetUp(Purpose::NewKey))) => {
                 self.note =
@@ -539,6 +615,26 @@ impl Model {
     fn refused(&mut self, why: Refusal, wait: u16, asked: &Asked) {
         let words = refusal(why, wait);
         match asked {
+            Asked::Sealed => {
+                self.making = None;
+                self.note = match why {
+                    Refusal::Damaged => {
+                        "No backup was made: the file on the disk is damaged. Your passwords are open and whole; any \
+                         change to one writes the file anew. Then back up again."
+                            .into()
+                    }
+                    _ => format!("No backup was made. {words}"),
+                };
+            }
+            // It is made; only the date here stays the old one.
+            Asked::BackedUp => {}
+            Asked::Restore(_) => {
+                self.sending = None;
+                self.note = match why {
+                    Refusal::Damaged => "That is not a backup of saved passwords, or it is damaged.".into(),
+                    _ => words,
+                };
+            }
             Asked::Put => {
                 if let Some(f) = &mut self.form {
                     f.saving = false;
@@ -584,7 +680,7 @@ impl Model {
             Page::Store(_) => self.older.as_ref().is_some_and(|o| !o.is_empty()),
             _ => false,
         };
-        there && self.form.is_none() && self.back.is_none() && !self.asking()
+        there && self.form.is_none() && self.back.is_none() && !self.busy()
     }
 
     pub fn open_back(&mut self) {
@@ -615,8 +711,58 @@ impl Model {
         }
     }
 
+    pub fn can_back_up(&self) -> bool {
+        self.page == Page::List && self.listed && self.form.is_none() && self.back.is_none() && !self.busy()
+    }
+
+    /// The person has said where to.
+    pub fn back_up(&mut self, to: PathBuf) {
+        if self.can_back_up() {
+            self.note = "Backing up…".into();
+            self.making = Some((to, Vec::new()));
+            self.send(&ToService::Sealed(0), Asked::Sealed);
+        }
+    }
+
+    fn written(&mut self, path: &Path, done: Result<(), String>) {
+        // Not one from before a lock.
+        if self.making.take().is_none() {
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.note = match done {
+            Ok(()) => {
+                self.send(&ToService::BackedUp, Asked::BackedUp);
+                format!(
+                    "Backed up as “{name}”. Your recovery key opens it, on any computer; your login password alone does \
+                     not."
+                )
+            }
+            Err(e) => format!("No backup was made: {e}."),
+        };
+    }
+
+    /// Whether a backup could be put in place, or added from.
+    pub fn can_restore(&self) -> bool {
+        let here = match self.page {
+            Page::List => !self.read_only,
+            Page::Store(s) => !matches!(s, State::Closed | State::Open),
+            _ => false,
+        };
+        here && self.form.is_none() && self.back.is_none() && !self.busy()
+    }
+
+    fn send_part(&mut self) {
+        let Some(s) = &mut self.sending else { return };
+        let (from, of) = (s.sent, s.file.len());
+        let to = (from + window::PART_MOST).min(of);
+        s.sent = to;
+        let bytes = s.file[from..to].to_vec();
+        self.send(&ToService::Restore { from: from as u32, of: of as u32, bytes }, Asked::Restore(to == of));
+    }
+
     pub fn can_make_key(&self) -> bool {
-        self.page == Page::List && !self.read_only && self.form.is_none() && self.back.is_none() && !self.asking()
+        self.page == Page::List && !self.read_only && self.form.is_none() && self.back.is_none() && !self.busy()
     }
 
     pub fn new_key(&mut self) {
@@ -741,7 +887,7 @@ impl Model {
 
     /// The one thing a page without a list has to do.
     pub fn go(&mut self) {
-        if self.asking() {
+        if self.busy() {
             return;
         }
         self.note.clear();
@@ -790,6 +936,22 @@ fn group_of(k: u16) -> u8 {
     }
 }
 
+fn added_words(added: u32, here: u32, left: u32) -> String {
+    let mut words = match added {
+        0 => "Nothing was missing here".to_string(),
+        1 => "1 entry was added".into(),
+        n => format!("{n} entries were added"),
+    };
+    if here > 0 {
+        words += &format!("; {here} {} here already", if here == 1 { "was" } else { "were" });
+    }
+    if left > 0 {
+        words +=
+            &format!(". {left} from a newer version of Vergence {} left out", if left == 1 { "was" } else { "were" });
+    }
+    words + "."
+}
+
 fn refusal(why: Refusal, wait: u16) -> String {
     let words = match why {
         Refusal::Declined => "Not allowed.",
@@ -808,6 +970,7 @@ fn refusal(why: Refusal, wait: u16) -> String {
         Refusal::ReadOnly => "A newer version wrote this file: it can be read here, and not changed.",
         Refusal::TooBig => "There is no room for more in the file.",
         Refusal::Damaged => "That file is damaged. It was left as it is.",
+        Refusal::TooNew => "A newer version of Vergence wrote that file. This one cannot open it.",
         Refusal::Trouble => "It did not work. The system's log says why.",
     };
     if wait > 0 { format!("{words} Ask again in {wait} seconds.") } else { words.into() }

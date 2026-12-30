@@ -545,8 +545,8 @@ fn try_set_up(
         Purpose::Change => "Your new login password, once more",
         _ => "Your login password, once more",
     };
-    if purpose == Purpose::Back {
-        // An older version mostly opens with one of these, and nothing else is
+    if purpose.tries_first() {
+        // An older version or a backup mostly opens with one of these, and nothing else is
         // asked. Where it does not, the service wants the password by name.
         read_account_key(&account_keys(), uid, typed.account_mut()).map_err(|_| Refusal::Trouble)?;
         let all = Message::Yes(typed);
@@ -564,7 +564,7 @@ fn try_set_up(
         match line.wait(WORK_LIMIT) {
             Ok(Some(Message::Made)) => return Ok(()),
             Ok(Some(Message::Failed(why))) => return Err(why),
-            Ok(Some(Message::Name)) if purpose == Purpose::Back => {
+            Ok(Some(Message::Name)) if purpose.tries_first() => {
                 let yes = login_password(&mut ask, title, &typed, uid)?;
                 line.send(&Message::Yes(yes)).map_err(|_| Refusal::Closed)?;
                 continue;
@@ -594,6 +594,9 @@ fn try_set_up(
                 (_, Purpose::Back) => {
                     "That copy is from before your keys were changed. The recovery key you had then opens it. Small \
                      letters will do, and the dashes can be left out."
+                }
+                (_, Purpose::Restore | Purpose::AddMissing) => {
+                    "The one you had when the backup was made. Small letters will do, and the dashes can be left out."
                 }
                 _ => "From the paper you wrote it on. Small letters will do, and the dashes can be left out.",
             };

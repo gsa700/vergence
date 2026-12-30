@@ -162,18 +162,30 @@ pub enum Purpose {
     Back = 7,
     /// Another recovery key.
     NewKey = 8,
+    /// A backup in the store's place, or where there is none.
+    Restore = 9,
+    /// What the open store lacks, from a backup.
+    AddMissing = 10,
 }
 
 impl Purpose {
     pub fn from_byte(b: u8) -> Option<Purpose> {
         use Purpose::*;
-        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey].into_iter().find(|p| *p as u8 == b)
+        [Show, Copy, Make, Change, Alter, Recover, Back, NewKey, Restore, AddMissing]
+            .into_iter()
+            .find(|p| *p as u8 == b)
     }
 
     /// Set up in the prompt itself, over a line of its own.
     pub fn sets_up(self) -> bool {
         use Purpose::*;
-        matches!(self, Make | Change | Recover | Back | NewKey)
+        matches!(self, Make | Change | Recover | Back | NewKey | Restore | AddMissing)
+    }
+
+    /// For a file that mostly opens with what was typed already, or with the
+    /// open store's key: nothing more is asked for before that was tried.
+    pub fn tries_first(self) -> bool {
+        matches!(self, Purpose::Back | Purpose::Restore | Purpose::AddMissing)
     }
 }
 
@@ -199,7 +211,7 @@ pub struct About {
     /// For [Purpose::Alter]: the name, address and user name it is to have
     /// from now on, each where it is another than now.
     pub new: [Option<String>; 3],
-    /// For [Purpose::Back]: when that version was saved, in seconds since 1970.
+    /// When that version or backup was saved, in seconds since 1970.
     pub at: u64,
 }
 
@@ -270,6 +282,8 @@ pub enum Refusal {
     Trouble = 13,
     /// The file is damaged.
     Damaged = 14,
+    /// A newer version wrote the file.
+    TooNew = 15,
 }
 
 impl Refusal {
@@ -277,7 +291,7 @@ impl Refusal {
         use Refusal::*;
         let all = [
             Declined, NoAnswer, Wait, Busy, NotHere, NoPassword, Closed, Exists, NotSaved, Gone, ReadOnly, TooBig,
-            Trouble, Damaged,
+            Trouble, Damaged, TooNew,
         ];
         all.into_iter().find(|r| *r as u8 == b)
     }
@@ -308,8 +322,8 @@ pub enum Message {
     },
     /// The person answered the prompt of a request that is set up there: the
     /// line to the check's process. Its first word, once PAM has agreed, is a
-    /// [Message::Yes] with the login password alone; for [Purpose::Back] with
-    /// all that was typed. Its end is the end of it.
+    /// [Message::Yes] with the login password alone, or with all that was typed
+    /// where the purpose [tries first](Purpose::tries_first). Its end is the end of it.
     Talk {
         number: u64,
         line: Channel,
@@ -701,7 +715,7 @@ mod tests {
             said(Message::Granted(number));
             said(Message::Drop(number));
             said(Message::Refused { number, why: Refusal::Wait, wait: 300 });
-            for purpose in (1..=8).map(|b| Purpose::from_byte(b).unwrap()) {
+            for purpose in (1..=10).map(|b| Purpose::from_byte(b).unwrap()) {
                 let part = if purpose == Purpose::Show { Part::Both } else { Part::Password };
                 let mut about = About { part, name: "Example Shop é".into(), ..About::default() };
                 said(Message::Want(Want { number, purpose, process: 7, about: about.clone() }));

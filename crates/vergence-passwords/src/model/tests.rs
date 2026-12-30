@@ -60,7 +60,13 @@ impl Bench {
     }
 
     fn page(&mut self, n: u32, from: u32, of: usize, entries: &[Entry]) {
-        let page = FromService::Page { counter: self.counter, from, of: of as u32, entries: entries.to_vec() };
+        let page = FromService::Page {
+            counter: self.counter,
+            from,
+            of: of as u32,
+            backed_up: (7, 2),
+            entries: entries.to_vec(),
+        };
         self.m.news(News::Said(n, page));
     }
 
@@ -367,6 +373,79 @@ fn back_from_the_open_list_and_a_new_key() {
     b.state(State::OtherMachine);
     b.m.go();
     assert!(matches!(b.heard()[..], [(_, ToService::Older), (_, ToService::SetUp(Purpose::Recover))]));
+}
+
+#[test]
+fn a_backup_is_said_to_be_one_once_it_is() {
+    let mut b = Bench::open(&two());
+    assert_eq!(b.m.backed_up, (7, 2));
+    b.m.back_up("/stick/Passwords".into());
+    b.m.back_up("/stick/twice".into());
+    assert!(!b.m.can_restore() && !b.m.can_go_back());
+    let (n, ToService::Sealed(0)) = b.one() else { panic!() };
+    b.says(n, FromService::Sealed { of: 5, bytes: vec![1, 2, 3] });
+    let (n, ToService::Sealed(3)) = b.one() else { panic!() };
+    b.says(n, FromService::Sealed { of: 5, bytes: vec![4, 5] });
+    let [Effect::Write(to, bytes)] = &b.m.effects()[..] else { panic!() };
+    assert_eq!((to.to_str(), &bytes[..]), (Some("/stick/Passwords"), &[1, 2, 3, 4, 5][..]));
+    assert!(b.heard().is_empty() && !b.m.can_back_up(), "not before it is written");
+    b.m.news(News::Written(to.clone(), Ok(())));
+    let (n, ToService::BackedUp) = b.one() else { panic!() };
+    assert!(b.m.note.starts_with("Backed up as “Passwords”") && b.m.can_back_up());
+    b.says(n, FromService::Done(None));
+    b.list(&two());
+    // A disk that is full; a file that is not the one that is open.
+    b.m.back_up("/stick/a".into());
+    let (n, _) = b.one();
+    b.says(n, FromService::Sealed { of: 1, bytes: vec![1] });
+    b.m.effects();
+    b.m.news(News::Written("/stick/a".into(), Err("no room".into())));
+    assert!(b.heard().is_empty() && b.m.note.contains("No backup was made: no room"));
+    b.m.back_up("/stick/a".into());
+    let (n, _) = b.one();
+    b.says(n, FromService::Refused { why: Refusal::Damaged, wait: 0 });
+    assert!(b.m.note.contains("the file on the disk is damaged") && b.m.can_back_up());
+    // Locked on the way: the service is told of none.
+    b.m.back_up("/stick/a".into());
+    b.one();
+    b.state(State::Closed);
+    b.m.news(News::Written("/stick/a".into(), Ok(())));
+    assert!(b.heard().is_empty());
+}
+
+#[test]
+fn a_backup_goes_in_parts() {
+    let mut b = Bench::open(&two());
+    let len = window::PART_MOST + 1;
+    b.m.news(News::Read(Ok(vec![3; len])));
+    let (n, ToService::Restore { from: 0, of, bytes }) = b.one() else { panic!() };
+    assert_eq!((of as usize, bytes.len()), (len, window::PART_MOST));
+    assert!(!b.m.asking() && !b.m.can_restore());
+    b.says(n, FromService::Done(None));
+    let (n, ToService::Restore { from, bytes, .. }) = b.one() else { panic!() };
+    assert_eq!((from as usize, bytes.len()), (window::PART_MOST, 1));
+    assert!(b.m.asking());
+    b.says(n, FromService::Added { added: 1, here: 2, left: 3 });
+    assert_eq!(b.m.note, "1 entry was added; 2 were here already. 3 from a newer version of Vergence were left out.");
+    b.list(&two());
+    // Where there is none: the store is another then.
+    b.state(State::None);
+    assert!(b.m.can_restore());
+    b.m.news(News::Read(Ok(vec![3; 5])));
+    let (n, _) = b.one();
+    b.says(n, FromService::Refused { why: Refusal::Damaged, wait: 0 });
+    assert!(b.m.note.contains("not a backup") && b.m.can_restore());
+    b.m.news(News::Read(Ok(vec![3; 5])));
+    let (n, _) = b.one();
+    b.state(State::Open);
+    b.list(&two());
+    b.says(n, FromService::Done(None));
+    assert!(b.m.note.contains("as they were in the backup"));
+    b.list(&two());
+    b.state(State::Closed);
+    assert!(!b.m.can_restore());
+    b.m.news(News::Read(Err("not a file".into())));
+    assert!(b.m.note.contains("could not be read: not a file"));
 }
 
 #[test]

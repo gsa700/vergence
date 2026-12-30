@@ -26,7 +26,7 @@ use vergence_dm::keys::{self, Channel, Message, Refusal, State, now};
 use vergence_dm::sys;
 use vergence_keys::requests::Requests;
 use vergence_keys::rules::Rules;
-use vergence_keys::{Error, Store};
+use vergence_keys::{Added, Error, Store};
 
 fn main() {
     // First of all: no debugger, no core file, also none piped to a program.
@@ -68,6 +68,7 @@ fn run() -> Result<(), String> {
         jobs: VecDeque::new(),
         set_up: None,
         refused: None,
+        added: None,
         failed: None,
         clients: HashMap::new(),
         connections: 0,
@@ -142,6 +143,8 @@ struct Service {
     set_up: Option<SetUp>,
     /// Why the last of those came to nothing, for when vdm says that it is over.
     refused: Option<(u64, Refusal)>,
+    /// What the last backup brought in, for the window's answer.
+    added: Option<Added>,
     /// Why the last try failed.
     failed: Option<State>,
     clients: HashMap<RawFd, Client>,
