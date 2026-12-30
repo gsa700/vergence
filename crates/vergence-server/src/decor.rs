@@ -526,8 +526,10 @@ pub fn picture_elements(
 /// one pixel for one into its rectangle; `top` is the host picture's top
 /// left corner, from the screen's. A picture larger than its region (drawn
 /// before a resize reached it) is cropped, never squeezed: to the region's
-/// size at `pictures_at` pixels a point (the screen's scale, or the host's
-/// own when it is drawn small).
+/// size at the scale it was drawn for, which is not `scale` where the window is
+/// drawn smaller or larger than on its own screen (a remote view, another
+/// screen, its small picture): cropped at `scale`, the page lost its right and
+/// bottom there and showed the rest too large.
 /// A host window's corners for its regions: the rounding program, the
 /// window's picture in the screen's pixels, and whether its top corners are
 /// its own (drawn under its bar) as well as its bottom ones.
@@ -544,7 +546,6 @@ pub(crate) fn embed_elements(
     top: Point<i32, Logical>,
     scale: f64,
     mut corners: Option<Corners<'_>>,
-    pictures_at: f64,
 ) -> Vec<SceneElement> {
     let mut out = Vec::new();
     // What fills a private window's regions is as private: its mask covers them.
@@ -556,13 +557,16 @@ pub(crate) fn embed_elements(
         if r.rect.size.w <= 0 || r.rect.size.h <= 0 {
             continue;
         }
-        let Some(p) = w.native().and_then(|e| e.picture()) else { continue };
+        let Some((p, drawn_at)) = w.native().and_then(|e| Some((e.picture()?, e.scale()))) else { continue };
         let at = top + r.rect.loc;
         let at_f = at.to_f64().to_physical(scale);
         let cover = edges_px(at, r.rect.size, scale);
-        // Cropped to the region at the scale its picture is drawn for (the
-        // screen's, or the host's own for its small picture, thumbs.rs).
-        let src = shown_px((p.px.w, p.px.h), edges_px(at, r.rect.size, pictures_at).size);
+        let mut src = shown_px((p.px.w, p.px.h), edges_px(at, r.rect.size, drawn_at).size);
+        // Shrunk or enlarged, its outermost pixels would be mixed with the ones
+        // past its edge, which are its other side's: taken from their middles.
+        if (drawn_at - scale).abs() > 1e-3 && src.size.w > 1.0 && src.size.h > 1.0 {
+            src = Rectangle::new((0.5, 0.5).into(), (src.size.w - 1.0, src.size.h - 1.0).into());
+        }
         match &p.content {
             crate::native::Content::Memory(buffer) => {
                 match MemoryRenderBufferRenderElement::from_buffer(
@@ -585,12 +589,14 @@ pub(crate) fn embed_elements(
                 if let (Some(c), Some((_, gles, _, _))) = (corners.as_mut(), native_texture(renderer, w)) {
                     use smithay::backend::renderer::gles::{Uniform, UniformValue};
                     let from = (cover.loc.x - c.body.loc.x, cover.loc.y - c.body.loc.y);
+                    // The corners are reckoned in the picture's own pixels.
+                    let k = (drawn_at / scale) as f32;
                     let uniforms = vec![
                         Uniform::new("size", UniformValue::_2f(p.px.w as f32, p.px.h as f32)),
-                        Uniform::new("radius", UniformValue::_1f(vergence_look::RADIUS * scale as f32)),
+                        Uniform::new("radius", UniformValue::_1f(vergence_look::RADIUS * drawn_at as f32)),
                         Uniform::new("top", UniformValue::_1f(if c.top { 1.0 } else { 0.0 })),
-                        Uniform::new("whole", UniformValue::_2f(c.body.size.w as f32, c.body.size.h as f32)),
-                        Uniform::new("from", UniformValue::_2f(from.0 as f32, from.1 as f32)),
+                        Uniform::new("whole", UniformValue::_2f(c.body.size.w as f32 * k, c.body.size.h as f32 * k)),
+                        Uniform::new("from", UniformValue::_2f(from.0 as f32 * k, from.1 as f32 * k)),
                     ];
                     let src_buf = Rectangle::<f64, smithay::utils::Buffer>::new(
                         (src.loc.x, src.loc.y).into(),
@@ -2367,7 +2373,7 @@ impl Server {
                     }
                     _ => None,
                 };
-                let embeds = embed_elements(renderer, n, top - out.loc, scale, corners, scale);
+                let embeds = embed_elements(renderer, n, top - out.loc, scale, corners);
                 let glass_h = n.glass();
                 let mut behind_picture = Vec::new();
                 if glass_h > 0 {
