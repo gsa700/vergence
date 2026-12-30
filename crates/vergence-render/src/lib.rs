@@ -286,7 +286,7 @@ mod cost_tests {
             size: 4000.0,
             color: Color::rgb(0, 0, 0),
             origin: Point { x: 0.0, y: 0.0 },
-            glyphs,
+            glyphs: glyphs.into(),
         };
         let s = scene(vec![run; 20]);
         assert!(cost(&s, 2.0) > 400_000_000, "{}", cost(&s, 2.0));

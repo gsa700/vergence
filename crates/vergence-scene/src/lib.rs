@@ -145,6 +145,46 @@ pub struct Glyph {
     pub y: f32,
 }
 
+/// The glyphs of a run. What a window shows can be a secret, and a glyph's number
+/// says which letter it is: they are wiped before their memory is let go.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Run(Vec<Glyph>);
+
+impl From<Vec<Glyph>> for Run {
+    fn from(glyphs: Vec<Glyph>) -> Run {
+        Run(glyphs)
+    }
+}
+
+impl std::ops::Deref for Run {
+    type Target = [Glyph];
+    fn deref(&self) -> &[Glyph] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Run {
+    fn deref_mut(&mut self) -> &mut [Glyph] {
+        &mut self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a Run {
+    type Item = &'a Glyph;
+    type IntoIter = std::slice::Iter<'a, Glyph>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.0.fill(Glyph::default());
+        // Or the compiler may leave out what nothing reads any more.
+        std::hint::black_box(self.0.as_ptr());
+    }
+}
+
 /// One cell of a [`Command::Cells`] grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Cell {
@@ -197,7 +237,7 @@ pub enum Command {
         size: f32,
         color: Color,
         origin: Point,
-        glyphs: Vec<Glyph>,
+        glyphs: Run,
     },
     /// The picture `image` (an index into [`Scene::images`]) stretched to
     /// `rect`, at `opacity` (0 to 1).
@@ -334,7 +374,7 @@ impl Scene {
     }
 
     pub fn glyphs(&mut self, font: u32, size: f32, color: Color, origin: Point, glyphs: Vec<Glyph>) -> &mut Self {
-        self.commands.push(Command::Glyphs { font, size, color, origin, glyphs });
+        self.commands.push(Command::Glyphs { font, size, color, origin, glyphs: glyphs.into() });
         self
     }
 

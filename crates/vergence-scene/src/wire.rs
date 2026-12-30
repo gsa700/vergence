@@ -425,7 +425,7 @@ impl Scene {
                     for _ in 0..count {
                         glyphs.push(Glyph { id: r.u32()?, x: r.f32()?, y: r.f32()? });
                     }
-                    Command::Glyphs { font, size, color, origin, glyphs }
+                    Command::Glyphs { font, size, color, origin, glyphs: glyphs.into() }
                 }
                 OP_IMAGE => Command::Image { image: r.u32()?, rect: r.rect()?, opacity: r.f32()? },
                 OP_PUSH_CLIP => Command::PushClip { rect: r.rect()?, radius: r.f32()? },

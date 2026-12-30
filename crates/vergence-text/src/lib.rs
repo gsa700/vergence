@@ -107,6 +107,14 @@ pub struct Run {
     pub glyphs: Vec<Placed>,
 }
 
+/// As a scene's runs: they say which letters a secret has.
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.glyphs.fill(Placed { glyph: 0, x: 0.0, y: 0.0 });
+        std::hint::black_box(self.glyphs.as_ptr());
+    }
+}
+
 /// A glyph's coverage: `width` x `height` values, 0 (nothing) to 255
 /// (covered), rows from the top. Its top-left pixel goes at `left`, `top`
 /// from the glyph's origin on the baseline (`top` is negative above it).
@@ -511,7 +519,12 @@ impl Fonts {
             }
             match runs.last_mut() {
                 Some(run) if run.face == f => run.glyphs.push(Placed { glyph: g, x: pen, y: 0.0 }),
-                _ => runs.push(Run { face: f, glyphs: vec![Placed { glyph: g, x: pen, y: 0.0 }] }),
+                _ => {
+                    // Room for all at once: what grows leaves copies behind.
+                    let mut glyphs = Vec::with_capacity(text.len().min(1024));
+                    glyphs.push(Placed { glyph: g, x: pen, y: 0.0 });
+                    runs.push(Run { face: f, glyphs });
+                }
             }
             pen += l.font.h_advance_unscaled(glyph_id(g)) * size / l.units;
             prev = Some((f, g));
