@@ -51,7 +51,9 @@ sed -i -e 's/-G audio,video,wheel /-G audio,video,wheel,_seatd /' -e 's/echo voi
 grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
     || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
 
-version=$(xbps-query -i --repository="$OURS" -p pkgver vergence-core)
+# -M asks the server: this computer may never have used the repository, or
+# have an older list of it.
+version=$(xbps-query -M -i --repository="$OURS" -p pkgver vergence-core) || version=
 version=${version#vergence-core-}
 version=${version%_*}
 [ -n "$version" ] || { echo "build.sh: no vergence-core in $OURS" >&2; exit 1; }

@@ -2,6 +2,11 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
+## Next
+
+- **Back from a text console** (Ctrl+Alt+F2 and the like) the screen is drawn whole. In a virtual machine with QEMU's standard graphics card the console's text stayed where nothing had changed since.
+- **tools/live-image/test.py** boots a live image in virtual machines and tries it: the login, the services, every app, and the screen as a monitor would show it. And build.sh works on a computer that has never used Vergence's repository.
+
 ## 0.7.3, December 30, 2026
 
 Fixes to 0.7.2, two of them for new installs and virtual machines.
