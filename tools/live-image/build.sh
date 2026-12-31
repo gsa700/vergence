@@ -3,7 +3,7 @@
 # straight into the desktop. Void's own void-mklive makes it, from Void's
 # package repository and Vergence's signed one; no package is changed.
 #
-#   sudo tools/live-image/build.sh [--lab KEYFILE] [WORKDIR]
+#   sudo tools/live-image/build.sh [--lab KEYFILE] [--packages DIR] [WORKDIR]
 #
 # WORKDIR (default: /var/tmp/vergence-live-image) holds void-mklive, the
 # packages fetched and out/, where the image and its checksum land. A rebuild
@@ -12,6 +12,10 @@
 #
 # --lab KEYFILE: an image for testing, never to be published: an ssh server,
 # and KEYFILE (public keys) let in as the live account.
+#
+# --packages DIR: a repository on this computer (xbps-rindex -a) that is asked
+# before Vergence's own, to try packages that are not published. For testing
+# too: the image itself still updates from the published ones.
 set -euo pipefail
 PATH=/usr/bin:/usr/sbin:/bin:/sbin
 export PATH
@@ -27,11 +31,21 @@ KEY=20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02.plist
 
 here=$(cd "$(dirname "$0")" && pwd)
 lab=
-if [ "${1:-}" = --lab ]; then
-    [ -s "${2:-}" ] || { echo "build.sh: --lab needs a file of public keys" >&2; exit 2; }
-    lab=$(readlink -f "$2")
-    shift 2
-fi
+packages=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --lab)
+            [ -s "${2:-}" ] || { echo "build.sh: --lab needs a file of public keys" >&2; exit 2; }
+            lab=$(readlink -f "$2")
+            shift 2 ;;
+        --packages)
+            [ -s "${2:-}/x86_64-repodata" ] || { echo "build.sh: --packages needs a folder with x86_64-repodata" >&2; exit 2; }
+            packages=$(readlink -f "$2")
+            shift 2 ;;
+        -*) echo "build.sh: no option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
 work=${1:-/var/tmp/vergence-live-image}
 [ "$(id -u)" = 0 ] || { echo "build.sh: run it as root" >&2; exit 1; }
 mkdir -p "$work/out" "$work/cache"
@@ -53,7 +67,7 @@ grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
 
 # -M asks the server: this computer may never have used the repository, or
 # have an older list of it.
-version=$(xbps-query -M -i --repository="$OURS" -p pkgver vergence-core) || version=
+version=$(xbps-query -M -i ${packages:+--repository="$packages"} --repository="$OURS" -p pkgver vergence-core) || version=
 version=${version#vergence-core-}
 version=${version%_*}
 [ -n "$version" ] || { echo "build.sh: no vergence-core in $OURS" >&2; exit 1; }
@@ -86,6 +100,7 @@ done
 # or package download works.
 services="dbus seatd polkitd rtkit vdm dhcpcd chronyd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
 name=vergence-$version-live-x86_64
+[ -z "$packages" ] || name=vergence-$version-live-UNPUBLISHED-x86_64
 if [ -n "$lab" ]; then
     # The live account's password is public: a published image never has sshd.
     services="$services sshd"
@@ -95,7 +110,8 @@ if [ -n "$lab" ]; then
 fi
 
 cd "$mk"
-./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" -c "$work/cache" -H "$work/cache" \
+# The repository named last is asked first.
+./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" ${packages:+-r "$packages"} -c "$work/cache" -H "$work/cache" \
     -p "vergence wpa_supplicant dhcpcd chrony" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
     -C "live.shell=/bin/zsh" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
