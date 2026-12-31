@@ -101,7 +101,7 @@ fn run(file: &Path, dry: bool) -> Result<(), Wrong> {
     let (login, disk) = (secret()?, secret()?);
     plan::password(&login.0).map_err(Wrong::before)?;
     if plan.encrypt {
-        plan::password(&disk.0).map_err(Wrong::before)?;
+        plan::disk_password(&disk.0).map_err(Wrong::before)?;
     } else if !disk.0.is_empty() {
         return Err(Wrong::before("a disk's password came for a disk that is not to be encrypted"));
     }

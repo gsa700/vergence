@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::disk::{self, Found, Open, Places};
+use crate::disk::{self, Found, OPENED, Open, Places};
 use crate::layout::{self, FINISHED, Numbers};
 use crate::plan::Plan;
 use crate::source::{self, IMAGE, KIND, STICK, SYSTEM};
@@ -13,8 +13,6 @@ use crate::{Wrong, check, early, texts};
 
 /// Everything of an install that is mounted or kept while it runs.
 pub const WORK: &str = "/run/vergence-install";
-/// The opened encrypted volume's name.
-const OPENED: &str = "vergence-install";
 /// The Wi-Fi networks, in the session and in the new system.
 const NETWORKS: &str = "etc/wpa_supplicant/wpa_supplicant.conf";
 
@@ -337,9 +335,9 @@ impl<'a> Install<'a> {
         vergence_dm::keyboard::set_in(&self.new_system(""), self.plan.keyboard)
             .map_err(|e| format!("the keyboard layout could not be set ({e})"))?;
         if self.plan.networks {
-            let joined =
-                std::fs::read(Path::new("/").join(NETWORKS)).map_err(|e| format!("no networks to take along ({e})"))?;
-            put(&self.new_system(NETWORKS), &joined, 0o600)
+            let joined = std::fs::read_to_string(Path::new("/").join(NETWORKS));
+            let joined = texts::networks(&joined.map_err(|e| format!("no networks to take along ({e})"))?);
+            put(&self.new_system(NETWORKS), joined.as_bytes(), 0o600)
                 .map_err(|e| format!("the networks could not be kept ({e})"))?;
         }
         Ok(())
@@ -362,7 +360,8 @@ impl<'a> Install<'a> {
         self.tools.run(job("chroot", [&new, "chmod", "700", &home_there]))?;
         let line = vergence_dm::secret::Wiping([user.as_bytes(), b":", self.secrets.login, b"\n"].concat());
         self.tools.run(job("chroot", [&new, "chpasswd"]).input(&line.0))?;
-        self.tools.run(job("chroot", [&new, "passwd", "-l", "root"])).map(drop)
+        // Not "locked", which keeps what was there: none at all.
+        self.tools.run(job("chroot", [&new, "usermod", "-p", "!", "root"])).map(drop)
     }
 
     /// The system's own folders for the tools that run inside it.
@@ -491,11 +490,18 @@ impl<'a> Install<'a> {
         wrong.map_or(Ok(()), Err)
     }
 
-    /// The table calls the system by its name now: an install is done.
+    /// The table calls the system by its name now: an install is done. Opened
+    /// as at the beginning, by this process alone: that also shows that
+    /// nothing of the install is still mounted or open.
     fn finish(&mut self) -> Result<(), String> {
-        let disk = self.disk()?;
-        self.tools.run(job("sfdisk", ["--part-label", &disk, "4", FINISHED]))?;
-        self.tools.run(job("sync", [&disk])).map(drop)
+        self.tools.note(&format!("the system on /dev/{} is called {FINISHED}", self.plan.disk));
+        let Some(f) = self.found.clone() else {
+            return if self.tools.dry() { Ok(()) } else { Err("no disk was looked at".into()) };
+        };
+        let mut open = Open::new(&f)?;
+        layout::finish(&mut open.0, f.bytes, f.sector, self.plan.encrypt, &self.numbers)
+            .map_err(|e| format!("the disk could not be written ({e})"))?;
+        open.read_again()
     }
 }
 
@@ -596,7 +602,7 @@ mod tests {
         let at = |what: &str| log.find(what).unwrap_or_else(|| panic!("{what} is not in {log}"));
         let order =
             ["sha256sum", "write the table", "luksFormat", "mkfs.btrfs", "$ cp -a", "chpasswd", "grub-mkconfig"];
-        let order = order.into_iter().chain(["grub-install", "--part-label"]);
+        let order = order.into_iter().chain(["grub-install", "is called"]);
         let places: Vec<usize> = order.map(at).collect();
         assert!(places.is_sorted(), "{places:?}");
     }
@@ -614,7 +620,7 @@ mod tests {
         let (log, _) = dry(crate::plan::tests::PLAN);
         // The disk by its name only where the loader and the last word go on it.
         let named: Vec<&str> = log.lines().filter(|l| l.contains("/dev/vdb")).collect();
-        assert_eq!(named.len(), 4, "{named:?}");
+        assert_eq!(named.len(), 3, "{named:?}");
         assert!(!log.contains("/dev/vdb1") && !log.contains("/dev/vdb4"));
     }
 

@@ -147,6 +147,53 @@ pub fn write<D: Write + Seek>(
     fmt::write_gpt(disk, bytes, sector, &n.disk, &parts(bytes, sector, encrypt, n)?)
 }
 
+/// The same table again, with the system called by its name. The boot
+/// loader's first piece, in front of the table by now, is left as it is.
+pub fn finish<D: Write + Seek>(
+    disk: &mut D,
+    bytes: u64,
+    sector: u32,
+    encrypt: bool,
+    n: &Numbers,
+) -> Result<(), fmt::Error> {
+    let mut parts = parts(bytes, sector, encrypt, n)?;
+    parts[3].name = FINISHED.into();
+    fmt::write_gpt(&mut KeepLoader { disk, at: 0 }, bytes, sector, &n.disk, &parts)
+}
+
+/// Passes over what is written to the disk's first 440 bytes.
+struct KeepLoader<'a, D> {
+    disk: &'a mut D,
+    at: u64,
+}
+
+const LOADER: u64 = 440;
+
+impl<D: Write + Seek> Write for KeepLoader<'_, D> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = if self.at < LOADER {
+            let n = bytes.len().min((LOADER - self.at) as usize);
+            self.disk.seek(SeekFrom::Current(n as i64))?;
+            n
+        } else {
+            self.disk.write(bytes)?
+        };
+        self.at += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.disk.flush()
+    }
+}
+
+impl<D: Seek> Seek for KeepLoader<'_, D> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.at = self.disk.seek(to)?;
+        Ok(self.at)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -172,6 +219,37 @@ pub(crate) mod tests {
         }
         assert!(parts(SMALLEST - 512, 512, true, &numbers()).is_err());
         assert!(parts(SMALLEST + 1, 512, true, &numbers()).is_err());
+    }
+
+    #[test]
+    fn the_last_word_leaves_the_loader() {
+        for sector in [512u32, 4096] {
+            // Only the start is looked at: the second copy is far out, so the
+            // disk is a file with a hole in it.
+            let path = std::env::temp_dir().join(format!("vergence-install-finish-{}-{sector}", std::process::id()));
+            let mut f = std::fs::File::options().read(true).write(true).create_new(true).open(&path).unwrap();
+            f.set_len(SMALLEST).unwrap();
+            let start = |f: &mut std::fs::File| {
+                let mut b = vec![0u8; 34 * sector as usize];
+                f.seek(SeekFrom::Start(0)).unwrap();
+                f.read_exact(&mut b).unwrap();
+                b
+            };
+            write(&mut f, SMALLEST, sector, true, &numbers()).unwrap();
+            let table = start(&mut f);
+            f.seek(SeekFrom::Start(0)).unwrap();
+            f.write_all(&[0xEB; LOADER as usize]).unwrap();
+            finish(&mut f, SMALLEST, sector, true, &numbers()).unwrap();
+            let now = start(&mut f);
+            std::fs::remove_file(&path).unwrap();
+            assert!(now[..440].iter().all(|b| *b == 0xEB));
+            assert_eq!(now[440..sector as usize], table[440..sector as usize], "the rest of the first sector");
+            let has = |b: &[u8], name: &str| {
+                let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                b.windows(name.len()).any(|w| w == name)
+            };
+            assert!(has(&table, UNFINISHED) && !has(&now, UNFINISHED) && has(&now, FINISHED));
+        }
     }
 
     #[test]

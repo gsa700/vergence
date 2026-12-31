@@ -82,6 +82,20 @@ pub fn password(p: &[u8]) -> Result<(), String> {
     }
 }
 
+/// The disk's: typed before the system runs, on a console, where a letter with
+/// an accent may come out as other bytes than the window gave. Being shut out of
+/// the disk is worse than doing without one.
+pub fn disk_password(p: &[u8]) -> Result<(), String> {
+    password(p)?;
+    if p.iter().all(|b| matches!(b, 0x20..=0x7e)) {
+        Ok(())
+    } else {
+        Err("the disk's password can have only plain letters a to z, digits and signs: \
+             it is typed before the computer has started, where others may come out differently"
+            .into())
+    }
+}
+
 impl Plan {
     /// The zone is only looked at for its form here: whether it is one is
     /// asked of the system that is installed.
@@ -202,6 +216,10 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
         assert!(password("p\u{e9}ch\u{e9} 1".as_bytes()).is_ok());
         for p in [&b""[..], b"a\nb", b"a\0b", b"\xff", &[b'a'; 501]] {
             assert!(password(p).is_err());
+        }
+        assert!(disk_password(b"Zebra 7! ~").is_ok());
+        for p in ["", "p\u{e9}ch\u{e9}", "gr\u{fc}n", "a\tb"] {
+            assert!(disk_password(p.as_bytes()).is_err(), "{p}");
         }
     }
 }

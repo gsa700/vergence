@@ -59,13 +59,32 @@ pub fn over(root: &Path, user: &str, networks: bool) -> Vec<String> {
         let (name, kept) = (f.next().unwrap_or_default(), f.next().unwrap_or_default());
         if name == user {
             theirs = kept.starts_with('$') && kept.len() > 20;
-        } else if kept.is_empty() || kept.starts_with('$') {
-            // Empty: no password is asked for.
+        } else if kept.is_empty() || kept.contains('$') {
+            // Empty: no password is asked for. One behind a "!" is locked, and
+            // a single command from being one again.
             wrong.push(format!("the account {name} can log in"));
         }
     }
     if !theirs {
         wrong.push("the person's account has no password".into());
+    }
+    let people = accounts.lines().filter_map(|l| l.split(':').nth(2)?.parse::<u32>().ok());
+    if people.filter(|n| (1000..60_000).contains(n)).count() != 1 {
+        wrong.push("there is another person's account than the one asked for".into());
+    }
+    for (file, text) in [("sudoers".to_string(), read("etc/sudoers"))].into_iter().chain(
+        std::fs::read_dir(root.join("etc/sudoers.d")).into_iter().flatten().flatten().map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let text = read(&format!("etc/sudoers.d/{name}"));
+            (name, text)
+        }),
+    ) {
+        if text.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("NOPASSWD")) {
+            wrong.push(format!("sudo asks for no password ({file})"));
+        }
+        if !matches!(file.as_str(), "sudoers" | "wheel") {
+            wrong.push(format!("sudo has a rule nobody here made ({file})"));
+        }
     }
     let root_accounts = accounts.lines().filter(|l| l.split(':').nth(2) == Some("0")).count();
     if root_accounts != 1 {
@@ -136,6 +155,10 @@ mod tests {
             ("etc/shadow", "root:!x:1::::::\nada:!:1::::::\n".into()),
             ("etc/passwd", format!("{passwd}toor:x:0:0::/:/bin/sh\n")),
             ("etc/passwd", format!("{passwd}anon:x:1001:1001::/:/bin/sh\n")),
+            ("etc/shadow", format!("root:!{hash}:1::::::\nada:{hash}:1::::::\n")),
+            ("etc/passwd", format!("{passwd}bob:x:1001:1001::/:/bin/sh\n")),
+            ("etc/sudoers.d/wheel", "%wheel ALL=(ALL) NOPASSWD: ALL\n".into()),
+            ("etc/sudoers.d/other", "x ALL=(ALL) ALL\n".into()),
             ("etc/issue", "- anon:voidlinux".into()),
             ("var/lib/dbus/machine-id", "".into()),
             ("etc/ssh/ssh_host_rsa_key", "x".into()),

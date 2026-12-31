@@ -70,7 +70,8 @@ if [ "$1" = install ]; then
         rm /tmp/two
         sleep 2
         pgrep -x cp > /dev/null && bad "a copy goes on" || ok "nothing goes on after it was killed"
-        # Not looked at while it is still open; the next install closes it.
+        "$engine" disks | grep "^$target .*not finished" > /dev/null && ok "it can be chosen again" \
+            || bad "it cannot be chosen again: $("$engine" disks | grep "^$target ")"
         lsblk -rno PARTLABEL "/dev/$target" | grep -q 'not' && ok "the disk says it is not finished" || bad "the disk looks finished"
         [ "$(head -c 440 "/dev/$target" | tr -d '\0' | wc -c)" = 0 ] && ok "it has no boot loader" || bad "it has a boot loader"
     fi
@@ -109,7 +110,7 @@ done
 [ "$encrypt" = no ] || { lsblk -rno TYPE "$(findmnt -rno SOURCE / | sed 's/\[.*//')" | grep -q crypt && ok "encrypted" || bad "not encrypted"; }
 id ada | grep -q wheel && ok "an administrator" || bad "not an administrator: $(id ada)"
 id anon > /dev/null 2>&1 && bad "the live account is there" || ok "no live account"
-is "root's password" "$(passwd -S root | cut -d' ' -f2)" L
+is "root's password" "$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)" "!"
 sudo -k -u ada sudo -n true 2> /dev/null && bad "sudo asks for no password" || ok "sudo asks"
 [ "$(stat -c '%U %a' /home/ada)" = "ada 700" ] && ok "the home is theirs alone" || bad "home: $(stat -c '%U %a' /home/ada)"
 find /home/ada ! -user ada | grep -q . && bad "something in the home is not theirs"

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use crate::layout::{SMALLEST, Stretch};
 use crate::plan::{Plan, disk_name};
 
+/// The opened encrypted volume's name, while installing.
+pub const OPENED: &str = "vergence-install";
+
 /// Where the system says these things: other folders in tests.
 pub struct Places {
     pub sys: PathBuf,
@@ -131,7 +134,9 @@ pub fn look(at: &Places, name: &str, stick: Option<&[String]>) -> Result<Found, 
                 || l.split_once(" - ").and_then(|(_, after)| after.split(' ').nth(1)) == Some(&node)
         });
         // A part of something bigger: an open encrypted volume, an array, a group.
-        let held = std::fs::read_dir(at_piece.join("holders")).map_err(|_| unknown("what is in use"))?.next().is_some();
+        // Not one an install left open that was stopped short: the next closes it.
+        let mut on_it = std::fs::read_dir(at_piece.join("holders")).map_err(|_| unknown("what is in use"))?;
+        let held = on_it.any(|h| h.is_ok_and(|h| line(&h.path().join("dm/name")).as_deref() != Some(OPENED)));
         if used || held || loops.contains(piece) || in_btrfs(&at.sys, piece) {
             return Err("something on it is in use: eject it first".into());
         }
@@ -180,11 +185,28 @@ fn property<'a>(udev: &'a str, key: &str) -> Option<&'a str> {
     udev.lines().find_map(|l| l.strip_prefix("E:")?.strip_prefix(key)?.strip_prefix('='))
 }
 
+/// A name as it was given: udev keeps all but the plainest signs as "\x2c".
+fn plain(kept: &str) -> String {
+    let mut parts = kept.split("\\x");
+    let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        match part.get(..2).and_then(|n| u8::from_str_radix(n, 16).ok()) {
+            Some(b) => {
+                out.push(b);
+                out.extend_from_slice(&part.as_bytes()[2..]);
+            }
+            None => {
+                out.extend_from_slice(b"\\x");
+                out.extend_from_slice(part.as_bytes());
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// What a disk or partition holds, from what udev found out about it.
 fn held_words(udev: &str, whole: bool) -> Option<String> {
-    if property(udev, "ID_PART_ENTRY_NAME").map(|n| n.replace("\\x20", " ")).as_deref()
-        == Some(crate::layout::UNFINISHED)
-    {
+    if property(udev, "ID_PART_ENTRY_NAME").map(plain).as_deref() == Some(crate::layout::UNFINISHED) {
         return Some("an installation of Vergence that was not finished".into());
     }
     let label = property(udev, "ID_FS_LABEL").map(shown).filter(|l| !l.is_empty());
@@ -246,7 +268,8 @@ pub fn still(sys: &Path, f: &Found) -> bool {
 }
 
 /// A partition's device by the number the table gave it, once it is there and
-/// on this disk.
+/// on this disk. A tool is given that and never "sdb4", which can pass to
+/// another disk.
 pub fn part(sys: &Path, f: &Found, guid: &str) -> Result<String, String> {
     let link = Path::new("/dev/disk/by-partuuid").join(guid);
     for _ in 0..100 {
@@ -257,7 +280,7 @@ pub fn part(sys: &Path, f: &Found, guid: &str) -> Result<String, String> {
             let disk = std::fs::canonicalize(sys.join("class/block").join(&name)).ok();
             let of = disk.as_deref().and_then(Path::parent).and_then(Path::file_name).and_then(|n| n.to_str());
             return if of == Some(&f.name) {
-                Ok(format!("/dev/{name}"))
+                Ok(link.to_string_lossy().into_owned())
             } else {
                 Err("a part of the new table turned up on another disk".into())
             };
@@ -464,7 +487,7 @@ pub(crate) mod tests {
             ("E:ID_FS_TYPE=zfs_member\n", "ZFS"),
             ("E:ID_FS_TYPE=LVM2_member\n", "volume group"),
             ("E:ID_FS_TYPE=BitLocker\n", "BitLocker"),
-            ("E:ID_PART_ENTRY_NAME=Vergence,\\x20not\\x20finished\nE:ID_FS_TYPE=crypto_LUKS\n", "not finished"),
+            ("E:ID_PART_ENTRY_NAME=Vergence\\x2c\\x20not\\x20finished\nE:ID_FS_TYPE=crypto_LUKS\n", "not finished"),
         ] {
             c.put("udev/b8:1", udev);
             let holds = look(&c.at(), "sda", Some(&[])).unwrap().holds.join(" ");
@@ -518,8 +541,12 @@ pub(crate) mod tests {
         no("a loop on it");
         std::fs::remove_dir_all(c.0.join("sys/block/loop0")).unwrap();
         yes();
-        c.put("sys/devices/pci/ata1/sda/sda1/holders/dm-0", "");
+        c.put("sys/devices/pci/ata1/sda/sda1/holders/dm-0/dm/name", "home\n");
         no("held");
+        c.put("sys/devices/pci/ata1/sda/sda1/holders/dm-0/dm/name", "vergence-install\n");
+        yes();
+        c.put("sys/devices/pci/ata1/sda/sda1/holders/dm-1/dm/name", "home\n");
+        no("held by another too");
     }
 
     #[test]
