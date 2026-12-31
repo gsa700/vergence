@@ -187,7 +187,10 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Requests one helper answers before it is replaced.
+    /// Requests one helper answers before it is replaced. A helper that a
+    /// message took over could answer falsely for the messages after it, so
+    /// many to one helper is for filling a store; a message a person opens
+    /// is better given a helper of its own ([`Reader::replaced_after`] 1).
     pub const EACH: usize = 500;
 
     /// With the installed helper.
@@ -224,7 +227,10 @@ impl Reader {
             none => none.insert(Running::start(&self.helper, self.timeout)?),
         };
         let answer = running.ask(head, bytes, most);
-        if answer.is_err() {
+        // Its time may run out just as its answer arrives: the answer is
+        // good, and the helper is dead for the next message.
+        let killed = *running.killed.lock().unwrap_or_else(|e| e.into_inner());
+        if answer.is_err() || killed {
             // Whatever it was, the next message gets a helper that never
             // saw this one.
             self.running = None;

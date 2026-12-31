@@ -272,7 +272,7 @@ pub fn message(answer: &[u8], len: usize, limits: &Limits, preview: usize) -> Re
     for list in &mut lists {
         for _ in 0..c.count(8, limits.addresses)? {
             let name = c.shown()?;
-            let mailbox: String = c.str()?.chars().filter(|ch| !ch.is_whitespace() && !ch.is_control()).collect();
+            let mailbox = crate::words::mailbox(&c.str()?);
             list.push(Address { name, mailbox });
         }
     }

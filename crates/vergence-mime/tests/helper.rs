@@ -1,5 +1,4 @@
-//! The real, confined helper, and the reader of its answers (mail
-//! milestone 1, step 1). The helper must say exactly what reading in this
+//! The real, confined helper, and the reader of its answers. The helper must say exactly what reading in this
 //! process says, for sound messages and damaged ones; and whatever a helper
 //! says, taken over or broken, the reader of its answer holds.
 //!
@@ -207,4 +206,22 @@ fn any_answer_is_read_safely() {
     }
     // Most damage is refused; some reads as another sound message.
     assert!(read > 0);
+}
+
+/// The largest message there may be, all of it one header line of
+/// identifiers, or of addresses: read well inside the time a helper has,
+/// and its answer small.
+#[test]
+fn the_largest_message_of_one_line() {
+    for (field, piece) in [("References", " <0123456789@example.org>"), ("To", "\u{80}\u{80} <a@example.org>, ")] {
+        let mut raw = format!("{field}:").into_bytes();
+        while raw.len() < vergence_mime::wire::MOST_MESSAGE - 64 {
+            raw.extend_from_slice(piece.as_bytes());
+        }
+        let start = std::time::Instant::now();
+        let got = reader().read(&raw, 200).unwrap();
+        assert!(start.elapsed() < vergence_mime::helper::TIMEOUT / 4, "{field}: {:?}", start.elapsed());
+        assert!(got.message.notes.contains(&vergence_mime::Note::HeadersCut), "{field}");
+        assert_eq!(got.message, parse(&raw, &Limits::MAIL), "{field}");
+    }
 }

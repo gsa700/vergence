@@ -353,3 +353,180 @@ fn a_range_from_elsewhere_is_checked() {
     let m = parse(b"Subject: x\n\nlong enough contents", &L);
     assert_eq!(m.root.decoded(b"short", 100), b"");
 }
+
+fn read(raw: &[u8]) -> Message {
+    parse(raw, &Limits::MAIL)
+}
+
+#[test]
+fn an_address_cannot_read_backward() {
+    let m = read("From: Bank <\u{202E}moc.knab@x.example>\r\nTo: a\u{200D}b\u{200B}@example.org\r\n\r\n".as_bytes());
+    assert_eq!(m.summary.from[0].mailbox, "moc.knab@x.example");
+    assert_eq!(m.summary.to[0].mailbox, "ab@example.org");
+    // Nor when a helper says so.
+    assert_eq!(words::mailbox("\u{202E}a b\u{200C}@example.org\u{7}"), "ab@example.org");
+    assert_eq!(words::mailbox(&"a".repeat(5000)).len(), words::MAILBOX);
+}
+
+#[test]
+fn a_quoted_mailbox_is_an_address() {
+    let m = read(b"From: \"john doe\"@example.org\r\nTo: <\"jane  doe\"@example.org>, \"Ann Example\" <\"a b\"@example.org>, \"Only A Name\"\r\n\r\n");
+    assert_eq!(m.summary.from, vec![addr("", "\"john doe\"@example.org")]);
+    assert_eq!(
+        m.summary.to,
+        vec![
+            addr("", "\"jane  doe\"@example.org"),
+            addr("Ann Example", "\"a b\"@example.org"),
+            addr("Only A Name", "")
+        ]
+    );
+}
+
+#[test]
+fn a_letter_cut_between_two_encoded_words() {
+    let m = read(b"Subject: =?utf-8?B?Y2Fmww==?= =?utf-8?B?qSBvaw==?=\r\n\r\n");
+    assert_eq!(m.summary.subject, "caf\u{e9} ok");
+    // B and Q of one set join; another set, or text between, does not.
+    let m = read(b"Subject: =?UTF-8?Q?caf=C3?= =?utf-8?B?qQ==?= =?iso-8859-1?Q?=E9?= x =?utf-8?Q?=C3=A9?=\r\n\r\n");
+    assert_eq!(m.summary.subject, "caf\u{e9}\u{e9} x \u{e9}");
+    assert!(m.notes.is_empty(), "{:?}", m.notes);
+}
+
+#[test]
+fn one_bad_byte_does_not_spoil_a_text() {
+    let mut raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\n".to_vec();
+    raw.extend_from_slice("привет ".as_bytes());
+    raw.push(0xff);
+    raw.extend_from_slice(" мир".as_bytes());
+    let m = read(&raw);
+    assert_eq!(m.root.text(&raw, 1000).unwrap(), "привет \u{fffd} мир");
+    // No sound letter of several bytes: an older set under a wrong name.
+    let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\ncaf\xe9 \x93ok\x94";
+    assert_eq!(read(raw).root.text(raw, 1000).unwrap(), "caf\u{e9} \u{201c}ok\u{201d}");
+    let m = read("Subject: привет \u{0}".replace('\0', "").as_bytes());
+    assert_eq!(m.summary.subject, "привет");
+}
+
+#[test]
+fn a_multipart_is_opened_whatever_encoding_it_names() {
+    for encoding in ["quoted-printable", "7-bit", "7bit (x)", "base64", "x-unheard-of"] {
+        let raw = format!(
+            "Content-Type: multipart/mixed; boundary=b\r\nContent-Transfer-Encoding: {encoding}\r\n\r\n\
+             --b\r\n\r\none\r\n--b\r\nContent-Transfer-Encoding: 7bit (really)\r\n\r\ntwo\r\n--b--\r\n"
+        );
+        let m = read(raw.as_bytes());
+        assert_eq!((m.root.children.len(), m.root.encoding), (2, Encoding::Plain), "{encoding}");
+        assert!(!m.notes.contains(&Note::NoBoundary), "{encoding}");
+        assert_eq!(m.root.children[1].encoding, Encoding::Plain);
+        assert_eq!(m.root.children[1].text(raw.as_bytes(), 100).unwrap(), "two");
+    }
+    // One with nothing to divide it by is still shown as what it says.
+    let raw = b"Content-Type: multipart/mixed\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n";
+    let m = read(raw);
+    assert_eq!((m.root.encoding, m.root.text(raw, 100).as_deref()), (Encoding::Base64, Some("hello")));
+}
+
+#[test]
+fn one_endless_header_line_is_cut_like_many() {
+    let limits = Limits { header_bytes: 1000, ..Limits::MAIL };
+    let mut raw = b"Subject: s\r\nTo: ".to_vec();
+    for i in 0..500 {
+        raw.extend_from_slice(format!("p{i}@example.org, ").as_bytes());
+    }
+    raw.extend_from_slice(b"\r\n\r\nbody");
+    let m = parse(&raw, &limits);
+    assert!(m.notes.contains(&Note::HeadersCut));
+    assert_eq!((m.fields.len(), m.fields[1].value.end, m.root.body.start), (2, 1000, 1000));
+    assert!(m.summary.to.len() < 70, "{}", m.summary.to.len());
+    // Exactly at the limit, and just under it: nothing is cut.
+    let raw = b"Subject: abc\r\n\r\nbody";
+    for (bytes, cut) in [(raw.len(), false), (16, false), (13, true), (3, true), (0, true)] {
+        let m = parse(raw, &Limits { header_bytes: bytes, ..Limits::MAIL });
+        assert_eq!(m.notes.contains(&Note::HeadersCut), cut, "{bytes}");
+    }
+}
+
+#[test]
+fn many_identifiers_are_not_all_looked_at() {
+    let mut raw = b"References:".to_vec();
+    for i in 0..300_000 {
+        raw.extend_from_slice(format!(" <{i}@example.org>").as_bytes());
+    }
+    raw.extend_from_slice(b"\r\n\r\n");
+    let limits = Limits { header_bytes: usize::MAX, ..Limits::MAIL };
+    let start = std::time::Instant::now();
+    let m = parse(&raw, &limits);
+    assert_eq!(m.summary.references.len(), 1000);
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+#[test]
+fn an_identifier_without_its_brackets() {
+    assert_eq!(read(b"Message-ID: abc@example.org \r\n\r\n").summary.message_id.as_deref(), Some("abc@example.org"));
+    assert_eq!(read(b"Message-ID: <a@example.org> junk\r\n\r\n").summary.message_id.as_deref(), Some("a@example.org"));
+    assert_eq!(read(b"Message-ID: two words\r\n\r\n").summary.message_id, None);
+    assert_eq!(read(b"Message-ID: \r\n\r\n").summary.message_id, None);
+}
+
+#[test]
+fn a_body_in_a_set_not_read_here_is_said() {
+    let raw = b"Content-Type: text/plain; charset=koi8-r\r\n\r\n\xd0\xd2\xc9\xd7\xc5\xd4";
+    let m = read(raw);
+    assert_eq!(m.notes, vec![Note::UnknownCharset]);
+    assert!(!m.root.charset_is_read());
+    let raw =
+        b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\nx\r\n\
+                --b\r\nContent-Type: application/pdf; charset=koi8-r\r\n\r\nx\r\n--b--\r\n";
+    let m = read(raw);
+    assert!(m.notes.is_empty() && m.root.children[0].charset_is_read());
+}
+
+#[test]
+fn the_largest_answer_fits() {
+    // Everything an answer carries comes from header blocks, so the most
+    // hostile message is all headers: the message's own full of names that
+    // grow when made text, and a thousand parts each with the longest name,
+    // identifier and type a part may have.
+    let mut raw = Vec::new();
+    for field in ["From", "Sender", "Reply-To", "To", "Cc", "Bcc"] {
+        raw.extend_from_slice(format!("{field}: ").as_bytes());
+        for _ in 0..200 {
+            raw.extend_from_slice(&[0x80; 100]);
+            raw.extend_from_slice(b" <a@example.org>, ");
+        }
+        raw.extend_from_slice(b"\r\n");
+    }
+    raw.extend_from_slice(b"Subject: ");
+    raw.extend_from_slice(&vec![0x80; 40_000]);
+    raw.extend_from_slice(b"\r\nReferences:");
+    while raw.len() < 250_000 {
+        raw.extend_from_slice(format!(" <{}@example.org>", raw.len()).as_bytes());
+    }
+    raw.extend_from_slice(b"\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n");
+    for i in 0..1100 {
+        raw.extend_from_slice(
+            format!(
+                "--b\r\nContent-Type: {t}/{t}; charset={c}; name=\"{n}\"\r\nContent-ID: <{i}{id}>\r\n\r\nx\r\n",
+                t = "t".repeat(80),
+                c = "c".repeat(40),
+                n = "\u{20AC}".repeat(100),
+                id = "i".repeat(990)
+            )
+            .as_bytes(),
+        );
+    }
+    raw.extend_from_slice(b"--b--\r\n");
+    let m = read(&raw);
+    assert!(m.summary.to.len() == 200 && m.root.children.len() == 1000 && m.summary.references.len() > 100);
+    let answer = wire::written(&m, &m.preview(&raw, 2000));
+    assert!(answer.len() < wire::MOST_ANSWER / 2, "{}", answer.len());
+    let back = wire::message(&answer, raw.len(), &Limits::MAIL, 2000).unwrap().0;
+    assert_eq!(back.notes, m.notes);
+    assert_eq!(back.fields, m.fields);
+    assert_eq!(back.summary.subject.len(), m.summary.subject.len());
+    assert_eq!(back.summary.references, m.summary.references);
+    assert_eq!(back.summary.to, m.summary.to);
+    assert_eq!(back.root.children.len(), m.root.children.len());
+    assert_eq!(back.root.children[0], m.root.children[0]);
+    assert!(back == m);
+}

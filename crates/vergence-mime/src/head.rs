@@ -30,11 +30,14 @@ pub(crate) fn line(raw: &[u8], at: usize, end: usize) -> (Range<usize>, usize) {
 /// The fields of the header block at the start of `within`, and where the
 /// contents begin.
 pub(crate) fn fields(raw: &[u8], within: Range<usize>, limits: &Limits, notes: &mut Vec<Note>) -> (Vec<Field>, usize) {
-    let end = within.end;
+    // No line is read past the limit, so that one endless line is cut like
+    // a block of many: everything made from a header is bounded by it.
+    let cut = within.end > within.start.saturating_add(limits.header_bytes);
+    let end = if cut { within.start + limits.header_bytes } else { within.end };
     let mut out: Vec<Field> = Vec::new();
     let mut at = within.start;
-    while at < end {
-        if at - within.start >= limits.header_bytes {
+    while at < end || cut {
+        if at >= end {
             notes.push(Note::HeadersCut);
             return (out, at);
         }
@@ -52,7 +55,7 @@ pub(crate) fn fields(raw: &[u8], within: Range<usize>, limits: &Limits, notes: &
             if out.len() >= limits.fields {
                 notes.push(Note::FieldsCut);
                 // To the block's end without keeping more.
-                return (out, skip_to_blank(raw, next, end));
+                return (out, skip_to_blank(raw, next, within.end));
             }
             let name = String::from_utf8_lossy(&bytes[..colon]).trim_end().to_ascii_lowercase();
             out.push(Field { name, value: text.start + colon + 1..text.end });
@@ -61,6 +64,10 @@ pub(crate) fn fields(raw: &[u8], within: Range<usize>, limits: &Limits, notes: &
         } else {
             // Not a field: the contents begin here, with no empty line
             // between (a message written by hand, or not a message at all).
+            // Or the limit cut the line before its colon.
+            if cut && text.end == end {
+                notes.push(Note::HeadersCut);
+            }
             return (out, at);
         }
         at = next;
@@ -93,6 +100,21 @@ pub(crate) fn unfolded(value: &[u8]) -> Vec<u8> {
     value.iter().copied().filter(|b| *b != b'\r' && *b != b'\n').collect()
 }
 
+/// The most identifiers taken from one field.
+const MOST_IDS: usize = 1000;
+
+/// A message's own identifier: the first between angle brackets, or, where
+/// a program left the brackets out, the value itself if it is one word.
+pub(crate) fn id(value: &[u8]) -> Option<String> {
+    ids(value).into_iter().next().or_else(|| {
+        let v = unfolded(value);
+        let word = String::from_utf8_lossy(v.trim_ascii()).into_owned();
+        let one =
+            !word.is_empty() && word.len() <= 998 && word.chars().all(|c| c.is_ascii_graphic() && c != '<' && c != '>');
+        one.then_some(word)
+    })
+}
+
 /// The identifiers in a field such as Message-ID or References: what stands
 /// between angle brackets, each once, in order.
 pub(crate) fn ids(value: &[u8]) -> Vec<String> {
@@ -101,13 +123,15 @@ pub(crate) fn ids(value: &[u8]) -> Vec<String> {
     for (i, b) in value.iter().enumerate() {
         match b {
             b'<' => open = Some(i + 1),
+            // Full: nothing more is looked at.
+            b'>' if out.len() >= MOST_IDS => break,
             b'>' => {
-                if let Some(start) = open.take() {
+                if let Some(start) = open.take().filter(|start| i - start <= 4 * 998) {
                     let id: String = String::from_utf8_lossy(&value[start..i])
                         .chars()
                         .filter(|c| !c.is_whitespace() && !c.is_control())
                         .collect();
-                    if !id.is_empty() && id.len() <= 998 && !out.contains(&id) && out.len() < 1000 {
+                    if !id.is_empty() && id.len() <= 998 && !out.contains(&id) {
                         out.push(id);
                     }
                 }

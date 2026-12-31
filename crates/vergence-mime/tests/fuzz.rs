@@ -1,4 +1,4 @@
-//! Any bytes at all through the reader (mail milestone 1, step 1). A message
+//! Any bytes at all through the reader. A message
 //! comes from whoever chose to send it, so this damages sound messages at
 //! random, and makes up others from the pieces that messages are built of,
 //! and holds whatever comes: no panic, nothing that points outside the
@@ -121,7 +121,15 @@ fn check(test: &str, raw: &[u8], limits: &Limits) -> Message {
     for list in [&s.from, &s.sender, &s.reply_to, &s.to, &s.cc, &s.bcc] {
         assert!(list.len() <= limits.addresses);
         for a in list {
-            assert!(!a.mailbox.contains(char::is_whitespace) && !a.name.chars().any(char::is_control));
+            // The only white space an address has is a plain space inside
+            // its own quotes.
+            let mut quoted = false;
+            for c in a.mailbox.chars() {
+                quoted ^= c == '"';
+                assert!(!c.is_whitespace() || (c == ' ' && quoted), "{:?}", a.mailbox);
+                assert!(!c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'));
+            }
+            assert!(a.mailbox.chars().count() <= 320 && !a.name.chars().any(char::is_control));
         }
     }
     assert!(!s.subject.chars().any(char::is_control));

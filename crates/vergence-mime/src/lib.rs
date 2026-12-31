@@ -1,5 +1,5 @@
 //! A mail message read: who it is from and to, its subject and date, and
-//! its tree of parts with their contents decoded (mail milestone 1, step 1).
+//! its tree of parts with their contents decoded.
 //!
 //! A message is untrusted input, as a picture or an archive is (whitepaper
 //! §6.10; APP-16), and a mail store reads tens of thousands of them. So
@@ -143,7 +143,7 @@ fn summary(raw: &[u8], fields: &[Field], limits: &Limits, notes: &mut Vec<Note>)
             "bcc" if first(5) => list(&mut s.bcc),
             "subject" if first(6) => s.subject = words::text(value, notes),
             "date" if first(7) => s.date = date::parse(value),
-            "message-id" if first(8) => s.message_id = head::ids(value).into_iter().next(),
+            "message-id" if first(8) => s.message_id = head::id(value),
             "in-reply-to" if first(9) => s.in_reply_to = head::ids(value),
             "references" if first(10) => s.references = head::ids(value),
             "list-id" if first(11) => s.list_id = head::ids(value).into_iter().next(),

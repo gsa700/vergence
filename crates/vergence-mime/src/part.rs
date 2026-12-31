@@ -51,6 +51,13 @@ pub struct Part {
 }
 
 impl Part {
+    /// False when the part names a character set that is not read here: its
+    /// text is then shown as well as it can be, and the person should be
+    /// told so beside it.
+    pub fn charset_is_read(&self) -> bool {
+        self.charset.as_deref().is_none_or(charset::known)
+    }
+
     pub fn is(&self, kind: &str, sub: &str) -> bool {
         self.kind == kind && self.sub == sub
     }
@@ -159,10 +166,18 @@ pub(crate) fn read(
         _ => Disposition::Unsaid,
     };
     let encoding = match value("content-transfer-encoding")
-        .map(|v| String::from_utf8_lossy(&head::unfolded(v)).trim().to_ascii_lowercase())
+        // A comment may follow the word ("7bit (as sent)").
+        .map(|v| {
+            String::from_utf8_lossy(&head::unfolded(v))
+                .split('(')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
         .as_deref()
     {
-        None | Some("" | "7bit" | "8bit" | "binary") => Encoding::Plain,
+        None | Some("" | "7bit" | "8bit" | "binary" | "7-bit" | "8-bit") => Encoding::Plain,
         Some("base64") => Encoding::Base64,
         Some("quoted-printable") => Encoding::QuotedPrintable,
         Some(_) => Encoding::Unknown,
@@ -183,15 +198,22 @@ pub(crate) fn read(
         sub,
     };
 
-    // Only contents written as they are can hold parts to be found.
+    if part.kind == "text" && part.charset.as_deref().is_some_and(|c| !charset::known(c)) {
+        notes.push(Note::UnknownCharset);
+    }
+    // Only contents written as they are can hold a message to be found.
     let open = part.encoding == Encoding::Plain;
     if part.kind == "multipart" {
+        // A multipart may only be written as it is, so an encoding named
+        // for one is a mistake of the program that wrote it: its parts are
+        // looked for all the same, or the person is shown the source.
+        let named = std::mem::replace(&mut part.encoding, Encoding::Plain);
         let boundary =
             params::get(&type_params, "boundary").map(str::as_bytes).filter(|b| !b.is_empty() && b.len() <= 256);
-        let inner = match boundary {
-            Some(b) if open => divide(raw, part.body.clone(), b),
-            _ => Vec::new(),
-        };
+        let inner = boundary.map(|b| divide(raw, part.body.clone(), b)).unwrap_or_default();
+        if inner.is_empty() {
+            part.encoding = named;
+        }
         if inner.is_empty() {
             // Nothing to divide it by: its contents are shown as text.
             notes.push(Note::NoBoundary);

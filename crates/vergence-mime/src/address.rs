@@ -25,8 +25,13 @@ struct Item {
     angle: Option<Vec<u8>>,
     /// The last comment's text.
     comment: Vec<u8>,
-    /// Some of `plain` stood in quotes.
+    /// Some of `plain` stood in quotes, as a name does.
     quoted: bool,
+    /// Where in `plain` the quotes now open began, and whether a name was
+    /// quoted before them.
+    quote_at: (usize, bool),
+    /// The quotes were an address's own first half ("john doe"@example.org).
+    quoted_mailbox: bool,
 }
 
 impl Item {
@@ -36,11 +41,11 @@ impl Item {
             let s = String::from_utf8_lossy(bytes);
             // A route before the address ("@a,@b:ada@c") is long obsolete.
             let s = if s.trim_start().starts_with('@') { s.split_once(':').map_or(s.as_ref(), |(_, a)| a) } else { &s };
-            s.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(320).collect::<String>()
+            words::mailbox(s)
         };
         let (name, mailbox) = match &self.angle {
             Some(a) => (name_of(&self.plain, notes), mailbox_of(a)),
-            None if self.quoted || !self.plain.contains(&b'@') => {
+            None if (self.quoted && !self.quoted_mailbox) || !self.plain.contains(&b'@') => {
                 // No address to be found: a name alone, kept as one.
                 (name_of(&self.plain, notes), String::new())
             }
@@ -71,7 +76,17 @@ pub(crate) fn list(value: &[u8], most: usize, notes: &mut Vec<Note>) -> Vec<Addr
         i += 1;
         if in_quote {
             match b {
-                b'"' => in_quote = false,
+                b'"' => {
+                    in_quote = false;
+                    // Quotes that end at the @ are the address's, and stay
+                    // in it: without them it is another address.
+                    if v.get(i) == Some(&b'@') {
+                        item.plain.insert(item.quote_at.0, b'"');
+                        item.plain.push(b'"');
+                        item.quoted = item.quote_at.1;
+                        item.quoted_mailbox = true;
+                    }
+                }
                 b'\\' if i < v.len() => {
                     item.plain.push(v[i]);
                     i += 1;
@@ -97,6 +112,7 @@ pub(crate) fn list(value: &[u8], most: usize, notes: &mut Vec<Note>) -> Vec<Addr
             match b {
                 b'"' => {
                     in_quote = true;
+                    item.quote_at = (item.plain.len(), item.quoted);
                     item.quoted = true;
                 }
                 b'(' => {

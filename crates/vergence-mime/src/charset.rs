@@ -53,6 +53,25 @@ fn latin9(b: u8) -> char {
     }
 }
 
+/// Bytes that should be UTF-8 and are not quite. If any letter of more
+/// than one byte in them is sound, they are UTF-8 with damage: the sound
+/// letters are kept and each bad byte is marked, where reading all of it as
+/// an older set would turn every letter to nonsense for one stray byte.
+/// With no such letter they are an older set's, from a program that named
+/// the wrong one.
+fn damaged(bytes: &[u8]) -> String {
+    if bytes.utf8_chunks().any(|c| !c.valid().is_ascii()) {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        bytes.iter().map(|b| latin1(*b)).collect()
+    }
+}
+
+/// Whether a set of this name is read here.
+pub(crate) fn known(name: &str) -> bool {
+    named(name).is_some()
+}
+
 /// `bytes` as text. The second answer is false when the set is not one read
 /// here, or when the bytes were not what it said (broken UTF-8).
 pub(crate) fn decode(bytes: &[u8], charset: Option<&str>) -> (String, bool) {
@@ -60,16 +79,14 @@ pub(crate) fn decode(bytes: &[u8], charset: Option<&str>) -> (String, bool) {
         // None named: plain letters, by the standard; in practice UTF-8.
         None | Some(Some(Set::Utf8)) => match std::str::from_utf8(bytes) {
             Ok(s) => (s.to_string(), true),
-            // Said to be UTF-8 and is not: letters of the older sets, as a
-            // rule, from a program that named the wrong one.
-            Err(_) => (bytes.iter().map(|b| latin1(*b)).collect(), charset.is_none()),
+            Err(_) => (damaged(bytes), charset.is_none()),
         },
         Some(Some(Set::Latin1)) => (bytes.iter().map(|b| latin1(*b)).collect(), true),
         Some(Some(Set::Latin9)) => (bytes.iter().map(|b| latin9(*b)).collect(), true),
         Some(None) => match std::str::from_utf8(bytes) {
             // All plain letters read the same in nearly every set.
             Ok(s) => (s.to_string(), bytes.is_ascii()),
-            Err(_) => (bytes.iter().map(|b| latin1(*b)).collect(), false),
+            Err(_) => (damaged(bytes), false),
         },
     }
 }
