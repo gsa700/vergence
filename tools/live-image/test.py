@@ -11,7 +11,8 @@ Needs QEMU and /dev/kvm, not root. Three machines, one after another:
           has no picture of it to give, so its screen is not looked at.
 
 In each the image starts from a virtual USB stick through its own boot menu.
-When the desktop stands still, a text console is opened with the keyboard and
+When the desktop stands still, a time zone is chosen in the Welcome window with
+the keyboard alone. Then a text console is opened with the keyboard and
 check-inside.sh is run there, handed over on a second disk; its answers come
 back on the serial port. The screen is looked at from outside, as a monitor
 would show it: whole, moving, and full of windows once the apps are open.
@@ -163,10 +164,24 @@ def desktop(m):
     return last
 
 
+def welcome(m):
+    """Tokyo, in the Welcome window that is open: Change, the search beyond the
+    way back, the one city found. check-inside.sh looks at what came of it."""
+    for keys in ("tab", "ret", "tab", "tab", "tokyo", "tab", "ret"):
+        if keys == "tokyo":
+            m.type(keys)
+        else:
+            m.told("sendkey " + keys)
+        time.sleep(1.5)
+    time.sleep(2)
+    return None if m.kind == "gl" else m.picture("welcome")
+
+
 def run(m):
-    first = desktop(m)
+    desktop(m)
     if m.fails:
         return
+    first = welcome(m)
     m.told("sendkey ctrl-alt-f2")
     time.sleep(3)
     for line, wait in (("anon\n", 2), ("voidlinux\n", 4), ("sudo tar xf /dev/vda -C /tmp\n", 3), ("sudo sh /tmp/vl.sh\n", 0)):

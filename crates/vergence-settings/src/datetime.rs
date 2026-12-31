@@ -75,9 +75,12 @@ impl App {
     pub fn datetime_page(&self) -> Element<Message> {
         let (h24, date) = clock_look(&self.desktop);
         let (city, name) = match zone::current() {
+            Some(name) if desk::over_remote() => (zone::city(&name), format!("{name}. {}", desk::ONLY_THERE)),
             Some(name) => (zone::city(&name), format!("{name}. The same for everyone who uses this computer.")),
             None => ("Not known".into(), "The system does not say which it keeps.".to_string()),
         };
+        let change =
+            button(label("Change\u{2026}")).on_press(Message::Go(Page::TimeZones)).name("Change the time zone");
         self.page_layout(
             "Date & Time",
             "The clock on the dock, and the time zone this computer keeps.",
@@ -99,13 +102,7 @@ impl App {
                 ),
                 self.group(
                     Some("Time zone"),
-                    vec![setting(
-                        &city,
-                        &name,
-                        button(label("Change\u{2026}"))
-                            .on_press(Message::Go(Page::TimeZones))
-                            .name("Change the time zone"),
-                    )],
+                    vec![setting(&city, &name, if desk::over_remote() { change.disabled() } else { change })],
                 ),
                 self.status_line(),
             ],

@@ -152,7 +152,7 @@ The server owns the screens and the windows. Owning them lets it do more than pl
 
 ## Where things stand
 
-Vergence is the author's daily desktop, on Linux. Release 0.7.3 came out on December 30, 2026, as packages for Void Linux; it also runs on a Raspberry Pi 5 under Raspberry Pi OS, built from source.
+Vergence is the author's daily desktop, on Linux. Release 0.7.4 came out on December 31, 2026, as packages for Void Linux; it also runs on a Raspberry Pi 5 under Raspberry Pi OS, built from source.
 
 - **Graphics:** Intel and AMD; NVIDIA as a second graphics card through the open-source drivers. NVIDIA's own driver isn't supported yet.
 - **Vergence's own applications get everything on this page:** a terminal, Edit, FileView, Navigate (the web browser), Reader, Close-Up, Media Player, AlbumWall, Calculator, System Monitor, Disks and the rest.

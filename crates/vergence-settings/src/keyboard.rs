@@ -199,16 +199,20 @@ impl App {
                 switch(keyboard_bool(d, "num-lock"), Message::NumLock).name("Num Lock on at the start"),
             ),
         ];
+        let types = "What each key types: here, at the login screen and on text consoles.";
+        let whose =
+            if desk::over_remote() { desk::ONLY_THERE } else { "The same for everyone who uses this computer." };
+        let change = button(label("Change\u{2026}"))
+            .on_press(Message::Go(Page::KeyboardLayouts))
+            .name("Change the keyboard layout");
         self.page_layout(
             "Keyboard",
             "Layout, key repeat, special keys and spelling for every app. Changes apply at once.",
             vec![
                 self.group(Some("Layout"), vec![setting(
                     &layout_name(),
-                    "What each key types: here, at the login screen and on text consoles. The same for everyone who uses this computer.",
-                    button(label("Change\u{2026}"))
-                        .on_press(Message::Go(Page::KeyboardLayouts))
-                        .name("Change the keyboard layout"),
+                    &format!("{types} {whose}"),
+                    if desk::over_remote() { change.disabled() } else { change },
                 )]),
                 self.group(Some("Key repeat"), rows),
                 self.group(Some("Special keys"), special),

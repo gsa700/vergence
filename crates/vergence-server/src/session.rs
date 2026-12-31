@@ -134,8 +134,11 @@ impl Server {
         let Some(dir) = vergence_shell::autostart::dir() else { return };
         for e in vergence_shell::autostart::entries(&dir) {
             tracing::info!("session: autostart {} ({})", e.name, e.id);
-            if let Err(err) = crate::spawn(std::process::Command::new(&e.exec[0]).args(&e.exec[1..])) {
-                tracing::warn!("session: autostart {}: {err}", e.id);
+            match crate::spawn(std::process::Command::new(&e.exec[0]).args(&e.exec[1..])) {
+                // Its window takes the keyboard, as one started from the dock
+                // (opened.rs). No starting mark: many have no icon there.
+                Ok(_) => self.shelf.launched.push((e.id, std::time::Instant::now())),
+                Err(err) => tracing::warn!("session: autostart {}: {err}", e.id),
             }
         }
     }
