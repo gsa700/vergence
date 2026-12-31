@@ -12,7 +12,7 @@ color = "#14152a"
 
 [shelf]
 # By desktop entry id; one whose app is not installed is skipped.
-pinned = ["vergence-files", "firefox", "vergence-edit", "vergence-term", "vergence-settings"]
+pinned = ["vergence-files", "vergence-browser", "firefox", "vergence-edit", "vergence-term", "vergence-settings"]
 
 [clock]
 # A 12-hour clock with AM and PM (the dock, the lock and login screens,
