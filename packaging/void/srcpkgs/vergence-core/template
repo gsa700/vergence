@@ -35,6 +35,8 @@ makedepends="libarchive-devel openssl-devel libsodium-devel libinput-devel libxk
 # mesa-vaapi is the graphics chip's video encoding for AMD's and Nouveau's
 # (VA-API): recording in hardware, not openh264 in software. Intel's
 # (intel-media-driver) is left to Intel machines.
+# hicolor-icon-theme is the list of folders the apps' icons are looked for in:
+# without it every app outside the core shows a letter in the Dock.
 # bubblewrap and xdg-dbus-proxy are the sandbox Navigate's web processes run
 # in (wpewebkit needs them too; named here so the core never runs a web
 # page outside it).
@@ -42,7 +44,8 @@ depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
  bluez libspa-bluetooth bubblewrap xdg-dbus-proxy
  gstreamer1 gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1 mesa-vaapi
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
- noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
+ noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit
+ hicolor-icon-theme"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
 _apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer vergence-player vergence-marginal vergence-deadwax"
 maintainer="David Erickson <gsa700@gmail.com>"

@@ -1,0 +1,103 @@
+#!/bin/bash
+# Builds the live image: Void Linux with Vergence, started from a USB stick
+# straight into the desktop. Void's own void-mklive makes it, from Void's
+# package repository and Vergence's signed one; no package is changed.
+#
+#   sudo tools/live-image/build.sh [--lab KEYFILE] [WORKDIR]
+#
+# WORKDIR (default: /var/tmp/vergence-live-image) holds void-mklive, the
+# packages fetched and out/, where the image and its checksum land. A rebuild
+# fetches only what changed. Needs a Void Linux machine (x86-64), git, about
+# 12 GB of room there, and root (it mounts and changes root into the image).
+#
+# --lab KEYFILE: an image for testing, never to be published: an ssh server,
+# and KEYFILE (public keys) let in as the live account.
+set -euo pipefail
+PATH=/usr/bin:/usr/sbin:/bin:/sbin
+export PATH
+umask 022
+
+# void-mklive at one commit: a rebuild uses the same tool, and the two
+# changes made to it below find what they expect.
+MKLIVE=https://github.com/void-linux/void-mklive
+MKLIVE_COMMIT=92e580a
+VOID=https://repo-default.voidlinux.org/current
+OURS=https://gsa700.github.io/vergence-repo/current
+KEY=20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02.plist
+
+here=$(cd "$(dirname "$0")" && pwd)
+lab=
+if [ "${1:-}" = --lab ]; then
+    [ -s "${2:-}" ] || { echo "build.sh: --lab needs a file of public keys" >&2; exit 2; }
+    lab=$(readlink -f "$2")
+    shift 2
+fi
+work=${1:-/var/tmp/vergence-live-image}
+[ "$(id -u)" = 0 ] || { echo "build.sh: run it as root" >&2; exit 1; }
+mkdir -p "$work/out" "$work/cache"
+work=$(cd "$work" && pwd)
+mk=$work/void-mklive
+inc=$work/include
+
+[ -d "$mk/.git" ] || git clone -q "$MKLIVE" "$mk"
+git -C "$mk" checkout -q -f "$MKLIVE_COMMIT"
+# xbps knows a key by its fingerprint, which is the name it must have there.
+cp "$here/vergence-repo-key.plist" "$mk/keys/$KEY"
+
+# void-mklive makes the live account at boot, in groups of its own choosing,
+# and names the computer. Vergence's seat needs the group _seatd.
+adduser=$mk/dracut/vmklive/adduser.sh
+sed -i -e 's/-G audio,video,wheel /-G audio,video,wheel,_seatd /' -e 's/echo void-live /echo vergence-live /' "$adduser"
+grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
+    || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
+
+version=$(xbps-query -i --repository="$OURS" -p pkgver vergence-core)
+version=${version#vergence-core-}
+version=${version%_*}
+[ -n "$version" ] || { echo "build.sh: no vergence-core in $OURS" >&2; exit 1; }
+
+# ---- laid over the image ----
+rm -rf "$inc"
+mkdir -p "$inc"/etc/{skel/Desktop,vergence,xbps.d,alsa/conf.d,wpa_supplicant} "$inc/var/lib/vdm"
+chmod 700 "$inc/var/lib/vdm"
+: > "$inc/var/lib/vdm/login-screen"
+echo anon > "$inc/var/lib/vdm/autologin"
+echo "repository=$OURS" > "$inc/etc/xbps.d/20-vergence.conf"
+# No locking by itself: the live account's password is void-mklive's, and a
+# person who does not know it would be shut out. Lock still works by hand.
+cat > "$inc/etc/vergence/desktop.toml" <<'EOF'
+[lock]
+after = 0
+screens-off = false
+before-sleep = false
+EOF
+cp "$here/about.txt" "$inc/etc/skel/Desktop/About This Live Session.txt"
+echo 'source /usr/share/vergence/zshrc' > "$inc/etc/skel/.zshrc"
+# As vergence-setup does on an installed system.
+printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > "$inc/etc/wpa_supplicant/wpa_supplicant.conf"
+chmod 600 "$inc/etc/wpa_supplicant/wpa_supplicant.conf"
+for f in 50-pipewire.conf 99-pipewire-default.conf; do
+    ln -s "/usr/share/alsa/alsa.conf.d/$f" "$inc/etc/alsa/conf.d/$f"
+done
+
+services="dbus seatd polkitd rtkit vdm dhcpcd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
+name=vergence-$version-live-x86_64
+if [ -n "$lab" ]; then
+    # The live account's password is public: a published image never has sshd.
+    services="$services sshd"
+    name=vergence-$version-live-LAB-x86_64
+    mkdir -m 700 "$inc/etc/skel/.ssh"
+    install -m 600 "$lab" "$inc/etc/skel/.ssh/authorized_keys"
+fi
+
+cd "$mk"
+./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" -c "$work/cache" -H "$work/cache" \
+    -p "vergence wpa_supplicant dhcpcd" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
+    -C "live.shell=/bin/zsh" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
+
+cd "$work/out"
+size=$(stat -c %s "$name.iso")
+sha256sum "$name.iso" > "$name.iso.sha256"
+echo "build.sh: $work/out/$name.iso, $size bytes"
+# GitHub takes no release file of 2 GiB or more.
+[ "$size" -lt 2147483648 ] || { echo "build.sh: too large for a GitHub release (2 GiB)" >&2; exit 1; }

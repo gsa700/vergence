@@ -1976,6 +1976,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             Some(out) => out
                 .render_frame(&mut b.renderer, &elements, clear, scanout_flags())
                 .map(|r| {
+                    wait_drawn(&r);
                     on_cursor_plane = Some(r.cursor_element.is_some());
                     if r.is_empty { Relayed::Nothing } else { Relayed::Shown }
                 })
@@ -2194,6 +2195,22 @@ fn relay_frame(
         );
     }
     Ok(if empty { Relayed::Nothing } else { Relayed::Shown })
+}
+
+/// Waits until a frame is drawn, where the kernel cannot wait for it itself:
+/// software drawing (llvmpipe) gives no fence, and a frame handed over before
+/// its threads are done is shown half drawn. The drivers of virtual machines'
+/// cards copy it at once, so what was late stayed missing until it changed again.
+fn wait_drawn<B, F, E>(frame: &smithay::backend::drm::compositor::RenderFrameResult<'_, B, F, E>)
+where
+    B: smithay::backend::allocator::Buffer,
+    F: smithay::backend::drm::Framebuffer,
+{
+    if frame.needs_sync()
+        && let smithay::backend::drm::compositor::PrimaryPlaneElement::Swapchain(drawn) = &frame.primary_element
+    {
+        let _ = drawn.sync.wait();
+    }
 }
 
 /// A relay buffer's pixels as the screen got them (R, G, B, A bytes, top row first).

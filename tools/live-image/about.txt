@@ -1,0 +1,16 @@
+Vergence, running from this USB stick.
+
+Nothing here is kept: files, settings and passwords are gone when the
+computer restarts. The disks inside the computer are left alone unless you
+open them yourself.
+
+If you are asked for a password:
+
+    account    anon
+    password   voidlinux
+
+It is the same on every live stick, so it protects nothing. The session does
+not lock by itself; if you lock it, that password opens it.
+
+Vergence is built on Void Linux (voidlinux.org).
+https://github.com/gsa700/vergence
