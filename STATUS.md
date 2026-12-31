@@ -14,9 +14,7 @@ is not tested now (its code paths remain; a port is welcome).
 
 ## In progress
 
-- **0.7.2**, in testing as a release candidate: nothing new goes in, only
-  fixes.
-- **Passwords** (passwords milestone 1), a preview in it: built and reviewed
+- **Passwords** (passwords milestone 1), a preview in 0.7.2: built and reviewed
   by us, still being tried by hand. Not for real passwords yet.
 
 ## History
