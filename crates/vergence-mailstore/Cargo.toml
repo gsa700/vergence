@@ -1,0 +1,12 @@
+[package]
+name = "vergence-mailstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "One mail account kept on this computer: message files that never change, and a database of where each belongs"
+
+[dependencies]
+vergence-mime.workspace = true
+vergence-sqlite.workspace = true
+vergence-types.workspace = true

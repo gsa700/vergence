@@ -2454,6 +2454,15 @@ name = "vergence-look"
 version = "0.7.4"
 
 [[package]]
+name = "vergence-mailstore"
+version = "0.7.4"
+dependencies = [
+ "vergence-mime",
+ "vergence-sqlite",
+ "vergence-types",
+]
+
+[[package]]
 name = "vergence-marginal"
 version = "0.1.5"
 dependencies = [
