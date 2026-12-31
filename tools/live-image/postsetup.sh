@@ -14,8 +14,27 @@ grep -q 'vdm/power-key' "$handler"
 mkdir -p "$root/etc/skel/.config/autostart"
 cp "$root/usr/share/applications/vergence-welcome.desktop" "$root/etc/skel/.config/autostart/"
 
+# Made when D-Bus was set up, here: every computer started from the image, and
+# every one installed from it, would have the same number. D-Bus makes one.
+rm -f "$root/var/lib/dbus/machine-id" "$root/etc/machine-id"
+
+# The start-up image an installed system uses, made now, the slow part of an
+# install: with etc/dracut.conf.d/10-vergence.conf it fits any computer.
+for k in "$root"/boot/vmlinuz-*; do
+    k=${k##*/vmlinuz-}
+    chroot "$root" dracut --force --kver "$k" "/boot/initramfs-$k.img"
+    chroot "$root" lsinitrd "/boot/initramfs-$k.img" > "$root/tmp/in-it"
+    for f in bin/cryptsetup bin/btrfs keymaps/i386/qwertz/de-latin1.map; do
+        grep -q "$f" "$root/tmp/in-it" || { echo "postsetup: the start-up image has no $f" >&2; exit 1; }
+    done
+    rm "$root/tmp/in-it"
+done
+echo 'start-up=ready' >> "$root/etc/vergence/live-image"
+
 # What the live session stands on: better no image than one without these.
-for f in usr/bin/vdm usr/share/vergence/zshrc bin/zsh usr/share/alsa/alsa.conf.d/50-pipewire.conf; do
+for f in usr/bin/vdm usr/share/vergence/zshrc bin/zsh usr/share/alsa/alsa.conf.d/50-pipewire.conf \
+    bin/cryptsetup bin/grub-install bin/efibootmgr bin/mkfs.btrfs bin/mkfs.vfat bin/mkfs.ext4 bin/sfdisk \
+    usr/lib/grub/i386-pc usr/lib/grub/x86_64-efi; do
     [ -e "$root/$f" ] || { echo "postsetup: the image has no /$f" >&2; exit 1; }
 done
 grep -q '^_seatd:' "$root/etc/group"

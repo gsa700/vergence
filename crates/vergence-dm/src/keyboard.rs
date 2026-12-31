@@ -201,7 +201,8 @@ fn loaded_by(script: &str) -> Option<&str> {
     named.split_once('\'').map(|(path, _)| path).filter(|p| p.starts_with('/'))
 }
 
-fn set_in(root: &Path, choice: &Choice) -> Result<(), String> {
+/// The same for the system in the folder `root`, whose consoles are not running.
+pub fn set_in(root: &Path, choice: &Choice) -> Result<(), String> {
     let write = |p: &Path, text: String| replace(p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()));
     // Void's text consoles and start-up image; FreeBSD's rc.conf has no KEYMAP.
     let rc = root.join("etc/rc.conf");

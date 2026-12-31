@@ -156,7 +156,7 @@ if [ -n "$uninstall" ]; then
     # acpid's handler as it was (the power key's guard taken out).
     [ -z "$destdir" ] && [ -f /etc/acpi/handler.sh.vergence-orig ] && mv -f /etc/acpi/handler.sh.vergence-orig /etc/acpi/handler.sh
     rm -f "$libexec/ups-tile" "$libexec/vtile-demo"
-    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-screencast" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$libexec/web-extension/libvergence_web_extension.so" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
+    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-screencast" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vergence-install" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$libexec/web-extension/libvergence_web_extension.so" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
     # The service files and hooks it wrote, never a package's (the service's
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
@@ -392,6 +392,11 @@ install -m 755 "$release/vergence-tls" "$libexec/vergence-tls"
 # only Vergence's commands passed on; vdm runs it as root.
 [ -x "$release/vdm-wifi" ] || { echo "install.sh: $release/vdm-wifi is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vdm-wifi" "$libexec/vdm-wifi"
+# The installer's engine: does nothing outside a live session (tools/live-image).
+if [ "$(uname -s)" = Linux ]; then
+    [ -x "$release/vergence-install" ] || { echo "install.sh: $release/vergence-install is missing; run cargo build --release first" >&2; exit 1; }
+    install -m 755 "$release/vergence-install" "$libexec/vergence-install"
+fi
 # vdm-bluetooth (Bluetooth, step 2): BlueZ asked for the people at the
 # machine; vdm runs it as root. Linux only (BlueZ is Linux's).
 if [ "$(uname -s)" = Linux ]; then
