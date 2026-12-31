@@ -2442,6 +2442,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-install"
+version = "0.7.4"
+dependencies = [
+ "vergence-diskfmt",
+ "vergence-dm",
+ "vergence-types",
+]
+
+[[package]]
 name = "vergence-keys"
 version = "0.7.4"
 dependencies = [

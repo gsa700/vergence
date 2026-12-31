@@ -1,0 +1,15 @@
+[package]
+name = "vergence-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Installs the system of a live image onto a disk: the plan checked, the disk looked at, and each step in order; no window"
+
+[dependencies]
+# The partition table, written through the disk that was checked.
+vergence-diskfmt.workspace = true
+# The keyboard layouts, and the page a password is kept in.
+vergence-dm.workspace = true
+# The time zones.
+vergence-types.workspace = true

@@ -64,6 +64,18 @@ adduser=$mk/dracut/vmklive/adduser.sh
 sed -i -e 's/-G audio,video,wheel /-G audio,video,wheel,_seatd /' -e 's/echo void-live /echo vergence-live /' "$adduser"
 grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
     || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
+# It also lets the live account's programs do anything as root, unasked: with
+# an installer in the image, that is erasing a disk. sudo asks for the password
+# in the note on the desktop, and polkit goes by its own rules.
+sed -i -e 's/NOPASSWD: ALL/ALL/' -e 's/return polkit.Result.YES;/return polkit.Result.NOT_HANDLED;/' "$adduser"
+grep -q 'ALL=(ALL:ALL) ALL"' "$adduser" && grep -q 'Result.NOT_HANDLED' "$adduser" && ! grep -qE 'NOPASSWD|Result.YES' "$adduser" \
+    || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
+# Void makes D-Bus's number for a computer when D-Bus is installed, which was
+# here (postsetup.sh takes it out): each live session makes its own.
+printf '\nchroot ${NEWROOT} dbus-uuidgen --ensure=/var/lib/dbus/machine-id\n' >> "$adduser"
+# The installer reads the whole image once and compares, before it erases anything.
+sed -i 's|^    chmod 444 "$IMAGEDIR/LiveOS/squashfs.img"$|&\n    (cd "$IMAGEDIR/LiveOS" \&\& sha256sum squashfs.img > squashfs.img.sha256) \|\| die "No checksum"|' "$mk/mklive.sh"
+grep -q 'squashfs.img.sha256' "$mk/mklive.sh" || { echo "build.sh: void-mklive's mklive.sh is not as expected" >&2; exit 1; }
 
 # -M asks the server: this computer may never have used the repository, or
 # have an older list of it.
@@ -74,7 +86,7 @@ version=${version%_*}
 
 # ---- laid over the image ----
 rm -rf "$inc"
-mkdir -p "$inc"/etc/{skel/Desktop,vergence,xbps.d,alsa/conf.d,wpa_supplicant} "$inc/var/lib/vdm"
+mkdir -p "$inc"/etc/{skel/Desktop,vergence,xbps.d,alsa/conf.d,wpa_supplicant,dracut.conf.d} "$inc/var/lib/vdm"
 chmod 700 "$inc/var/lib/vdm"
 : > "$inc/var/lib/vdm/login-screen"
 echo anon > "$inc/var/lib/vdm/autologin"
@@ -87,6 +99,12 @@ after = 0
 screens-off = false
 before-sleep = false
 EOF
+# What the installer goes by (crates/vergence-install/src/source.rs).
+[ -n "$lab" ] && kind=lab || kind=release
+echo "kind=$kind" > "$inc/etc/vergence/live-image"
+# void-mklive's names its own installer, and a sudo that asks for nothing.
+printf 'Vergence, running from a USB stick, on Void Linux.\nAccount anon, password voidlinux.\n\n' > "$inc/etc/issue"
+cp "$here/start-up.conf" "$inc/etc/dracut.conf.d/10-vergence.conf"
 cp "$here/about.txt" "$inc/etc/skel/Desktop/About This Live Session.txt"
 echo 'source /usr/share/vergence/zshrc' > "$inc/etc/skel/.zshrc"
 # As vergence-setup does on an installed system.
@@ -109,10 +127,13 @@ if [ -n "$lab" ]; then
     install -m 600 "$lab" "$inc/etc/skel/.ssh/authorized_keys"
 fi
 
+# The installer's tools: it fetches nothing. grub brings the old BIOS way.
+installer="cryptsetup grub grub-x86_64-efi efibootmgr btrfs-progs dosfstools e2fsprogs"
+
 cd "$mk"
 # The repository named last is asked first.
 ./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" ${packages:+-r "$packages"} -c "$work/cache" -H "$work/cache" \
-    -p "vergence wpa_supplicant dhcpcd chrony" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
+    -p "vergence wpa_supplicant dhcpcd chrony $installer" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
     -C "live.shell=/bin/zsh" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
 cd "$work/out"

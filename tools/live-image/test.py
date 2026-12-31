@@ -21,9 +21,10 @@ would show it: whole, moving, and full of windows once the apps are open.
 Pictures and logs go to --out (default: live-image-test beside the image).
 Exit 1 if anything failed.
 """
-import argparse, os, pathlib, socket, struct, subprocess, sys, tarfile, time, zlib
+import argparse, itertools, os, pathlib, socket, struct, subprocess, sys, tarfile, time, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
+SOCKETS = itertools.count()
 KEYS = {" ": "spc", "/": "slash", "-": "minus", ".": "dot", "\n": "ret"}
 
 
@@ -35,9 +36,9 @@ class Machine:
         self.serial.unlink(missing_ok=True)
         disk = out / "check.tar"
         with tarfile.open(disk, "w") as t:
-            t.add(HERE / "check-inside.sh", "vl.sh")
+            self.contents(t)
         # The control socket's path has to be short.
-        self.sock = f"/tmp/vl-{os.getpid()}-{kind}"
+        self.sock = f"/tmp/vl-{os.getpid()}-{next(SOCKETS)}"
         root = pathlib.Path(qemu_root or "/")
         share = root / "usr/share/qemu"
         env = dict(os.environ)
@@ -61,11 +62,12 @@ class Machine:
         cmd += ["-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "4096",
                 "-drive", f"file={image},format=raw,if=none,id=stick,readonly=on", "-device", "qemu-xhci",
                 "-device", "usb-storage,drive=stick,bootindex=1", "-device", "usb-kbd", "-device", "usb-tablet",
-                "-drive", f"file={disk},format=raw,if=virtio,readonly=on",
+                "-drive", f"file={disk},format=raw,if=none,id=check,readonly=on",
+                "-device", "virtio-blk-pci,drive=check,serial=check",
                 "-audiodev", "none,id=a", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a",
                 "-nic", "user,model=virtio-net-pci", "-serial", f"file:{self.serial}",
                 "-monitor", f"unix:{self.sock},server,nowait"]
-        self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=open(out / "qemu.log", "w"),
+        self.proc = subprocess.Popen(self.command(cmd), env=env, stdin=subprocess.DEVNULL, stdout=open(out / "qemu.log", "w"),
                                      stderr=subprocess.STDOUT)
         for _ in range(50):
             time.sleep(0.2)
@@ -76,6 +78,14 @@ class Machine:
         self.mon = socket.socket(socket.AF_UNIX)
         self.mon.connect(self.sock)
         self.told("")
+
+    def contents(self, tar):
+        """What is handed over on the second disk."""
+        tar.add(HERE / "check-inside.sh", "vl.sh")
+
+    def command(self, cmd):
+        """The machine as it is started; install-test.py adds disks."""
+        return cmd
 
     def told(self, line, wait=20.0):
         """One command to QEMU's monitor, and what it answers."""
@@ -184,7 +194,7 @@ def run(m):
     first = welcome(m)
     m.told("sendkey ctrl-alt-f2")
     time.sleep(3)
-    for line, wait in (("anon\n", 2), ("voidlinux\n", 4), ("sudo tar xf /dev/vda -C /tmp\n", 3), ("sudo sh /tmp/vl.sh\n", 0)):
+    for line, wait in (("anon\n", 2), ("voidlinux\n", 4), ("sudo tar xf /dev/disk/by-id/virtio-check -C /tmp\n", 1), ("voidlinux\n", 3), ("sudo sh /tmp/vl.sh\n", 0)):
         m.type(line)
         time.sleep(wait)
     seen, shots, end = 0, {}, time.monotonic() + 900

@@ -1,0 +1,136 @@
+#!/bin/sh
+# The parts of install-test.py that run inside the machines, as root, from a
+# text console. "install" in the live session; "installed" in the new system.
+# case.env, beside it, says what is wanted. Answers go to the serial port, a
+# line each: "ok ...", "FAIL ...", "note ..." and "END".
+exec > /dev/ttyS0 2>&1
+here=$(dirname "$0")
+. "$here/case.env"
+ok() { echo "ok $*"; }
+bad() { echo "FAIL $*"; }
+engine=$here/vergence-install
+[ -x "$engine" ] || engine=/usr/libexec/vergence/vergence-install
+
+# A password's length in four bytes, and the password.
+framed() { printf "\\$(printf %03o ${#1})\\000\\000\\000%s" "$1"; }
+passwords() { framed "$login"; framed "$secret"; }
+plan() { # disk sequence bytes
+    printf 'disk=%s\nsequence=%s\nbytes=%s\nencrypt=%s\nrecovery=%s\nuser=ada\nname=Ada Lovelace\ncomputer=engine\n' \
+        "$1" "$2" "$3" "$encrypt" "$recovery"
+    printf 'zone=America/Chicago\nkeyboard=%s\nnetworks=%s\n' "$keyboard" "$networks"
+}
+seq_of() { cat "/sys/block/$1/diskseq"; }
+bytes_of() { echo $(($(cat "/sys/block/$1/size") * 512)); }
+refused() { # what is wrong, words of the answer; the plan on standard input
+    cat > /tmp/plan
+    said=$(passwords | "$engine" run /tmp/plan 2>&1 | tail -1)
+    case $said in "failed "*"$2"*"Nothing was changed."*) ok "refused, $1: $said" ;; *) bad "not refused, $1: $said" ;; esac
+}
+
+if [ "$1" = install ]; then
+    "$engine" disks | sed 's/^/note /'
+    stick=$(lsblk -rno PKNAME,MOUNTPOINT | sed -n 's| /run/initramfs/live$||p')
+    stick=${stick:-$(findmnt -rno SOURCE /run/initramfs/live | sed 's|/dev/||')}
+    plan "$target" $(($(seq_of "$target") + 1000)) "$(bytes_of "$target")" | refused "another number" "another disk"
+    plan "$target" "$(seq_of "$target")" 1000 | refused "another size" "another disk"
+    plan "$stick" "$(seq_of "$stick")" "$(bytes_of "$stick")" | refused "the stick" "running from it"
+    [ -z "$small" ] || plan "$small" "$(seq_of "$small")" "$(bytes_of "$small")" | refused "too small" "too small"
+    if [ -n "$other" ]; then
+        # Its twin is in use: a mounted file system on the whole disk.
+        mkfs.ext4 -qF "/dev/$other"
+        mkdir -p /tmp/m && mount "/dev/$other" /tmp/m && echo kept > /tmp/m/kept
+        plan "$other" "$(seq_of "$other")" "$(bytes_of "$other")" | refused "in use" "in use"
+        umount /tmp/m
+        before=$(sha256sum < "/dev/$other")
+    fi
+    if [ -n "$old" ]; then
+        # Something was on it: a volume group, and a file system at a place of its own.
+        printf 'label: gpt\nsize=3G\nsize=2G\n' | sfdisk -q "/dev/$target"
+        udevadm settle
+        p=$target; case $p in *[0-9]) p=${p}p ;; esac
+        mkfs.btrfs -q -f "/dev/${p}1"; mkfs.ext4 -qF "/dev/${p}2"
+        udevadm settle
+        "$engine" disks | sed 's/^/note /'
+    fi
+    if [ -n "$damaged" ]; then
+        plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" | refused "a damaged stick" "is damaged"
+        [ "$(head -c 1048576 "/dev/$target" | tr -d '\0' | wc -c)" = 0 ] && ok "the disk is as it was" || bad "the disk was written to"
+        echo; echo END
+        exit
+    fi
+    if [ -n "$stopped" ]; then
+        # Killed in the middle of the copying: then it does not start, says what it is, and can be tried again.
+        plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" > /tmp/plan
+        passwords > /tmp/two
+        "$engine" run /tmp/plan < /tmp/two > /tmp/said 2>&1 &
+        run=$!
+        n=0; while ! grep -q '^step 5' /tmp/said && [ $n -lt 120 ]; do sleep 1; n=$((n + 1)); done
+        sleep 4
+        kill -9 $run
+        rm /tmp/two
+        sleep 2
+        pgrep -x cp > /dev/null && bad "a copy goes on" || ok "nothing goes on after it was killed"
+        "$engine" disks | grep "^$target .*not finished" > /dev/null && ok "it can be chosen again" \
+            || bad "it cannot be chosen again: $("$engine" disks | grep "^$target ")"
+        lsblk -rno PARTLABEL "/dev/$target" | grep -q 'not' && ok "the disk says it is not finished" || bad "the disk looks finished"
+        [ "$(head -c 440 "/dev/$target" | tr -d '\0' | wc -c)" = 0 ] && ok "it has no boot loader" || bad "it has a boot loader"
+    fi
+    umount_before=$(wc -l < /proc/self/mountinfo)
+    plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" > /tmp/plan
+    start=$(date +%s)
+    passwords | "$engine" run /tmp/plan > /tmp/said 2>&1
+    code=$?
+    sed 's/^/note /' /tmp/said
+    [ $code = 0 ] && ok "installed in $(($(date +%s) - start)) s" || bad "the install ended with $code"
+    sed -n 's/^recovery //p' /tmp/said | tr -d ' \n' > /tmp/recovery
+    if [ "$recovery" = yes ]; then
+        cryptsetup open --test-passphrase --key-file=/tmp/recovery "$(blkid -t TYPE=crypto_LUKS -o device | head -1)" \
+            && ok "the recovery key opens the disk" || bad "the recovery key does not open it"
+    fi
+    [ "$(wc -l < /proc/self/mountinfo)" = "$umount_before" ] && ok "nothing stays mounted" || bad "something stays mounted"
+    [ ! -e /dev/mapper/vergence-install ] && ok "nothing stays open" || bad "the encrypted disk stays open"
+    grep -qF -e "$login" -e "${secret:-$login}" /run/vergence-install/log && bad "a password is in the log" || ok "no password in the log"
+    [ ! -s /tmp/recovery ] || ! grep -qF "$(sed 's/^recovery //;s/ .*//' /tmp/recovery | cut -c1-6)" /run/vergence-install/log \
+        || bad "the recovery key is in the log"
+    [ -z "$other" ] || { [ "$(sha256sum < "/dev/$other")" = "$before" ] && ok "the disk beside it is untouched" || bad "the disk beside it was changed"; }
+    lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL | sed 's/^/note /'
+    sed 's/^/log /' /run/vergence-install/log
+    echo; echo END
+    exit
+fi
+
+# ---- the new system ----
+is() { [ "$2" = "$3" ] && ok "$1: $2" || bad "$1: $2, not $3"; }
+is "computer" "$(cat /proc/sys/kernel/hostname)" engine
+is "zone" "$(readlink /etc/localtime)" /usr/share/zoneinfo/America/Chicago
+is "root is on" "$(findmnt -rno FSTYPE /)" btrfs
+for m in / /home /var/log /var/cache /.snapshots /boot /boot/efi; do
+    findmnt -rno TARGET "$m" > /dev/null && ok "mounted: $m" || bad "not mounted: $m"
+done
+[ "$encrypt" = no ] || { lsblk -rno TYPE "$(findmnt -rno SOURCE / | sed 's/\[.*//')" | grep -q crypt && ok "encrypted" || bad "not encrypted"; }
+id ada | grep -q wheel && ok "an administrator" || bad "not an administrator: $(id ada)"
+id anon > /dev/null 2>&1 && bad "the live account is there" || ok "no live account"
+is "root's password" "$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)" "!"
+sudo -k -u ada sudo -n true 2> /dev/null && bad "sudo asks for no password" || ok "sudo asks"
+[ "$(stat -c '%U %a' /home/ada)" = "ada 700" ] && ok "the home is theirs alone" || bad "home: $(stat -c '%U %a' /home/ada)"
+find /home/ada ! -user ada | grep -q . && bad "something in the home is not theirs"
+down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
+[ -z "$down" ] && ok "every service runs" || bad "services: $down"
+[ -e /var/service/sshd ] && bad "an ssh server is on" || ok "no ssh server"
+[ -s /var/lib/dbus/machine-id ] && ok "machine number $(cat /var/lib/dbus/machine-id)" || bad "no machine number"
+grep -q anon /etc/issue && bad "the live session's greeting"
+for f in /var/lib/vdm/autologin /etc/vergence/desktop.toml /etc/vergence/live-image /etc/sudoers.d/99-void-live; do
+    [ -e "$f" ] && bad "left of the live session: $f"
+done
+"$engine" run /dev/null < /dev/null | grep -q 'not a live session' && ok "the installer refuses here" || bad "the installer runs here"
+xbps-pkgdb -a > /tmp/pkgdb 2>&1
+[ -s /tmp/pkgdb ] && sed 's/^/note pkgdb /' /tmp/pkgdb | head -20 || ok "every package is whole"
+grep menuentry /boot/grub/grub.cfg | cut -c1-90 | sed 's/^/note /'
+df -h / /boot /boot/efi | sed 's/^/note /'
+if [ "$2" = again ]; then
+    # As a new kernel does: the next start is with this one.
+    xbps-reconfigure -f "$(xbps-query -p pkgver "linux$(uname -r | cut -d. -f1,2)" | sed 's/-[^-]*$//')" > /tmp/made 2>&1 \
+        && ok "the start-up image was made again" || bad "making it: $(tail -2 /tmp/made)"
+    sync
+fi
+echo; echo END
