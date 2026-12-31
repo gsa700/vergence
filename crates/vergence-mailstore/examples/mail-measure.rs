@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use vergence_mailstore::{Arrival, Flags, PREVIEW, Role, Store};
+use vergence_mailstore::{Arrival, Flags, Number, PREVIEW, Role, Store};
 use vergence_mime::helper::Reader;
 
 /// A message of about `kib` KiB: two texts and an attachment in base64.
@@ -75,13 +75,14 @@ fn main() {
         let account = dir.join(format!("{kib}k"));
         let mut store = Store::open(&account, Box::new(reader)).expect("a store");
         let inbox = store.folder_named("INBOX", "/", Role::Inbox).expect("a folder");
+        store.numbering(inbox, 1, None, None).expect("its numbering");
         let start = Instant::now();
         for (n, raw) in messages.iter().enumerate() {
             let mut incoming = store.incoming().expect("a place to write");
             incoming.write_all(raw).expect("written");
             let arrival = Arrival {
                 folder: inbox,
-                uid: Some(n as u32 + 1),
+                number: Some(Number { validity: 1, uid: n as u32 + 1 }),
                 flags: Flags::default(),
                 keywords: "",
                 internal_date: n as i64,

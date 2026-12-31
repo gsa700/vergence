@@ -61,8 +61,28 @@ fn mail(n: u32) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The numbering every test folder starts with.
+const V: u32 = 100;
+
+fn n(uid: u32) -> Number {
+    Number { validity: V, uid }
+}
+
 fn at(folder: FolderId, uid: u32) -> Arrival<'static> {
-    Arrival { folder, uid: Some(uid), flags: Flags::default(), keywords: "", internal_date: 1_000_000 + uid as i64 }
+    Arrival {
+        folder,
+        number: Some(n(uid)),
+        flags: Flags::default(),
+        keywords: "",
+        internal_date: 1_000_000 + uid as i64,
+    }
+}
+
+/// A folder whose numbering the server has said.
+fn folder(store: &mut Store, name: &str, role: Role) -> FolderId {
+    let id = store.folder_named(name, "/", role).unwrap();
+    store.numbering(id, V, None, None).unwrap();
+    id
 }
 
 fn put(store: &mut Store, raw: &[u8], arrival: &Arrival) -> Result<MessageId> {
@@ -86,7 +106,7 @@ fn mode(path: &Path) -> u32 {
 fn a_message_is_kept_listed_and_read_back() {
     let s = Scratch::new("kept");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let raw = mail(1);
     let flags = Flags { flagged: true, ..Flags::default() };
     let id = put(&mut store, &raw, &Arrival { flags, keywords: "$Forwarded", ..at(inbox, 7) }).unwrap();
@@ -111,7 +131,7 @@ fn a_message_is_kept_listed_and_read_back() {
     let path = store.path(id).unwrap().unwrap();
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(path.parent().unwrap()), 0o700);
-    for (name, want) in [("", 0o700), ("messages", 0o700), ("staging", 0o700), ("account.db", 0o600)] {
+    for (name, want) in [("", 0o700), ("messages", 0o700), ("staging", 0o700), ("account.db", 0o600), ("lock", 0o600)] {
         assert_eq!(mode(&s.account().join(name)), want, "{name}");
     }
 
@@ -126,7 +146,7 @@ fn a_message_is_kept_listed_and_read_back() {
 fn asking_twice_changes_nothing() {
     let s = Scratch::new("twice");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     assert_eq!(store.folder_named("INBOX", ".", Role::Inbox).unwrap(), inbox);
     assert_eq!(store.folder(inbox).unwrap().delimiter, ".");
     let id = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
@@ -136,7 +156,7 @@ fn asking_twice_changes_nothing() {
     assert_ne!(put(&mut store, &mail(1), &at(inbox, 2)).unwrap(), id);
     assert_eq!(on_disk(&s.account()), (2, 0));
     // One only here, twice: two messages.
-    let local = Arrival { uid: None, ..at(inbox, 0) };
+    let local = Arrival { number: None, ..at(inbox, 0) };
     assert_ne!(put(&mut store, &mail(3), &local).unwrap(), put(&mut store, &mail(3), &local).unwrap());
     assert_eq!(store.unnumbered(inbox).unwrap().len(), 2);
 }
@@ -156,7 +176,7 @@ fn an_arrival_given_up_leaves_nothing() {
 fn headers_first_and_the_contents_later() {
     let s = Scratch::new("headers");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let raw = mail(5);
     let head = &raw[..raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4];
     let id = store.expect(&at(inbox, 5), raw.len() as u64, head).unwrap();
@@ -178,8 +198,8 @@ fn headers_first_and_the_contents_later() {
 fn flags_moves_and_references_that_last() {
     let s = Scratch::new("moves");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
-    let archive = store.folder_named("Archive", "/", Role::Archive).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    let archive = folder(&mut store, "Archive", Role::Archive);
     let a = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
     let b = put(&mut store, &mail(2), &at(inbox, 2)).unwrap();
     let path = store.path(a).unwrap();
@@ -188,7 +208,7 @@ fn flags_moves_and_references_that_last() {
     assert_eq!(store.counts(inbox).unwrap(), (2, 1));
     store.moved(a, archive, None).unwrap();
     assert_eq!((store.counts(inbox).unwrap().0, store.unnumbered(archive).unwrap()), (1, vec![a]));
-    store.numbered(a, 40).unwrap();
+    store.numbered(a, n(40)).unwrap();
     let row = store.row(a).unwrap();
     assert_eq!((row.folder, row.uid, row.flags.answered, row.keywords.as_str()), (archive, Some(40), true, "work"));
     assert_eq!(store.path(a).unwrap(), path);
@@ -217,17 +237,26 @@ fn flags_moves_and_references_that_last() {
 fn a_folder_renumbered_forgets_its_numbers_and_keeps_its_mail() {
     let s = Scratch::new("renumbered");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
-    let other = store.folder_named("Other", "/", Role::Plain).unwrap();
-    assert!(!store.numbering(inbox, 100, Some(1), None).unwrap());
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    let other = folder(&mut store, "Other", Role::Plain);
     let ids: Vec<_> = (1..=5).map(|n| put(&mut store, &mail(n), &at(inbox, n)).unwrap()).collect();
     let elsewhere = put(&mut store, &mail(9), &at(other, 9)).unwrap();
-    assert!(!store.numbering(inbox, 100, Some(6), Some(77)).unwrap());
+    assert!(!store.numbering(inbox, V, Some(6), Some(77)).unwrap());
     let f = store.folder(inbox).unwrap();
-    assert_eq!((f.uidvalidity, f.uidnext, f.highestmodseq), (Some(100), Some(6), Some(77)));
+    assert_eq!((f.uidvalidity, f.uidnext, f.highestmodseq), (Some(V), Some(6), Some(77)));
     assert_eq!(store.numbers(inbox).unwrap().len(), 5);
 
+    // An arrival begun under the old numbering, kept after the new one was
+    // said: its number means something else now, and is refused.
+    let mut late = store.incoming().unwrap();
+    late.write_all(&mail(7)).unwrap();
     assert!(store.numbering(inbox, 101, Some(1), None).unwrap());
+    assert!(matches!(store.keep(late, &at(inbox, 7)), Err(Error::Renumbered)));
+    assert_eq!(on_disk(&s.account()), (6, 0));
+    assert!(matches!(store.expect(&at(inbox, 8), 10, b"Subject: x\r\n\r\n"), Err(Error::Renumbered)));
+    assert!(matches!(store.numbered(ids[0], n(1)), Err(Error::Renumbered)));
+    assert!(matches!(store.moved(elsewhere, inbox, Some(n(9))), Err(Error::Renumbered)));
+
     assert!(store.numbers(inbox).unwrap().is_empty());
     assert_eq!(store.unnumbered(inbox).unwrap(), ids);
     assert_eq!(store.by_uid(inbox, 3).unwrap(), None);
@@ -235,17 +264,72 @@ fn a_folder_renumbered_forgets_its_numbers_and_keeps_its_mail() {
     for (i, id) in ids.iter().enumerate() {
         assert_eq!(store.read(*id).unwrap(), Some(mail(i as u32 + 1)));
     }
-    // An old number now names whatever the server gave it to.
-    let new = put(&mut store, &mail(50), &at(inbox, 3)).unwrap();
+    // Under the new numbering, an old number names whatever the server
+    // gave it to; and a message matched again has its number back.
+    let now = |uid| Number { validity: 101, uid };
+    let new = put(&mut store, &mail(50), &Arrival { number: Some(now(3)), ..at(inbox, 3) }).unwrap();
     assert!(!ids.contains(&new));
+    store.numbered(ids[0], now(1)).unwrap();
+    assert_eq!(store.by_uid(inbox, 1).unwrap(), Some(ids[0]));
     assert!(matches!(store.numbering(FolderId(999), 1, None, None), Err(Error::NotFound)));
+
+    // A folder whose numbering was never said takes no number at all, and
+    // a message with none.
+    let fresh = store.folder_named("Fresh", "/", Role::Plain).unwrap();
+    assert!(matches!(put(&mut store, &mail(1), &at(fresh, 1)), Err(Error::Renumbered)));
+    put(&mut store, &mail(1), &Arrival { number: None, ..at(fresh, 0) }).unwrap();
+    assert!(matches!(store.expect(&Arrival { number: None, ..at(inbox, 0) }, 1, b""), Err(Error::Unnumbered)));
+}
+
+#[test]
+fn a_number_the_folder_already_has() {
+    let s = Scratch::new("already");
+    let mut store = open(&s.account());
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    let archive = folder(&mut store, "Archive", Role::Archive);
+    let moved = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
+    // The target folder's list was read first, and the message kept there.
+    let there = put(&mut store, &mail(1), &at(archive, 40)).unwrap();
+    assert!(matches!(store.moved(moved, archive, Some(n(40))), Err(Error::AlreadyThere(id)) if id == there));
+    assert_eq!(store.row(moved).unwrap().folder, inbox);
+    let local = put(&mut store, &mail(2), &Arrival { number: None, ..at(archive, 0) }).unwrap();
+    assert!(matches!(store.numbered(local, n(40)), Err(Error::AlreadyThere(id)) if id == there));
+    // Said twice of the same message: nothing to refuse.
+    store.numbered(there, n(40)).unwrap();
+    store.moved(there, archive, Some(n(40))).unwrap();
+    assert!(matches!(store.numbered(MessageId(999), n(1)), Err(Error::NotFound)));
+}
+
+#[test]
+fn one_store_has_an_account() {
+    let s = Scratch::new("lock");
+    let mut store = open(&s.account());
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    let mut arriving = store.incoming().unwrap();
+    arriving.write_all(&mail(1)).unwrap();
+    assert!(matches!(Store::open(&s.account(), Box::new(InProcess)), Err(Error::InUse)));
+    // Neither the refused open nor a check has touched the arrival.
+    assert!(store.check().unwrap().is_clean());
+    assert_eq!(on_disk(&s.account()), (0, 1));
+    store.keep(arriving, &at(inbox, 1)).unwrap();
+    drop(store);
+    assert_eq!(open(&s.account()).counts(inbox).unwrap().0, 1);
+}
+
+#[test]
+fn a_folder_that_was_there_is_made_private() {
+    let s = Scratch::new("open-folder");
+    std::fs::create_dir_all(s.account()).unwrap();
+    std::fs::set_permissions(s.account(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(open(&s.account()));
+    assert_eq!(mode(&s.account()), 0o700);
 }
 
 #[test]
 fn a_message_the_reader_cannot_read_is_kept_all_the_same() {
     let s = Scratch::new("blind");
     let mut store = Store::open(&s.account(), Box::new(Blind)).unwrap();
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let raw = mail(1);
     let id = put(&mut store, &raw, &at(inbox, 1)).unwrap();
     let row = store.row(id).unwrap();
@@ -269,7 +353,7 @@ fn the_real_reader() {
     };
     let s = Scratch::new("real");
     let mut store = Store::open(&s.account(), Box::new(reader)).unwrap();
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let id = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
     let row = store.row(id).unwrap();
     assert_eq!((row.readable, row.subject.as_str(), row.from_address.as_str()), (true, "Message 1", "ada@example.org"));
@@ -280,39 +364,106 @@ fn the_real_reader() {
 fn a_file_damaged_or_gone_is_found() {
     let s = Scratch::new("damaged");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let ids: Vec<_> = (1..=3).map(|n| put(&mut store, &mail(n), &at(inbox, n)).unwrap()).collect();
+    let local = put(&mut store, &mail(4), &Arrival { number: None, ..at(inbox, 0) }).unwrap();
     let damaged = store.path(ids[0]).unwrap().unwrap();
     let mut bytes = std::fs::read(&damaged).unwrap();
     bytes[10] ^= 1;
     std::fs::write(&damaged, &bytes).unwrap();
-    std::fs::remove_file(store.path(ids[1]).unwrap().unwrap()).unwrap();
+    let gone = store.path(ids[1]).unwrap().unwrap();
+    let aside = s.0.join("aside");
+    std::fs::rename(&gone, &aside).unwrap();
+    let local_file = store.path(local).unwrap().unwrap();
+    std::fs::rename(&local_file, s.0.join("aside-local")).unwrap();
     let stray = s.account().join("messages/notes.txt");
     std::fs::write(&stray, b"someone's").unwrap();
 
     assert!(matches!(store.read(ids[0]), Err(Error::Damaged(id)) if id == ids[0]));
     assert!(matches!(store.read(ids[1]), Err(Error::Io(_))));
     let report = store.check().unwrap();
-    assert_eq!((&report.damaged, &report.missing), (&vec![ids[0]], &vec![ids[1]]));
-    // The damaged file is kept, as one the database no longer vouches for.
-    assert_eq!(report.unknown.len(), 1);
+    assert_eq!((&report.damaged, &report.missing), (&vec![ids[0]], &vec![ids[1], local]));
+    // A file a row names is not an unknown one, damaged or not: there is
+    // nothing here for adopt() to take in a second time.
+    assert!(report.unknown.is_empty() && report.restored.is_empty() && report.not_read.is_empty());
+    assert_eq!(report.other, vec![stray.clone()]);
     assert!(damaged.exists() && stray.exists());
-    assert_eq!(report.other, vec![stray]);
-    // Both wait for their contents again, their rows and numbers as before.
-    assert_eq!(store.awaited(inbox, 10).unwrap().len(), 2);
+    let rows: Vec<_> = ids.iter().map(|id| store.row(*id).unwrap().state).collect();
+    assert_eq!(rows, [State::Damaged, State::Missing, State::Here]);
     assert_eq!(store.row(ids[0]).unwrap().subject, "Message 1");
+    assert_eq!((store.path(ids[0]).unwrap(), store.what_is_left(ids[0]).unwrap()), (None, Some(damaged.clone())));
+    assert_eq!((store.read(ids[1]).unwrap(), store.what_is_left(ids[1]).unwrap()), (None, None));
+    // Those the server can give again are asked for; the one only here is
+    // not, and is not forgotten either.
+    let mut awaited: Vec<_> = store.awaited(inbox, 10).unwrap().into_iter().map(|(id, _)| id).collect();
+    awaited.sort();
+    assert_eq!(awaited, [ids[0], ids[1]]);
+    assert_eq!(store.row(local).unwrap().state, State::Missing);
+
+    // The files come back (a restore in two parts): the next check puts
+    // the messages back, as they were.
+    std::fs::rename(&aside, &gone).unwrap();
+    std::fs::rename(s.0.join("aside-local"), &local_file).unwrap();
+    assert_eq!(store.read(ids[1]).unwrap(), Some(mail(2)), "readable even before the check");
+    let report = store.check().unwrap();
+    assert_eq!((&report.restored, &report.damaged, report.missing.len()), (&vec![ids[1], local], &vec![ids[0]], 0));
+    assert_eq!((store.row(local).unwrap().state, store.read(local).unwrap()), (State::Here, Some(mail(4))));
+
+    // The damaged one, given again by the server, without any check
+    // between: the sound copy takes its place under the same reference.
     assert_eq!(put(&mut store, &mail(1), &at(inbox, 1)).unwrap(), ids[0]);
-    assert_eq!(store.read(ids[0]).unwrap(), Some(mail(1)));
-    assert_eq!(store.read(ids[2]).unwrap(), Some(mail(3)));
-    let again = store.check().unwrap();
-    assert!(again.damaged.is_empty() && again.missing.is_empty());
+    assert_eq!((store.read(ids[0]).unwrap(), store.row(ids[0]).unwrap().state), (Some(mail(1)), State::Here));
+    assert!(store.awaited(inbox, 10).unwrap().is_empty());
+    // What is left of the damaged file is now a file no row names.
+    let report = store.check().unwrap();
+    assert_eq!((report.unknown.len(), report.damaged.len()), (1, 0));
+    assert!(damaged.exists());
+}
+
+#[test]
+fn a_damaged_message_is_fetched_again_without_a_check() {
+    let s = Scratch::new("refetch");
+    let mut store = open(&s.account());
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    let id = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
+    let file = store.path(id).unwrap().unwrap();
+    std::fs::write(&file, b"not what was written").unwrap();
+    assert!(matches!(store.read(id), Err(Error::Damaged(_))));
+    assert_eq!(put(&mut store, &mail(1), &at(inbox, 1)).unwrap(), id);
+    assert_eq!(store.read(id).unwrap(), Some(mail(1)));
+    assert_ne!(store.path(id).unwrap().unwrap(), file);
+    // And one whose file is simply gone.
+    std::fs::remove_file(store.path(id).unwrap().unwrap()).unwrap();
+    assert_eq!(put(&mut store, &mail(1), &at(inbox, 1)).unwrap(), id);
+    assert_eq!(store.read(id).unwrap(), Some(mail(1)));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_just_now_changes_nothing() {
+    let s = Scratch::new("not-read");
+    let mut store = open(&s.account());
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    let id = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
+    let file = store.path(id).unwrap().unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        eprintln!("skipped: this user reads any file (root)");
+        return;
+    }
+    let report = store.check().unwrap();
+    assert_eq!((&report.not_read, report.missing.len(), report.damaged.len()), (&vec![id], 0, 0));
+    assert!(!report.is_clean() && report.unknown.is_empty());
+    assert_eq!(store.row(id).unwrap().state, State::Here);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(store.check().unwrap().is_clean());
+    assert_eq!(store.read(id).unwrap(), Some(mail(1)));
 }
 
 #[test]
 fn the_database_lost_the_mail_is_not() {
     let s = Scratch::new("lost");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     for n in 1..=50 {
         put(&mut store, &mail(n), &at(inbox, n)).unwrap();
     }
@@ -355,7 +506,7 @@ fn an_account_from_a_newer_vergence_is_left_alone() {
 fn a_name_in_the_database_that_is_no_name_is_no_path() {
     let s = Scratch::new("name");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let id = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
     store.db.run("UPDATE message SET file = '../../account' WHERE id = ?", &[id.0.into()]).unwrap();
     assert_eq!((store.path(id).unwrap(), store.read(id).unwrap()), (None, None));
@@ -368,7 +519,7 @@ fn a_name_in_the_database_that_is_no_name_is_no_path() {
 fn two_thousand_messages() {
     let s = Scratch::new("many");
     let mut store = open(&s.account());
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     for n in 1..=2000u32 {
         // Flushing each to the disk is what a real arrival does; here it is
         // what the test spends its time on.
@@ -406,7 +557,7 @@ fn child_stopped_at() {
         return;
     };
     let mut store = open(Path::new(&dir));
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
     let second = put(&mut store, &mail(2), &at(inbox, 2)).unwrap();
     *STOP_AT.lock().unwrap() = Some(point);
@@ -516,7 +667,7 @@ fn child_on_a_full_disk() {
     let Some(place) = std::env::var_os("VERGENCE_MAILSTORE_TEST_DIR").map(PathBuf::from) else { return };
     let dir = place.join("full/account");
     let mut store = open(&dir);
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let big = |n: u32| {
         let mut raw = mail(n);
         raw.resize(48 * 1024, b'x');
@@ -577,7 +728,7 @@ fn a_read_only_disk_is_an_error_and_no_more() {
     let s = Scratch::new("readonly");
     let dir = s.0.join("readonly/account");
     let mut store = open(&dir);
-    let inbox = store.folder_named("INBOX", "/", Role::Inbox).unwrap();
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
     let id = put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
     store.settle().unwrap();
     drop(store);

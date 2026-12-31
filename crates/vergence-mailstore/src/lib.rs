@@ -7,6 +7,7 @@
 //!     account.db      where each message belongs, and what a list shows
 //!     messages/       the messages themselves, as they came, never changed
 //!     staging/        messages still arriving
+//!     lock            held by the one program that has the account open
 //! ```
 //!
 //! **The files are the mail; the database is its order.** A message file
@@ -21,7 +22,9 @@
 //! **A message is written before it is recorded** (files.rs): into
 //! `staging/`, flushed, linked into `messages/` under its lasting name,
 //! that folder flushed, and only then one transaction says it exists.
-//! Stopped anywhere, the database never names a file that is not whole.
+//! Stopped anywhere, the database never names a file that was not whole
+//! when it was named (a disk that fails under the database itself is the
+//! one case nothing can promise for; [`Store::check`] finds it).
 //! What can be left behind is a whole file the database does not know,
 //! which is kept and reported ([`Store::check`]) and never removed by
 //! itself: it may be the only copy of something.
@@ -43,6 +46,10 @@
 //!
 //! Rule: a message file is never opened for writing after [`Store::keep`],
 //! and never removed except with its row ([`Store::remove`]).
+//!
+//! Rule: a number on the server is only ever taken together with the
+//! numbering it is of ([`Number`]), and refused when that is not the
+//! folder's now.
 
 mod files;
 mod schema;
@@ -69,6 +76,16 @@ pub enum Error {
     NotFound,
     /// A message file is not what the database says it is.
     Damaged(MessageId),
+    /// Another Store has this account open.
+    InUse,
+    /// A number that is not of the folder's numbering as it is now: the
+    /// server renumbered the folder since it was asked, or the folder's
+    /// numbering was never said. Ask the server again.
+    Renumbered,
+    /// A message's headers cannot be expected without its number.
+    Unnumbered,
+    /// The folder already has this message under that number.
+    AlreadyThere(MessageId),
 }
 
 impl Error {
@@ -91,6 +108,10 @@ impl std::fmt::Display for Error {
             Error::Newer => write!(f, "this mail was last used by a newer Vergence"),
             Error::NotFound => write!(f, "no such folder or message"),
             Error::Damaged(id) => write!(f, "message {} is damaged on the disk", id.0),
+            Error::InUse => write!(f, "this mail is open in another program"),
+            Error::Renumbered => write!(f, "the folder was renumbered by its server"),
+            Error::Unnumbered => write!(f, "a message without a number on its server"),
+            Error::AlreadyThere(id) => write!(f, "the folder has that message already, as {}", id.0),
         }
     }
 }
@@ -172,12 +193,46 @@ pub struct Folder {
     pub highestmodseq: Option<u64>,
 }
 
+/// A message's number in a folder on the server, with the numbering it is
+/// of: the server may renumber a folder, and a number of the old numbering
+/// then means another message, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Number {
+    /// The folder's UIDVALIDITY when the number was learned.
+    pub validity: u32,
+    pub uid: u32,
+}
+
+/// Where a message's contents stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// On the disk, and whole when last looked at.
+    Here = 0,
+    /// Known by its headers; its contents have not come.
+    Awaited = 1,
+    /// Its file was not there at the last check.
+    Missing = 2,
+    /// Its file was not what was written.
+    Damaged = 3,
+}
+
+impl State {
+    fn from(n: Option<i64>) -> State {
+        match n {
+            Some(0) => State::Here,
+            Some(2) => State::Missing,
+            Some(3) => State::Damaged,
+            _ => State::Awaited,
+        }
+    }
+}
+
 /// Where and as what a message is recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arrival<'a> {
     pub folder: FolderId,
     /// Its number in that folder on the server; None for one only here.
-    pub uid: Option<u32>,
+    pub number: Option<Number>,
     pub flags: Flags,
     /// The server's other flags for it, separated by spaces.
     pub keywords: &'a str,
@@ -191,7 +246,8 @@ pub struct Row {
     pub id: MessageId,
     pub folder: FolderId,
     pub uid: Option<u32>,
-    /// Its contents are here; false while only its headers are known.
+    pub state: State,
+    /// Its contents are here ([`State::Here`]).
     pub has_body: bool,
     pub size: u64,
     pub internal_date: i64,
@@ -211,7 +267,7 @@ pub struct Row {
     pub attachments: u32,
 }
 
-const ROW: &str = "id, folder, uid, file IS NOT NULL, size, internal_date, flags, keywords, readable, from_name, \
+const ROW: &str = "id, folder, uid, state, size, internal_date, flags, keywords, readable, from_name, \
                    from_address, recipients, subject, date, message_id, preview, attachments";
 
 fn row(s: &vergence_sqlite::Statement) -> Row {
@@ -219,7 +275,8 @@ fn row(s: &vergence_sqlite::Statement) -> Row {
         id: MessageId(s.int(0).unwrap_or_default()),
         folder: FolderId(s.int(1).unwrap_or_default()),
         uid: s.int(2).and_then(|u| u32::try_from(u).ok()),
-        has_body: s.int(3) == Some(1),
+        state: State::from(s.int(3)),
+        has_body: s.int(3) == Some(0),
         size: s.int(4).unwrap_or_default().max(0) as u64,
         internal_date: s.int(5).unwrap_or_default(),
         flags: Flags::from_bits(s.int(6).unwrap_or_default()),
@@ -323,24 +380,33 @@ const FIELDS: &str = "readable = ?, from_name = ?, from_address = ?, recipients 
 /// What [`Store::check`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Messages whose file is gone: now waiting for their contents again.
+    /// Messages whose file is not there. They keep its name and sum, so a
+    /// later check that finds the file (a restore that brought the database
+    /// first) puts them back.
     pub missing: Vec<MessageId>,
-    /// Messages whose file is not what was written: likewise, and the file
-    /// left where it is, among `unknown`.
+    /// Messages whose file is not what was written. The file stays where it
+    /// is ([`Store::what_is_left`]).
     pub damaged: Vec<MessageId>,
-    /// Whole message files the database does not know, by name: an arrival
-    /// that was stopped before it was recorded, or a database that was
-    /// lost. Kept; see [`Store::adopt`].
+    /// Messages that were missing or damaged and are whole again.
+    pub restored: Vec<MessageId>,
+    /// Messages whose file could not be read just now, for another reason
+    /// than not being there: nothing is concluded, nothing changed.
+    pub not_read: Vec<MessageId>,
+    /// Whole message files no row names, by name: an arrival that was
+    /// stopped before it was recorded, a removal stopped before its file
+    /// went, or a database that was lost. Kept; see [`Store::adopt`].
     pub unknown: Vec<String>,
     /// Anything else found among the message files: not ours, left alone.
     pub other: Vec<PathBuf>,
-    /// Unfinished arrivals removed from staging.
-    pub unfinished: usize,
 }
 
 impl Report {
     pub fn is_clean(&self) -> bool {
-        self.missing.is_empty() && self.damaged.is_empty() && self.unknown.is_empty() && self.other.is_empty()
+        self.missing.is_empty()
+            && self.damaged.is_empty()
+            && self.not_read.is_empty()
+            && self.unknown.is_empty()
+            && self.other.is_empty()
     }
 }
 
@@ -349,19 +415,50 @@ pub struct Store {
     dir: PathBuf,
     db: Db,
     reader: Box<dyn Summarize + Send>,
+    /// Held for as long as this is: one Store writes an account.
+    _lock: std::fs::File,
+}
+
+/// What keep() found under the number a message arrived with.
+enum Was {
+    Nothing,
+    /// Whole: the new copy is not needed.
+    Whole(MessageId),
+    /// Known, and without sound contents: the new copy becomes them.
+    Wanting(MessageId),
 }
 
 impl Store {
-    /// The account kept in `dir`, made if it is not there: the folder and
-    /// everything in it the person's alone. Arrivals a last run left
-    /// unfinished are cleared away.
+    /// The account kept in `dir`, made if it is not there; the folder and
+    /// everything in it are made the person's alone. Only one Store may
+    /// have an account open, in this program or another: a second is
+    /// [`Error::InUse`]. Arrivals a last run left unfinished are cleared
+    /// away.
     pub fn open(dir: &Path, reader: Box<dyn Summarize + Send>) -> Result<Store> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         files::private_dir(dir)?;
-        files::private_dir(&dir.join(files::MESSAGES))?;
-        files::private_dir(&dir.join(files::STAGING))?;
+        // One that was there may have been made for everybody to look into.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let lock =
+            std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(dir.join("lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(Error::InUse),
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::Io(e)),
+        }
+        let inner = [dir.join(files::MESSAGES), dir.join(files::STAGING)];
+        let made = inner.iter().any(|p| !p.is_dir());
+        for p in &inner {
+            files::private_dir(p)?;
+        }
+        if made {
+            // Their names are on the disk before anything is put in them.
+            files::sync_dir(dir)?;
+        }
         let mut db = Db::open(&dir.join("account.db"))?;
         schema::bring_up_to_date(&mut db)?;
-        let store = Store { dir: dir.to_path_buf(), db, reader };
+        let store = Store { dir: dir.to_path_buf(), db, reader, _lock: lock };
+        // Under the lock: no arrival of another Store can be among them.
         store.clear_staging()?;
         Ok(store)
     }
@@ -421,10 +518,12 @@ impl Store {
     /// What the server says of a folder's numbering now. If it has given
     /// the folder a new numbering (its UIDVALIDITY changed), every number
     /// this computer holds for the folder means nothing any more: they are
-    /// forgotten in the same step, the messages kept, so that no old number
-    /// can ever be used on the server again. True when that happened; the
-    /// caller then matches the messages to the server's afresh
-    /// ([`Store::unnumbered`]).
+    /// forgotten in the same step, the messages kept. True when that
+    /// happened; the caller then matches the messages to the server's
+    /// afresh ([`Store::unnumbered`]). From then on a number that says it
+    /// is of the old numbering is refused ([`Error::Renumbered`]), so that
+    /// what was asked of the server before can never be recorded as
+    /// something else.
     pub fn numbering(
         &mut self,
         folder: FolderId,
@@ -456,6 +555,24 @@ impl Store {
         })
     }
 
+    /// Whether `number` is of the folder's numbering as it is now. A folder
+    /// whose numbering was never said has none to be of.
+    fn of_this_numbering(db: &Db, folder: FolderId, number: Number) -> Result<()> {
+        let mut s = db.prepare("SELECT uidvalidity FROM folder WHERE id = ?")?;
+        s.bind(&[folder.0.into()])?;
+        if !s.step()? {
+            return Err(Error::NotFound);
+        }
+        if s.int(0) == Some(number.validity as i64) { Ok(()) } else { Err(Error::Renumbered) }
+    }
+
+    /// The message that has this number in a folder, if any.
+    fn holder(db: &Db, folder: FolderId, uid: u32) -> Result<Option<MessageId>> {
+        let found =
+            db.one_int("SELECT id FROM message WHERE folder = ? AND uid = ?", &[folder.0.into(), (uid as i64).into()])?;
+        Ok(found.map(MessageId))
+    }
+
     /// A folder and every message in it removed (the server no longer has
     /// the folder).
     pub fn remove_folder(&mut self, folder: FolderId) -> Result<()> {
@@ -473,10 +590,18 @@ impl Store {
         Ok(Incoming::start(&self.dir)?)
     }
 
+    /// Whether the file a row names is there and is what was written.
+    fn sound(&self, name: Option<&str>, sum: Option<&[u8]>) -> bool {
+        let Some(name) = name.filter(|n| files::is_name(n)) else { return false };
+        std::fs::read(files::kept(&self.dir, name)).is_ok_and(|raw| sum == Some(&sha256(&raw)[..]))
+    }
+
     /// The message written to `incoming` is kept, and recorded as `arrival`
-    /// says. If the folder already has a message of that number with its
-    /// contents, this one is dropped and that one's reference given: asking
-    /// the server twice changes nothing.
+    /// says. If the folder already has a message of that number, whole on
+    /// the disk, this one is dropped and that one's reference given: asking
+    /// the server twice changes nothing. If what it has is not whole
+    /// (only headers, or a file that is gone or damaged), this copy becomes
+    /// its contents, under the same reference.
     pub fn keep(&mut self, mut incoming: Incoming, arrival: &Arrival) -> Result<MessageId> {
         // 1. On the disk, under its staging name.
         let file = incoming.file.take().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
@@ -484,12 +609,44 @@ impl Store {
         drop(file);
         self.stop_point("written");
 
-        // What was written, read back: its sum is of what the disk has.
+        // Read back for its sum and its fields: as the system now has it
+        // (which is its memory's copy, not a second look at the disk).
         let mut raw = Vec::with_capacity(incoming.bytes as usize);
         std::fs::File::open(&incoming.path)?.read_to_end(&mut raw)?;
+        if raw.len() as u64 != incoming.bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "a message came out shorter than it went in",
+            )
+            .into());
+        }
         let sum = sha256(&raw);
         let fields =
             Fields::of((raw.len() <= vergence_mime::wire::MOST_MESSAGE).then(|| self.reader.summarize(&raw)).flatten());
+
+        // What is there under its number, looked at before anything is
+        // made: one writer, so it is still so in the transaction below.
+        let was = match arrival.number {
+            None => Was::Nothing,
+            Some(n) => {
+                Store::of_this_numbering(&self.db, arrival.folder, n)?;
+                let mut s =
+                    self.db.prepare("SELECT id, state, file, sha256 FROM message WHERE folder = ? AND uid = ?")?;
+                s.bind(&[arrival.folder.0.into(), (n.uid as i64).into()])?;
+                if !s.step()? {
+                    Was::Nothing
+                } else {
+                    let id = MessageId(s.int(0).unwrap_or_default());
+                    let whole =
+                        State::from(s.int(1)) == State::Here && self.sound(s.text(2).as_deref(), s.blob(3).as_deref());
+                    if whole { Was::Whole(id) } else { Was::Wanting(id) }
+                }
+            }
+        };
+        if let Was::Whole(id) = was {
+            // Dropped with `incoming`: nothing of the new copy stays.
+            return Ok(id);
+        }
 
         // 2. Under its lasting name. A link never replaces what is there.
         let kept = files::kept(&self.dir, &incoming.name);
@@ -507,15 +664,7 @@ impl Store {
         // 3. Recorded, in one step.
         let name = incoming.name.clone();
         let size = raw.len() as i64;
-        let recorded = self.db.transaction(|db| -> Result<(MessageId, bool)> {
-            let existing = match arrival.uid {
-                Some(uid) => {
-                    let mut s = db.prepare("SELECT id, file IS NOT NULL FROM message WHERE folder = ? AND uid = ?")?;
-                    s.bind(&[arrival.folder.0.into(), (uid as i64).into()])?;
-                    s.step()?.then(|| (MessageId(s.int(0).unwrap_or_default()), s.int(1) == Some(1)))
-                }
-                None => None,
-            };
+        let recorded = self.db.transaction(|db| -> Result<MessageId> {
             let mut values: Vec<Value> = vec![
                 name.as_str().into(),
                 size.into(),
@@ -525,41 +674,40 @@ impl Store {
                 arrival.keywords.into(),
             ];
             values.extend(fields.values());
-            match existing {
-                // Here already, whole: the new copy is not needed.
-                Some((id, true)) => Ok((id, false)),
-                // Its headers were known; now its contents are.
-                Some((id, false)) => {
+            match was {
+                // The row stays, and with it the reference. A damaged file
+                // it named is left on the disk, now a file no row names.
+                Was::Wanting(id) => {
                     values.push(id.0.into());
                     db.run(
                         &format!(
                             "UPDATE message SET file = ?, size = ?, sha256 = ?, internal_date = ?, flags = ?, \
-                             keywords = ?, {FIELDS} WHERE id = ?"
+                             keywords = ?, state = 0, {FIELDS} WHERE id = ?"
                         ),
                         &values,
                     )?;
-                    Ok((id, true))
+                    Ok(id)
                 }
-                None => {
+                _ => {
                     values.push(arrival.folder.0.into());
-                    values.push(arrival.uid.map(|u| u as i64).into());
+                    values.push(arrival.number.map(|n| n.uid as i64).into());
                     db.run(
                         "INSERT INTO message (file, size, sha256, internal_date, flags, keywords, readable, from_name, \
                          from_address, recipients, subject, date, message_id, in_reply_to, refs, preview, \
-                         attachments, folder, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         attachments, folder, uid, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                         &values,
                     )?;
-                    Ok((MessageId(db.last_insert_rowid()), true))
+                    Ok(MessageId(db.last_insert_rowid()))
                 }
             }
         });
         self.stop_point("recorded");
         match recorded {
-            Ok((id, true)) => Ok(id),
-            Ok((id, false)) => {
-                let _ = std::fs::remove_file(&kept);
-                Ok(id)
-            }
+            Ok(id) => Ok(id),
+            // The disk failed under the database: whether the record got
+            // onto it cannot be known, so the file stays. At worst it is
+            // one more file no row names.
+            Err(Error::Db(e)) if e.is_io() => Err(Error::Db(e)),
             Err(e) => {
                 // Not recorded, and we are still here to say so: the caller
                 // has the error and will ask the server again, so this copy
@@ -573,14 +721,13 @@ impl Store {
     /// A message whose headers have come and whose contents have not yet:
     /// recorded so that a list can show it at once. `headers` is its header
     /// block as the server gave it, `size` what the server says the whole
-    /// message is. One of that number already recorded is left as it is.
+    /// message is. It needs a number ([`Error::Unnumbered`] without). One of
+    /// that number already recorded is left as it is.
     pub fn expect(&mut self, arrival: &Arrival, size: u64, headers: &[u8]) -> Result<MessageId> {
-        let uid = arrival.uid.ok_or(Error::NotFound)? as i64;
-        if let Some(id) = self
-            .db
-            .one_int("SELECT id FROM message WHERE folder = ? AND uid = ?", &[arrival.folder.0.into(), uid.into()])?
-        {
-            return Ok(MessageId(id));
+        let number = arrival.number.ok_or(Error::Unnumbered)?;
+        Store::of_this_numbering(&self.db, arrival.folder, number)?;
+        if let Some(id) = Store::holder(&self.db, arrival.folder, number.uid)? {
+            return Ok(id);
         }
         let fields = Fields::of(self.reader.summarize(headers));
         let mut values: Vec<Value> = vec![
@@ -591,11 +738,11 @@ impl Store {
         ];
         values.extend(fields.values());
         values.push(arrival.folder.0.into());
-        values.push(uid.into());
+        values.push((number.uid as i64).into());
         self.db.run(
             "INSERT INTO message (size, internal_date, flags, keywords, readable, from_name, from_address, recipients, \
-             subject, date, message_id, in_reply_to, refs, preview, attachments, folder, uid) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             subject, date, message_id, in_reply_to, refs, preview, attachments, folder, uid, state) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
             &values,
         )?;
         Ok(MessageId(self.db.last_insert_rowid()))
@@ -614,24 +761,43 @@ impl Store {
     }
 
     /// A message is in another folder now, under a new number there (None
-    /// until the server has said it). Its reference and its file stay.
-    pub fn moved(&mut self, id: MessageId, to: FolderId, uid: Option<u32>) -> Result<()> {
-        match self.db.run(
-            "UPDATE message SET folder = ?, uid = ? WHERE id = ?",
-            &[to.0.into(), uid.map(|u| u as i64).into(), id.0.into()],
-        )? {
-            0 => Err(Error::NotFound),
-            _ => Ok(()),
-        }
+    /// until the server has said it). Its reference and its file stay. If
+    /// that folder already has a message of the number (it was read from
+    /// the server's list of that folder first), nothing is changed and
+    /// [`Error::AlreadyThere`] names it.
+    pub fn moved(&mut self, id: MessageId, to: FolderId, number: Option<Number>) -> Result<()> {
+        self.db.transaction(|db| {
+            if let Some(n) = number {
+                Store::of_this_numbering(db, to, n)?;
+                if let Some(there) = Store::holder(db, to, n.uid)?.filter(|there| *there != id) {
+                    return Err(Error::AlreadyThere(there));
+                }
+            }
+            let uid = number.map(|n| n.uid as i64);
+            match db
+                .run("UPDATE message SET folder = ?, uid = ? WHERE id = ?", &[to.0.into(), uid.into(), id.0.into()])?
+            {
+                0 => Err(Error::NotFound),
+                _ => Ok(()),
+            }
+        })
     }
 
-    /// A message this computer holds is the server's number `uid` in its
-    /// folder: said after a folder was renumbered, for each one matched.
-    pub fn numbered(&mut self, id: MessageId, uid: u32) -> Result<()> {
-        match self.db.run("UPDATE message SET uid = ? WHERE id = ?", &[(uid as i64).into(), id.0.into()])? {
-            0 => Err(Error::NotFound),
-            _ => Ok(()),
-        }
+    /// A message this computer holds is the server's `number` in its
+    /// folder: said after a folder was renumbered, for each one matched,
+    /// and for a message put there from here once the server has numbered
+    /// it. [`Error::AlreadyThere`] as for [`Store::moved`].
+    pub fn numbered(&mut self, id: MessageId, number: Number) -> Result<()> {
+        self.db.transaction(|db| {
+            let folder =
+                db.one_int("SELECT folder FROM message WHERE id = ?", &[id.0.into()])?.ok_or(Error::NotFound)?;
+            Store::of_this_numbering(db, FolderId(folder), number)?;
+            if let Some(there) = Store::holder(db, FolderId(folder), number.uid)?.filter(|there| *there != id) {
+                return Err(Error::AlreadyThere(there));
+            }
+            db.run("UPDATE message SET uid = ? WHERE id = ?", &[(number.uid as i64).into(), id.0.into()])?;
+            Ok(())
+        })
     }
 
     /// Messages removed for good (the server no longer has them): their
@@ -703,10 +869,7 @@ impl Store {
 
     /// The message of this number in a folder, if this computer has it.
     pub fn by_uid(&self, folder: FolderId, uid: u32) -> Result<Option<MessageId>> {
-        Ok(self
-            .db
-            .one_int("SELECT id FROM message WHERE folder = ? AND uid = ?", &[folder.0.into(), (uid as i64).into()])?
-            .map(MessageId))
+        Store::holder(&self.db, folder, uid)
     }
 
     /// Every number this computer holds for a folder, with the message's
@@ -733,10 +896,12 @@ impl Store {
         self.ids_where("uid IS NULL AND folder = ?", folder.0)
     }
 
-    /// A folder's messages whose contents have not come yet, newest first.
+    /// A folder's messages whose contents are to be asked of the server,
+    /// newest first: those that have not come yet, and those whose file was
+    /// found missing or damaged.
     pub fn awaited(&self, folder: FolderId, limit: usize) -> Result<Vec<(MessageId, u32)>> {
         let mut s = self.db.prepare(
-            "SELECT id, uid FROM message WHERE folder = ? AND file IS NULL AND uid IS NOT NULL \
+            "SELECT id, uid FROM message WHERE folder = ? AND state != 0 AND uid IS NOT NULL \
              ORDER BY internal_date DESC, id DESC LIMIT ?",
         )?;
         s.bind(&[folder.0.into(), (limit as i64).into()])?;
@@ -747,28 +912,42 @@ impl Store {
         Ok(out)
     }
 
-    fn file_of(&self, id: MessageId) -> Result<(Option<String>, Option<Vec<u8>>)> {
-        let mut s = self.db.prepare("SELECT file, sha256 FROM message WHERE id = ?")?;
+    /// A row's state, the file it names and that file's sum.
+    fn file_of(&self, id: MessageId) -> Result<(State, Option<String>, Option<Vec<u8>>)> {
+        let mut s = self.db.prepare("SELECT state, file, sha256 FROM message WHERE id = ?")?;
         s.bind(&[id.0.into()])?;
         if !s.step()? {
             return Err(Error::NotFound);
         }
         // A name is checked before it is a path, whoever wrote the database.
-        Ok((s.text(0).filter(|n| files::is_name(n)), s.blob(1)))
+        Ok((State::from(s.int(0)), s.text(1).filter(|n| files::is_name(n)), s.blob(2)))
     }
 
     /// Where a message's file is, for a program that reads it itself (a
-    /// viewer, an export): never to be written to. None while its contents
-    /// have not come.
+    /// viewer, an export): never to be written to. None unless its contents
+    /// are here and, as far as the last look went, whole.
     pub fn path(&self, id: MessageId) -> Result<Option<PathBuf>> {
-        Ok(self.file_of(id)?.0.map(|n| files::kept(&self.dir, &n)))
+        let (state, name, _) = self.file_of(id)?;
+        Ok(name.filter(|_| state == State::Here).map(|n| files::kept(&self.dir, &n)))
+    }
+
+    /// The file of a message found damaged, while it is still on the disk:
+    /// what a person may be shown of it until the server gives it again.
+    pub fn what_is_left(&self, id: MessageId) -> Result<Option<PathBuf>> {
+        let (state, name, _) = self.file_of(id)?;
+        Ok(name.filter(|_| state == State::Damaged).map(|n| files::kept(&self.dir, &n)).filter(|p| p.is_file()))
     }
 
     /// A message's bytes, exactly as they came, checked against the sum
-    /// taken when it was kept. None while its contents have not come.
+    /// taken when it was kept. None while its contents are not here.
     pub fn read(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        let (Some(name), sum) = self.file_of(id)? else { return Ok(None) };
-        let raw = std::fs::read(files::kept(&self.dir, &name))?;
+        let (state, Some(name), sum) = self.file_of(id)? else { return Ok(None) };
+        let raw = match std::fs::read(files::kept(&self.dir, &name)) {
+            Ok(raw) => raw,
+            // Known to be gone: no news.
+            Err(e) if state != State::Here && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
         if sum.as_deref() != Some(&sha256(&raw)[..]) {
             return Err(Error::Damaged(id));
         }
@@ -778,40 +957,63 @@ impl Store {
     // ---- looking after it ----
 
     /// The files and the database compared, every file read. A message
-    /// whose file is gone or is not what was written is set to wait for its
-    /// contents again; nothing is removed but unfinished arrivals. Slow: for
-    /// after an unclean end or a restore, and now and then.
+    /// whose file is gone or is not what was written is marked so, and one
+    /// with a number is from then on among the [`Store::awaited`]; it keeps
+    /// the file's name and sum, and a later check that finds the right file
+    /// puts it back. A file that could not be read for another reason
+    /// changes nothing. No file is removed or written. Slow: for after an
+    /// unclean end or a restore, and now and then.
     pub fn check(&mut self) -> Result<Report> {
-        let mut report = Report { unfinished: self.clear_staging()?, ..Report::default() };
+        let mut report = Report::default();
         let mut on_disk: std::collections::BTreeSet<String> =
             files::all_kept(&self.dir, &mut report.other)?.into_iter().collect();
         let mut known = Vec::new();
         {
-            let mut s = self.db.prepare("SELECT id, file, sha256 FROM message WHERE file IS NOT NULL ORDER BY id")?;
+            let mut s =
+                self.db.prepare("SELECT id, file, sha256, state FROM message WHERE file IS NOT NULL ORDER BY id")?;
             while s.step()? {
-                known.push((MessageId(s.int(0).unwrap_or_default()), s.text(1).unwrap_or_default(), s.blob(2)));
+                known.push((
+                    MessageId(s.int(0).unwrap_or_default()),
+                    s.text(1).unwrap_or_default(),
+                    s.blob(2),
+                    State::from(s.int(3)),
+                ));
             }
         }
-        for (id, name, sum) in known {
-            if !files::is_name(&name) || !on_disk.contains(&name) {
-                report.missing.push(id);
-                continue;
-            }
-            match std::fs::read(files::kept(&self.dir, &name)) {
-                Ok(raw) if sum.as_deref() == Some(&sha256(&raw)[..]) => {
-                    on_disk.remove(&name);
+        let mut changes = Vec::new();
+        for (id, name, sum, was) in known {
+            let now = if !files::is_name(&name) {
+                State::Missing
+            } else {
+                // Named by a row: whatever its state, not an unknown file.
+                on_disk.remove(&name);
+                match std::fs::read(files::kept(&self.dir, &name)) {
+                    Ok(raw) if sum.as_deref() == Some(&sha256(&raw)[..]) => State::Here,
+                    Ok(_) => State::Damaged,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::Missing,
+                    // Not allowed just now, too many files open, the disk
+                    // in trouble: the bytes may be right.
+                    Err(_) => {
+                        report.not_read.push(id);
+                        continue;
+                    }
                 }
-                // Left on the disk, and now unknown to the database: it
-                // may still hold most of a message that is gone elsewhere.
-                _ => report.damaged.push(id),
+            };
+            match now {
+                State::Missing => report.missing.push(id),
+                State::Damaged => report.damaged.push(id),
+                _ if was != State::Here => report.restored.push(id),
+                _ => {}
+            }
+            if now != was {
+                changes.push((id, now));
             }
         }
-        let lost: Vec<MessageId> = report.missing.iter().chain(&report.damaged).copied().collect();
-        if !lost.is_empty() {
+        if !changes.is_empty() {
             self.db.transaction(|db| -> Result<()> {
-                let mut s = db.prepare("UPDATE message SET file = NULL, sha256 = NULL WHERE id = ?")?;
-                for id in &lost {
-                    s.bind(&[id.0.into()])?;
+                let mut s = db.prepare("UPDATE message SET state = ? WHERE id = ?")?;
+                for (id, state) in &changes {
+                    s.bind(&[(*state as i64).into(), id.0.into()])?;
                     s.step()?;
                 }
                 Ok(())
@@ -821,10 +1023,16 @@ impl Store {
         Ok(report)
     }
 
-    /// Message files the database does not know ([`Report::unknown`]) made
-    /// messages of `folder`, with no number on the server and marked read:
-    /// how what was on the disk is given back to the person after a
-    /// database was lost. Returns how many were taken in.
+    /// Message files no row names ([`Report::unknown`]) made messages of
+    /// `folder`, with no number on the server and marked read: how what was
+    /// on the disk is given back to the person after a database was lost.
+    /// Returns how many were taken in.
+    ///
+    /// Never done unasked. Among the unknown files there can also be
+    /// messages the person removed (stopped between the row and the file),
+    /// and what is left of a damaged one whose place a sound copy took:
+    /// with a database that was not lost, they are better looked at than
+    /// taken in.
     pub fn adopt(&mut self, names: &[String], folder: FolderId) -> Result<usize> {
         let mut taken = 0;
         for name in names.iter().filter(|n| files::is_name(n)) {
@@ -850,10 +1058,11 @@ impl Store {
             ];
             values.extend(fields.values());
             values.push(folder.0.into());
+            // A file some row names already (UNIQUE) is not taken twice.
             let done = self.db.run(
                 "INSERT OR IGNORE INTO message (file, size, sha256, internal_date, flags, readable, from_name, \
-                 from_address, recipients, subject, date, message_id, in_reply_to, refs, preview, attachments, folder) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 from_address, recipients, subject, date, message_id, in_reply_to, refs, preview, attachments, folder, \
+                 state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 &values,
             )?;
             taken += done;
@@ -864,7 +1073,7 @@ impl Store {
     /// Every kept message read again for its list fields: for when the
     /// reader has learned to read more than it could. Returns how many.
     pub fn reindex(&mut self) -> Result<usize> {
-        let ids = self.ids_where("file IS NOT NULL AND id > ?", 0)?;
+        let ids = self.ids_where("state = 0 AND id > ?", 0)?;
         let mut done = 0;
         for id in ids {
             let Ok(Some(raw)) = self.read(id) else { continue };

@@ -25,6 +25,8 @@ const STEPS: [&str; 1] = [
         folder INTEGER NOT NULL REFERENCES folder (id),
         uid INTEGER,
         file TEXT UNIQUE,
+        -- 0 here, 1 awaited, 2 missing, 3 damaged: lib.rs's State.
+        state INTEGER NOT NULL DEFAULT 1,
         size INTEGER NOT NULL DEFAULT 0,
         sha256 BLOB,
         internal_date INTEGER NOT NULL DEFAULT 0,
