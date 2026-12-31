@@ -408,6 +408,12 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
             let names_a_file = words.len() == 2
                 && matches!(words[0].as_str(), "login-wallpaper.set" | "vpn.add")
                 && words[1].starts_with('/');
+            // A time zone's name has slashes ("America/Chicago");
+            // elevate::Action::parse takes only one of the system's list.
+            let zone = words.len() == 2
+                && words[0] == "time-zone.set"
+                && len <= 128
+                && words[1].split('/').all(|p| ok(&p.to_string()) && !p.contains('.'));
             // An erase ends with the new volume's name, which may be empty or
             // have spaces and letters of any alphabet, and an image with its
             // file's; Erase::parse and WriteImage::parse check them.
@@ -416,8 +422,11 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
                 (image || words[0] == crate::disks::ERASE) && words.len() == 6 && !words[5].contains(char::is_control);
             let checked = if named { &words[..5] } else { &words[..] };
             let most = if image { 512 } else { 256 };
-            let fits =
-                if names_a_file { ok(&words[0]) } else { len <= most && words.len() <= 8 && checked.iter().all(ok) };
+            let fits = if names_a_file || zone {
+                ok(&words[0])
+            } else {
+                len <= most && words.len() <= 8 && checked.iter().all(ok)
+            };
             if !fits {
                 return Err(ProtoError::Bad("act"));
             }
@@ -592,6 +601,32 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// What Settings sends, as vdm reads it: each half can be right by itself
+    /// and the words still not get through.
+    #[test]
+    fn every_zone_and_layout_offered_gets_through() {
+        let through = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let mut b = Vec::new();
+            send_to_vdm(&mut b, &ToVdm::Act(words.clone())).unwrap();
+            matches!(read_to_vdm(&mut &b[..]), Ok(ToVdm::Act(got)) if got == words)
+        };
+        for z in vergence_types::zone::list() {
+            assert!(through(&["time-zone.set", &z.name]), "{}", z.name);
+        }
+        assert!(through(&["time-zone.set", "America/Argentina/Buenos_Aires"]));
+        for bad in ["/etc/passwd", "../x", "America//Chicago", "America/", "a b/c"] {
+            assert!(!through(&["time-zone.set", bad]), "{bad}");
+        }
+        assert!(!through(&["login-shell.set", "bin/zsh"]), "slashes for a zone alone");
+        for c in crate::keyboard::LAYOUTS {
+            let mut words = vec!["keyboard-layout.set", c.layout];
+            words.extend(Some(c.variant).filter(|v| !v.is_empty()));
+            assert!(through(&words), "{}", c.name);
+            assert!(crate::elevate::Action::parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).is_ok());
+        }
+    }
 
     #[test]
     fn messages_from_vdm_round_trip() {

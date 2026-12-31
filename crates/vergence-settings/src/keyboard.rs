@@ -4,6 +4,7 @@
 //! state and helpers) is in main.rs.
 
 use super::*;
+use vergence_dm::keyboard::{Choice, LAYOUTS};
 
 /// Key repeat as GNOME's defaults have it (the server's too): after 500 ms, 30 a second.
 pub(crate) const REPEAT_DELAY: i64 = 500;
@@ -38,6 +39,48 @@ fn chosen(list: &[(&str, &str)], kept: &str) -> usize {
 }
 
 /// The sequences as tiles: the character large, its keys under it; a click copies it.
+fn chosen_layout() -> Option<&'static Choice> {
+    let now = vergence_dm::keyboard::system().unwrap_or_default();
+    // Where the system says nothing the keyboard is xkb's default.
+    let layout = if now.layout.is_empty() { "us" } else { now.layout.as_str() };
+    vergence_dm::keyboard::offered(layout, &now.variant)
+}
+
+/// The computer's layout in words; one set by hand that is not offered, as its files say it.
+fn layout_name() -> String {
+    match chosen_layout() {
+        Some(c) => c.name.into(),
+        None => {
+            let l = vergence_dm::keyboard::system().unwrap_or_default();
+            format!("{} {}", l.layout, l.variant).trim_end().to_string()
+        }
+    }
+}
+
+fn layout_rows(list: Vec<usize>) -> Element<Message> {
+    const ROW: f32 = 36.0;
+    let current = chosen_layout();
+    vergence_widgets::grid(
+        list.len(),
+        |w| (1, w, ROW),
+        0.0,
+        4.0,
+        move |n, width| {
+            let c = &LAYOUTS[list[n]];
+            let now = current == Some(c);
+            let mut line = vec![label(c.name).width(Length::FILL)];
+            if now {
+                line.push(label("Now").dim());
+            }
+            button(row(line).align(Align::Center).width(Length::FILL))
+                .on_press(Message::KeyboardLayout(list[n]))
+                .name(format!("{}{}", c.name, if now { ", chosen now" } else { "" }))
+                .width(Length::Fixed(width))
+                .height(Length::Fixed(ROW))
+        },
+    )
+}
+
 fn compose_grid(list: Vec<compose::Sequence>, key: Option<String>) -> Element<Message> {
     const CELL: f32 = 92.0;
     const GAP: f32 = 6.0;
@@ -158,8 +201,15 @@ impl App {
         ];
         self.page_layout(
             "Keyboard",
-            "Key repeat, special keys and spelling for every app. Changes apply at once.",
+            "Layout, key repeat, special keys and spelling for every app. Changes apply at once.",
             vec![
+                self.group(Some("Layout"), vec![setting(
+                    &layout_name(),
+                    "What each key types: here, at the login screen and on text consoles. The same for everyone who uses this computer.",
+                    button(label("Change\u{2026}"))
+                        .on_press(Message::Go(Page::KeyboardLayouts))
+                        .name("Change the keyboard layout"),
+                )]),
                 self.group(Some("Key repeat"), rows),
                 self.group(Some("Special keys"), special),
                 self.group(Some("Try it"), vec![setting("Test", "Hold a key down here.", field(&self.key_test, Message::KeyTest).placeholder("Type here").width(Length::Fixed(260.0)).name("Test"))]),
@@ -172,6 +222,66 @@ impl App {
                 self.status_line(),
             ],
         )
+    }
+
+    /// The keyboard layouts: a search, and a click chooses.
+    pub(crate) fn layouts_page(&self) -> Element<Message> {
+        let back = row(vec![
+            button(label("\u{2039} Keyboard").size(12.0))
+                .padding(Padding::hv(4.0, 12.0))
+                .on_press(Message::Go(Page::Keyboard))
+                .name("Back to Keyboard"),
+            space().width(Length::FILL),
+        ])
+        .width(Length::FILL);
+        let mut items = vec![
+            back,
+            field(&self.layout_search, Message::LayoutSearch)
+                .placeholder("Search: a language or a country")
+                .search()
+                .width(Length::FILL)
+                .name("Search keyboard layouts"),
+        ];
+        if !self.status.is_empty() {
+            items.push(self.status_line());
+        }
+        let asked = self.layout_search.to_lowercase();
+        let found: Vec<usize> = (0..LAYOUTS.len())
+            .filter(|i| {
+                let name = LAYOUTS[*i].name.to_lowercase();
+                asked.split_whitespace().all(|a| {
+                    name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(a.trim_matches(['(', ')', ','])))
+                })
+            })
+            .collect();
+        if found.is_empty() {
+            items.push(
+                label("No layout matches. Those for other scripts, as Greek or Russian, are not offered yet.")
+                    .wrap()
+                    .dim(),
+            );
+        } else {
+            items.push(layout_rows(found));
+        }
+        self.page_layout(
+            "Keyboard layout",
+            &format!("Set to {} now. Try a new one in the Test field on the Keyboard page.", layout_name()),
+            items,
+        )
+    }
+
+    fn choose_layout(&mut self, i: usize) {
+        let Some(c) = LAYOUTS.get(i) else { return };
+        if chosen_layout() == Some(c) {
+            return self.open(Page::Keyboard);
+        }
+        self.status = "Waiting for your answer at the prompt\u{2026}".into();
+        let mail = self.mail.clone();
+        let _ = std::thread::Builder::new().name("elevate".into()).spawn(move || {
+            let mut words = vec!["keyboard-layout.set", c.layout];
+            words.extend(Some(c.variant).filter(|v| !v.is_empty()));
+            mail.send(Message::LayoutSet(vergence_dm::elevate::request(&words)));
+        });
     }
 
     /// The Compose key's sequences (Keyboard > Show Sequences…): each as it
@@ -263,6 +373,17 @@ impl App {
                 self.compose_search = q;
                 self.compose_copied = None;
             }
+            Message::LayoutSearch(q) => self.layout_search = q,
+            Message::KeyboardLayout(i) => self.choose_layout(i),
+            Message::LayoutSet(Ok(_)) => {
+                self.layout_search.clear();
+                if self.page == Page::KeyboardLayouts {
+                    self.open(Page::Keyboard);
+                }
+                // Before a password is typed blind with it.
+                self.status = "Done. Try the new layout in the Test field, your password's letters too.".into();
+            }
+            Message::LayoutSet(Err(why)) => self.status = format!("Not changed: {why}."),
             Message::ComposeCopy(text) => self.compose_copied = Some(text),
             Message::CapsLock(i) => {
                 let kept = CAPS_LOCK.get(i).map_or("caps", |(_, k)| k);
