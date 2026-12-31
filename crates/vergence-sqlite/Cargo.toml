@@ -1,0 +1,9 @@
+[package]
+name = "vergence-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The system's SQLite through a small interface of our own: a database opened private and durable, statements, transactions"
+
+[dependencies]
