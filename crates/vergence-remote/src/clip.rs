@@ -739,6 +739,18 @@ mod tests {
         vergence_protocol::sock::pipe().unwrap()
     }
 
+    /// How many bytes a pipe takes with nobody reading: 16 of the machine's
+    /// pages, so 64 KB with pages of 4 KB and 256 KB with those of 16 KB.
+    fn holds(pipe: &OwnedFd) -> usize {
+        unsafe extern "C" {
+            fn fcntl(fd: RawFd, cmd: i32, ...) -> i32;
+        }
+        const F_GETPIPE_SZ: i32 = 1032;
+        // SAFETY: asks about a descriptor we own.
+        let n = unsafe { fcntl(pipe.as_raw_fd(), F_GETPIPE_SZ) };
+        usize::try_from(n).ok().filter(|n| *n > 0).unwrap_or(64 << 10)
+    }
+
     /// Two sides, each with what the other said to it.
     struct Side {
         t: Traffic,
@@ -837,9 +849,10 @@ mod tests {
         assert!(out.is_empty());
         // Pieces past what may be on their way, to a program that reads none.
         let (_unread, w) = pipe();
+        let in_pipe = holds(&w) / PIECE;
         s.t.take(1, What::Text, w);
         let n = (0..200).position(|_| s.t.hear(Msg::Piece { id: 2, data: vec![0; PIECE] }).is_some());
-        assert!(n.is_some_and(|n| n <= MOST_AHEAD + 5), "held: {n:?}");
+        assert!(n.is_some_and(|n| n <= MOST_AHEAD + in_pipe + 3), "held: {n:?}");
     }
 
     #[test]
@@ -912,9 +925,10 @@ mod tests {
     fn stopped_what_came_is_not_written_out() {
         let mut s = side();
         let (r, w) = pipe();
+        let holds = holds(&w);
         s.t.take(1, What::Text, w);
         // More than a pipe holds, to a program that reads only afterwards.
-        for _ in 0..8 {
+        for _ in 0..holds / PIECE + 6 {
             assert_eq!(s.t.hear(Msg::Piece { id: 1, data: vec![b'a'; PIECE] }), None);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -922,7 +936,7 @@ mod tests {
         std::thread::sleep(STEP * 3);
         let mut out = Vec::new();
         std::fs::File::from(r).read_to_end(&mut out).unwrap();
-        assert!(out.len() <= 64 << 10, "{} bytes", out.len());
+        assert!(out.len() <= holds, "{} bytes", out.len());
     }
 
     #[test]
