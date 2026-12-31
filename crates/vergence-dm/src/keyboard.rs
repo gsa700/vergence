@@ -204,10 +204,11 @@ fn loaded_by(script: &str) -> Option<&str> {
 /// The same for the system in the folder `root`, whose consoles are not running.
 pub fn set_in(root: &Path, choice: &Choice) -> Result<(), String> {
     let write = |p: &Path, text: String| replace(p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()));
-    // Void's text consoles and start-up image; FreeBSD's rc.conf has no KEYMAP.
+    // Void's text consoles and start-up image. Its rc.conf comes with the line
+    // as a comment; FreeBSD's has no KEYMAP at all.
     let rc = root.join("etc/rc.conf");
     if let Ok(text) = std::fs::read_to_string(&rc)
-        && has(&text, "KEYMAP")
+        && text.lines().any(|l| names(l.trim_start_matches(['#', ' ']), "KEYMAP"))
     {
         write(&rc, with(&text, "KEYMAP", choice.console))?;
     }
@@ -285,6 +286,13 @@ mod tests {
         assert_eq!(now().layout, "gb", "changed by hand");
 
         // Debian: a link, followed and kept; no console keymap in it.
+        // As the package has it: a comment, which stays.
+        std::fs::write(root.join("etc/rc.conf"), "#KEYMAP=\"es\"\n").unwrap();
+        set_in(&root, offered("de", "").unwrap()).unwrap();
+        assert_eq!(read("etc/rc.conf"), "#KEYMAP=\"es\"\nKEYMAP=\"de-latin1\"\n");
+        std::fs::write(root.join("etc/rc.conf"), "ifconfig_em0=\"DHCP\"\n").unwrap();
+        set_in(&root, offered("de", "").unwrap()).unwrap();
+        assert_eq!(read("etc/rc.conf"), "ifconfig_em0=\"DHCP\"\n", "FreeBSD's has no such line");
         std::fs::remove_file(root.join("etc/rc.conf")).unwrap();
         std::fs::remove_file(root.join("etc/vconsole.conf")).unwrap();
         let debian = "XKBMODEL=\"pc105\"\nXKBLAYOUT=\"us\"\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\n";
