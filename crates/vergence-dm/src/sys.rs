@@ -497,11 +497,14 @@ pub fn live_session() -> bool {
     says("/proc/cmdline", live_line) && says("/proc/self/mountinfo", over_an_image)
 }
 
-/// Whether the system's root is a layer over something that is not changed: an
-/// installed one's never is, whatever its kernel was told.
+/// Whether the system's root is a layer over an image that is not changed, by
+/// either of the ways dracut makes one: an installed system's never is,
+/// whatever its kernel was told.
 fn over_an_image(mounts: &str) -> bool {
     let root = mounts.lines().rfind(|l| l.split(' ').nth(4) == Some("/"));
-    root.and_then(|l| l.split_once(" - ")).is_some_and(|(_, after)| after.starts_with("overlay "))
+    root.and_then(|l| l.split_once(" - ")).is_some_and(|(_, after)| {
+        after.starts_with("overlay ") || after.split(' ').nth(1) == Some("/dev/mapper/live-rw")
+    })
 }
 
 fn live_line(line: &str) -> bool {
@@ -541,6 +544,7 @@ mod tests {
         assert!(!live_line("BOOT_IMAGE=/vmlinuz root=UUID=0a1b ro quiet"));
         assert!(!live_line("root=UUID=0a1b note=root=live:x"));
         assert!(over_an_image("22 1 0:21 / / rw shared:1 - overlay LiveOS_rootfs rw,lowerdir=/run/rootfsbase\n"));
+        assert!(over_an_image("22 1 254:0 / / rw shared:1 - ext4 /dev/mapper/live-rw rw\n"));
         assert!(!over_an_image("22 1 0:21 /@ / rw shared:1 - btrfs /dev/sda4 rw\n30 22 0:9 / /x rw - overlay a rw\n"));
     }
 
