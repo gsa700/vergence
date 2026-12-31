@@ -36,6 +36,7 @@ mod color;
 use color::ColorMsg;
 mod compose;
 mod datetime;
+mod desk;
 mod disp;
 mod lockscreen;
 mod modes;
