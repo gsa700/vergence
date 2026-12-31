@@ -27,21 +27,25 @@ impl App {
 
     pub(crate) fn welcome_page(&self) -> Element<Message> {
         let change = |p: Page, what: &str| button(label("Change\u{2026}")).on_press(Message::Go(p)).name(what);
-        let city = zone::current().map_or("Not known".to_string(), |n| zone::city(&n));
+        let city = zone::current().map_or("not known".to_string(), |n| zone::city(&n));
         let mut rows = vec![
-            setting(&city, "Time zone", change(Page::TimeZones, "Change the time zone")),
             setting(
-                &keyboard::layout_name(),
-                "Keyboard layout",
-                row(vec![
+                &format!("Time zone: {city}"),
+                "Set this first. With the wrong one the clock and the times of your files are off, and some websites fail: a YouTube video can stop partway.",
+                change(Page::TimeZones, "Change the time zone"),
+            ),
+            setting(
+                &format!("Keyboard: {}", keyboard::layout_name()),
+                "With the wrong layout some keys type something else than what is printed on them. You would not see it in a password, which would only be refused. Try the letters and signs you use.",
+                column(vec![
+                    change(Page::KeyboardLayouts, "Change the keyboard layout"),
                     field(&self.key_test, Message::KeyTest)
                         .placeholder("Try it here")
                         .width(Length::Fixed(150.0))
                         .name("Try the keyboard"),
-                    change(Page::KeyboardLayouts, "Change the keyboard layout"),
                 ])
-                .spacing(8.0)
-                .align(Align::Center),
+                .spacing(6.0)
+                .align(Align::End),
             ),
         ];
         if self.has_wifi() {
@@ -51,16 +55,33 @@ impl App {
                     button(label("Choose\u{2026}")).on_press(Message::Go(Page::WiFi)).name("Choose a Wi-Fi network")
                 }
             };
-            rows.push(setting(&self.wifi_words(), "Wi-Fi", button));
+            rows.push(setting(
+                &format!("Wi-Fi: {}", self.wifi_words()),
+                "Without a network, by Wi-Fi or a cable, Navigate opens no websites, and a computer whose clock is off is not set right.",
+                button,
+            ));
         }
-        self.page_layout(
+        let head = row(vec![
+            about::logo_mark(52.0),
+            column(vec![
+                label("Welcome to Vergence").size(24.0).weight(600),
+                label("A minute here, and the rest works as it should.").dim(),
+            ])
+            .spacing(2.0)
+            .width(Length::FILL),
+        ])
+        .spacing(16.0)
+        .align(Align::Center)
+        .width(Length::FILL);
+        self.page_layout_headed(
             "Welcome to Vergence",
-            "Vergence is running from the USB stick. Nothing here is kept after a restart, and the disks in this computer are left alone unless you open them yourself.",
+            Some(head),
+            "Vergence is running from the USB stick, so look around as you like. Nothing you do here is kept after a restart, and the disks in this computer are left alone unless you open them yourself.",
             vec![
                 self.group(None, rows),
                 self.status_line(),
                 row(vec![
-                    label("All of this is in Settings too.").size(11.0).dim().width(Length::FILL),
+                    label("You can change all of this later in Settings.").size(11.0).dim().width(Length::FILL),
                     button(label("Try Vergence"))
                         .look(ButtonLook::Accent)
                         .padding(Padding::hv(6.0, 18.0))

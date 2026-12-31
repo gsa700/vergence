@@ -1703,7 +1703,7 @@ fn main() -> std::io::Result<()> {
     if welcome {
         app.welcome = true;
         app.open(Page::Welcome);
-        return vergence_widgets::run(app, (600, 440));
+        return vergence_widgets::run(app, (640, 500));
     }
     // Where the last run was, unless this start asks for a page (keep.rs).
     if !args.iter().any(|a| a == "--page" || a == "--app")
