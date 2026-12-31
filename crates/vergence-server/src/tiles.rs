@@ -98,8 +98,9 @@ pub struct Tiles {
     card: Option<Open>,
     /// The wheel's travel over the Sound tile not yet a whole step.
     wheel: f64,
-    /// The minute the clock last showed.
-    minute: Option<i64>,
+    /// The minute the clock last showed: since 1970, and as the time zone
+    /// had it (day, hour, minute), so a change of zone shows at once.
+    minute: Option<(i64, [i32; 3])>,
     /// Whether the network card is open, for the reading thread (applets.rs).
     pub live: crate::applets::Live,
     /// The Bluetooth tile's thread, told of its card and its buttons (bluetooth_tile.rs).
@@ -241,7 +242,8 @@ pub fn state_ink(state: TileState, light: bool, usual: vergence_look::Rgb) -> Co
 }
 
 impl Server {
-    /// Once a second (with the dock's tick): the clock, when its minute changes.
+    /// Once a second (with the dock's tick): the clock, when its minute changes
+    /// or the computer's time zone does.
     pub fn tiles_tick(&mut self) {
         // The agent tile goes when its agent rests (agents.rs).
         self.agents_tick();
@@ -256,11 +258,12 @@ impl Server {
         self.screencast_tick();
         self.acts_timeout();
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        if self.tiles.minute == Some(secs / 60) {
+        let Some((local, utc)) = tiles::now_at(secs) else { return };
+        let minute = Some((secs / 60, [local.mday, local.hour, local.min]));
+        if self.tiles.minute == minute {
             return;
         }
-        self.tiles.minute = Some(secs / 60);
-        let Some((local, utc)) = tiles::now_at(secs) else { return };
+        self.tiles.minute = minute;
         self.tile_set(Owner::Desktop, tiles::clock(local, utc, clock_look()));
     }
 

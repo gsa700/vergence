@@ -1575,6 +1575,7 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
         Action::WallpapersInstall(n) => wallpapers_job(*n, true),
+        Action::TimeZone(zone) => vergence_types::zone::set(zone).map(|()| format!("the time zone is {zone}")),
         // Its check sent them the password.
         Action::KeysOpen => Ok("your saved passwords are opening".into()),
         // The service does it, told by the request's number.
@@ -3322,6 +3323,16 @@ fn main() {
                                 c,
                                 &format!("only an administrator (the {} group) can do that", paths::ADMIN_GROUP),
                             );
+                        }
+                        (Some(a), Ok(action)) if action.free_when_live() && sys::live_session() => {
+                            let outcome = carry_out(&action, Some(&a));
+                            log(&format!(
+                                "elevation: {} by {} through {who}: {}, not asked for in a live session",
+                                action.logged(),
+                                a.name,
+                                if outcome.is_ok() { "done" } else { "failed" }
+                            ));
+                            finish(c, outcome);
                         }
                         (Some(_), Ok(_)) if elevations.iter().any(|e| e.uid == uid) => {
                             refuse_with(c, "another request is waiting at the prompt")

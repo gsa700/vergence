@@ -489,6 +489,17 @@ pub struct LocalTime {
     pub minute: i32,
 }
 
+/// Whether this system was started from the live image: the kernel's own
+/// word (the boot loader's line for it), not a file an installer could carry
+/// over to a disk.
+pub fn live_session() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|line| live_line(&line))
+}
+
+fn live_line(line: &str) -> bool {
+    line.split_whitespace().any(|w| w.starts_with("root=live:"))
+}
+
 /// localtime_r(3): glibc's and FreeBSD's struct tm agree on these fields.
 pub fn local_time(secs: i64) -> Option<LocalTime> {
     #[repr(C)]
@@ -502,6 +513,7 @@ pub fn local_time(secs: i64) -> Option<LocalTime> {
     unsafe extern "C" {
         fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
     }
+    vergence_types::zone::refresh();
     let mut tm = Tm::default();
     // SAFETY: reads the time and fills the struct we own.
     if unsafe { localtime_r(&secs, &mut tm) }.is_null() {
@@ -514,6 +526,13 @@ pub fn local_time(secs: i64) -> Option<LocalTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_session_by_the_kernel_s_line() {
+        assert!(live_line("BOOT_IMAGE=/boot/vmlinuz root=live:CDLABEL=VOID_LIVE init=/sbin/init ro"));
+        assert!(!live_line("BOOT_IMAGE=/vmlinuz root=UUID=0a1b ro quiet"));
+        assert!(!live_line("root=UUID=0a1b note=root=live:x"));
+    }
 
     /// A spared process and everything below it are left out of the tree.
     #[cfg(target_os = "linux")]

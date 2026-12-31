@@ -412,6 +412,7 @@ pub fn now_at(secs: i64) -> Option<(Local, Local)> {
         gmtoff: 0,
         zone: std::ptr::null(),
     };
+    vergence_types::zone::refresh();
     let (mut l, mut u) = (blank(), blank());
     // SAFETY: each reads the time and fills a struct we own.
     let ok = unsafe { !localtime_r(&secs, &mut l).is_null() && !gmtime_r(&secs, &mut u).is_null() };

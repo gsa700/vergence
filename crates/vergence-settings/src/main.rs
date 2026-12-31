@@ -139,6 +139,8 @@ enum Page {
     Screenshots,
     /// The dock's clock and the time zone (datetime.rs; dock milestone 1).
     DateTime,
+    /// Its sub-page: the time zones to choose from.
+    TimeZones,
     LockScreen,
     Login,
     /// What comes back when Vergence starts, and when an app opens again
@@ -549,6 +551,9 @@ struct App {
     /// search; the character last copied from it.
     compose: Option<std::rc::Rc<Vec<compose::Sequence>>>,
     compose_search: String,
+    /// The time zones, read the first time their list opens (datetime.rs).
+    zones: Option<std::rc::Rc<Vec<vergence_types::zone::Zone>>>,
+    zone_search: String,
     compose_copied: Option<String>,
     /// The mouse and touchpad sliders while they move, by (table, key).
     sliding: HashMap<(&'static str, &'static str), f32>,
@@ -686,6 +691,8 @@ impl App {
             tint_pct: 0.0,
             repeat_rate: 0.0,
             key_test: String::new(),
+            zones: None,
+            zone_search: String::new(),
             compose: None,
             compose_search: String::new(),
             compose_copied: None,
@@ -940,6 +947,9 @@ impl App {
         self.bluetooth_read();
         if p == Page::Sound {
             self.sound_read();
+        }
+        if p == Page::TimeZones && self.zones.is_none() {
+            self.zones = Some(std::rc::Rc::new(vergence_types::zone::list()));
         }
         // The Compose sequences, read the first time their sheet opens.
         if p == Page::ComposeSequences && self.compose.is_none() {
@@ -1250,7 +1260,7 @@ impl Program for App {
             Page::Notifications => "Notifications".into(),
             Page::Shell => "Shell".into(),
             Page::Screenshots => "Screen Capture".into(),
-            Page::DateTime => "Date & Time".into(),
+            Page::DateTime | Page::TimeZones => "Date & Time".into(),
             Page::LockScreen => "Lock Screen".into(),
             Page::Session => "Session".into(),
             Page::Agents => "Agents".into(),
@@ -1338,6 +1348,7 @@ impl Program for App {
             Page::Shell => self.shell_page(),
             Page::Screenshots => self.screenshots_page(),
             Page::DateTime => self.datetime_page(),
+            Page::TimeZones => self.zones_page(),
             Page::LockScreen => self.lock_page(),
             Page::Session => self.session_page(),
             Page::Agents => self.agents_page(),
@@ -1470,12 +1481,16 @@ impl Program for App {
             self.reread();
             return true;
         }
-        // Escape lets go of a search: the Compose sheet's, then the sidebar's.
+        // Escape lets go of a search: the time zones' or the Compose sheet's, then the sidebar's.
         if let vergence_widgets::Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, modifiers: m, .. } = input
             && !m.ctrl
             && !m.alt
             && !m.logo
         {
+            if self.page == Page::TimeZones && !self.zone_search.is_empty() {
+                self.zone_search.clear();
+                return true;
+            }
             if self.page == Page::ComposeSequences && !self.compose_search.is_empty() {
                 self.compose_search.clear();
                 return true;

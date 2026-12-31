@@ -56,6 +56,9 @@ pub enum Action {
         purpose: crate::keys::Purpose,
         about: About,
     },
+    /// The computer's time zone, by its name in the system's own list
+    /// (vergence_types::zone).
+    TimeZone(String),
     /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
     /// as the person who asks and checked whole before the prompt
     /// ([`Action::with_file`] fills `read`), so the prompt says where the
@@ -222,6 +225,8 @@ impl Action {
             }
             ["wallpapers.remove", n] => Ok(Action::WallpapersRemove(collection_arg(n)?)),
             ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
+            ["time-zone.set", zone] if vergence_types::zone::offered(zone) => Ok(Action::TimeZone(zone.to_string())),
+            ["time-zone.set", _] => Err("this system has no such time zone".into()),
             ["keys.open"] => Ok(Action::KeysOpen),
             ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
             ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
@@ -324,6 +329,9 @@ impl Action {
             },
             Action::LoginShell(sh) => {
                 format!("Make {sh} your login shell, from your next login")
+            }
+            Action::TimeZone(zone) => {
+                format!("Set this computer's time zone to {} ({zone})", vergence_types::zone::city(zone))
             }
             Action::KeysOpen => "Open your saved passwords".into(),
             Action::Keys { purpose, about } => {
@@ -428,6 +436,7 @@ impl Action {
             Action::ProcessNice { pid, started, nice } => format!("{} {pid} {started} {nice}", self.name()),
             Action::WallpapersInstall(n) | Action::WallpapersRemove(n) => format!("{} {n}", self.name()),
             Action::LoginShell(sh) => format!("{} {sh}", self.name()),
+            Action::TimeZone(zone) => format!("{} {zone}", self.name()),
             Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
             Action::VpnRemove(n) => format!("{} {n}", self.name()),
             Action::Disk { job, .. } => job.logged(),
@@ -449,6 +458,7 @@ impl Action {
             Action::WallpapersInstall(_) => "wallpapers.install",
             Action::WallpapersRemove(_) => "wallpapers.remove",
             Action::LoginShell(_) => "login-shell.set",
+            Action::TimeZone(_) => "time-zone.set",
             Action::KeysOpen => "keys.open",
             Action::Keys { purpose, .. } => match purpose {
                 Purpose::Show => "keys.show",
@@ -479,6 +489,13 @@ impl Action {
     /// is done by the time PAM's yes is known here.
     pub fn done_in_the_check(&self) -> bool {
         matches!(self, Action::KeysOpen) || self.sets_up()
+    }
+
+    /// Whether a session from the live image does it without the prompt: the
+    /// password there is the same for everyone and in the note on its desktop,
+    /// so asking for it protects nothing. Only what is gone at the next start.
+    pub fn free_when_live(&self) -> bool {
+        matches!(self, Action::TimeZone(_))
     }
 
     /// Whether anyone logged in at the machine may ask, not administrators
@@ -794,6 +811,19 @@ mod tests {
             PathBuf::from("/usr/bin/vergence-server")
         );
         assert!(!installed_by_root(&replaced_by_update(Path::new("/tmp/x/vergence-server (deleted)"))));
+    }
+
+    #[test]
+    fn a_time_zone_from_the_system_s_list_only() {
+        for bad in ["", "../../etc/passwd", "/etc/passwd", "Nowhere/City", "UTC; reboot"] {
+            assert!(Action::parse(&w(&["time-zone.set", bad])).is_err(), "{bad}");
+        }
+        assert!(Action::parse(&w(&["time-zone.set"])).is_err());
+        let a = Action::TimeZone("America/New_York".into());
+        assert_eq!(a.describe(), "Set this computer's time zone to New York (America/New_York)");
+        assert_eq!(a.logged(), "time-zone.set America/New_York");
+        assert!(a.free_when_live() && !a.own_account_only());
+        assert!(!Action::LoginScreenOn.free_when_live() && !Action::KeysOpen.free_when_live());
     }
 
     #[test]

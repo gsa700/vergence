@@ -1261,6 +1261,7 @@ pub fn local(secs: i64) -> Option<Local> {
     unsafe extern "C" {
         fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
     }
+    vergence_types::zone::refresh();
     let mut tm = Tm {
         sec: 0,
         min: 0,
