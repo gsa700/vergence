@@ -26,6 +26,17 @@ pub const MAX_DEPTH: usize = 10;
 pub const MAX_NAME: usize = 512;
 pub const MAX_URI: usize = crate::trails::MAX_URI;
 
+/// What the Toolbar holds before a person has kept anything: where the desktop
+/// and the system under it come from and are explained, and one place to look
+/// things up. All of it can be changed or removed, and stays that way.
+const FIRST: [(&str, &str); 5] = [
+    ("Vergence", "https://getvergence.org/"),
+    ("Vergence on GitHub", "https://github.com/gsa700/vergence"),
+    ("Void Linux", "https://voidlinux.org/"),
+    ("Void Handbook", "https://docs.voidlinux.org/"),
+    ("Wikipedia", "https://www.wikipedia.org/"),
+];
+
 /// A bookmark or a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -290,6 +301,10 @@ impl Bookmarks {
                 stack.extend(item.children.iter().rev());
                 continue;
             }
+            // One that came with Navigate: nothing asks about a site nobody chose.
+            if item.added == 0 {
+                continue;
+            }
             let host = crate::protection::host_of(&item.uri);
             if !host.is_empty() && !hosts.contains(&host) {
                 hosts.push(host);
@@ -379,9 +394,27 @@ impl Bookmarks {
         b
     }
 
-    /// Read from `path` (none there: only the two fixed folders).
+    /// Read from `path`. None there: nothing was ever kept, and the Toolbar
+    /// has [`FIRST`]. The first change writes the file, with whatever of them
+    /// is left.
     pub fn load(path: &Path) -> Bookmarks {
-        std::fs::read_to_string(path).map(|t| Bookmarks::parse(&t)).unwrap_or_default()
+        match std::fs::read_to_string(path) {
+            Ok(t) => Bookmarks::parse(&t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Bookmarks::first(),
+            Err(_) => Bookmarks::default(),
+        }
+    }
+
+    fn first() -> Bookmarks {
+        let mut b = Bookmarks::default();
+        for (name, uri) in FIRST {
+            // Added at no time: not by the person (toolbar_hosts).
+            b.add(Some(TOOLBAR), name, uri, 0);
+        }
+        // The star saves where it does for everyone, and nothing has changed.
+        b.last_folder = OTHER;
+        b.revision = 0;
+        b
     }
 
     /// Written to `path`, owner-only, whole or not at all.
@@ -611,6 +644,22 @@ mod tests {
         b.add(Some(OTHER), "Not on the toolbar", "https://d.example/", 7).unwrap();
         assert_eq!(b.toolbar_hosts(20), ["a.example", "b.example", "c.example"]);
         assert_eq!(b.toolbar_hosts(2), ["a.example", "b.example"]);
+    }
+
+    #[test]
+    fn the_first_bookmarks_until_a_person_changes_them() {
+        let d = std::env::temp_dir().join(format!("vergence-first-bookmarks-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("bookmarks");
+        let mut b = Bookmarks::load(&file);
+        assert_eq!((b.len(), b.last_folder(), b.revision()), (FIRST.len(), OTHER, 0));
+        assert!(b.toolbar_hosts(20).is_empty(), "no site is asked about before anyone chose it");
+        for id in b.get(TOOLBAR).unwrap().children.clone() {
+            assert!(b.remove(id));
+        }
+        b.save(&file).unwrap();
+        assert!(Bookmarks::load(&file).is_empty(), "removed is removed");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
