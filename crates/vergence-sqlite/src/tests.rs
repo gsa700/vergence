@@ -1,3 +1,4 @@
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -326,6 +327,10 @@ fn a_copy_made_while_the_database_is_in_use() {
     let back = Db::open_read_only(&copy).unwrap();
     assert!(back.is_whole().unwrap());
     assert_eq!(back.one_int("SELECT count(*) FROM t", &[]).unwrap(), Some(2));
+    // A name that is not text: refused, and nothing is left in its place.
+    let odd = s.0.join(std::ffi::OsStr::from_bytes(b"c\xff.db"));
+    assert!(db.copy_to(&odd).is_err());
+    assert!(!odd.exists());
     // Never over something that is there; and the first copy is as it was.
     assert!(db.copy_to(&copy).is_err());
     assert_eq!(back.one_int("SELECT count(*) FROM t", &[]).unwrap(), Some(2));
