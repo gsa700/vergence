@@ -126,7 +126,8 @@ mod tests {
         let (at, theirs) = (socket.clone(), news.clone());
         let window = std::thread::spawn(move || keep(&at, &theirs, &|| {}, Duration::from_millis(1)));
         for _ in 0..3 {
-            drop(listener.accept().unwrap());
+            let (mut stream, _) = listener.accept().unwrap();
+            std::io::Read::read_exact(&mut stream, &mut [0]).unwrap();
         }
         let (stream, _) = listener.accept().unwrap();
         let old = news.take().into_iter().filter(|n| matches!(n, News::Old)).count();
