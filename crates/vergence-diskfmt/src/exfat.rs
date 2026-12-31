@@ -127,7 +127,8 @@ fn layout(sectors: u64, sector_size: u32, spc: u32) -> Result<Layout, Error> {
     let bitmap_bytes = u64::from(cluster_count).div_ceil(8);
     let cluster_bytes = u64::from(spc) * u64::from(sector_size);
     let bitmap_clusters = u32::try_from(bitmap_bytes.div_ceil(cluster_bytes)).map_err(|_| Error::Overflow)?;
-    let upcase_clusters = u32::try_from((65536u64 * 2).div_ceil(cluster_bytes)).map_err(|_| Error::Overflow)?;
+    let upcase_clusters =
+        u32::try_from((upcase_table().len() as u64).div_ceil(cluster_bytes)).map_err(|_| Error::Overflow)?;
     let bitmap_cluster = 2;
     let upcase_cluster = bitmap_cluster + bitmap_clusters;
     let root_cluster = upcase_cluster + upcase_clusters;
@@ -276,22 +277,43 @@ fn allocation_bitmap(cluster_count: u32, layout: &Layout) -> Vec<u8> {
     bits
 }
 
+/// The up-case table, in the specification's compressed form: a run of
+/// characters that are their own upper case is 0xFFFF and how many, but the
+/// first 128 are always written out. In full it is 131072 bytes, a size
+/// fsck.exfat (exfatprogs 1.2.9) counts in 16 bits as 0, and so calls damaged.
 fn upcase_table() -> Vec<u8> {
-    let mut out = Vec::with_capacity(65536 * 2);
-    for u in 0u32..=0xFFFF {
-        let up = match char::from_u32(u) {
-            Some(c) => {
-                let mut it = c.to_uppercase();
-                match (it.next(), it.next()) {
-                    (Some(x), None) if (x as u32) <= 0xFFFF => x as u16,
-                    _ => u as u16,
-                }
-            }
-            None => u as u16,
-        };
-        out.extend_from_slice(&up.to_le_bytes());
+    const WRITTEN_OUT: usize = 128;
+    let full = upcase_full();
+    let mut out: Vec<u16> = full[..WRITTEN_OUT].to_vec();
+    let mut at = WRITTEN_OUT;
+    while at < full.len() {
+        let run = full[at..].iter().enumerate().take_while(|(i, u)| usize::from(**u) == at + i).count();
+        // A lone one is itself; only 0xFFFF, which means a run, may not be.
+        if run > 1 || full[at] == 0xFFFF {
+            // From 128 on, fewer than 65536 are left.
+            out.extend([0xFFFF, run as u16]);
+            at += run;
+        } else {
+            out.push(full[at]);
+            at += 1;
+        }
     }
-    out
+    out.iter().flat_map(|u| u.to_le_bytes()).collect()
+}
+
+/// The upper case of each character up to 0xFFFF, itself where it has none of
+/// that size.
+fn upcase_full() -> Vec<u16> {
+    (0..=0xFFFFu16)
+        .map(|u| {
+            let Some(c) = char::from_u32(u32::from(u)) else { return u };
+            let mut it = c.to_uppercase();
+            match (it.next(), it.next()) {
+                (Some(x), None) => u16::try_from(x as u32).unwrap_or(u),
+                _ => u,
+            }
+        })
+        .collect()
 }
 
 fn write_clusters<W: std::io::Write + std::io::Seek>(
@@ -313,4 +335,31 @@ fn write_clusters<W: std::io::Write + std::io::Seek>(
         off += n;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_upcase_table_reads_back_whole() {
+        let table = upcase_table();
+        let units: Vec<u16> = table.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+        let mut read: Vec<u16> = Vec::new();
+        let mut it = units.iter().copied();
+        while let Some(u) = it.next() {
+            if u == 0xFFFF {
+                for _ in 0..it.next().expect("a run's length") {
+                    read.push(read.len() as u16);
+                }
+            } else {
+                read.push(u);
+            }
+        }
+        assert!(read == upcase_full(), "{} characters", read.len());
+        assert!(units[..128].iter().all(|u| *u != 0xFFFF), "the first 128 are written out");
+        // What an old fsck.exfat counts in 16 bits.
+        assert!(table.len() < 0x10000, "{} bytes", table.len());
+        assert_eq!((read[usize::from(b'a')], read[0xE9], read[0xFFFF]), (0x41, 0xC9, 0xFFFF));
+    }
 }
