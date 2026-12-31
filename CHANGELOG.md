@@ -5,7 +5,7 @@ What changed in each release of Vergence, newest first. Between releases the lab
 ## Next
 
 - **Back from a text console** (Ctrl+Alt+F2 and the like) the screen is drawn whole. In a virtual machine with QEMU's standard graphics card the console's text stayed where nothing had changed since.
-- **tools/live-image/test.py** boots a live image in virtual machines and tries it: the login, the services, every app, and the screen as a monitor would show it. And build.sh works on a computer that has never used Vergence's repository.
+- **tools/live-image/test.py** boots a live image in virtual machines and tries it: the login, the services, every app, and the screen as a monitor would show it. And build.sh works on a computer that has never used Vergence's repository. The live image sets its clock from the network.
 
 ## 0.7.3, December 30, 2026
 

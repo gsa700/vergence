@@ -82,7 +82,9 @@ for f in 50-pipewire.conf 99-pipewire-default.conf; do
     ln -s "/usr/share/alsa/alsa.conf.d/$f" "$inc/etc/alsa/conf.d/$f"
 done
 
-services="dbus seatd polkitd rtkit vdm dhcpcd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
+# chronyd: the computer's own clock may be far off, and with it no secure site
+# or package download works.
+services="dbus seatd polkitd rtkit vdm dhcpcd chronyd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
 name=vergence-$version-live-x86_64
 if [ -n "$lab" ]; then
     # The live account's password is public: a published image never has sshd.
@@ -94,7 +96,7 @@ fi
 
 cd "$mk"
 ./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" -c "$work/cache" -H "$work/cache" \
-    -p "vergence wpa_supplicant dhcpcd" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
+    -p "vergence wpa_supplicant dhcpcd chrony" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
     -C "live.shell=/bin/zsh" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
 cd "$work/out"

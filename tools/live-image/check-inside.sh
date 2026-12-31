@@ -19,6 +19,7 @@ line=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep '"vergence-desktop" window .* sho
 
 down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -z "$down" ] && ok "every service runs" || bad "services: $down"
+chronyc -n waitsync 30 0 0 1 > /dev/null 2>&1 && ok "the clock is set from the network" || bad "the clock is not set from the network"
 # The live account's password is public.
 if [ -e /var/service/sshd ]; then
     [ -e $home/.ssh/authorized_keys ] && ok "an ssh server: a lab image" || bad "an ssh server is on"
