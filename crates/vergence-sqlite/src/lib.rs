@@ -447,13 +447,19 @@ impl Db {
     /// `to` yet. Not inside a transaction.
     pub fn copy_to(&self, to: &Path) -> Result<()> {
         let to = resolved(to)?;
+        // Asked first: nothing is made for a name that cannot be used.
+        let name = to.to_str().ok_or_else(|| Error::ours("a file name that is not text"))?;
         // Made here and empty, which SQLite takes: it would make it by the
         // process's umask. Anything already there is an error.
-        if let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to) {
-            return Err(Error { code: 14, message: format!("{}: {e}", to.display()) });
-        }
-        let name = to.to_str().ok_or_else(|| Error::ours("a file name that is not text"))?;
-        let done = self.run("VACUUM INTO ?", &[name.into()]).map(drop);
+        let io = |e: std::io::Error| Error { code: 14, message: format!("{}: {e}", to.display()) };
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to).map_err(io)?;
+        // On the disk before it is called a backup, the file and its name:
+        // whatever SQLite itself flushes of a copy, this does not rest on it.
+        let done = self.run("VACUUM INTO ?", &[name.into()]).map(drop).and_then(|()| {
+            file.sync_all().map_err(io)?;
+            let folder = to.parent().unwrap_or(Path::new("/"));
+            std::fs::File::open(folder).and_then(|f| f.sync_all()).map_err(io)
+        });
         if done.is_err() {
             let _ = std::fs::remove_file(&to);
         }

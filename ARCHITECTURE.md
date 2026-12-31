@@ -542,6 +542,7 @@ of its entry file saying what it is for and where to start.
 |---|---|---|
 | vergence-dm | VDM: the root daemon `vdm`, PAM, the unlock protocol, the password buffer, the saved passwords' service started and ended | `src/lib.rs`, `src/bin/vdm.rs`, `src/keys.rs` |
 | vergence-sqlite | The system's SQLite through a small interface of our own (no bindings crate): a database opened private, logged ahead and flushed at each commit; statements with bound values; transactions taken back unless they finish | `src/lib.rs` |
+| vergence-mailstore | One mail account kept on this computer: message files written once and never changed, and a database (vergence-sqlite) of where each belongs and what a list shows of it (read by vergence-mime's confined helper). A message is on the disk before it is recorded; the files and the database can be checked against each other, and the mail given back from the files alone | `src/lib.rs` |
 | vergence-media | Removable drives and disk images: udisks2 on Linux, autofs on FreeBSD; the drive list (`drives::scan`), which the server's `drives.rs` watches and sends on the `Drives` topic | `src/lib.rs` |
 | vergence-sound | Sound outputs, volume, playback: OSS, ALSA, the PulseAudio protocol | `src/lib.rs` |
 | vergence-net | Network interfaces and a wpa_supplicant client | `src/lib.rs` |
