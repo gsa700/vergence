@@ -2490,6 +2490,14 @@ name = "vergence-meter"
 version = "0.7.4"
 
 [[package]]
+name = "vergence-mime"
+version = "0.7.4"
+dependencies = [
+ "vergence-decode",
+ "vergence-fuzz",
+]
+
+[[package]]
 name = "vergence-net"
 version = "0.7.4"
 

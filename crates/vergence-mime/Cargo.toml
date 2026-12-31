@@ -1,0 +1,13 @@
+[package]
+name = "vergence-mime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A mail message read: its headers, addresses, date and tree of parts, and their contents decoded; every message is untrusted input"
+
+[dependencies]
+vergence-decode.workspace = true
+
+[dev-dependencies]
+vergence-fuzz.workspace = true
