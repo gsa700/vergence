@@ -7,8 +7,8 @@
 // 1. nothing has the keyboard (there is nothing to take it from);
 // 2. it is the focused program's own (a new terminal window, a dialog, a tab
 //    torn off; a dialog by its parent): the person is working in that program;
-// 3. its application was just started from the dock, the launcher or session
-//    restore (shelf.rs `launched`, the first window of each start, within 15
+// 3. its application was just started from the dock, the launcher, session
+//    restore or the person's autostart folder (shelf.rs `launched`, the first window of each start, within 15
 //    seconds), and nothing has been typed into another
 //    window since: a slow program that opens while the person types
 //    elsewhere (a password, say) does not take the keys.
