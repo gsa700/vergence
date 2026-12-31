@@ -2,6 +2,12 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
+## Next
+
+- **On a new Void install the apps have their icons** in the Dock and the launcher. They showed a letter unless another program had brought in the icon folders' list.
+- **In a virtual machine without 3D** the screen is drawn whole. Parts of windows and the Dock could stay missing, and with QEMU's standard graphics card the picture stood still.
+- **A live image** can be built: tools/live-image/build.sh. It is not published yet.
+
 ## 0.7.2, December 30, 2026
 
 Tested as the lab builds 0.7.2pre2 to 0.7.2pre50 (December 22 to 30, 2026), the last of them the release candidate.
