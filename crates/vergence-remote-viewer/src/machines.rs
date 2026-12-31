@@ -185,6 +185,18 @@ pub fn tell_dock() {
     }
 }
 
+/// What `host` is called before it has said its own name: as in the Dock's menu.
+/// One that is not on the list is called by its whole address, since a stranger's
+/// can begin with the name of a computer one knows.
+pub fn name_of(host: &str) -> String {
+    called(&list(), host)
+}
+
+fn called(list: &[String], host: &str) -> String {
+    let at = list.iter().position(|h| h == host);
+    at.map_or_else(|| host.to_string(), |i| dock_rows(list).swap_remove(i).name)
+}
+
 /// Whether `host` is on the list, as it is written there.
 pub fn listed(host: &str) -> bool {
     list().iter().any(|h| h == host)
@@ -532,5 +544,13 @@ mod tests {
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["kepler", "a@vger.example", "b@vger.example", "192.0.2.7"]);
         assert_eq!(rows[1].arg, "vergence-remote:a@vger.example");
+    }
+
+    #[test]
+    fn a_computer_is_called_as_in_the_dock_only_when_it_is_listed() {
+        let list = ["me@kepler.example", "a@vger.example", "b@vger.example"].map(String::from);
+        assert_eq!(called(&list, "me@kepler.example"), "kepler");
+        assert_eq!(called(&list, "a@vger.example"), "a@vger.example");
+        assert_eq!(called(&list, "me@kepler.elsewhere.example"), "me@kepler.elsewhere.example");
     }
 }

@@ -150,7 +150,7 @@ fn the_writer_cannot_open_anything() {
     assert_eq!(s.signal(), Some(31), "{s:?}");
 }
 
-/// A drive of 80 MiB full of ones, and the writer of an image to it as the first
+/// A drive full of ones, of 80 MiB or what the image needs, and the writer of an image to it as the first
 /// process starts and watches it. What the program is told comes back too.
 fn write_image(name: &str, image: &[u8], program: impl FnOnce(UnixStream) + Send + 'static) -> (Ended, Vec<u8>) {
     write_image_when(name, image, program, || {})
@@ -163,10 +163,11 @@ fn write_image_when(
     ready: impl FnOnce(),
 ) -> (Ended, Vec<u8>) {
     let (drive, file) = (Image::new(name, 0), Image::new(&format!("{name}-image"), 0));
-    std::fs::write(&drive.0, vec![1; 80 << 20]).unwrap();
+    let size = (80 << 20).max((image.len() >> 20 << 20) + (20 << 20));
+    std::fs::write(&drive.0, vec![1; size]).unwrap();
     std::fs::write(&file.0, image).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_vdm"));
-    c.args([run::WRITE_IMAGE, "sdb", "7", &(80u64 << 20).to_string(), &image.len().to_string(), "an image.iso"]);
+    c.args([run::WRITE_IMAGE, "sdb", "7", &size.to_string(), &image.len().to_string(), "an image.iso"]);
     c.stdin(OpenOptions::new().write(true).open(&drive.0).unwrap()).stdout(File::open(&drive.0).unwrap());
     let (ours, theirs) = UnixStream::pair().unwrap();
     let program = std::thread::spawn(move || program(theirs));
@@ -203,8 +204,10 @@ fn an_image_is_written_and_the_program_hears_how_far() {
 #[test]
 fn a_cancel_ends_it_and_a_program_that_goes_away_does_not() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let image = some_image(60 << 20);
-    let (ended, drive) = write_image("canceled", &image, |mut s| {
+    // Long enough to be canceled: how far it is is told four times a second, and
+    // a release build writes and compares a small one before the second time.
+    let long = some_image(320 << 20);
+    let (ended, drive) = write_image("canceled", &long, |mut s| {
         // Once its ends are cleared.
         while !matches!(proto::read_from_vdm(&mut s).unwrap(), FromVdm::Progress { done: 1.., .. }) {}
         s.write_all(&proto::CANCEL).unwrap();
@@ -212,6 +215,7 @@ fn a_cancel_ends_it_and_a_program_that_goes_away_does_not() {
     });
     assert_eq!(ended, Ended::Canceled);
     assert!(drive[..1 << 20].iter().all(|b| *b == 0), "it looks empty");
+    let image = some_image(60 << 20);
     let (told, tells) = std::sync::mpsc::channel();
     let early = move |mut s: UnixStream| {
         s.write_all(&proto::CANCEL).unwrap();

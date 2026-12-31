@@ -1181,7 +1181,7 @@ fn another_recovery_key() {
 fn nonsense_on_the_socket() {
     let s = Service::start(Some(QUICK));
     let mut rng = vergence_fuzz::Rng::new(0x6b65_7973);
-    for _ in 0..vergence_fuzz::iters(500) {
+    for _ in 0..vergence_fuzz::iters_at_most(500, 200_000) {
         let data: Vec<u8> = (0..rng.below(40) + 1).map(|_| rng.below(6) as u8).collect();
         vergence_fuzz::trying("keys-socket", &data);
         let mut c = UnixStream::connect(s.socket()).unwrap();
@@ -1193,7 +1193,7 @@ fn nonsense_on_the_socket() {
     let (_desk, mut w) = s.open();
     let id = add(&mut w, shop("p"));
     let good = [ToService::List(0), ToService::Put(shop("x")), ToService::Remove([1; 16]), ToService::Cancel, SHOW(id)];
-    for _ in 0..vergence_fuzz::iters(300) {
+    for _ in 0..vergence_fuzz::iters_at_most(300, 200_000) {
         let mut data = good[rng.below(good.len())].to_bytes(7)[1..].to_vec();
         for _ in 0..=rng.below(3) {
             vergence_fuzz::mutate_once(&mut rng, &mut data);

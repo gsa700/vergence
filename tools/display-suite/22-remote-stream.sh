@@ -24,6 +24,7 @@ scenario() {
     # Its own name, and where it came from (an SSH client's address, or a
     # program here).
     check "$(yes_if "grep -q 'Control ([^)]*) is viewing this computer' '$OUT/tiles.txt'")" "the tile names the viewer and where it came from"
+    check "$(yes_if "grep -q '^remote Desktop \"Control\" \"viewing\"' '$OUT/tiles.txt'")" "on the Dock its name alone, which has room there"
     move Remote 200 150
     move Remote 700 400
     sleep 0.5
