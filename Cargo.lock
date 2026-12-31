@@ -2493,6 +2493,7 @@ version = "0.7.3"
 name = "vergence-mime"
 version = "0.7.3"
 dependencies = [
+ "vergence-decode",
  "vergence-fuzz",
 ]
 

@@ -531,7 +531,7 @@ of its entry file saying what it is for and where to start.
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
 | vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
 | vergence-markdown | Markdown read into a document tree (CommonMark and GitHub's tables, task lists, strikethrough, autolinks), each block with its source lines; draws nothing | `src/lib.rs` |
-| vergence-mime | A mail message read: its fields, addresses, date and tree of parts, their contents decoded; any bytes are a message, within fixed limits; no file, no network, no other crate | `src/lib.rs` |
+| vergence-mime | A mail message read: its fields, addresses, date and tree of parts, their contents decoded; any bytes are a message, within fixed limits. Programs ask its confined helper (`vergence-mime`), whose answers are checked like the messages | `src/lib.rs`, `src/helper.rs` |
 | vergence-options | A command's options from its man page or a guarded `--help`, kept per program | `src/lib.rs` |
 | vergence-actions | What can be done to a thing (a process, a file or folder, an address): one menu per kind, the same in System Monitor and on Terminal's right click; signals and priority carried out, through the elevation prompt when not the person's own | `src/lib.rs` |
 

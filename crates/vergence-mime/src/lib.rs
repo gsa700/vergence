@@ -17,17 +17,23 @@
 //! Start reading: [`parse`], then head.rs (the header block), part.rs (the
 //! tree), words.rs and charset.rs (encoded text), address.rs and date.rs.
 //!
-//! Rule: no file, no network, no `unsafe` and no other crate here. What a
-//! program does with a part (opening an attachment, drawing HTML) is that
-//! program's to confine.
+//! A program that handles mail does not call [`parse`] itself: it asks the
+//! confined helper through [`helper::Reader`] (helper.rs), and gets the
+//! same [`Message`] back, checked (wire.rs).
+//!
+//! Rule: the reading itself touches no file and no network and has no
+//! `unsafe`; only helper.rs starts a process. What a program does with a
+//! part (opening an attachment, drawing HTML) is that program's to confine.
 
 mod address;
 mod charset;
 mod date;
 mod head;
+pub mod helper;
 mod params;
 mod part;
 mod transfer;
+pub mod wire;
 mod words;
 
 use std::ops::Range;

@@ -124,7 +124,7 @@ impl Part {
 /// A file name a part gave, made safe to show and to save under: its last
 /// component only, no control or hidden characters, never empty, "." or
 /// "..", and not longer than a file system takes.
-fn file_name(given: &str) -> Option<String> {
+pub(crate) fn file_name(given: &str) -> Option<String> {
     let last = given.rsplit(['/', '\\']).next().unwrap_or_default();
     let mut name = crate::words::clean(last);
     while name.len() > 200 {
@@ -169,7 +169,10 @@ pub(crate) fn read(
     };
     let name = params::get(&disp_params, "filename").or_else(|| params::get(&type_params, "name")).and_then(file_name);
     let mut part = Part {
-        charset: params::get(&type_params, "charset").map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty()),
+        // A set's name is one word; anything else names none.
+        charset: params::get(&type_params, "charset")
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_graphic())),
         name,
         disposition,
         content_id: value("content-id").and_then(|v| head::ids(v).into_iter().next()),

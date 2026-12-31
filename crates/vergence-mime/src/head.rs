@@ -84,7 +84,7 @@ fn skip_to_blank(raw: &[u8], mut at: usize, end: usize) -> usize {
 fn name_end(line: &[u8]) -> Option<usize> {
     let colon = line.iter().position(|b| *b == b':')?;
     let name = line[..colon].trim_ascii_end();
-    (!name.is_empty() && name.iter().all(|b| (33..127).contains(b))).then_some(colon)
+    (!name.is_empty() && name.len() <= 200 && name.iter().all(|b| (33..127).contains(b))).then_some(colon)
 }
 
 /// A value with its line ends taken out: the lines of a folded field joined
@@ -103,8 +103,10 @@ pub(crate) fn ids(value: &[u8]) -> Vec<String> {
             b'<' => open = Some(i + 1),
             b'>' => {
                 if let Some(start) = open.take() {
-                    let id: String =
-                        String::from_utf8_lossy(&value[start..i]).chars().filter(|c| !c.is_whitespace()).collect();
+                    let id: String = String::from_utf8_lossy(&value[start..i])
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && !c.is_control())
+                        .collect();
                     if !id.is_empty() && id.len() <= 998 && !out.contains(&id) && out.len() < 1000 {
                         out.push(id);
                     }
