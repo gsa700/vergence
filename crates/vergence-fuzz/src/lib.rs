@@ -65,6 +65,13 @@ pub fn iters(default: usize) -> usize {
     std::env::var("FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+/// [`iters`], but at most `most` in the overnight run: for a test whose tries wait
+/// for another process, some milliseconds each, where the full count would take
+/// longer than tools/fuzz-long.sh gives a crate.
+pub fn iters_at_most(default: usize, most: usize) -> usize {
+    iters(default).min(most)
+}
+
 /// The folder FUZZ_KEEP names, read once: where [`trying`] writes.
 fn keep_dir() -> Option<&'static std::path::Path> {
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
