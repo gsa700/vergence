@@ -2,10 +2,13 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
-## Next
+## 0.7.3, December 30, 2026
+
+Fixes to 0.7.2, two of them for new installs and virtual machines.
 
 - **On a new Void install the apps have their icons** in the Dock and the launcher. They showed a letter unless another program had brought in the icon folders' list.
 - **In a virtual machine without 3D** the screen is drawn whole. Parts of windows and the Dock could stay missing, and with QEMU's standard graphics card the picture stood still.
+- **Remote**: the Dock's tile for someone viewing this computer shows the name alone, where the address after it was cut off. The window of a connection that was refused is titled with the saved computer's name.
 - **A live image** can be built: tools/live-image/build.sh. It is not published yet.
 
 ## 0.7.2, December 30, 2026
