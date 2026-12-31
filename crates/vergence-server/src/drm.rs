@@ -4397,7 +4397,7 @@ pub fn remote_tile(state: &mut Server) {
         crate::tiles::Owner::Desktop,
         Tile {
             id: "remote".into(),
-            value: who.chars().take(12).collect(),
+            value: viewer_name(&who).into(),
             label: "viewing".into(),
             state: TileState::Warning,
             group: "System".into(),
@@ -4415,6 +4415,12 @@ pub fn remote_tile(state: &mut Server) {
             page: String::new(),
         },
     );
+}
+
+/// The viewer's name alone, for its tile: where it came from, in brackets after
+/// it, would leave no room for the name there. The card says both.
+fn viewer_name(who: &str) -> &str {
+    who.rsplit_once(" (").map_or(who, |(name, _)| name)
 }
 
 /// A place in view `id` (its pixels) as a place on its screen (logical),

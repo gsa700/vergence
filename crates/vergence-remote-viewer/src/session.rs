@@ -91,6 +91,8 @@ fn older(host: &str) -> String {
 
 pub struct Viewer {
     host: String,
+    /// Its name in the title until it has said its own.
+    called: String,
     /// Where another start for this computer asks for this window.
     door: Option<crate::door::Door>,
     session: Option<Session>,
@@ -239,6 +241,7 @@ impl Viewer {
             locks_seen: None,
             locks_told: None,
             host: host.to_string(),
+            called: crate::machines::name_of(host),
             session: None,
             waker: None,
             tiles: Vec::new(),
@@ -613,7 +616,7 @@ impl App for Viewer {
             .as_ref()
             .and_then(|s| s.shared.lock().ok().map(|sh| sh.host.clone()))
             .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| self.host.clone());
+            .unwrap_or_else(|| self.called.clone());
         if self.view_only {
             format!("{host} — Vergence Remote (this computer: looking only)")
         } else if self.captured {
