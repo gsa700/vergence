@@ -51,7 +51,9 @@ sed -i -e 's/-G audio,video,wheel /-G audio,video,wheel,_seatd /' -e 's/echo voi
 grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
     || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
 
-version=$(xbps-query -i --repository="$OURS" -p pkgver vergence-core)
+# -M asks the server: this computer may never have used the repository, or
+# have an older list of it.
+version=$(xbps-query -M -i --repository="$OURS" -p pkgver vergence-core) || version=
 version=${version#vergence-core-}
 version=${version%_*}
 [ -n "$version" ] || { echo "build.sh: no vergence-core in $OURS" >&2; exit 1; }
@@ -80,7 +82,9 @@ for f in 50-pipewire.conf 99-pipewire-default.conf; do
     ln -s "/usr/share/alsa/alsa.conf.d/$f" "$inc/etc/alsa/conf.d/$f"
 done
 
-services="dbus seatd polkitd rtkit vdm dhcpcd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
+# chronyd: the computer's own clock may be far off, and with it no secure site
+# or package download works.
+services="dbus seatd polkitd rtkit vdm dhcpcd chronyd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
 name=vergence-$version-live-x86_64
 if [ -n "$lab" ]; then
     # The live account's password is public: a published image never has sshd.
@@ -92,7 +96,7 @@ fi
 
 cd "$mk"
 ./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" -c "$work/cache" -H "$work/cache" \
-    -p "vergence wpa_supplicant dhcpcd" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
+    -p "vergence wpa_supplicant dhcpcd chrony" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
     -C "live.shell=/bin/zsh" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
 cd "$work/out"

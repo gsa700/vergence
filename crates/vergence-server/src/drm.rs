@@ -823,8 +823,12 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
                     for d in &mut b.devices {
                         let _ = d.manager.lock().activate(false);
                     }
-                    // The other console drew on these screens too.
+                    // The other console drew on these screens too. Drawn in
+                    // full: a driver that copies only what a frame says has
+                    // changed (virtual machines' graphics) would leave the
+                    // console's text everywhere else.
                     for s in b.surfaces.values_mut() {
+                        s.redraw_in_full();
                         s.relay_again();
                         s.refusals.at_once();
                         s.colors.unknown();
