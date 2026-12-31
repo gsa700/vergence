@@ -4,6 +4,7 @@ What changed in each release of Vergence, newest first. Between releases the lab
 
 ## Next
 
+- **A Welcome window** opens with the live image: the time zone, the keyboard with a field to try it in, and Wi-Fi, each on the page Settings has for it. An installed system does not open it.
 - **Search boxes are not spell checked**, in any app: a name or part of a word was underlined in red.
 - **The keyboard layout can be chosen**: Settings, Keyboard, Layout, from 47 layouts with Latin letters. The session, the login screen and the text consoles use the same one. A session kept to US before, whatever the login screen had.
 - **The time zone can be chosen**: Settings, Date & Time, Change…, by city or country. The Dock's clock, the lock screen and Vergence's own apps follow at once, where they kept the old zone until they were started again. An administrator's password is asked for, except in a live session.

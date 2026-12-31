@@ -149,6 +149,7 @@ if [ -n "$uninstall" ]; then
     fi
     rm -f "$sessions/vergence.desktop"
     for t in $tools; do rm -f "$applications/$t.desktop" "$icons/$t.svg"; done
+    rm -f "$applications/vergence-welcome.desktop"
     for d in $docfiles; do rm -f "$docs/$d"; done
     rm -f "$libexec/media-eject"
     [ -z "$destdir" ] && [ "$(uname -s)" = FreeBSD ] && rm -f /etc/autofs/special_vergence_media
@@ -223,6 +224,8 @@ for t in $tools; do
     install -m 644 "$root/data/applications/$t.desktop" "$applications/$t.desktop"
     install -m 644 "$root/data/icons/$t.svg" "$icons/$t.svg"
 done
+# The live image's Welcome window: Settings' program and icon.
+install -m 644 "$root/data/applications/vergence-welcome.desktop" "$applications/vergence-welcome.desktop"
 # The dock's apps button (the Vergence tile): for any icon theme, by hicolor.
 install -m 644 "$root/data/icons/vergence-apps.svg" "$icons/vergence-apps.svg"
 for p in $programs; do install -m 755 "$release/$p" "$bin/$p"; done
