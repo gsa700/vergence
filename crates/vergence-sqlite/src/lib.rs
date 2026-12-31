@@ -129,6 +129,37 @@ impl<'a, T: Into<Value<'a>>> From<Option<T>> for Value<'a> {
     }
 }
 
+/// The oldest SQLite used: 3.31.0, the first that can refuse a link and
+/// distrust a schema.
+const OLDEST: i32 = 3_031_000;
+
+/// `path` with its folder's links followed, and its own name as it is. A
+/// home folder, or the data folder in it, may well be a link to another
+/// disk; the database file itself is never opened through one, and that is
+/// all SQLite is then asked to refuse (it refuses a link anywhere in what
+/// it is given). The answer is a whole path from the root, so it cannot be
+/// read as anything but a file's name.
+fn resolved(path: &Path) -> Result<std::path::PathBuf> {
+    let name = path.file_name().ok_or_else(|| Error::ours("a database needs a file's name"))?;
+    let folder = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    match folder.canonicalize() {
+        Ok(folder) => Ok(folder.join(name)),
+        Err(e) => Err(Error { code: 14, message: format!("{}: {e}", folder.display()) }),
+    }
+}
+
+/// An empty file for its owner alone at `path`, unless something is there.
+fn make_private(path: &Path) -> Result<()> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(Error { code: 14, message: format!("{}: {e}", path.display()) }),
+    }
+}
+
 /// How long a statement waits for another connection that is writing.
 const WAIT_MS: c_int = 5000;
 
@@ -168,16 +199,13 @@ impl Db {
     /// writing: private to its owner, logged ahead and flushed at each
     /// commit.
     pub fn open(path: &Path) -> Result<Db> {
+        let path = &resolved(path)?;
         // Made here first, so that it is never anyone else's to read: SQLite
         // would make it by the process's umask, and gives its log and
         // shared-memory files the database's own permissions.
         // Only if it is not there: making it this way follows no link, and
         // one that is there is SQLite's to open (which follows none either).
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(Error { code: 14, message: format!("{}: {e}", path.display()) }),
-        }
+        make_private(path)?;
         let db = Db::raw_open(path.as_os_str().as_bytes(), ffi::OPEN_READWRITE | ffi::OPEN_NOFOLLOW)?;
         db.settle()?;
         // WAL: readers are not held by a writer, and a commit is one
@@ -193,6 +221,7 @@ impl Db {
 
     /// The database in this file for reading only; it must be there.
     pub fn open_read_only(path: &Path) -> Result<Db> {
+        let path = &resolved(path)?;
         let db = Db::raw_open(path.as_os_str().as_bytes(), ffi::OPEN_READONLY | ffi::OPEN_NOFOLLOW)?;
         db.settle()?;
         Ok(db)
@@ -208,6 +237,13 @@ impl Db {
 
     fn raw_open(name: &[u8], flags: c_int) -> Result<Db> {
         let name = CString::new(name).map_err(|_| Error::ours("a file name with a zero byte in it"))?;
+        // Older than this, the flag that keeps a link from being followed is
+        // taken and ignored. Built without threads, the library has no
+        // mutexes, and a connection could not be handed to another thread.
+        // SAFETY: takes nothing.
+        if version() < OLDEST || unsafe { ffi::sqlite3_threadsafe() } == 0 {
+            return Err(Error::ours("the system's SQLite is too old, or was built without threads"));
+        }
         let mut raw = std::ptr::null_mut();
         // SAFETY: a NUL-terminated name, a place for the connection, flags
         // from sqlite3.h and the default file system layer.
@@ -275,7 +311,16 @@ impl Db {
             return Err(self.error(code));
         }
         // Owned from here, so that every way out below finalizes it.
-        let mut statement = Statement { raw, db: self, columns: 0, on_row: false, _not_send: PhantomData };
+        let mut statement = Statement {
+            raw,
+            db: self,
+            columns: 0,
+            on_row: false,
+            bound: false,
+            params: 0,
+            done: false,
+            _not_send: PhantomData,
+        };
         if raw.is_null() {
             return Err(Error::ours("no statement in the SQL"));
         }
@@ -283,18 +328,24 @@ impl Db {
         if !sql.as_bytes().get(read..).unwrap_or_default().iter().all(|b| b.is_ascii_whitespace() || *b == b';') {
             return Err(Error::ours("more than one statement in the SQL"));
         }
-        // SAFETY: a live statement.
+        // SAFETY (both): a live statement.
         statement.columns = unsafe { ffi::sqlite3_column_count(raw) };
+        statement.params = unsafe { ffi::sqlite3_bind_parameter_count(raw) };
         Ok(statement)
     }
 
     /// A statement run once with these values, for a change that gives no
-    /// rows: how many rows it changed.
+    /// rows: how many rows were changed while it ran. That is its own, and
+    /// with them those of triggers it set off and of rows a reference took
+    /// along; a statement that changes no rows (CREATE TABLE) gives 0.
     pub fn run(&self, sql: &str, values: &[Value]) -> Result<usize> {
         let mut s = self.prepare(sql)?;
         s.bind(values)?;
+        // SAFETY (both): a live connection.
+        let before = unsafe { ffi::sqlite3_total_changes(self.raw) };
         while s.step()? {}
-        Ok(self.changes())
+        let after = unsafe { ffi::sqlite3_total_changes(self.raw) };
+        Ok(after.wrapping_sub(before).max(0) as usize)
     }
 
     /// The first column of the first row, as a number: None when there is
@@ -323,7 +374,9 @@ impl Db {
         unsafe { ffi::sqlite3_last_insert_rowid(self.raw) }
     }
 
-    /// Rows changed by the last statement that changed any.
+    /// Rows changed by the last INSERT, UPDATE or DELETE that ran: not reset
+    /// by a statement of another kind after it ([`Db::run`] gives a
+    /// statement's own count).
     pub fn changes(&self) -> usize {
         // SAFETY: a live connection.
         unsafe { ffi::sqlite3_changes(self.raw) }.max(0) as usize
@@ -370,10 +423,41 @@ impl Db {
         }
     }
 
-    /// Moves the log's contents into the database file and empties the log:
-    /// before a copy is taken of the files, and when a store is closed.
+    /// Moves the log's contents into the database file and empties the log,
+    /// at a clean end. While another connection is reading or writing it
+    /// cannot be done, and that is an error ([`Error::is_busy`]): the log
+    /// then still holds what the file lacks.
+    ///
+    /// Not a way to make the files safe to copy: use [`Db::copy_to`]. A
+    /// program that copies a database it has open, by hand, also drops
+    /// SQLite's locks on it when its own copy of the file is closed.
     pub fn fold_log(&self) -> Result<()> {
-        self.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        // The answer is a row (busy, pages in the log, pages moved), not an
+        // error, when it could not be done.
+        let mut s = self.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        if s.step()? && s.int(0) != Some(0) {
+            return Err(Error { code: 5, message: "the log could not be folded in: the database is in use".into() });
+        }
+        Ok(())
+    }
+
+    /// A whole, sound copy of the database as it is now, in a new file for
+    /// its owner alone: for a backup. Made by SQLite itself, so it is right
+    /// while this and other connections go on working; nothing may be at
+    /// `to` yet. Not inside a transaction.
+    pub fn copy_to(&self, to: &Path) -> Result<()> {
+        let to = resolved(to)?;
+        // Made here and empty, which SQLite takes: it would make it by the
+        // process's umask. Anything already there is an error.
+        if let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to) {
+            return Err(Error { code: 14, message: format!("{}: {e}", to.display()) });
+        }
+        let name = to.to_str().ok_or_else(|| Error::ours("a file name that is not text"))?;
+        let done = self.run("VACUUM INTO ?", &[name.into()]).map(drop);
+        if done.is_err() {
+            let _ = std::fs::remove_file(&to);
+        }
+        done
     }
 }
 
@@ -396,6 +480,12 @@ pub struct Statement<'db> {
     columns: c_int,
     /// The last step gave a row, which the column readers may read.
     on_row: bool,
+    /// How many question marks it has.
+    params: c_int,
+    /// Every one of them has its value.
+    bound: bool,
+    /// It ran to its end, or to an error, since its values were bound.
+    done: bool,
     _not_send: PhantomData<*mut ()>,
 }
 
@@ -412,13 +502,16 @@ impl<'db> Statement<'db> {
     /// order: as many as it has.
     pub fn bind(&mut self, values: &[Value]) -> Result<()> {
         self.on_row = false;
+        // Until every value is in: one that failed halfway is not stepped
+        // with nulls where the rest should be.
+        self.bound = false;
         // SAFETY (the block): a live statement; each bind is given a place
         // from 1 to the count checked here, and its data with its length,
         // which SQLite copies before the call returns (TRANSIENT).
         unsafe {
             ffi::sqlite3_reset(self.raw);
             ffi::sqlite3_clear_bindings(self.raw);
-            if ffi::sqlite3_bind_parameter_count(self.raw) as usize != values.len() {
+            if self.params as usize != values.len() {
                 return Err(Error::ours("not as many values as the statement has question marks"));
             }
             for (i, v) in values.iter().enumerate() {
@@ -446,26 +539,35 @@ impl<'db> Statement<'db> {
                 }
             }
         }
+        self.bound = true;
+        self.done = false;
         Ok(())
     }
 
     /// The next row: true when there is one to read, false at the end. A
-    /// statement that changes things is done when this says false.
+    /// statement that changes things is done when this says false. After
+    /// the end, or an error, it says false until [`Statement::bind`] makes
+    /// it ready again: SQLite itself would run the statement once more. One
+    /// with question marks is an error to step before its values are bound.
     pub fn step(&mut self) -> Result<bool> {
+        if self.params > 0 && !self.bound {
+            self.on_row = false;
+            return Err(Error::ours("a statement stepped before its values were bound"));
+        }
+        if self.done {
+            return Ok(false);
+        }
         // SAFETY: a live statement.
         let code = unsafe { ffi::sqlite3_step(self.raw) };
         self.on_row = code == ffi::ROW;
-        match code {
-            ffi::ROW => Ok(true),
-            ffi::DONE => Ok(false),
-            _ => {
-                let e = self.db.error(code);
-                // SAFETY: a live statement; reset so that it holds no lock
-                // on after its failure.
-                unsafe { ffi::sqlite3_reset(self.raw) };
-                Err(e)
-            }
+        if code == ffi::ROW {
+            return Ok(true);
         }
+        let ended = if code == ffi::DONE { Ok(false) } else { Err(self.db.error(code)) };
+        self.done = true;
+        // SAFETY: a live statement; reset so that it holds no lock on.
+        unsafe { ffi::sqlite3_reset(self.raw) };
+        ended
     }
 
     /// The kind of value in a column of the current row; None when there is

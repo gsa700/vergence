@@ -1,5 +1,5 @@
 //! The SQLite calls used, declared by hand (no bindings crate). Signatures
-//! from sqlite3.h, version 3.35 and later; the library is the system's.
+//! from sqlite3.h, version 3.31 and later (lib.rs refuses an older one); the library is the system's.
 
 use std::ffi::{c_char, c_double, c_int, c_void};
 
@@ -23,7 +23,8 @@ pub const OPEN_CREATE: c_int = 0x4;
 pub const OPEN_MEMORY: c_int = 0x80;
 /// Calls on one connection from several threads wait for each other.
 pub const OPEN_FULLMUTEX: c_int = 0x10000;
-/// A name is a file's name, never a URI with options in it.
+/// The file is not opened through a link. From 3.31; an older library
+/// would take the flag and do nothing.
 pub const OPEN_NOFOLLOW: c_int = 0x0100_0000;
 
 pub const INTEGER: c_int = 1;
@@ -59,6 +60,8 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn sqlite3_last_insert_rowid(db: *mut Sqlite3) -> i64;
     pub fn sqlite3_changes(db: *mut Sqlite3) -> c_int;
+    pub fn sqlite3_total_changes(db: *mut Sqlite3) -> c_int;
+    pub fn sqlite3_threadsafe() -> c_int;
     pub fn sqlite3_get_autocommit(db: *mut Sqlite3) -> c_int;
     pub fn sqlite3_compileoption_used(name: *const c_char) -> c_int;
     pub fn sqlite3_libversion_number() -> c_int;

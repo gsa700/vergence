@@ -295,10 +295,121 @@ fn the_log_is_folded_in() {
     assert!(std::fs::metadata(s.file("a.db-wal")).unwrap().len() > 0);
     db.fold_log().unwrap();
     assert_eq!(std::fs::metadata(s.file("a.db-wal")).unwrap().len(), 0);
-    // The file alone now holds everything.
+
+    // With another connection standing on a row it cannot be done, and
+    // says so: the log still holds what the file lacks.
+    db.run("INSERT INTO t VALUES (2)", &[]).unwrap();
+    let other = Db::open(&path).unwrap();
+    let mut reading = other.prepare("SELECT n FROM t").unwrap();
+    assert!(reading.step().unwrap());
+    db.wait_for(Duration::from_millis(50));
+    db.run("INSERT INTO t VALUES (3)", &[]).unwrap();
+    assert!(db.fold_log().unwrap_err().is_busy());
+    assert!(std::fs::metadata(s.file("a.db-wal")).unwrap().len() > 0);
+    drop(reading);
+    db.fold_log().unwrap();
+    assert_eq!(std::fs::metadata(s.file("a.db-wal")).unwrap().len(), 0);
+}
+
+#[test]
+fn a_copy_made_while_the_database_is_in_use() {
+    let s = Scratch::new("copy");
+    let path = s.file("a.db");
+    let db = Db::open(&path).unwrap();
+    db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)").unwrap();
+    let other = Db::open(&path).unwrap();
+    let mut reading = other.prepare("SELECT n FROM t").unwrap();
+    assert!(reading.step().unwrap());
     let copy = s.file("copy.db");
-    std::fs::copy(&path, &copy).unwrap();
-    assert_eq!(Db::open_read_only(&copy).unwrap().one_int("SELECT n FROM t", &[]).unwrap(), Some(1));
+    db.copy_to(&copy).unwrap();
+    assert_eq!(mode(&copy), 0o600);
+    let back = Db::open_read_only(&copy).unwrap();
+    assert!(back.is_whole().unwrap());
+    assert_eq!(back.one_int("SELECT count(*) FROM t", &[]).unwrap(), Some(2));
+    // Never over something that is there; and the first copy is as it was.
+    assert!(db.copy_to(&copy).is_err());
+    assert_eq!(back.one_int("SELECT count(*) FROM t", &[]).unwrap(), Some(2));
+    // The locks still hold after it: a second writer waits, then is told.
+    other.wait_for(Duration::from_millis(50));
+    drop(reading);
+    db.exec("BEGIN IMMEDIATE").unwrap();
+    assert!(other.run("INSERT INTO t VALUES (3)", &[]).unwrap_err().is_busy());
+    db.exec("COMMIT").unwrap();
+}
+
+#[test]
+fn a_statement_runs_once_for_each_bind() {
+    let db = Db::in_memory().unwrap();
+    db.exec("CREATE TABLE t (n INTEGER UNIQUE)").unwrap();
+    let count = || db.one_int("SELECT count(*) FROM t", &[]).unwrap().unwrap();
+    // Stepped past its end: nothing more, where SQLite would run it again.
+    let mut put = db.prepare("INSERT INTO t VALUES (?)").unwrap();
+    assert!(put.step().is_err(), "never bound");
+    assert_eq!(count(), 0);
+    put.bind(&[1.into()]).unwrap();
+    assert!(!put.step().unwrap());
+    assert!(!put.step().unwrap() && !put.step().unwrap());
+    assert_eq!(count(), 1);
+    // A bind that failed leaves nothing to step with.
+    assert!(put.bind(&[]).is_err());
+    assert!(put.step().is_err());
+    assert_eq!(count(), 1);
+    // After an error likewise, until it is bound again.
+    put.bind(&[1.into()]).unwrap();
+    assert!(put.step().unwrap_err().is_refused());
+    assert!(!put.step().unwrap());
+    put.bind(&[2.into()]).unwrap();
+    assert!(!put.step().unwrap());
+    assert_eq!(count(), 2);
+    // One without question marks runs once, and again when asked to.
+    let mut all = db.prepare("INSERT INTO t SELECT max(n) + 1 FROM t").unwrap();
+    assert!(!all.step().unwrap() && !all.step().unwrap());
+    assert_eq!(count(), 3);
+    all.bind(&[]).unwrap();
+    assert!(!all.step().unwrap());
+    assert_eq!(count(), 4);
+    let mut ask = db.prepare("SELECT n FROM t ORDER BY n").unwrap();
+    let mut rows = 0;
+    while ask.step().unwrap() {
+        rows += 1;
+    }
+    assert_eq!((rows, ask.step().unwrap(), ask.int(0)), (4, false, None));
+}
+
+#[test]
+fn a_statements_own_count() {
+    let db = Db::in_memory().unwrap();
+    db.exec("CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (a INTEGER REFERENCES a(id) ON DELETE CASCADE)")
+        .unwrap();
+    assert_eq!(db.run("INSERT INTO a VALUES (1), (2), (3)", &[]).unwrap(), 3);
+    assert_eq!(db.run("CREATE TABLE c (x)", &[]).unwrap(), 0);
+    assert_eq!(db.run("UPDATE a SET id = id WHERE id > ?", &[100.into()]).unwrap(), 0);
+    assert_eq!(db.run("INSERT INTO b VALUES (1), (1)", &[]).unwrap(), 2);
+    // The rows a reference took along are counted with its own.
+    assert_eq!(db.run("DELETE FROM a WHERE id = ?", &[1.into()]).unwrap(), 3);
+}
+
+#[test]
+fn a_folder_reached_through_a_link() {
+    let s = Scratch::new("folder-link");
+    std::fs::create_dir(s.file("real")).unwrap();
+    std::os::unix::fs::symlink(s.file("real"), s.file("home")).unwrap();
+    let path = s.file("home").join("a.db");
+    let db = Db::open(&path).unwrap();
+    db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)").unwrap();
+    assert_eq!(mode(&s.file("real/a.db")), 0o600);
+    assert_eq!(Db::open_read_only(&path).unwrap().one_int("SELECT n FROM t", &[]).unwrap(), Some(1));
+    db.copy_to(&s.file("home").join("copy.db")).unwrap();
+    assert!(s.file("real/copy.db").exists());
+    // The file's own name is still never followed, and a refused open
+    // leaves nothing behind.
+    std::os::unix::fs::symlink(s.file("real/a.db"), s.file("home").join("link.db")).unwrap();
+    assert!(Db::open(&s.file("home").join("link.db")).is_err());
+    assert!(Db::open(&s.file("nowhere").join("a.db")).unwrap_err().is_io());
+    assert!(!s.file("nowhere").exists());
+    assert!(Db::open(Path::new("/")).is_err());
+    // A name alone is a file in the folder the program stands in.
+    assert!(resolved(Path::new("a.db")).unwrap().is_absolute());
 }
 
 #[test]
@@ -316,8 +427,7 @@ fn a_connection_moves_to_another_thread() {
 
 #[test]
 fn the_systems_sqlite() {
-    // 3.35: the oldest with everything declared in ffi.rs as used here.
-    assert!(version() >= 3_035_000, "{}", version());
+    assert!(version() >= OLDEST, "{}", version());
     if has_full_text_search() {
         let db = Db::in_memory().unwrap();
         db.exec("CREATE VIRTUAL TABLE f USING fts5(body)").unwrap();
