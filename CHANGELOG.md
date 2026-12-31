@@ -4,6 +4,7 @@ What changed in each release of Vergence, newest first. Between releases the lab
 
 ## Next
 
+- **A Welcome window** opens with the live image: the time zone, the keyboard with a field to try it in, and Wi-Fi, each on the page Settings has for it. An installed system does not open it.
 - **exFAT disks made by Disks pass an older fsck.exfat** (exfatprogs 1.2.9, Debian 13's): it called their table of capital letters damaged, by a fault of its own with one of full size. The table is written compressed now, as other systems write theirs. The disks were sound.
 - **Search boxes are not spell checked**, in any app: a name or part of a word was underlined in red.
 - **The keyboard layout can be chosen**: Settings, Keyboard, Layout, from 47 layouts with Latin letters. The session, the login screen and the text consoles use the same one. A session kept to US before, whatever the login screen had.

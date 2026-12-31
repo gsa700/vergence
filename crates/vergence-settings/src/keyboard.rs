@@ -47,7 +47,7 @@ fn chosen_layout() -> Option<&'static Choice> {
 }
 
 /// The computer's layout in words; one set by hand that is not offered, as its files say it.
-fn layout_name() -> String {
+pub(crate) fn layout_name() -> String {
     match chosen_layout() {
         Some(c) => c.name.into(),
         None => {
@@ -226,14 +226,7 @@ impl App {
 
     /// The keyboard layouts: a search, and a click chooses.
     pub(crate) fn layouts_page(&self) -> Element<Message> {
-        let back = row(vec![
-            button(label("\u{2039} Keyboard").size(12.0))
-                .padding(Padding::hv(4.0, 12.0))
-                .on_press(Message::Go(Page::Keyboard))
-                .name("Back to Keyboard"),
-            space().width(Length::FILL),
-        ])
-        .width(Length::FILL);
+        let back = self.back_row("Keyboard", Page::Keyboard);
         let mut items = vec![
             back,
             field(&self.layout_search, Message::LayoutSearch)
@@ -265,7 +258,11 @@ impl App {
         }
         self.page_layout(
             "Keyboard layout",
-            &format!("Set to {} now. Try a new one in the Test field on the Keyboard page.", layout_name()),
+            &format!(
+                "Set to {} now. Try a new one in the {}.",
+                layout_name(),
+                if self.welcome { "field on the page before" } else { "Test field on the Keyboard page" }
+            ),
             items,
         )
     }
@@ -293,14 +290,7 @@ impl App {
             .find(|(_, k)| *k == keyboard_text(&self.desktop, "compose"))
             .filter(|(_, k)| *k != "none")
             .map(|(n, _)| n.to_string());
-        let back = row(vec![
-            button(label("\u{2039} Keyboard").size(12.0))
-                .padding(Padding::hv(4.0, 12.0))
-                .on_press(Message::Go(Page::Keyboard))
-                .name("Back to Keyboard"),
-            space().width(Length::FILL),
-        ])
-        .width(Length::FILL);
+        let back = self.back_row("Keyboard", Page::Keyboard);
         let how = match &key {
             Some(k) => format!("Press {k}, let go, then the keys shown: the character is typed. Click one to copy it."),
             None => "Choose a Compose key on the Keyboard page to type these. Click one to copy it.".to_string(),
@@ -381,7 +371,11 @@ impl App {
                     self.open(Page::Keyboard);
                 }
                 // Before a password is typed blind with it.
-                self.status = "Done. Try the new layout in the Test field, your password's letters too.".into();
+                self.status = if self.welcome {
+                    "Done. Try the new layout in the field beside its name.".into()
+                } else {
+                    "Done. Try the new layout in the Test field, your password's letters too.".into()
+                };
             }
             Message::LayoutSet(Err(why)) => self.status = format!("Not changed: {why}."),
             Message::ComposeCopy(text) => self.compose_copied = Some(text),

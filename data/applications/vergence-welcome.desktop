@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome
+Comment=Time zone, keyboard and Wi-Fi, in a live session
+Exec=vergence-settings --welcome
+Icon=vergence-settings
+Terminal=false
+NoDisplay=true
+StartupWMClass=vergence-welcome
+OnlyShowIn=Vergence;

@@ -123,7 +123,7 @@ fn screen_text(o: &OutputInfo) -> String {
 /// The Vergence mark (the project's logo): a V of one stroke with round ends and
 /// a round point, and a focal dot below it, on a 64 grid, `size` across. Its
 /// colors follow light or dark as the masters' two versions do.
-fn logo_mark<M: 'static>(size: f32) -> Element<M> {
+pub(crate) fn logo_mark<M: 'static>(size: f32) -> Element<M> {
     drawing(move |scene: &mut Scene, _: &mut Fonts, r: Rect, theme: &Theme| {
         let k = size / 64.0;
         let (x, y) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);

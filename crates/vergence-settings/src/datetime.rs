@@ -114,14 +114,7 @@ impl App {
 
     /// The time zones, by city: a search, and a click chooses.
     pub fn zones_page(&self) -> Element<Message> {
-        let back = row(vec![
-            button(label("\u{2039} Date & Time").size(12.0))
-                .padding(Padding::hv(4.0, 12.0))
-                .on_press(Message::Go(Page::DateTime))
-                .name("Back to Date & Time"),
-            space().width(Length::FILL),
-        ])
-        .width(Length::FILL);
+        let back = self.back_row("Date & Time", Page::DateTime);
         let current = zone::current();
         let all = self.zones.clone().unwrap_or_default();
         let found: Vec<zone::Zone> = all.iter().filter(|z| z.matches(&self.zone_search)).cloned().collect();

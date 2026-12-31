@@ -303,6 +303,28 @@ impl App {
         self.wifi.all = ifaces::list().unwrap_or_default();
     }
 
+    /// The network joined now, if any.
+    pub fn wifi_connected(&self) -> Option<&str> {
+        let s = &self.wifi.status;
+        s.connected().then(|| s.ssid.as_deref().unwrap_or(""))
+    }
+
+    /// Wi-Fi in a few words, for the Welcome window.
+    pub fn wifi_words(&self) -> String {
+        if let Some((what, _)) = &self.wifi.problem {
+            return what.clone();
+        }
+        if let Some(name) = self.wifi_connected() {
+            return format!("Connected to {name}");
+        }
+        match (self.wifi_wanted(), self.wifi.cable) {
+            (false, true) => "Off: a network cable is connected",
+            (false, false) => "Off",
+            _ => "Not connected",
+        }
+        .into()
+    }
+
     fn wifi_setting(&self) -> usize {
         let w = self.desktop.get("network").and_then(|n| n.get("wifi")).and_then(|v| v.as_str()).unwrap_or("auto");
         WIFI_WORDS.iter().position(|x| *x == w.trim().to_ascii_lowercase()).unwrap_or(2)
@@ -397,7 +419,7 @@ impl App {
                 self.wifi_read();
             }
             WifiMsg::Tick => {
-                if !matches!(self.page, Page::WiFi | Page::Network) {
+                if !matches!(self.page, Page::WiFi | Page::Network | Page::Welcome) {
                     self.read_interfaces();
                 }
                 if self.page == Page::Network {
@@ -615,6 +637,9 @@ impl App {
         let w = &self.wifi;
         let about = "Wireless networks: which one this computer uses, and when Wi-Fi is on.";
         let mut items = Vec::new();
+        if self.welcome {
+            items.push(self.back_row("Welcome", Page::Welcome));
+        }
         let names: Vec<String> = WIFI_NAMES.iter().map(|s| s.to_string()).collect();
         let setting_row = setting(
             "Wi-Fi",

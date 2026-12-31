@@ -62,6 +62,7 @@ mod apps;
 use apps::AppsMsg;
 mod defaults;
 use defaults::DefaultsMsg;
+mod welcome;
 mod wifi;
 mod winbar;
 
@@ -179,6 +180,8 @@ enum Page {
     ComposeSequences,
     /// Keyboard's other sub-page: the layouts to choose from.
     KeyboardLayouts,
+    /// The Welcome window's first page (welcome.rs); not in Settings.
+    Welcome,
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +207,8 @@ enum Message {
     /// desktop.toml changed under the app (its own settings window wrote it).
     Reread,
     Go(Page),
+    /// Welcome's own button: its window closes.
+    TryVergence,
     /// About: the summary to the clipboard; System Monitor.
     CopySummary,
     OpenHardware,
@@ -417,6 +422,8 @@ impl Mail {
 }
 
 struct App {
+    /// This is the Welcome window (welcome.rs), not Settings.
+    welcome: bool,
     /// The strip under the server's frosted bar (Theme::top), for the pages' layout.
     top: std::cell::Cell<f32>,
     /// What is typed in the sidebar's search field (settings milestone 1).
@@ -623,6 +630,7 @@ impl App {
         let (tx, inbox) = channel();
         let mail = Mail { tx, waker: Arc::new(OnceLock::new()) };
         let mut app = App {
+            welcome: false,
             page: Page::Appearance,
             top: std::cell::Cell::new(0.0),
             search: String::new(),
@@ -910,6 +918,9 @@ impl App {
     /// Writes where the app is, if it changed: at once for a new page, at
     /// most once a second while it is only scrolled.
     fn keep_place(&mut self) {
+        if self.welcome {
+            return;
+        }
         let now = self.kept_now(None);
         let due = match &self.kept_written {
             None => true,
@@ -947,6 +958,7 @@ impl App {
     }
 
     fn open(&mut self, p: Page) {
+        let p = self.back_page(p);
         self.page = p;
         self.reread();
         // Whether there is a Bluetooth radio, looked at again at each change of
@@ -963,7 +975,7 @@ impl App {
         if p == Page::ComposeSequences && self.compose.is_none() {
             self.compose = Some(std::rc::Rc::new(compose::load()));
         }
-        if matches!(p, Page::WiFi | Page::Network) {
+        if matches!(p, Page::WiFi | Page::Network | Page::Welcome) {
             self.wifi_read();
         }
         if p == Page::Bluetooth {
@@ -1026,7 +1038,7 @@ impl App {
                 self.open(p)
             }
             // Copied in update, which has the window.
-            Message::CopySummary => {}
+            Message::CopySummary | Message::TryVergence => {}
             Message::Said(words) => self.status = words,
             Message::OpenHardware => {
                 if let Err(e) = std::process::Command::new("vergence-hw").spawn() {
@@ -1286,11 +1298,12 @@ impl Program for App {
             Page::Screen(i) => self.outputs.get(i).map(screen_label).unwrap_or_else(|| "Screens".into()),
             Page::Wallpaper(_) => "Wallpaper".into(),
             Page::About | Page::LicenseText | Page::Notices => "About".into(),
+            Page::Welcome => "Welcome to Vergence".into(),
         }
     }
 
     fn app_id(&self) -> String {
-        "vergence-settings".into()
+        if self.welcome { "vergence-welcome" } else { "vergence-settings" }.into()
     }
 
     fn theme(&self) -> Theme {
@@ -1379,7 +1392,11 @@ impl Program for App {
             Page::About => self.about(),
             Page::LicenseText => self.license_page(),
             Page::Notices => self.notices_page(),
+            Page::Welcome => self.welcome_page(),
         };
+        if self.welcome {
+            return page.width(Length::FILL).height(Length::FILL);
+        }
         row(vec![self.sidebar().color(t.sidebar), vrule().color(t.line), page.width(Length::FILL).height(Length::FILL)])
             .width(Length::FILL)
             .height(Length::FILL)
@@ -1389,6 +1406,9 @@ impl Program for App {
     /// its content runs up under the server's
     /// frosted bar, 760 x 480 to 1100 wide, no maximize.
     fn style(&self) -> vergence_ui::Style {
+        if self.welcome {
+            return vergence_ui::Style { min: (480.0, 360.0), max: (760.0, 0.0), ..Default::default() };
+        }
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Sidebar,
             min: (760.0, 480.0),
@@ -1398,14 +1418,14 @@ impl Program for App {
     }
 
     fn under_bar(&self) -> bool {
-        true
+        !self.welcome
     }
 
     /// No buttons and no title in the bar over the page, since the page shows
     /// its own name; the bar still starts where the sidebar ends
     /// (settings milestone 1).
     fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
-        Some(vergence_widgets::BarRow::title().from(SIDEBAR_W + 1.0))
+        (!self.welcome).then(|| vergence_widgets::BarRow::title().from(SIDEBAR_W + 1.0))
     }
 
     fn scroll_to(&mut self) -> Vec<(String, f32)> {
@@ -1422,6 +1442,9 @@ impl Program for App {
 
     fn session_ending(&mut self) {
         self.ending = Some(std::time::Instant::now());
+        if self.welcome {
+            return;
+        }
         // Where it is, as it is: no "closed", so the next session opens here.
         let now = self.kept_now(None);
         keep::save(&now);
@@ -1429,7 +1452,7 @@ impl Program for App {
     }
 
     fn closed(&mut self) {
-        if vergence_widgets::session::ending(self.ending) {
+        if self.welcome || vergence_widgets::session::ending(self.ending) {
             return;
         }
         // Closed by the user: kept for a while in this session (keep.rs).
@@ -1438,6 +1461,9 @@ impl Program for App {
 
     fn update(&mut self, m: Message, window: &mut Window) {
         let was = self.page;
+        if matches!(m, Message::TryVergence) {
+            return window.close();
+        }
         if matches!(m, Message::KeepMode(_)) {
             window.cancel_timer(modes::REVERT_TIMER);
         }
@@ -1523,6 +1549,9 @@ impl Program for App {
     /// (Ctrl+, as every app's); Find goes to the sidebar's search.
     fn commands(&self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
         use vergence_ui::{AppCommand as C, Role};
+        if self.welcome {
+            return Some((false, vec![C::role(2, Role::CloseWindow)]));
+        }
         Some((false, vec![C::role(1, Role::Settings), C::role(3, Role::Find), C::role(2, Role::CloseWindow)]))
     }
 
@@ -1662,7 +1691,8 @@ fn main() -> std::io::Result<()> {
     // Only one at a time: one is running already, so it turns to what this
     // start asks for and comes forward (single.rs).
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if single::hand_over(&args) {
+    let welcome = args.iter().any(|a| a == "--welcome");
+    if !welcome && single::hand_over(&args) {
         return Ok(());
     }
     let mut app = App::new();
@@ -1670,6 +1700,11 @@ fn main() -> std::io::Result<()> {
     app.battery.power = vergence_power::power();
     // Whether there is Wi-Fi, for the sidebar.
     app.read_interfaces();
+    if welcome {
+        app.welcome = true;
+        app.open(Page::Welcome);
+        return vergence_widgets::run(app, (640, 500));
+    }
     // Where the last run was, unless this start asks for a page (keep.rs).
     if !args.iter().any(|a| a == "--page" || a == "--app")
         && let Some(k) = keep::load()
