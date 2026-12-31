@@ -3,20 +3,21 @@
 
 use std::path::Path;
 
-/// What the image has for the live session alone, taken away from the copy.
-/// The two machine numbers are made anew at the first start: the image's would
-/// be the same on every computer.
-pub const ONLY_LIVE: [&str; 9] = [
+/// What the image has for the live session alone, taken away from the copy; the
+/// last three are then written anew (steps.rs), being this computer's own.
+pub const ONLY_LIVE: [&str; 10] = [
     "var/lib/vdm/autologin",
     "etc/vergence/desktop.toml",
     "etc/vergence/live-image",
     "etc/skel/Desktop/About This Live Session.txt",
     "etc/skel/.config/autostart/vergence-welcome.desktop",
     "etc/machine-id",
-    "var/lib/dbus/machine-id",
     "var/lib/random-seed",
     "etc/hostname",
+    "etc/issue",
+    "var/lib/dbus/machine-id",
 ];
+const ANEW: [&str; 3] = ["etc/hostname", "etc/issue", "var/lib/dbus/machine-id"];
 
 /// What must not be there at all: made by the live start, or in a lab's image.
 const NEVER: [&str; 8] = [
@@ -39,7 +40,7 @@ pub fn over(root: &Path, user: &str, networks: bool) -> Vec<String> {
     wrong.extend(
         ONLY_LIVE
             .iter()
-            .filter(|p| **p != "etc/hostname" && !NEVER.contains(p) && there(p))
+            .filter(|p| !ANEW.contains(p) && !NEVER.contains(p) && there(p))
             .map(|p| format!("{p} is still there")),
     );
     if let Ok(keys) = std::fs::read_dir(root.join("etc/ssh")) {
@@ -69,6 +70,12 @@ pub fn over(root: &Path, user: &str, networks: bool) -> Vec<String> {
     let root_accounts = accounts.lines().filter(|l| l.split(':').nth(2) == Some("0")).count();
     if root_accounts != 1 {
         wrong.push(format!("{root_accounts} accounts are root"));
+    }
+    if read("var/lib/dbus/machine-id").trim().len() != 32 {
+        wrong.push("the computer has no number of its own".into());
+    }
+    if read("etc/issue").contains("anon") {
+        wrong.push("the live session's greeting is there".into());
     }
     if accounts.lines().any(|l| l.starts_with("anon:")) {
         wrong.push("the live session's account is there".into());
@@ -112,12 +119,13 @@ mod tests {
         let passwd = "root:x:0:0:root:/root:/bin/bash\nada:x:1000:1000::/home/ada:/bin/zsh\n";
         put("etc/passwd", passwd);
         put("etc/shadow", &shadow);
+        put("var/lib/dbus/machine-id", &"a".repeat(32));
         let big = "x".repeat(1_000_001);
         put("boot/vmlinuz-6.18", &big);
         put("boot/initramfs-6.18.img", &big);
         assert_eq!(over(&d, "ada", false), Vec::<String>::new());
 
-        for p in NEVER.iter().chain(&ONLY_LIVE).filter(|p| **p != "etc/hostname") {
+        for p in NEVER.iter().chain(&ONLY_LIVE).filter(|p| !ANEW.contains(p)) {
             put(p, "x");
             assert!(!over(&d, "ada", false).is_empty(), "{p}");
             std::fs::remove_file(d.join(p)).unwrap();
@@ -128,6 +136,8 @@ mod tests {
             ("etc/shadow", "root:!x:1::::::\nada:!:1::::::\n".into()),
             ("etc/passwd", format!("{passwd}toor:x:0:0::/:/bin/sh\n")),
             ("etc/passwd", format!("{passwd}anon:x:1001:1001::/:/bin/sh\n")),
+            ("etc/issue", "- anon:voidlinux".into()),
+            ("var/lib/dbus/machine-id", "".into()),
             ("etc/ssh/ssh_host_rsa_key", "x".into()),
             ("etc/wpa_supplicant/wpa_supplicant.conf", "network={\n}\n".into()),
             ("boot/initramfs-6.18.img", "cut".into()),

@@ -70,6 +70,9 @@ grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
 sed -i -e 's/NOPASSWD: ALL/ALL/' -e 's/return polkit.Result.YES;/return polkit.Result.NOT_HANDLED;/' "$adduser"
 grep -q 'ALL=(ALL:ALL) ALL"' "$adduser" && grep -q 'Result.NOT_HANDLED' "$adduser" && ! grep -qE 'NOPASSWD|Result.YES' "$adduser" \
     || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
+# Void makes D-Bus's number for a computer when D-Bus is installed, which was
+# here (postsetup.sh takes it out): each live session makes its own.
+printf '\nchroot ${NEWROOT} dbus-uuidgen --ensure=/var/lib/dbus/machine-id\n' >> "$adduser"
 # The installer reads the whole image once and compares, before it erases anything.
 sed -i 's|^    chmod 444 "$IMAGEDIR/LiveOS/squashfs.img"$|&\n    (cd "$IMAGEDIR/LiveOS" \&\& sha256sum squashfs.img > squashfs.img.sha256) \|\| die "No checksum"|' "$mk/mklive.sh"
 grep -q 'squashfs.img.sha256' "$mk/mklive.sh" || { echo "build.sh: void-mklive's mklive.sh is not as expected" >&2; exit 1; }
@@ -99,6 +102,8 @@ EOF
 # What the installer goes by (crates/vergence-install/src/source.rs).
 [ -n "$lab" ] && kind=lab || kind=release
 echo "kind=$kind" > "$inc/etc/vergence/live-image"
+# void-mklive's names its own installer, and a sudo that asks for nothing.
+printf 'Vergence, running from a USB stick, on Void Linux.\nAccount anon, password voidlinux.\n\n' > "$inc/etc/issue"
 cp "$here/start-up.conf" "$inc/etc/dracut.conf.d/10-vergence.conf"
 cp "$here/about.txt" "$inc/etc/skel/Desktop/About This Live Session.txt"
 echo 'source /usr/share/vergence/zshrc' > "$inc/etc/skel/.zshrc"

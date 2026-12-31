@@ -200,9 +200,8 @@ impl<'a> Install<'a> {
         self.begun = true;
         let failed = |e: vergence_diskfmt::Error| format!("the disk could not be written ({e})");
         layout::clear(&mut open.0, f.bytes, &f.parts).map_err(failed)?;
-        if open.discard(f.bytes) {
-            self.tools.note("the disk was told that it is empty");
-        }
+        let told = open.discard(f.bytes);
+        self.tools.note(&format!("the disk was told that {told} bytes of it are empty"));
         layout::write(&mut open.0, f.bytes, f.sector, self.plan.encrypt, &self.numbers).map_err(failed)?;
         open.read_again()?;
         drop(open);
@@ -240,8 +239,8 @@ impl<'a> Install<'a> {
         let (efi, boot, root) = (self.part(2)?, self.part(3)?, self.root()?);
         self.tools.together(vec![
             job("mkfs.vfat", ["-F", "32", "-n", "EFI", "-i", &self.numbers.efi, &efi]),
-            job("mkfs.ext4", ["-q", "-F", "-L", "boot", "-U", &self.numbers.boot, &boot]),
-            job("mkfs.btrfs", ["-q", "-f", "-L", FINISHED, "-U", &self.numbers.root, &root]),
+            job("mkfs.ext4", ["-q", "-F", "-E", "nodiscard", "-L", "boot", "-U", &self.numbers.boot, &boot]),
+            job("mkfs.btrfs", ["-q", "-f", "-K", "-L", FINISHED, "-U", &self.numbers.root, &root]),
         ])?;
         let new = self.new_system("");
         self.mount(texts::OPTIONS, &root, &new)?;
@@ -261,6 +260,16 @@ impl<'a> Install<'a> {
     fn copy(&mut self) -> Result<(), String> {
         let (from, to) = (self.image(""), self.new_system(""));
         let jobs = if self.tools.dry() { vec![vec!["usr".to_string()]] } else { shares(&from)? };
+        // The folders several copies are in: made before, or two would make
+        // one at the same moment and the slower one fail.
+        for shared in ["usr", "usr/lib"].iter().filter(|_| !self.tools.dry()) {
+            let mode = std::fs::metadata(from.join(shared)).map(|m| m.permissions());
+            mode.and_then(|mode| {
+                std::fs::create_dir(to.join(shared))?;
+                std::fs::set_permissions(to.join(shared), mode)
+            })
+            .map_err(|e| format!("/{shared} could not be made ({e})"))?;
+        }
         let jobs = jobs.into_iter().map(|names| {
             let args = ["-a", "--parents", "-t"].map(String::from).into_iter();
             let args = args.chain([to.to_string_lossy().into_owned(), "--".into()]).chain(names);
@@ -290,6 +299,10 @@ impl<'a> Install<'a> {
         let (n, encrypt) = (self.numbers.clone(), self.plan.encrypt);
         self.write("etc/fstab", &texts::fstab(&n), 0o644)?;
         self.write("etc/hostname", &format!("{}\n", self.plan.computer), 0o644)?;
+        self.write("etc/issue", texts::GREETING, 0o644)?;
+        // Void makes this when D-Bus is installed and never again, so nobody
+        // else would.
+        self.write("var/lib/dbus/machine-id", &format!("{}\n", n.machine), 0o644)?;
         self.write("etc/dracut.conf.d/10-vergence.conf", texts::START_UP, 0o644)?;
         self.write("etc/sudoers.d/wheel", texts::ADMINISTRATORS, 0o440)?;
         let given = std::fs::read_to_string(self.image("etc/default/grub")).unwrap_or_default();

@@ -327,13 +327,22 @@ impl Open {
         })
     }
 
-    /// Tells an SSD that nothing on it is needed any more. Many disks do not
-    /// know this; nothing depends on it.
-    pub fn discard(&self, bytes: u64) -> bool {
+    /// Tells an SSD that nothing on it is needed any more, for as much of it
+    /// as goes in a few seconds: a large disk can take minutes. Many disks do
+    /// not know this; nothing depends on it. How many bytes were told.
+    pub fn discard(&self, bytes: u64) -> u64 {
         use std::os::fd::AsRawFd;
-        let range = [0u64, bytes];
-        // SAFETY: reads two 64-bit numbers.
-        unsafe { ioctl(self.0.as_raw_fd(), asks::BLKDISCARD, range.as_ptr()) == 0 }
+        const PIECE: u64 = 8 << 30;
+        let (begun, mut at) = (std::time::Instant::now(), 0);
+        while at < bytes && begun.elapsed().as_secs() < 5 {
+            let range = [at, PIECE.min(bytes - at)];
+            // SAFETY: reads two 64-bit numbers.
+            if unsafe { ioctl(self.0.as_raw_fd(), asks::BLKDISCARD, range.as_ptr()) } != 0 {
+                break;
+            }
+            at += range[1];
+        }
+        at
     }
 
     /// Has the kernel read the new table.
@@ -362,8 +371,8 @@ impl Open {
         let _ = OpenOptions::new();
         Err("installing is not on this system yet".into())
     }
-    pub fn discard(&self, _: u64) -> bool {
-        false
+    pub fn discard(&self, _: u64) -> u64 {
+        0
     }
     pub fn read_again(&self) -> Result<(), String> {
         Err("installing is not on this system yet".into())

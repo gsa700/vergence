@@ -29,6 +29,9 @@ const BOOT: &str = "BC13C2FF-59E6-4262-A352-B275FD6F7172";
 const ROOT: &str = "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709";
 const LUKS: &str = "CA7D7CCB-63ED-4C53-861C-1742536059CC";
 
+/// Nine numbers of 16 bytes, and one of four.
+const RANDOM: usize = 9 * 16 + 4;
+
 /// The numbers of one install: none is used twice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numbers {
@@ -40,16 +43,18 @@ pub struct Numbers {
     pub root: String,
     /// The EFI partition's: eight hexadecimal digits.
     pub efi: String,
+    /// What D-Bus knows this computer by: 32 hexadecimal digits.
+    pub machine: String,
 }
 
 impl Numbers {
     pub fn new() -> std::io::Result<Numbers> {
-        let mut random = [0u8; 132];
+        let mut random = [0u8; RANDOM];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
         Ok(Numbers::from(random))
     }
 
-    fn from(random: [u8; 132]) -> Numbers {
+    fn from(random: [u8; RANDOM]) -> Numbers {
         let guid = |n: usize| {
             let mut g: [u8; 16] = std::array::from_fn(|i| random[n * 16 + i]);
             // A random one says so (RFC 9562, version 4).
@@ -64,7 +69,8 @@ impl Numbers {
             luks: guid(5),
             boot: guid(6),
             root: guid(7),
-            efi: random[128..].iter().map(|b| format!("{b:02X}")).collect(),
+            machine: guid(8).replace('-', ""),
+            efi: random[9 * 16..].iter().map(|b| format!("{b:02X}")).collect(),
         }
     }
 
@@ -171,9 +177,10 @@ pub(crate) mod tests {
     #[test]
     fn no_number_is_used_twice() {
         let n = numbers();
-        let all: BTreeSet<_> = n.parts.iter().chain([&n.disk, &n.luks, &n.boot, &n.root]).collect();
-        assert_eq!(all.len(), 8);
-        assert_eq!((n.efi.as_str(), n.efi_written().as_str()), ("80818283", "8081-8283"));
+        let all: BTreeSet<_> = n.parts.iter().chain([&n.disk, &n.luks, &n.boot, &n.root, &n.machine]).collect();
+        assert_eq!(all.len(), 9);
+        assert!(n.machine.len() == 32 && n.machine.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!((n.efi.as_str(), n.efi_written().as_str()), ("90919293", "9091-9293"));
         assert_ne!(Numbers::new().unwrap(), Numbers::new().unwrap());
     }
 

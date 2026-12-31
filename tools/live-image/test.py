@@ -62,7 +62,8 @@ class Machine:
         cmd += ["-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "4096",
                 "-drive", f"file={image},format=raw,if=none,id=stick,readonly=on", "-device", "qemu-xhci",
                 "-device", "usb-storage,drive=stick,bootindex=1", "-device", "usb-kbd", "-device", "usb-tablet",
-                "-drive", f"file={disk},format=raw,if=virtio,readonly=on",
+                "-drive", f"file={disk},format=raw,if=none,id=check,readonly=on",
+                "-device", "virtio-blk-pci,drive=check,serial=check",
                 "-audiodev", "none,id=a", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a",
                 "-nic", "user,model=virtio-net-pci", "-serial", f"file:{self.serial}",
                 "-monitor", f"unix:{self.sock},server,nowait"]
@@ -193,7 +194,7 @@ def run(m):
     first = welcome(m)
     m.told("sendkey ctrl-alt-f2")
     time.sleep(3)
-    for line, wait in (("anon\n", 2), ("voidlinux\n", 4), ("sudo tar xf /dev/vda -C /tmp\n", 1), ("voidlinux\n", 3), ("sudo sh /tmp/vl.sh\n", 0)):
+    for line, wait in (("anon\n", 2), ("voidlinux\n", 4), ("sudo tar xf /dev/disk/by-id/virtio-check -C /tmp\n", 1), ("voidlinux\n", 3), ("sudo sh /tmp/vl.sh\n", 0)):
         m.type(line)
         time.sleep(wait)
     seen, shots, end = 0, {}, time.monotonic() + 900

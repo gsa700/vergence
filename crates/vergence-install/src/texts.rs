@@ -40,6 +40,10 @@ pub fn grub(given: &str, n: &Numbers, encrypt: bool) -> String {
 /// the same way (tools/live-image/postsetup.sh).
 pub const START_UP: &str = include_str!("../../../tools/live-image/start-up.conf");
 
+/// Over the login on a text console: the live image's own names an account and
+/// its password. getty puts in the computer's name and the console's.
+pub const GREETING: &str = "Vergence, on Void Linux. This is \\n, \\l.\n\n";
+
 pub const ADMINISTRATORS: &str = "%wheel ALL=(ALL:ALL) ALL\n";
 
 /// The recovery key: digits, which every layout can type, 48 of them (159

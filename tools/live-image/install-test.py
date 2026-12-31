@@ -43,6 +43,10 @@ class Machine(live.Machine):
             i = cmd.index("usb-storage,drive=stick,bootindex=1")
             del cmd[i - 1:i + 1]
         c = self.case
+        # A computer of today: without a floppy drive, which GRUB waits on.
+        cmd += ["-machine", "q35"]
+        # QEMU's old BIOS does not start an NVMe disk with more memory than this.
+        cmd[cmd.index("-m") + 1] = "3072"
         boot = "" if self.stick else ",bootindex=0"
         for n, f in enumerate(self.files):
             cmd += ["-drive", f"file={f},format=qcow2,if=none,id=t{n},discard=unmap"]
@@ -73,17 +77,22 @@ class Machine(live.Machine):
         """Logs in on a text console and starts install-inside.sh there."""
         self.told("sendkey ctrl-alt-f2")
         time.sleep(4)
-        for line, wait in ((who, 2), (password, 5), ("sudo tar xf /dev/vda -C /tmp", 2), (password, 3),
+        for line, wait in ((who, 2), (password, 5), ("sudo tar xf /dev/disk/by-id/virtio-check -C /tmp", 2), (password, 3),
                            (f"sudo sh /tmp/install-inside.sh {what}", 0)):
             self.type(line + "\n")
             time.sleep(wait)
 
     def answers(self, wait):
         end = time.monotonic() + wait
+        begun = time.monotonic() + 60
         while time.monotonic() < end:
             time.sleep(1)
             text = self.serial.read_text(errors="replace").replace("\r", "") if self.serial.exists() else ""
             lines = text.split("\n")
+            if time.monotonic() > begun and not any(l.startswith(("ok ", "FAIL ", "note ")) for l in lines):
+                self.picture("console")
+                self.say("FAIL nothing was started (console.png)")
+                break
             if "END" in lines or self.proc.poll() is not None:
                 break
         else:
@@ -104,13 +113,15 @@ def start(case, image, out, files, what):
     m = Machine(case, image, out, files, stick=False)
     try:
         m.german = case["keyboard"] == "de"
-        time.sleep(30 if case["kind"] == "uefi" else 25)
         if case.get("encrypt"):
+            time.sleep(30 if case["kind"] == "uefi" else 25)
             m.picture("prompt")
             m.type(SECRET + "\n")
-            time.sleep(12)
-        time.sleep(25)
+        # The login screen, standing still.
+        live.desktop(m)
         m.picture("login")
+        if m.fails:
+            return m.fails
         m.console("ada", LOGIN, what)
         m.answers(150)
         m.told("sendkey ctrl-alt-f1", 5)

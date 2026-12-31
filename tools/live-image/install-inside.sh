@@ -21,25 +21,25 @@ plan() { # disk sequence bytes
 }
 seq_of() { cat "/sys/block/$1/diskseq"; }
 bytes_of() { echo $(($(cat "/sys/block/$1/size") * 512)); }
-refused() { # why, and the plan on standard input
+refused() { # what is wrong, words of the answer; the plan on standard input
     cat > /tmp/plan
     said=$(passwords | "$engine" run /tmp/plan 2>&1 | tail -1)
-    case $said in "failed "*"Nothing was changed."*) ok "refused, $1: $said" ;; *) bad "not refused, $1: $said" ;; esac
+    case $said in "failed "*"$2"*"Nothing was changed."*) ok "refused, $1: $said" ;; *) bad "not refused, $1: $said" ;; esac
 }
 
 if [ "$1" = install ]; then
     "$engine" disks | sed 's/^/note /'
     stick=$(lsblk -rno PKNAME,MOUNTPOINT | sed -n 's| /run/initramfs/live$||p')
     stick=${stick:-$(findmnt -rno SOURCE /run/initramfs/live | sed 's|/dev/||')}
-    plan "$target" 1 "$(bytes_of "$target")" | refused "another number"
-    plan "$target" "$(seq_of "$target")" 1000 | refused "another size"
-    plan "$stick" "$(seq_of "$stick")" "$(bytes_of "$stick")" | refused "the stick"
-    [ -z "$small" ] || plan "$small" "$(seq_of "$small")" "$(bytes_of "$small")" | refused "too small"
+    plan "$target" $(($(seq_of "$target") + 1000)) "$(bytes_of "$target")" | refused "another number" "another disk"
+    plan "$target" "$(seq_of "$target")" 1000 | refused "another size" "another disk"
+    plan "$stick" "$(seq_of "$stick")" "$(bytes_of "$stick")" | refused "the stick" "running from it"
+    [ -z "$small" ] || plan "$small" "$(seq_of "$small")" "$(bytes_of "$small")" | refused "too small" "too small"
     if [ -n "$other" ]; then
         # Its twin is in use: a mounted file system on the whole disk.
         mkfs.ext4 -qF "/dev/$other"
         mkdir -p /tmp/m && mount "/dev/$other" /tmp/m && echo kept > /tmp/m/kept
-        plan "$other" "$(seq_of "$other")" "$(bytes_of "$other")" | refused "in use"
+        plan "$other" "$(seq_of "$other")" "$(bytes_of "$other")" | refused "in use" "in use"
         umount /tmp/m
         before=$(sha256sum < "/dev/$other")
     fi
@@ -95,6 +95,7 @@ down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -z "$down" ] && ok "every service runs" || bad "services: $down"
 [ -e /var/service/sshd ] && bad "an ssh server is on" || ok "no ssh server"
 [ -s /var/lib/dbus/machine-id ] && ok "machine number $(cat /var/lib/dbus/machine-id)" || bad "no machine number"
+grep -q anon /etc/issue && bad "the live session's greeting"
 for f in /var/lib/vdm/autologin /etc/vergence/desktop.toml /etc/vergence/live-image /etc/sudoers.d/99-void-live; do
     [ -e "$f" ] && bad "left of the live session: $f"
 done
