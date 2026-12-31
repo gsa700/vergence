@@ -169,16 +169,36 @@ pub fn set(choice: &Choice) -> Result<(), String> {
     // The text consoles now, not only from the next start. No keymap there
     // is no reason to say that it failed: what was asked is done.
     if cfg!(target_os = "linux") {
-        let _ = std::process::Command::new("loadkeys")
-            .args(["-q", "-u", choice.console])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        // Debian makes its keymap from the layout and keeps it, and a start
+        // loads the one kept without a look at the layout: made again here.
+        // Only made: setupcon cannot load it with a desktop in front, whose
+        // console does not say that the others are in Unicode.
+        let made = quietly("setupcon", &["-k", "--save-only"])
+            .then(|| std::fs::read_to_string("/etc/console-setup/cached_setup_keyboard.sh").ok())
+            .flatten()
+            .and_then(|script| Some(loaded_by(&script)?.to_string()));
+        quietly("loadkeys", &["-q", "-u", made.as_deref().unwrap_or(choice.console)]);
     }
     Ok(())
+}
+
+/// Whether a tool of the system's is there and did it.
+fn quietly(tool: &str, args: &[&str]) -> bool {
+    std::process::Command::new(tool)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The keymap that Debian's script for a start loads.
+fn loaded_by(script: &str) -> Option<&str> {
+    let named = script.lines().find_map(|l| l.trim_start().strip_prefix("loadkeys '"))?;
+    named.split_once('\'').map(|(path, _)| path).filter(|p| p.starts_with('/'))
 }
 
 fn set_in(root: &Path, choice: &Choice) -> Result<(), String> {
@@ -222,6 +242,14 @@ fn with(text: &str, key: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debians_script_names_its_keymap() {
+        let script = "#!/bin/sh\nkbd_mode '-u' < '/dev/tty1' \nloadkeys '/etc/console-setup/cached_UTF-8_del.kmap.gz' > '/dev/null' \n";
+        assert_eq!(loaded_by(script), Some("/etc/console-setup/cached_UTF-8_del.kmap.gz"));
+        assert_eq!(loaded_by("#!/bin/sh\n"), None);
+        assert_eq!(loaded_by("loadkeys '-u' '/a'\n"), None);
+    }
 
     #[test]
     fn each_choice_once_and_a_plain_word() {
