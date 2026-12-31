@@ -71,6 +71,12 @@ impl<'a> Install<'a> {
     }
 
     fn steps(&mut self) -> Result<(), String> {
+        self.left_open()?;
+        // Before the stick is read, which takes a while; and again just before
+        // the disk is opened.
+        if !self.tools.dry() {
+            self.look()?;
+        }
         self.step(1, "Checking the USB stick");
         check_stick(&mut self.tools)?;
         self.open_image()?;
@@ -155,6 +161,15 @@ impl<'a> Install<'a> {
 
     // ---- the steps ----
 
+    /// An install that was stopped short (its mounts went with it) leaves the
+    /// encrypted disk open, and that disk would then be in use.
+    fn left_open(&mut self) -> Result<(), String> {
+        if self.tools.dry() || !Path::new("/dev/mapper").join(OPENED).exists() {
+            return Ok(());
+        }
+        self.tools.run(job("cryptsetup", ["close", OPENED])).map(drop)
+    }
+
     /// The image once more, only for reading. Its inner file system gets a
     /// loop device of its own: the session has the other one.
     fn open_image(&mut self) -> Result<(), String> {
@@ -186,15 +201,19 @@ impl<'a> Install<'a> {
         Ok(())
     }
 
+    fn look(&self) -> Result<Found, String> {
+        let at = Places::system();
+        let mounts = std::fs::read_to_string(&at.mounts).unwrap_or_default();
+        let stick = source::disks(&mounts, &at.sys, STICK);
+        disk::chosen(&at, self.plan, stick.as_deref())
+    }
+
     fn divide(&mut self) -> Result<(), String> {
         if self.tools.dry() {
             self.tools.note(&format!("write the table of /dev/{}", self.plan.disk));
             return Ok(());
         }
-        let at = Places::system();
-        let mounts = std::fs::read_to_string(&at.mounts).unwrap_or_default();
-        let stick = source::disks(&mounts, &at.sys, STICK);
-        let f = disk::chosen(&at, self.plan, stick.as_deref())?;
+        let f = self.look()?;
         self.tools.note(&format!("the disk: {} {}, serial ...{}, {} bytes", f.name, f.model, f.serial, f.bytes));
         let mut open = Open::new(&f)?;
         self.begun = true;

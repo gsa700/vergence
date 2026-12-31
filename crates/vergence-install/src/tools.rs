@@ -4,6 +4,7 @@
 
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -177,15 +178,22 @@ fn start(j: &Job) -> std::io::Result<std::process::Child> {
     if let Some(f) = &j.folder {
         c.current_dir(f);
     }
-    let child = c
-        .args(&args)
+    c.args(&args)
         .env_clear()
         .env("PATH", "/usr/bin:/usr/sbin:/bin:/sbin")
         .env("LC_ALL", "C.UTF-8")
         .stdin(if j.input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    // No copy goes on by itself onto a disk nobody is installing on any more.
+    let us = std::process::id();
+    // SAFETY: two system calls, and nothing allocated.
+    unsafe {
+        c.pre_exec(move || {
+            if vergence_dm::sys::end_with_parent(us) { Ok(()) } else { Err(std::io::ErrorKind::Unsupported.into()) }
+        })
+    };
+    let child = c.spawn();
     drop(pipe);
     child
 }

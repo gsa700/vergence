@@ -52,6 +52,28 @@ if [ "$1" = install ]; then
         udevadm settle
         "$engine" disks | sed 's/^/note /'
     fi
+    if [ -n "$damaged" ]; then
+        plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" | refused "a damaged stick" "is damaged"
+        [ "$(head -c 1048576 "/dev/$target" | tr -d '\0' | wc -c)" = 0 ] && ok "the disk is as it was" || bad "the disk was written to"
+        echo; echo END
+        exit
+    fi
+    if [ -n "$stopped" ]; then
+        # Killed in the middle of the copying: then it does not start, says what it is, and can be tried again.
+        plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" > /tmp/plan
+        passwords > /tmp/two
+        "$engine" run /tmp/plan < /tmp/two > /tmp/said 2>&1 &
+        run=$!
+        n=0; while ! grep -q '^step 5' /tmp/said && [ $n -lt 120 ]; do sleep 1; n=$((n + 1)); done
+        sleep 4
+        kill -9 $run
+        rm /tmp/two
+        sleep 2
+        pgrep -x cp > /dev/null && bad "a copy goes on" || ok "nothing goes on after it was killed"
+        # Not looked at while it is still open; the next install closes it.
+        lsblk -rno PARTLABEL "/dev/$target" | grep -q 'not' && ok "the disk says it is not finished" || bad "the disk looks finished"
+        [ "$(head -c 440 "/dev/$target" | tr -d '\0' | wc -c)" = 0 ] && ok "it has no boot loader" || bad "it has a boot loader"
+    fi
     umount_before=$(wc -l < /proc/self/mountinfo)
     plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" > /tmp/plan
     start=$(date +%s)

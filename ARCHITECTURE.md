@@ -527,6 +527,7 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-diskfmt | GPT, MBR, FAT32 and exFAT writers: they write and seek, and never open a device or take a path | `src/lib.rs` |
+| vergence-install | The installer's engine, root's and only in a live session: a plan and two passwords in, a disk that starts out. It copies the live image's own system; it has no window yet. `tools/live-image/install-test.py` installs onto virtual disks and starts them | `src/lib.rs`, `src/steps.rs` |
 | vergence-keys | The store of saved passwords: its file format, the sealing (libsodium, called from here only), the recovery key, saves that leave a whole store at every moment, and the service that holds the open store. Its window is vergence-passwords | `src/lib.rs`, `src/store.rs`, `src/rules.rs`, `src/bin/vergence-keys/main.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
 | vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |

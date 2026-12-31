@@ -25,7 +25,12 @@ CASES = {
     "uefi-plain": dict(kind="uefi", disk="sata", keyboard="de", old=1),
     "bios-large": dict(kind="bios", disk="nvme", size="3T", keyboard="us"),
     "uefi-4k": dict(kind="uefi", disk="virtio", sector=4096, encrypt=1, keyboard="de"),
-    "uefi-emmc": dict(kind="uefi", disk="emmc", size="32G", keyboard="us"),
+    # Written to very slowly by QEMU.
+    "uefi-emmc": dict(kind="uefi", disk="emmc", size="32G", keyboard="us", patience=600),
+    # Killed in the middle, and installed again.
+    "bios-stopped": dict(kind="bios", disk="sata", encrypt=1, keyboard="us", stopped=1),
+    # A stick that reads otherwise than it was written: nothing may be erased.
+    "bios-damaged": dict(kind="bios", disk="virtio", keyboard="us", damaged=1),
 }
 NAMES = {"virtio": ("vdb", "vdc"), "nvme": ("nvme0n1", "nvme1n1"), "sata": ("sda", "sdb"), "emmc": ("mmcblk0", "")}
 # What is pressed on a US keyboard for a German one to say it.
@@ -124,7 +129,7 @@ def start(case, image, out, files, what):
         if m.fails:
             return m.fails
         m.console("ada", LOGIN, what)
-        m.answers(150)
+        m.answers(case.get("patience", 200))
         m.told("sendkey ctrl-alt-f1", 5)
         m.told("system_powerdown")
         try:
@@ -152,10 +157,22 @@ def run(name, image, out, engine):
     env = out / "case.env"
     env.write_text(
         f"target={first}\nother={second if 'twin' in case else ''}\nsmall={second if 'small' in case else ''}\n"
-        f"old={case.get('old', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
+        f"old={case.get('old', '')}\nstopped={case.get('stopped', '')}\ndamaged={case.get('damaged', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
         f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n")
+    if "damaged" in case:
+        copy = out / "damaged.iso"
+        subprocess.run(["cp", "--reflink=auto", str(image), str(copy)], check=True)
+        copy.chmod(0o600)
+        with open(copy, "r+b") as f:
+            # Its middle is in the middle of the compressed system.
+            f.seek(copy.stat().st_size // 2)
+            byte = f.read(1)
+            f.seek(-1, os.SEEK_CUR)
+            f.write(bytes([byte[0] ^ 1]))
+        image = copy
+        files.append(copy)
     case["brought"] = [env] + ([engine] if engine else [])
-    m = Machine(case, image, out / "install", files, stick=True)
+    m = Machine(case, image, out / "install", files[:len(kinds)], stick=True)
     try:
         live.desktop(m)
         if not m.fails:
@@ -165,9 +182,9 @@ def run(name, image, out, engine):
         m.told("sync", 5)
     finally:
         m.end()
-    if not fails:
+    if not fails and "damaged" not in case:
         fails += start(case, image, out / "first", files[:1], "installed again")
-    if not fails:
+    if not fails and "damaged" not in case:
         fails += start(case, image, out / "second", files[:1], "installed")
     print(f"{name}: {'PASS' if not fails else f'{len(fails)} failed'}", flush=True)
     if not fails:
