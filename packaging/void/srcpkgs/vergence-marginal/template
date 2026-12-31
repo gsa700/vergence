@@ -4,7 +4,7 @@ pkgname=vergence-marginal
 version=0.1.5
 revision=1
 # Built from the same commit as vergence-core, alone.
-_commit=73c63887f753a32d5f19863d614256a8d8051333
+_commit=322af9ff90c6d63b2a3e1b929c82e3ac47c5a735
 build_style=cargo
 make_build_args="-p vergence-marginal"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=822a04c632e713b81ae22fcbc98a96c2663a1b9d0aafa342ace84f4ddc6af85d
+checksum=ac8d06829d5c2c2e0f15fd3deb57051596b84ef8ea9361c8667052fcf3713a30
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-marginal
