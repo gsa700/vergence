@@ -1576,6 +1576,7 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
         }
         Action::WallpapersInstall(n) => wallpapers_job(*n, true),
         Action::TimeZone(zone) => vergence_types::zone::set(zone).map(|()| format!("the time zone is {zone}")),
+        Action::KeyboardLayout(k) => vergence_dm::keyboard::set(k).map(|()| format!("the keyboard is {}", k.name)),
         // Its check sent them the password.
         Action::KeysOpen => Ok("your saved passwords are opening".into()),
         // The service does it, told by the request's number.

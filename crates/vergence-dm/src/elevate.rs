@@ -59,6 +59,8 @@ pub enum Action {
     /// The computer's time zone, by its name in the system's own list
     /// (vergence_types::zone).
     TimeZone(String),
+    /// The computer's keyboard layout: one of those offered (keyboard.rs).
+    KeyboardLayout(&'static crate::keyboard::Choice),
     /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
     /// as the person who asks and checked whole before the prompt
     /// ([`Action::with_file`] fills `read`), so the prompt says where the
@@ -227,6 +229,12 @@ impl Action {
             ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
             ["time-zone.set", zone] if vergence_types::zone::offered(zone) => Ok(Action::TimeZone(zone.to_string())),
             ["time-zone.set", _] => Err("this system has no such time zone".into()),
+            // "de", or with a variant "de nodeadkeys".
+            ["keyboard-layout.set", layout, variant @ ..] if variant.len() < 2 => {
+                crate::keyboard::offered(layout, variant.first().unwrap_or(&""))
+                    .map(Action::KeyboardLayout)
+                    .ok_or_else(|| "no such keyboard layout is offered".into())
+            }
             ["keys.open"] => Ok(Action::KeysOpen),
             ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
             ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
@@ -333,6 +341,10 @@ impl Action {
             Action::TimeZone(zone) => {
                 format!("Set this computer's time zone to {} ({zone})", vergence_types::zone::city(zone))
             }
+            Action::KeyboardLayout(k) => format!(
+                "Set this computer's keyboard to {}, for everyone: here, at the login screen and on text consoles",
+                k.name
+            ),
             Action::KeysOpen => "Open your saved passwords".into(),
             Action::Keys { purpose, about } => {
                 // The person's own words, but a program could have put them there.
@@ -437,6 +449,7 @@ impl Action {
             Action::WallpapersInstall(n) | Action::WallpapersRemove(n) => format!("{} {n}", self.name()),
             Action::LoginShell(sh) => format!("{} {sh}", self.name()),
             Action::TimeZone(zone) => format!("{} {zone}", self.name()),
+            Action::KeyboardLayout(k) => format!("{} {} {}", self.name(), k.layout, k.variant).trim_end().to_string(),
             Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
             Action::VpnRemove(n) => format!("{} {n}", self.name()),
             Action::Disk { job, .. } => job.logged(),
@@ -459,6 +472,7 @@ impl Action {
             Action::WallpapersRemove(_) => "wallpapers.remove",
             Action::LoginShell(_) => "login-shell.set",
             Action::TimeZone(_) => "time-zone.set",
+            Action::KeyboardLayout(_) => "keyboard-layout.set",
             Action::KeysOpen => "keys.open",
             Action::Keys { purpose, .. } => match purpose {
                 Purpose::Show => "keys.show",
@@ -495,7 +509,7 @@ impl Action {
     /// password there is the same for everyone and in the note on its desktop,
     /// so asking for it protects nothing. Only what is gone at the next start.
     pub fn free_when_live(&self) -> bool {
-        matches!(self, Action::TimeZone(_))
+        matches!(self, Action::TimeZone(_) | Action::KeyboardLayout(_))
     }
 
     /// Whether anyone logged in at the machine may ask, not administrators
@@ -824,6 +838,19 @@ mod tests {
         assert_eq!(a.logged(), "time-zone.set America/New_York");
         assert!(a.free_when_live() && !a.own_account_only());
         assert!(!Action::LoginScreenOn.free_when_live() && !Action::KeysOpen.free_when_live());
+    }
+
+    #[test]
+    fn a_keyboard_layout_of_those_offered_only() {
+        let a = Action::parse(&w(&["keyboard-layout.set", "de"])).unwrap();
+        assert_eq!(a.logged(), "keyboard-layout.set de");
+        assert!(a.describe().contains("keyboard to German, for everyone"));
+        assert!(a.free_when_live() && !a.own_account_only());
+        for bad in [["ru", ""], ["de", "x"], ["../de", ""], ["", ""]] {
+            assert!(Action::parse(&w(&["keyboard-layout.set", bad[0], bad[1]])).is_err(), "{bad:?}");
+        }
+        assert!(Action::parse(&w(&["keyboard-layout.set"])).is_err());
+        assert!(Action::parse(&w(&["keyboard-layout.set", "de", "neo", "x"])).is_err());
     }
 
     #[test]

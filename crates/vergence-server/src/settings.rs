@@ -97,6 +97,20 @@ pub fn keyboard_choices(desktop: Option<&str>) -> (String, bool) {
     (options.join(","), on("num-lock"))
 }
 
+/// The layout this session's keyboard has: the computer's, unless the session
+/// was started with one of its own (XKB_DEFAULT_LAYOUT: the login screen's,
+/// from vdm, or a person's), which xkbcommon then takes by itself.
+fn session_layout() -> Option<vergence_dm::keyboard::Layout> {
+    if std::env::var_os("XKB_DEFAULT_LAYOUT").is_some_and(|l| !l.is_empty()) {
+        return None;
+    }
+    vergence_dm::keyboard::system()
+}
+
+fn layout_stamps() -> Vec<Option<SystemTime>> {
+    vergence_dm::keyboard::FILES.iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
+}
+
 /// Whether Caps Lock is the Hand key.
 fn hand_chosen(desktop: Option<&str>) -> bool {
     desktop
@@ -112,6 +126,11 @@ pub struct SettingsState {
     /// The keyboard's special keys as last applied: xkb options, Num Lock at
     /// the start (None: not yet).
     keyboard: Option<(String, bool)>,
+    /// The computer's layout as last applied (None: xkb's own default, or
+    /// what the session was started with).
+    layout: Option<vergence_dm::keyboard::Layout>,
+    /// The files it is kept in, as last looked at.
+    layout_stamps: Vec<Option<SystemTime>>,
     /// Caps Lock is the Hand key.
     pub hand: bool,
 }
@@ -445,27 +464,46 @@ impl Server {
         let desktop = config("desktop.toml").and_then(|p| std::fs::read_to_string(p).ok());
         self.settings.hand = hand_chosen(desktop.as_deref());
         let (options, num) = keyboard_choices(desktop.as_deref());
+        let layout = session_layout();
+        let new_layout = std::mem::replace(&mut self.settings.layout, layout) != self.settings.layout;
         let was = self.settings.keyboard.replace((options.clone(), num));
-        let rebuilt = match &was {
-            Some((o, _)) => *o != options && self.set_keyboard_options(&options),
-            None => !options.is_empty() && self.set_keyboard_options(&options),
-        };
+        let new_options = was.as_ref().map_or("", |(o, _)| o) != options;
+        let rebuilt = (new_layout || new_options) && self.set_keyboard_options(&options);
         if num && (start || rebuilt || was.is_some_and(|(_, n)| !n)) {
             self.set_num_lock(true);
         }
     }
 
-    /// The keymap made again with `ours` after the environment's own xkb
+    /// The computer's keyboard layout, when its files changed (vdm set it, or
+    /// someone by hand), once a second as the settings.
+    fn layout_tick(&mut self) {
+        let now = layout_stamps();
+        if now != self.settings.layout_stamps {
+            self.settings.layout_stamps = now;
+            self.apply_keyboard_choices(false);
+        }
+    }
+
+    /// The keymap made again with the computer's layout, and `ours` after the environment's own xkb
     /// options (XKB_DEFAULT_OPTIONS, if any); our own state read back from it
     /// and every native program told. False if it could not be made.
     fn set_keyboard_options(&mut self, ours: &str) -> bool {
         let env = std::env::var("XKB_DEFAULT_OPTIONS").unwrap_or_default();
         let all = [env.as_str(), ours].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(",");
         let Some(keyboard) = self.seat.get_keyboard() else { return false };
-        let config = smithay::input::keyboard::XkbConfig { options: Some(all.clone()), ..Default::default() };
+        let l = self.settings.layout.clone().unwrap_or_default();
+        let config = smithay::input::keyboard::XkbConfig {
+            layout: &l.layout,
+            variant: &l.variant,
+            options: Some(all.clone()),
+            ..Default::default()
+        };
         if let Err(e) = keyboard.set_xkb_config(self, config) {
-            tracing::warn!("keyboard: options {all:?} refused: {e:?}");
+            tracing::warn!("keyboard: layout {:?} {:?}, options {all:?} refused: {e:?}", l.layout, l.variant);
             return false;
+        }
+        if !l.layout.is_empty() {
+            tracing::info!("keyboard: layout {:?} {:?}", l.layout, l.variant);
         }
         tracing::info!("keyboard: options {all:?}");
         self.input.keys = None;
@@ -507,6 +545,7 @@ impl Server {
     pub fn start_settings(&mut self) {
         self.settings.current = load();
         self.settings.stamps = stamps();
+        self.settings.layout_stamps = layout_stamps();
         text_weight_reload();
         self.apply_key_repeat();
         self.apply_keyboard_choices(true);
@@ -568,6 +607,7 @@ impl Server {
                         state.notify_restyle();
                     }
                 }
+                state.layout_tick();
                 // Applications installed or removed since the last look (shelf.rs).
                 state.shelf_tick();
                 state.tiles_tick();
@@ -586,6 +626,30 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each layout offered is there, and types a to z by itself: with one
+    /// that does not, the next password could not be typed.
+    #[test]
+    fn every_layout_offered_types_the_latin_letters() {
+        use xkbcommon::xkb;
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let made = |layout: &str, variant: &str| {
+            xkb::Keymap::new_from_names(&ctx, "", "", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)
+        };
+        if made("us", "").is_none() {
+            return; // no xkb data on this system
+        }
+        for c in vergence_dm::keyboard::LAYOUTS {
+            let map = made(c.layout, c.variant).unwrap_or_else(|| panic!("{} does not compile", c.name));
+            let mut typed = std::collections::HashSet::new();
+            map.key_for_each(|map, key| {
+                typed.extend(map.key_get_syms_by_level(key, 0, 0).iter().map(|s| s.raw()));
+            });
+            for l in 'a'..='z' {
+                assert!(typed.contains(&(l as u32)), "{} has no key for {l}", c.name);
+            }
+        }
+    }
 
     #[test]
     fn the_keyboards_special_keys_as_xkb_options() {

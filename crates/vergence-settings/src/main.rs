@@ -177,6 +177,8 @@ enum Page {
     Notices,
     /// Keyboard's sub-page: the Compose key's sequences (keyboard.rs, compose.rs).
     ComposeSequences,
+    /// Keyboard's other sub-page: the layouts to choose from.
+    KeyboardLayouts,
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +318,10 @@ enum Message {
     /// The Compose sequences sheet: its search, and a character copied
     /// (to the clipboard in update, which has the window).
     ComposeSearch(String),
+    LayoutSearch(String),
+    /// A layout chosen: its place in vdm's list.
+    KeyboardLayout(usize),
+    LayoutSet(Result<String, String>),
     ComposeCopy(String),
     /// The special keys (desktop.toml [keyboard]; the server rebuilds the
     /// keymap): what Caps Lock does and which key composes, by index into
@@ -551,6 +557,7 @@ struct App {
     /// search; the character last copied from it.
     compose: Option<std::rc::Rc<Vec<compose::Sequence>>>,
     compose_search: String,
+    layout_search: String,
     /// The time zones, read the first time their list opens (datetime.rs).
     zones: Option<std::rc::Rc<Vec<vergence_types::zone::Zone>>>,
     zone_search: String,
@@ -695,6 +702,7 @@ impl App {
             zone_search: String::new(),
             compose: None,
             compose_search: String::new(),
+            layout_search: String::new(),
             compose_copied: None,
             sliding: HashMap::new(),
             click_test: (None, 0),
@@ -1165,6 +1173,9 @@ impl App {
             | Message::RepeatDone
             | Message::KeyTest(..)
             | Message::ComposeSearch(..)
+            | Message::LayoutSearch(..)
+            | Message::KeyboardLayout(..)
+            | Message::LayoutSet(..)
             | Message::ComposeCopy(..)
             | Message::CapsLock(..)
             | Message::Compose(..)
@@ -1246,7 +1257,7 @@ impl Program for App {
             Page::Theme => "Theme and fonts".into(),
             Page::Windows => "Windows".into(),
             Page::Dock => "Dock".into(),
-            Page::Keyboard | Page::ComposeSequences => "Keyboard".into(),
+            Page::Keyboard | Page::ComposeSequences | Page::KeyboardLayouts => "Keyboard".into(),
             Page::WiFi => "Wi-Fi".into(),
             Page::Network => "Network".into(),
             Page::Bluetooth => "Bluetooth".into(),
@@ -1335,6 +1346,7 @@ impl Program for App {
             Page::Dock => self.dock(),
             Page::Keyboard => self.keyboard(),
             Page::ComposeSequences => self.compose_page(),
+            Page::KeyboardLayouts => self.layouts_page(),
             Page::WiFi => self.wifi_page(),
             Page::Network => self.network_page(),
             Page::Bluetooth => self.bluetooth_page(),
@@ -1489,6 +1501,10 @@ impl Program for App {
         {
             if self.page == Page::TimeZones && !self.zone_search.is_empty() {
                 self.zone_search.clear();
+                return true;
+            }
+            if self.page == Page::KeyboardLayouts && !self.layout_search.is_empty() {
+                self.layout_search.clear();
                 return true;
             }
             if self.page == Page::ComposeSequences && !self.compose_search.is_empty() {
