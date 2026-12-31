@@ -2079,8 +2079,8 @@ impl<M: Clone> Ui<M> {
     /// there if it is spelled wrong, then Cut, Copy and Paste.
     fn open_field_menu(&mut self, id: Id, x: f32, y: f32) {
         let Some(i) = self.index(id) else { return };
-        let (secret, editable) = match &self.nodes[i].what {
-            What::Field { secret, on_input, .. } => (*secret, on_input.is_some()),
+        let (secret, search, editable) = match &self.nodes[i].what {
+            What::Field { secret, search, on_input, .. } => (*secret, *search, on_input.is_some()),
             _ => return,
         };
         let at = self.field_offset(i, x);
@@ -2093,6 +2093,7 @@ impl<M: Clone> Ui<M> {
         let mut items: Vec<(String, FieldAct)> = Vec::new();
         if self.spell
             && !secret
+            && !search
             && let Some(sp) = vergence_spell::speller()
             && let Some((wa, wb)) =
                 vergence_spell::words_to_check(&f.text).into_iter().find(|(wa, wb)| *wa <= at && at <= *wb)
@@ -4032,8 +4033,10 @@ impl<M: Clone> Ui<M> {
                             );
                         }
                         // Words spelled wrong, a red wave under each (not the one being typed).
+                        // Never in a search: names and parts of words are what is looked for.
                         if theme.spell
                             && !*secret
+                            && !*search
                             && usable
                             && let Some(sp) = vergence_spell::speller()
                         {

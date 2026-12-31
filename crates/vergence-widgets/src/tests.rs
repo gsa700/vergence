@@ -2166,3 +2166,28 @@ fn a_box_from_the_ground_and_a_plain_click_there() {
     // The keyboard gone elsewhere: it is done.
     assert_eq!(ui.input(&Input::Focus(false)).messages, [M::Box(Boxing::Done(Some(1)))]);
 }
+
+/// A word spelled wrong is marked in a plain field and not in a search: names
+/// and parts of words are what is looked for there.
+#[test]
+fn a_search_is_not_spell_checked() {
+    let mut fonts = vergence_text::Fonts::system();
+    if vergence_spell::speller().is_none() {
+        return;
+    }
+    let mut marks = |search: bool| {
+        let f = field("qwxzv ", Msg::Text).width(Length::Fixed(200.0));
+        let mut ui = laid(if search { f.search() } else { f }, 300.0, 60.0);
+        let mut scene = Scene::new(300.0, 60.0);
+        ui.draw(&mut scene, &mut fonts, &Theme::default());
+        let red = vergence_scene::Color::rgb(214, 40, 40);
+        let dark = vergence_scene::Color::rgb(255, 99, 92);
+        scene
+            .commands
+            .iter()
+            .filter(|c| matches!(c, vergence_scene::Command::Line { color, .. } if *color == red || *color == dark))
+            .count()
+    };
+    assert!(marks(false) > 0, "a plain field marks it");
+    assert_eq!(marks(true), 0, "a search does not");
+}
