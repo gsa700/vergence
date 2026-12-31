@@ -11,7 +11,7 @@ revision=1
 _commit=68c91ecdfd9faa1a31750c694d46e7b7379d4e7e
 build_style=cargo
 hostmakedepends="pkg-config"
-makedepends="libarchive-devel openssl-devel libsodium-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
+makedepends="libarchive-devel openssl-devel libsodium-devel sqlite-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
  libdrm-devel eudev-libudev-devel wayland-devel wayland-protocols
  fontconfig-devel pam-devel"
 # The font packages are for characters our own fonts lack: symbols

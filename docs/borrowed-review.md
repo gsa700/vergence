@@ -289,6 +289,22 @@ back and opened before it replaces another. The tests compare it with
 OpenSSL, which shares no code with it. Watch: the working memory of
 Argon2id is freed without being wiped or locked.
 
+### SQLite (public domain), linked from the system
+
+The database a mail store keeps what exists nowhere else
+in (which message is in which folder, flags, drafts, changes not yet sent
+to the server), through our own small FFI (crates/vergence-sqlite/src/
+ffi.rs; no bindings crate). Linked from the system, not shipped: WPE
+WebKit already brings it to every machine Vergence runs Navigate on. Our
+own would be a durable log, recovery after a crash, indexes and a query
+layer, and its bugs would lose mail. Only vergence-sqlite calls it: files
+opened private and without following links, changes logged ahead and
+flushed at each commit, the schema's own tables closed to SQL, and SQL
+always the program's own text with values bound to it. Review: keep.
+Watch: its full-text search (FTS5) is a build option of the system's
+library (`has_full_text_search`); a search index has to be able to do
+without it or say so.
+
 ### Xwayland
 
 X11 applications, off by default. Review: keep as the only

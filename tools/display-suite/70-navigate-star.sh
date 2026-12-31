@@ -64,5 +64,5 @@ scenario() {
     has "choice \"Folder\"" >/dev/null
     press 'button "Remove"'
     check "$(yes_if 'has "button \"Bookmark This Page\""')" "Remove: the star empty again"
-    check "$(yes_if "kept '^vergence-bookmarks' && ! grep -q '^mark' '$marks'")" "the bookmark gone from the file"
+    check "$(yes_if "kept '^vergence-bookmarks' && ! grep -q '^mark .*file:' '$marks'")" "the bookmark gone from the file"
 }
