@@ -332,7 +332,7 @@ impl Open {
     /// not know this; nothing depends on it. How many bytes were told.
     pub fn discard(&self, bytes: u64) -> u64 {
         use std::os::fd::AsRawFd;
-        const PIECE: u64 = 8 << 30;
+        const PIECE: u64 = 1 << 30;
         let (begun, mut at) = (std::time::Instant::now(), 0);
         while at < bytes && begun.elapsed().as_secs() < 5 {
             let range = [at, PIECE.min(bytes - at)];

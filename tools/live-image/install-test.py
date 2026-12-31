@@ -45,8 +45,9 @@ class Machine(live.Machine):
         c = self.case
         # A computer of today: without a floppy drive, which GRUB waits on.
         cmd += ["-machine", "q35"]
-        # QEMU's old BIOS does not start an NVMe disk with more memory than this.
-        cmd[cmd.index("-m") + 1] = "3072"
+        if not self.stick:
+            # QEMU's old BIOS starts no NVMe disk where memory goes past 4 GB.
+            cmd[cmd.index("-m") + 1] = "2048"
         boot = "" if self.stick else ",bootindex=0"
         for n, f in enumerate(self.files):
             cmd += ["-drive", f"file={f},format=qcow2,if=none,id=t{n},discard=unmap"]
