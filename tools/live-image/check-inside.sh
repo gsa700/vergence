@@ -17,6 +17,11 @@ boot=$(sed -n 's/^btime //p' /proc/stat)
 line=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep '"vergence-desktop" window .* shown at' | head -1)
 [ -n "$line" ] && ok "desktop shown $(( $(date -d "$(echo "$line" | cut -c1-19)Z" +%s) - boot )) s after the kernel started" || bad "the desktop was never shown"
 
+grep -q '"vergence-welcome" window .* shown at' "$log" && ok "Welcome opened by itself" || bad "Welcome did not open"
+# test.py chose it there, with the keyboard.
+zone=$(readlink /etc/localtime)
+case $zone in */Asia/Tokyo) ok "the time zone chosen in Welcome is the computer's" ;; *) bad "the time zone chosen in Welcome: ${zone:-none}" ;; esac
+
 down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -z "$down" ] && ok "every service runs" || bad "services: $down"
 chronyc -n waitsync 30 0 0 1 > /dev/null 2>&1 && ok "the clock is set from the network" || bad "the clock is not set from the network"

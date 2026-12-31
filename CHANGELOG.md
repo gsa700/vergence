@@ -10,6 +10,7 @@ What changed in each release of Vergence, newest first. Between releases the lab
 - **The keyboard layout can be chosen**: Settings, Keyboard, Layout, from 47 layouts with Latin letters. The session, the login screen and the text consoles use the same one. A session kept to US before, whatever the login screen had.
 - **The time zone can be chosen**: Settings, Date & Time, Change…, by city or country. The Dock's clock, the lock screen and Vergence's own apps follow at once, where they kept the old zone until they were started again. An administrator's password is asked for, except in a live session.
 - **Over Remote, Settings says at once** that the time zone and the keyboard layout can only be changed at the computer itself, where it let one be chosen and then refused.
+- **An app in the autostart folder has the keyboard** when it opens with the session, as one started from the Dock has. It opened behind the desktop and waited for a click.
 - **Back from a text console** (Ctrl+Alt+F2 and the like) the screen is drawn whole. In a virtual machine with QEMU's standard graphics card the console's text stayed where nothing had changed since.
 - **tools/live-image/test.py** boots a live image in virtual machines and tries it: the login, the services, every app, and the screen as a monitor would show it. And build.sh works on a computer that has never used Vergence's repository. The live image sets its clock from the network.
 
