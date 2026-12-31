@@ -31,6 +31,32 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+/// Everything the file system that `path` is on still holds in memory,
+/// flushed: many new files and their names in one go, where a flush of each
+/// file and each folder makes the disk wait as many times. It waits for
+/// other programs' unwritten data on that file system too.
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_all_of(path: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn syncfs(fd: i32) -> i32;
+    }
+    let dir = File::open(path)?;
+    // SAFETY: an open file's number, for the length of the call.
+    if unsafe { syncfs(dir.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Where there is no flush of one file system, the flush of all of them.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sync_all_of(_: &Path) -> io::Result<()> {
+    unsafe extern "C" {
+        fn sync();
+    }
+    // SAFETY: takes nothing.
+    unsafe { sync() };
+    Ok(())
+}
+
 /// A new name for a message: 128 bits from the kernel, in hex. Nothing
 /// about the message is in it.
 pub(crate) fn new_name() -> io::Result<String> {
