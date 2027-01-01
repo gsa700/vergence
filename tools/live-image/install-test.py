@@ -409,6 +409,14 @@ def same(before, after):
     return subprocess.run(["qemu-img", "compare", "-q", "-f", "qcow2", "-F", "qcow2", str(before), str(after)]).returncode == 0
 
 
+def turn_a_bit(file, at):
+    with open(file, "r+b") as f:
+        f.seek(at)
+        byte = f.read(1)
+        f.seek(at)
+        f.write(bytes([byte[0] ^ 1]))
+
+
 def run(name, image, out, engine):
     case = dict(CASES[name], name=name)
     out.mkdir(parents=True, exist_ok=True)
@@ -442,22 +450,29 @@ def run(name, image, out, engine):
         f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
         f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\nwindows={case.get('windows', '')}\n"
         f"windows_menu={yes('windows')}\nwindows_first={yes('windows')}\nnow={int(time.time())}\n")
+    case["brought"] = [env] + ([engine] if engine else [])
     if "damaged" in case:
         copy = out / "damaged.iso"
         subprocess.run(["cp", "--reflink=auto", str(image), str(copy)], check=True)
         copy.chmod(0o600)
-        with open(copy, "r+b") as f:
-            # Its middle is in the middle of the compressed system.
-            f.seek(copy.stat().st_size // 2)
-            byte = f.read(1)
-            f.seek(-1, os.SEEK_CUR)
-            f.write(bytes([byte[0] ^ 1]))
         image = copy
         files.append(copy)
-    case["brought"] = [env] + ([engine] if engine else [])
-    m = Machine(case, image, out / "install", files[:len(kinds)], stick=True)
+        # In the compressed system. The desktop has to start all the same, and
+        # which files it needs are where is another thing in every image.
+        for eighths in (4, 5, 3, 6):
+            turn_a_bit(copy, copy.stat().st_size * eighths // 8)
+            m = Machine(case, image, out / "install", files[:1], stick=True)
+            live.desktop(m)
+            if not m.fails:
+                break
+            m.end()
+            m.say(f"note the desktop needs what is at {eighths} eighths: damaged elsewhere")
+            turn_a_bit(copy, copy.stat().st_size * eighths // 8)
+    else:
+        m = Machine(case, image, out / "install", files[:len(kinds)], stick=True)
     try:
-        live.desktop(m)
+        if "damaged" not in case:
+            live.desktop(m)
         if not m.fails and "window" in case:
             in_window(m)
         elif not m.fails:
