@@ -518,6 +518,19 @@ fn the_single_byte_sets() {
             assert_eq!(crate::charset::decode(b"Plain 123 ~", Some(l)), ("Plain 123 ~".to_string(), true));
         }
     }
+    // Cut anywhere, a letter is whole: nothing more is taken off, as it is
+    // where a UTF-8 letter was cut in two.
+    let raw = b"Content-Type: text/plain; charset=koi8-r\r\n\r\n\xd0\xd2\xc9\xd7\xc5\xd4";
+    assert_eq!(read(raw).root.text(raw, 4).as_deref(), Some("\u{43f}\u{440}\u{438}\u{432}"));
+    let raw = "Content-Type: text/plain; charset=utf-8\r\n\r\n\u{43f}\u{440}\u{438}".as_bytes();
+    assert_eq!(read(raw).root.text(raw, 3).as_deref(), Some("\u{43f}"));
+    // Japanese written in plain letters after an escape is not read, and
+    // is said: its bytes alone do not show it.
+    let mut notes = Vec::new();
+    let subject = words::text(b"=?iso-2022-jp?B?GyRCRnxLXBsoQg==?=", &mut notes);
+    assert_eq!((subject.contains("$BF|K"), notes), (true, vec![Note::UnknownCharset]));
+    assert!(!crate::charset::decode(b"\x1b$BF|K\\\x1b(B", Some("iso-2022-jp")).1);
+    assert!(crate::charset::decode(b"plain", Some("iso-2022-jp")).1);
     // The sets of more than one byte are still not read.
     for name in ["shift_jis", "gbk", "big5", "euc-kr", "iso-2022-jp", "utf-16"] {
         assert!(!crate::charset::known(name), "{name}");

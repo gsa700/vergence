@@ -91,6 +91,12 @@ fn damaged(bytes: &[u8]) -> String {
     }
 }
 
+/// Whether a set of this name has one byte to a letter, so that text in it
+/// can be cut anywhere.
+pub(crate) fn single_byte(name: &str) -> bool {
+    matches!(named(name), Some(Set::Single(_)))
+}
+
 /// Whether a set of this name is read here.
 pub(crate) fn known(name: &str) -> bool {
     named(name).is_some()
@@ -114,8 +120,10 @@ pub(crate) fn decode(bytes: &[u8], charset: Option<&str>) -> (String, bool) {
             (text, whole)
         }
         Some(None) => match std::str::from_utf8(bytes) {
-            // All plain letters read the same in nearly every set.
-            Ok(s) => (s.to_string(), bytes.is_ascii()),
+            // All plain letters read the same in nearly every set; but
+            // some sets write other letters with plain ones after an
+            // escape (ISO-2022-JP), and those are not read.
+            Ok(s) => (s.to_string(), bytes.is_ascii() && !bytes.contains(&0x1B)),
             Err(_) => (damaged(bytes), false),
         },
     }
