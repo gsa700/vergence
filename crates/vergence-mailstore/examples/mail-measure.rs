@@ -71,25 +71,43 @@ fn main() {
             per(name, start.elapsed(), count);
         }
 
-        let reader = Reader::new().expect("the vergence-mime helper");
-        let account = dir.join(format!("{kib}k"));
-        let mut store = Store::open(&account, Box::new(reader)).expect("a store");
-        let inbox = store.folder_named("INBOX", "/", Role::Inbox).expect("a folder");
-        store.numbering(inbox, 1, None, None).expect("its numbering");
-        let start = Instant::now();
-        for (n, raw) in messages.iter().enumerate() {
-            let mut incoming = store.incoming().expect("a place to write");
-            incoming.write_all(raw).expect("written");
-            let arrival = Arrival {
-                folder: inbox,
-                number: Some(Number { validity: 1, uid: n as u32 + 1 }),
-                flags: Flags::default(),
-                keywords: "",
-                internal_date: n as i64,
-            };
-            store.keep(incoming, &arrival).expect("kept");
+        // Kept one by one, and together in batches of several sizes: each
+        // in an account of its own, so that none finds the last one's mail.
+        let mut last = None;
+        for together in [1, 3, 16, 100, 500] {
+            if together > count {
+                continue;
+            }
+            let reader = Reader::new().expect("the vergence-mime helper");
+            let account = dir.join(format!("{kib}k-{together}"));
+            let mut store = Store::open(&account, Box::new(reader)).expect("a store");
+            let inbox = store.folder_named("INBOX", "/", Role::Inbox).expect("a folder");
+            store.numbering(inbox, 1, None, None).expect("its numbering");
+            let start = Instant::now();
+            for (b, some) in messages.chunks(together).enumerate() {
+                let mut arrivals = Vec::new();
+                for (i, raw) in some.iter().enumerate() {
+                    let n = b * together + i;
+                    let mut incoming = store.incoming().expect("a place to write");
+                    incoming.write_all(raw).expect("written");
+                    let number = Some(Number { validity: 1, uid: n as u32 + 1 });
+                    arrivals.push((
+                        incoming,
+                        Arrival {
+                            folder: inbox,
+                            number,
+                            flags: Flags::default(),
+                            keywords: "",
+                            internal_date: n as i64,
+                        },
+                    ));
+                }
+                store.keep_all(arrivals).expect("kept");
+            }
+            per(&format!("kept in a store, {together} at a time"), start.elapsed(), count);
+            last = Some((store, inbox));
         }
-        per("kept in a store (read, flushed, recorded)", start.elapsed(), count);
+        let (mut store, inbox) = last.expect("a store");
         let start = Instant::now();
         for page in 0..20 {
             std::hint::black_box(store.list(inbox, page * 50, 50).expect("a list"));

@@ -31,6 +31,39 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+/// Everything the file system that `held` is on still holds in memory,
+/// flushed: many new files and their names in one go, where a flush of each
+/// file and each folder makes the disk wait as many times. It waits for
+/// other programs' unwritten data on that file system too.
+///
+/// `held` has to have been open since before what is to be flushed was
+/// written. The kernel tells a descriptor of a failed write only when the
+/// failure came after it was opened, or when nobody was told of it yet: one
+/// opened here and now hears nothing of a write that failed a moment ago
+/// and that another program's flush was already told of. An old descriptor
+/// also hears, once, of failures that were other files'; a batch is then
+/// refused that may have been whole, and the next try goes through.
+///
+/// Linux only: elsewhere the flush of everything only starts the writing
+/// and returns, so nothing could be recorded on the strength of it.
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_all_of(held: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn syncfs(fd: i32) -> i32;
+    }
+    // SAFETY: an open file's number, for the length of the call.
+    if unsafe { syncfs(held.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Whether [`sync_all_of`] can be had here.
+pub(crate) const FLUSHES_AT_ONCE: bool = cfg!(target_os = "linux");
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sync_all_of(_: &File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// A new name for a message: 128 bits from the kernel, in hex. Nothing
 /// about the message is in it.
 pub(crate) fn new_name() -> io::Result<String> {

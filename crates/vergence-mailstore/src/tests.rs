@@ -561,15 +561,36 @@ fn child_stopped_at() {
     put(&mut store, &mail(1), &at(inbox, 1)).unwrap();
     let second = put(&mut store, &mail(2), &at(inbox, 2)).unwrap();
     *STOP_AT.lock().unwrap() = Some(point);
+    if std::env::var_os("VERGENCE_MAILSTORE_TEST_BATCH").is_some() {
+        store.keep_all(batch(&store, inbox, 3..9)).unwrap();
+    }
     put(&mut store, &mail(3), &at(inbox, 3)).unwrap();
     store.remove(&[second]).unwrap();
     unreachable!("it was to be stopped");
 }
 
+/// Messages `uids` of a folder, written and waiting to be kept together.
+fn batch(store: &Store, folder: FolderId, uids: std::ops::Range<u32>) -> Vec<(Incoming, Arrival<'static>)> {
+    uids.map(|uid| {
+        let mut incoming = store.incoming().unwrap();
+        incoming.write_all(&mail(uid)).unwrap();
+        (incoming, at(folder, uid))
+    })
+    .collect()
+}
+
 /// The account as a run stopped at `point` left it, opened again.
 fn stopped_at(point: &str) -> (Scratch, Store, FolderId) {
-    let s = Scratch::new(point);
-    let status = Command::new(std::env::current_exe().unwrap())
+    stopped(point, false)
+}
+
+fn stopped(point: &str, in_a_batch: bool) -> (Scratch, Store, FolderId) {
+    let s = Scratch::new(&format!("{point}-{in_a_batch}"));
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    if in_a_batch {
+        child.env("VERGENCE_MAILSTORE_TEST_BATCH", "1");
+    }
+    let status = child
         .args(["--exact", "tests::child_stopped_at", "--ignored", "--nocapture"])
         .env("VERGENCE_MAILSTORE_TEST_DIR", s.account())
         .env("VERGENCE_MAILSTORE_TEST_POINT", point)
@@ -630,6 +651,73 @@ fn stopped_between_a_row_removed_and_its_file() {
     let report = store.check().unwrap();
     assert_eq!(report.unknown.len(), 1);
     assert_eq!(std::fs::read(files::kept(&s.account(), &report.unknown[0])).unwrap(), mail(2));
+}
+
+#[test]
+fn a_batch_stopped_is_all_or_nothing() {
+    // Six messages together, after two kept one by one.
+    let (s, mut store, inbox) = stopped("written", true);
+    assert_eq!((store.counts(inbox).unwrap().0, on_disk(&s.account())), (2, (2, 0)));
+    assert!(store.check().unwrap().is_clean());
+    for point in ["linked", "named"] {
+        let (s, mut store, inbox) = stopped(point, true);
+        // Every file whole under its name, none of them recorded.
+        assert_eq!((store.counts(inbox).unwrap().0, on_disk(&s.account())), (2, (8, 0)), "{point}");
+        let report = store.check().unwrap();
+        assert_eq!((report.unknown.len(), report.missing.len(), report.damaged.len()), (6, 0, 0), "{point}");
+        // Asked of the server again, they arrive.
+        store.keep_all(batch(&store, inbox, 3..9)).unwrap();
+        assert_eq!(store.counts(inbox).unwrap().0, 8);
+    }
+    let (s, mut store, inbox) = stopped("recorded", true);
+    assert_eq!((store.counts(inbox).unwrap().0, on_disk(&s.account())), (8, (8, 0)));
+    assert!(store.check().unwrap().is_clean());
+    for uid in 3..9 {
+        assert_eq!(store.read(store.by_uid(inbox, uid).unwrap().unwrap()).unwrap(), Some(mail(uid)));
+    }
+}
+
+#[test]
+fn many_kept_as_one() {
+    let s = Scratch::new("batch");
+    let mut store = open(&s.account());
+    let inbox = folder(&mut store, "INBOX", Role::Inbox);
+    // What the batch will meet: one whole already, one known by its
+    // headers, one whose file is gone.
+    let whole = put(&mut store, &mail(2), &at(inbox, 2)).unwrap();
+    let raw = mail(3);
+    let headed = store.expect(&at(inbox, 3), raw.len() as u64, &raw[..40]).unwrap();
+    let gone = put(&mut store, &mail(4), &at(inbox, 4)).unwrap();
+    std::fs::remove_file(store.path(gone).unwrap().unwrap()).unwrap();
+
+    let mut arrivals = batch(&store, inbox, 1..11);
+    // The same number twice in one batch, and one with no number.
+    arrivals.extend(batch(&store, inbox, 10..11));
+    let mut local = store.incoming().unwrap();
+    local.write_all(&mail(99)).unwrap();
+    arrivals.push((local, Arrival { number: None, ..at(inbox, 0) }));
+    let ids = store.keep_all(arrivals).unwrap();
+    assert_eq!(ids.len(), 12);
+    assert_eq!((ids[1], ids[2], ids[3]), (whole, headed, gone));
+    assert_eq!(ids[9], ids[10], "the second of a number finds the first");
+    assert_eq!(store.counts(inbox).unwrap().0, 11);
+    for uid in 1..11 {
+        let id = store.by_uid(inbox, uid).unwrap().unwrap();
+        assert_eq!((store.read(id).unwrap(), store.row(id).unwrap().state), (Some(mail(uid)), State::Here), "{uid}");
+    }
+    assert_eq!(store.read(ids[11]).unwrap(), Some(mail(99)));
+    // A file for each message and none over: the copies not needed are gone.
+    assert_eq!(on_disk(&s.account()), (11, 0));
+    assert!(store.check().unwrap().is_clean());
+    assert_eq!(store.keep_all(Vec::new()).unwrap(), Vec::new());
+
+    // One that cannot be recorded: none of them is, and nothing is left.
+    let other = store.folder_named("Unnumbered", "/", Role::Plain).unwrap();
+    let mut arrivals = batch(&store, inbox, 20..26);
+    arrivals.extend(batch(&store, other, 1..2));
+    assert!(matches!(store.keep_all(arrivals), Err(Error::Renumbered)));
+    assert_eq!((store.counts(inbox).unwrap().0, on_disk(&s.account())), (11, (11, 0)));
+    assert_eq!(store.by_uid(inbox, 20).unwrap(), None);
 }
 
 // ---- a disk that goes wrong (tools/fault-place.sh) ----

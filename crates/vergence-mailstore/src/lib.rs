@@ -415,8 +415,23 @@ pub struct Store {
     dir: PathBuf,
     db: Db,
     reader: Box<dyn Summarize + Send>,
-    /// Held for as long as this is: one Store writes an account.
-    _lock: std::fs::File,
+    /// Held for as long as this is: one Store writes an account. Being
+    /// open since before any message was written, it is also what a batch
+    /// is flushed through (files.rs, sync_all_of, says why that matters).
+    lock: std::fs::File,
+}
+
+/// From this many messages on, a batch is flushed by one flush of the whole
+/// file system and not file by file: two waits for the disk for all of
+/// them, where file by file each message costs two and the batch one more
+/// (examples/mail-measure.rs measures it). One message alone is flushed by
+/// itself, so that it never waits for what other programs have unwritten.
+const AT_ONCE: usize = 2;
+
+/// Whether the file a row names is there and is what was written.
+fn sound(dir: &Path, name: Option<&str>, sum: Option<&[u8]>) -> bool {
+    let Some(name) = name.filter(|n| files::is_name(n)) else { return false };
+    std::fs::read(files::kept(dir, name)).is_ok_and(|raw| sum == Some(&sha256(&raw)[..]))
 }
 
 /// What keep() found under the number a message arrived with.
@@ -457,7 +472,7 @@ impl Store {
         }
         let mut db = Db::open(&dir.join("account.db"))?;
         schema::bring_up_to_date(&mut db)?;
-        let store = Store { dir: dir.to_path_buf(), db, reader, _lock: lock };
+        let store = Store { dir: dir.to_path_buf(), db, reader, lock };
         // Under the lock: no arrival of another Store can be among them.
         store.clear_staging()?;
         Ok(store)
@@ -590,132 +605,207 @@ impl Store {
         Ok(Incoming::start(&self.dir)?)
     }
 
-    /// Whether the file a row names is there and is what was written.
-    fn sound(&self, name: Option<&str>, sum: Option<&[u8]>) -> bool {
-        let Some(name) = name.filter(|n| files::is_name(n)) else { return false };
-        std::fs::read(files::kept(&self.dir, name)).is_ok_and(|raw| sum == Some(&sha256(&raw)[..]))
-    }
-
     /// The message written to `incoming` is kept, and recorded as `arrival`
     /// says. If the folder already has a message of that number, whole on
     /// the disk, this one is dropped and that one's reference given: asking
     /// the server twice changes nothing. If what it has is not whole
     /// (only headers, or a file that is gone or damaged), this copy becomes
     /// its contents, under the same reference.
-    pub fn keep(&mut self, mut incoming: Incoming, arrival: &Arrival) -> Result<MessageId> {
-        // 1. On the disk, under its staging name.
-        let file = incoming.file.take().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
-        file.sync_all()?;
-        drop(file);
+    pub fn keep(&mut self, incoming: Incoming, arrival: &Arrival) -> Result<MessageId> {
+        let mut ids = self.keep_all(vec![(incoming, arrival.clone())])?;
+        ids.pop().ok_or(Error::NotFound)
+    }
+
+    /// Many messages kept as one: all of them recorded, or none. Each is as
+    /// [`Store::keep`] says, in the order given (the same number twice: the
+    /// second finds the first). What is gained is time: the disk is made to
+    /// take all the files in one go and the database is written once, where
+    /// one at a time each message waits for the disk three times.
+    ///
+    /// A batch is held in the staging folder until it is kept, and nothing
+    /// of it is recorded before all of it is: a hundred or so messages at a
+    /// time gains nearly all there is to gain. Each message of a batch has
+    /// its file open until the batch is kept, and a process may usually
+    /// have 1024 files open: a batch near a thousand fails where it is
+    /// begun ([`Store::incoming`]), so a few hundred is the most to ask for.
+    ///
+    /// The order holds as for one: every file is on the disk under its
+    /// lasting name before the one transaction that records them. Stopped
+    /// before that, none is recorded and their files are ones no row names;
+    /// the caller asks the server for the batch again.
+    pub fn keep_all(&mut self, arrivals: Vec<(Incoming, Arrival)>) -> Result<Vec<MessageId>> {
+        // A few are flushed each by itself; from here on, all at once.
+        let at_once = files::FLUSHES_AT_ONCE && arrivals.len() >= AT_ONCE;
+        let mut linked: Vec<PathBuf> = Vec::new();
+        let done = self.keep_these(arrivals, at_once, &mut linked);
+        match &done {
+            Ok(_) => {}
+            // The disk failed under the database: whether the record got
+            // onto it cannot be known, so the files stay. At worst they
+            // are files no row names.
+            Err(Error::Db(e)) if e.is_io() => {}
+            // Not recorded, and we are still here to say so: the caller
+            // has the error and will ask the server again, so these copies
+            // would only be ones the database never knows.
+            Err(_) => {
+                for kept in &linked {
+                    let _ = std::fs::remove_file(kept);
+                }
+            }
+        }
+        done
+    }
+
+    fn keep_these(
+        &mut self,
+        arrivals: Vec<(Incoming, Arrival)>,
+        at_once: bool,
+        linked: &mut Vec<PathBuf>,
+    ) -> Result<Vec<MessageId>> {
+        /// A message read back, ready to be named and recorded.
+        struct Ready<'a> {
+            incoming: Incoming,
+            arrival: Arrival<'a>,
+            size: i64,
+            sum: [u8; 32],
+            fields: Fields,
+        }
+
+        // 1. Written out, under their staging names.
+        let mut ready = Vec::with_capacity(arrivals.len());
+        for (mut incoming, arrival) in arrivals {
+            let mut file = incoming.file.take().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+            std::io::Write::flush(&mut file)?;
+            if !at_once {
+                file.sync_all()?;
+            }
+            drop(file);
+            // Read back for its sum and its fields: as the system now has
+            // it (which is its memory's copy, not a second look at the
+            // disk).
+            let mut raw = Vec::with_capacity(incoming.bytes as usize);
+            std::fs::File::open(&incoming.path)?.read_to_end(&mut raw)?;
+            if raw.len() as u64 != incoming.bytes {
+                let short = std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "a message came out shorter than it went in",
+                );
+                return Err(short.into());
+            }
+            let sum = sha256(&raw);
+            let readable = raw.len() <= vergence_mime::wire::MOST_MESSAGE;
+            let fields = Fields::of(readable.then(|| self.reader.summarize(&raw)).flatten());
+            ready.push(Ready { incoming, arrival, size: raw.len() as i64, sum, fields });
+        }
         self.stop_point("written");
 
-        // Read back for its sum and its fields: as the system now has it
-        // (which is its memory's copy, not a second look at the disk).
-        let mut raw = Vec::with_capacity(incoming.bytes as usize);
-        std::fs::File::open(&incoming.path)?.read_to_end(&mut raw)?;
-        if raw.len() as u64 != incoming.bytes {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "a message came out shorter than it went in",
-            )
-            .into());
-        }
-        let sum = sha256(&raw);
-        let fields =
-            Fields::of((raw.len() <= vergence_mime::wire::MOST_MESSAGE).then(|| self.reader.summarize(&raw)).flatten());
-
-        // What is there under its number, looked at before anything is
-        // made: one writer, so it is still so in the transaction below.
-        let was = match arrival.number {
-            None => Was::Nothing,
-            Some(n) => {
-                Store::of_this_numbering(&self.db, arrival.folder, n)?;
-                let mut s =
-                    self.db.prepare("SELECT id, state, file, sha256 FROM message WHERE folder = ? AND uid = ?")?;
-                s.bind(&[arrival.folder.0.into(), (n.uid as i64).into()])?;
-                if !s.step()? {
-                    Was::Nothing
-                } else {
-                    let id = MessageId(s.int(0).unwrap_or_default());
-                    let whole =
-                        State::from(s.int(1)) == State::Here && self.sound(s.text(2).as_deref(), s.blob(3).as_deref());
-                    if whole { Was::Whole(id) } else { Was::Wanting(id) }
-                }
+        // 2. Under their lasting names. A link never replaces what is there.
+        let mut folders: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+        let mut made_folder = false;
+        for r in &ready {
+            let kept = files::kept(&self.dir, &r.incoming.name);
+            let sub = kept.parent().expect("a folder above it");
+            if !sub.is_dir() {
+                files::private_dir(sub)?;
+                made_folder = true;
             }
-        };
-        if let Was::Whole(id) = was {
-            // Dropped with `incoming`: nothing of the new copy stays.
-            return Ok(id);
+            std::fs::hard_link(&r.incoming.path, &kept)?;
+            folders.insert(sub.to_path_buf());
+            linked.push(kept);
         }
-
-        // 2. Under its lasting name. A link never replaces what is there.
-        let kept = files::kept(&self.dir, &incoming.name);
-        let sub = kept.parent().expect("a folder above it");
-        if !sub.is_dir() {
-            files::private_dir(sub)?;
-            files::sync_dir(&self.dir.join(files::MESSAGES))?;
-        }
-        std::fs::hard_link(&incoming.path, &kept)?;
         self.stop_point("linked");
-        std::fs::remove_file(&incoming.path)?;
-        files::sync_dir(sub)?;
+        for r in &ready {
+            std::fs::remove_file(&r.incoming.path)?;
+        }
+        // On the disk, the files and their names: all the file system has
+        // in one go, or each folder that got a name.
+        if at_once {
+            files::sync_all_of(&self.lock)?;
+        } else {
+            if made_folder {
+                files::sync_dir(&self.dir.join(files::MESSAGES))?;
+            }
+            for sub in &folders {
+                files::sync_dir(sub)?;
+            }
+        }
         self.stop_point("named");
 
-        // 3. Recorded, in one step.
-        let name = incoming.name.clone();
-        let size = raw.len() as i64;
-        let recorded = self.db.transaction(|db| -> Result<MessageId> {
-            let mut values: Vec<Value> = vec![
-                name.as_str().into(),
-                size.into(),
-                sum[..].into(),
-                arrival.internal_date.into(),
-                arrival.flags.bits().into(),
-                arrival.keywords.into(),
-            ];
-            values.extend(fields.values());
-            match was {
-                // The row stays, and with it the reference. A damaged file
-                // it named is left on the disk, now a file no row names.
-                Was::Wanting(id) => {
-                    values.push(id.0.into());
-                    db.run(
-                        &format!(
-                            "UPDATE message SET file = ?, size = ?, sha256 = ?, internal_date = ?, flags = ?, \
-                             keywords = ?, state = 0, {FIELDS} WHERE id = ?"
-                        ),
-                        &values,
-                    )?;
-                    Ok(id)
-                }
-                _ => {
-                    values.push(arrival.folder.0.into());
-                    values.push(arrival.number.map(|n| n.uid as i64).into());
-                    db.run(
-                        "INSERT INTO message (file, size, sha256, internal_date, flags, keywords, readable, from_name, \
-                         from_address, recipients, subject, date, message_id, in_reply_to, refs, preview, \
-                         attachments, folder, uid, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                        &values,
-                    )?;
-                    Ok(MessageId(db.last_insert_rowid()))
-                }
+        // 3. Recorded, in one step. What each number already has is looked
+        // at here, so that the second of a number in one batch finds the
+        // first.
+        let dir = self.dir.clone();
+        let recorded = self.db.transaction(|db| -> Result<(Vec<MessageId>, Vec<usize>)> {
+            let (mut ids, mut not_needed) = (Vec::with_capacity(ready.len()), Vec::new());
+            for (i, r) in ready.iter().enumerate() {
+                let was = match r.arrival.number {
+                    None => Was::Nothing,
+                    Some(n) => {
+                        Store::of_this_numbering(db, r.arrival.folder, n)?;
+                        let mut s =
+                            db.prepare("SELECT id, state, file, sha256 FROM message WHERE folder = ? AND uid = ?")?;
+                        s.bind(&[r.arrival.folder.0.into(), (n.uid as i64).into()])?;
+                        if !s.step()? {
+                            Was::Nothing
+                        } else {
+                            let id = MessageId(s.int(0).unwrap_or_default());
+                            let whole = State::from(s.int(1)) == State::Here
+                                && sound(&dir, s.text(2).as_deref(), s.blob(3).as_deref());
+                            if whole { Was::Whole(id) } else { Was::Wanting(id) }
+                        }
+                    }
+                };
+                let mut values: Vec<Value> = vec![
+                    r.incoming.name.as_str().into(),
+                    r.size.into(),
+                    r.sum[..].into(),
+                    r.arrival.internal_date.into(),
+                    r.arrival.flags.bits().into(),
+                    r.arrival.keywords.into(),
+                ];
+                values.extend(r.fields.values());
+                ids.push(match was {
+                    // Here already, whole: the new copy is not needed.
+                    Was::Whole(id) => {
+                        not_needed.push(i);
+                        id
+                    }
+                    // The row stays, and with it the reference. A damaged
+                    // file it named is left on the disk, now a file no row
+                    // names.
+                    Was::Wanting(id) => {
+                        values.push(id.0.into());
+                        db.run(
+                            &format!(
+                                "UPDATE message SET file = ?, size = ?, sha256 = ?, internal_date = ?, flags = ?, \
+                                 keywords = ?, state = 0, {FIELDS} WHERE id = ?"
+                            ),
+                            &values,
+                        )?;
+                        id
+                    }
+                    Was::Nothing => {
+                        values.push(r.arrival.folder.0.into());
+                        values.push(r.arrival.number.map(|n| n.uid as i64).into());
+                        db.run(
+                            "INSERT INTO message (file, size, sha256, internal_date, flags, keywords, readable, \
+                             from_name, from_address, recipients, subject, date, message_id, in_reply_to, refs, \
+                             preview, attachments, folder, uid, state) \
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                            &values,
+                        )?;
+                        MessageId(db.last_insert_rowid())
+                    }
+                });
             }
+            Ok((ids, not_needed))
         });
         self.stop_point("recorded");
-        match recorded {
-            Ok(id) => Ok(id),
-            // The disk failed under the database: whether the record got
-            // onto it cannot be known, so the file stays. At worst it is
-            // one more file no row names.
-            Err(Error::Db(e)) if e.is_io() => Err(Error::Db(e)),
-            Err(e) => {
-                // Not recorded, and we are still here to say so: the caller
-                // has the error and will ask the server again, so this copy
-                // would only be one the database never knows.
-                let _ = std::fs::remove_file(&kept);
-                Err(e)
-            }
+        let (ids, not_needed) = recorded?;
+        for i in not_needed {
+            let _ = std::fs::remove_file(&linked[i]);
         }
+        Ok(ids)
     }
 
     /// A message whose headers have come and whose contents have not yet:
