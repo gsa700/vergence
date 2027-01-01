@@ -43,12 +43,17 @@ EOF
     press 'button "Continue"'; sleep 0.3
     check "$(yes_if "has 'the system' && has 'Who will use it?'")" "a name of the system's own is not taken"
     set_in 'field "Account name"' ada; sleep 0.3
+    check "$(yes_if "has 'choice \"Shell\" = \"zsh\"'")" "zsh unless another is chosen"
+    vctl act "$w" "$(node 'choice "Shell"')" choose bash >/dev/null
+    check "$(yes_if "wait_for 5 has 'choice \"Shell\" = \"bash\"'")" "bash can be"
+    picture "Install Vergence" person >/dev/null
     press 'button "Continue"'; wait_for 5 has 'Should the disk be encrypted?'
     press '"Encrypt this disk"'
     check "$(yes_if "wait_for 5 has 'Give me a recovery key too'")" "encryption brings the recovery key"
     picture "Install Vergence" protection >/dev/null
     press 'button "Continue"'; wait_for 5 has 'Ready to install'
     check "$(yes_if "has 'sda, serial number ending in 00AB12' && has 'English (US)'")" "which of two disks alike, and the keyboard layout"
+    check "$(yes_if "has 'Ada Lovelace (ada), with bash'")" "the account and its shell"
     check "$(yes_if "has 'Everything on it is lost: a Windows volume, photos' && has 'a password and a recovery key'")" "everything is said once more"
     picture "Install Vergence" review >/dev/null
     press 'button "Install'

@@ -4,6 +4,7 @@
 //! arrives: in vdm before anything is asked, and in the engine before anything
 //! is done.
 
+use crate::elevate::LOGIN_SHELLS;
 use crate::keyboard;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct Plan {
     /// The account's name, and the person's own.
     pub user: String,
     pub full_name: String,
+    /// What their terminals run, one of [`LOGIN_SHELLS`].
+    pub shell: &'static str,
     pub computer: String,
     pub zone: String,
     pub keyboard: &'static keyboard::Choice,
@@ -115,6 +118,7 @@ impl Plan {
             format!("recovery={}", yes(self.recovery)),
             format!("user={}", self.user),
             format!("name={}", self.full_name),
+            format!("shell={}", self.shell),
             format!("computer={}", self.computer),
             format!("zone={}", self.zone),
             format!("keyboard={}", keys.trim_end()),
@@ -155,6 +159,7 @@ impl Plan {
         {
             return Err("the plan's time zone is not one".into());
         }
+        let shell = take("shell")?;
         let plan = Plan {
             disk,
             sequence: number("sequence", take("sequence")?)?,
@@ -163,6 +168,7 @@ impl Plan {
             recovery: yes("recovery", take("recovery")?)?,
             user: take("user")?.to_string(),
             full_name: take("name")?.to_string(),
+            shell: LOGIN_SHELLS.into_iter().find(|s| *s == shell).ok_or("the plan's shell is not one offered")?,
             computer: take("computer")?.to_string(),
             zone,
             keyboard: keyboard::offered(layout, variant).ok_or("the plan's keyboard layout is not one offered")?,
@@ -188,12 +194,13 @@ mod tests {
     use super::*;
 
     const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
-name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=yes\nwindows-first=no\n";
+name=Ada Lovelace\nshell=bash\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=yes\nwindows-first=no\n";
 
     #[test]
     fn a_plan_is_read() {
         let p = Plan::parse(PLAN).unwrap();
         assert_eq!((p.disk.as_str(), p.sequence, p.keyboard.console), ("vdb", 9, "de-latin1"));
+        assert_eq!(p.shell, "bash");
         assert!(p.encrypt && p.recovery && !p.networks && p.windows_menu && !p.windows_first);
         let p = Plan::parse(&PLAN.replace("keyboard=de", "keyboard=us dvorak")).unwrap();
         assert_eq!(p.keyboard.console, "dvorak");
@@ -217,6 +224,8 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
             ("user=ada", "user=a:b"),
             ("user=ada", "user="),
             ("name=Ada Lovelace", "name=a:b"),
+            ("shell=bash", "shell=fish"),
+            ("shell=bash", "shell=/bin/bash"),
             ("computer=engine", "computer=a.b"),
             ("computer=engine", "computer=-a"),
             ("zone=America/Chicago", "zone=../../etc/passwd"),

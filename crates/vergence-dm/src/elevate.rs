@@ -1176,6 +1176,7 @@ mod tests {
             "recovery=yes",
             "user=ada",
             "name=Ada Lovelace",
+            "shell=zsh",
             "computer=engine",
             "zone=America/Chicago",
             "keyboard=us dvorak",

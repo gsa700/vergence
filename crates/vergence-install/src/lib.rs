@@ -42,7 +42,7 @@ pub use vergence_dm::install::plan;
 /// A plan for the tests.
 #[cfg(test)]
 pub(crate) const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
-name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=no\nwindows-first=no\n";
+name=Ada Lovelace\nshell=zsh\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=no\nwindows-first=no\n";
 
 /// Why it stopped, in words for the person.
 #[derive(Debug, Clone, PartialEq, Eq)]
