@@ -35,6 +35,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use vergence_dm::drive_work::Work;
 use vergence_dm::keys::{self, Yes};
 use vergence_dm::pam::{self, Conversation, Outcome};
 use vergence_dm::proto::SLEEP_LIMIT;
@@ -1730,21 +1731,23 @@ static ERASE_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::syn
 /// The same for Vergence being installed on one.
 static INSTALL_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::sync::Mutex::new(None);
 
-/// Also one that was begun before this vdm was started.
-fn installing() -> bool {
-    INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some() || vergence_dm::install::run::at_work()
-}
-
-/// What is being done to a drive now: nothing else is begun on one, and the
-/// computer stays on.
-fn drive_work() -> Option<&'static str> {
+/// What is being done to a drive now, also what an earlier vdm began: nothing
+/// else is begun on one, and the computer stays on.
+fn drive_work() -> Option<Work> {
     let on = |job: &std::sync::Mutex<Option<(i32, UnixStream, String)>>| {
         job.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     };
     match () {
-        () if installing() => Some("Vergence is being installed"),
-        () if on(&ERASE_JOB) => Some("a drive is being erased or written"),
-        () => None,
+        () if on(&INSTALL_JOB) => Some(Work::Install),
+        () if on(&ERASE_JOB) => Some(Work::Erase),
+        () => vergence_dm::drive_work::now(),
+    }
+}
+
+/// For the session and for the next vdm.
+fn drive_work_begun(pid: u32, work: Work) {
+    if let Err(e) = vergence_dm::drive_work::begun(pid, work) {
+        log(&format!("{}: not said to the sessions: {e}", vergence_dm::drive_work::FILE));
     }
 }
 
@@ -1757,12 +1760,13 @@ fn install_begins(
     words: String,
 ) {
     let started = match drive_work() {
-        Some(what) => Err(format!("{what}. Try again when it is finished.")),
+        Some(what) => Err(format!("{}. Try again when it is finished.", what.words())),
         None => vergence_dm::install::run::start(plan, taken.into(), &program),
     };
     match started {
         Ok(pid) => {
             log(&format!("{words}: begun"));
+            drive_work_begun(pid, Work::Install);
             *INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid as i32, program, words));
         }
         Err(why) => {
@@ -1776,6 +1780,7 @@ fn install_begins(
 fn install_ended(pid: i32, status: c_int) -> Option<String> {
     let (_, program, words) =
         INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(going, ..)| *going == pid)?;
+    vergence_dm::drive_work::ended();
     Some(match (status & 0x7f == 0).then_some((status >> 8) & 0xff) {
         Some(0) => format!("{words}: installed"),
         Some(1) => format!("{words}: failed"),
@@ -1792,17 +1797,19 @@ fn install_ended(pid: i32, status: c_int) -> Option<String> {
 /// that asked hears how it ended, from erase_ended; what is said over an image
 /// before that is between it and the child.
 fn erase_begins(job_asked: &vergence_dm::disks::Job, program: UnixStream, words: String) {
-    let mut job = ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner());
-    let started = if job.is_some() || installing() {
-        Err("Another drive is being erased or written. Try again when it is finished.".to_string())
-    } else {
-        vergence_dm::disks::look(&vergence_dm::disks::Places::system(), job_asked)
-            .and_then(|_| vergence_dm::disks::run::start(job_asked, &program))
+    let started = match drive_work() {
+        Some(Work::Install) => Err("Vergence is being installed. Try again when it is finished.".to_string()),
+        Some(Work::Erase) => {
+            Err("Another drive is being erased or written. Try again when it is finished.".to_string())
+        }
+        None => vergence_dm::disks::look(&vergence_dm::disks::Places::system(), job_asked)
+            .and_then(|_| vergence_dm::disks::run::start(job_asked, &program)),
     };
     match started {
         Ok(pid) => {
             log(&format!("{words}: begun"));
-            *job = Some((pid as i32, program, words));
+            drive_work_begun(pid, Work::Erase);
+            *ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid as i32, program, words));
         }
         Err(why) => {
             log(&format!("{words}: failed: {why}"));
@@ -1815,6 +1822,7 @@ fn erase_begins(job_asked: &vergence_dm::disks::Job, program: UnixStream, words:
 fn erase_ended(pid: i32, status: c_int) -> Option<String> {
     let (_, program, words) =
         ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(erasing, ..)| *erasing == pid)?;
+    vergence_dm::drive_work::ended();
     let ended = vergence_dm::disks::run::Ended::from_code((status & 0x7f == 0).then_some((status >> 8) & 0xff));
     finish(program, ended.told());
     Some(format!("{words}: {ended:?}"))
@@ -3384,8 +3392,8 @@ fn main() {
                             {
                                 // The drive would be left without a volume, or with
                                 // half a system. An empty battery does not wait for it.
-                                log_refused(&format!("power: {} for {who}: refused ({what})", p.word()));
-                                format!("no: {what}; try again when it is finished")
+                                log_refused(&format!("power: {} for {who}: refused ({})", p.word(), what.words()));
+                                format!("no: {}; try again when it is finished", what.words())
                             } else if p != vergence_dm::power::Power::Sleep
                                 && word != vergence_dm::power::BATTERY_SHUT_DOWN
                                 && u != 0
@@ -3553,7 +3561,7 @@ fn main() {
                         // process of its own, and the prompt comes when that has ended.
                         (Some(a), Ok(vergence_dm::elevate::Action::Install { plan, .. })) => {
                             let begun = match drive_work() {
-                                Some(what) => Err(format!("{what} already; try again when it is finished")),
+                                Some(what) => Err(format!("{} already; try again when it is finished", what.words())),
                                 None => vergence_dm::install::run::look(&plan.disk),
                             };
                             match begun.map(|mut child| (child.id(), child.stdout.take())) {

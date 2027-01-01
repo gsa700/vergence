@@ -280,21 +280,12 @@ pub fn crashed() {
     let _ = State::Failed(CRASHED.into()).keep(Path::new(STATE));
 }
 
-/// Whether an engine is at work, also one that the vdm before this one started:
-/// it says so, and holds its log.
-pub fn at_work() -> bool {
-    at_work_in(Path::new(STATE), &Path::new(WORK).join("log"))
-}
-
-fn at_work_in(state: &Path, log: &Path) -> bool {
-    matches!(State::read(state), Some(State::Step(..)))
-        && std::fs::File::open(log).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
-}
-
 /// As vdm starts: one that ended while no vdm was there to say so is not for
 /// ever at its last step, which would keep the session from a restart.
 pub fn left_over() {
-    if matches!(State::now(), Some(State::Step(..))) && !at_work() {
+    if matches!(State::now(), Some(State::Step(..)))
+        && crate::drive_work::now() != Some(crate::drive_work::Work::Install)
+    {
         crashed();
     }
 }
@@ -610,22 +601,10 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
     }
 
     #[test]
-    fn an_install_that_an_earlier_vdm_began() {
-        let d = std::env::temp_dir().join(format!("vdm-install-at-work-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let (state, log) = (d.join("state"), d.join("log"));
-        assert!(!at_work_in(&state, &log), "none was");
-        let engine = std::fs::File::create(&log).unwrap();
-        engine.try_lock().unwrap();
+    fn the_state_is_for_everyone_to_read() {
+        let state = std::env::temp_dir().join(format!("vdm-install-state-{}", std::process::id()));
         State::Step(5, 9, "Copying".into()).keep(&state).unwrap();
         assert_eq!(std::fs::metadata(&state).unwrap().permissions().mode() & 0o777, 0o644);
-        assert!(at_work_in(&state, &log));
-        drop(engine);
-        assert!(!at_work_in(&state, &log), "it is gone, whatever its last word was");
-        let _engine = std::fs::File::open(&log).unwrap().try_lock();
-        State::Done.keep(&state).unwrap();
-        assert!(!at_work_in(&state, &log));
-        std::fs::remove_dir_all(&d).unwrap();
+        std::fs::remove_file(&state).unwrap();
     }
 }
