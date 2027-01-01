@@ -988,6 +988,7 @@ impl<M: Clone> Ui<M> {
             factor: self.text_factor,
             lines_seen: Default::default(),
             rich_seen: Default::default(),
+            widest_seen: Default::default(),
             offsets,
             window: None,
             grid_seen: false,
