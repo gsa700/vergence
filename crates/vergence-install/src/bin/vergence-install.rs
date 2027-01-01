@@ -88,6 +88,8 @@ fn looked(name: &str) -> String {
     let mounts = std::fs::read_to_string(&at.mounts).unwrap_or_default();
     let stick = source::disks(&mounts, &at.sys, source::STICK);
     let facts = disk::look(&at, name, stick.as_deref()).map(|f| Facts {
+        name: f.name.clone(),
+        serial: f.serial,
         sequence: f.sequence,
         bytes: f.bytes,
         usb: f.usb,

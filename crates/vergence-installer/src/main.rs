@@ -13,7 +13,8 @@ mod computer;
 
 use asking::{Line, News};
 use computer::{Computer, size};
-use vergence_dm::install::State;
+use vergence_dm::install::{State, which};
+use vergence_dm::keyboard::{Choice, offered};
 use vergence_install::disk::Found;
 use vergence_install::plan::{self, Plan};
 use vergence_ui::{Waker, sym};
@@ -126,10 +127,7 @@ impl App {
     /// and its networks.
     fn plan(&self) -> Option<Plan> {
         let d = self.chosen()?;
-        let keys = vergence_dm::keyboard::system().unwrap_or_default();
-        let keyboard = vergence_dm::keyboard::offered(&keys.layout, &keys.variant)
-            .or_else(|| vergence_dm::keyboard::offered(&keys.layout, ""))
-            .or_else(|| vergence_dm::keyboard::offered("us", ""))?;
+        let keyboard = self.keyboard()?;
         Some(Plan {
             disk: d.name.clone(),
             sequence: d.sequence,
@@ -143,6 +141,14 @@ impl App {
             keyboard,
             networks: std::path::Path::new("/etc/wpa_supplicant/wpa_supplicant.conf").exists(),
         })
+    }
+
+    /// The session's, which the passwords are typed with: with another one they
+    /// would not open the new system. None: one that cannot be taken along.
+    fn keyboard(&self) -> Option<&'static Choice> {
+        let keys = &self.computer.keys;
+        // None is set: that is xkb's own, English (US).
+        offered(if keys.layout.is_empty() { "us" } else { &keys.layout }, &keys.variant)
     }
 
     fn install(&mut self) {
@@ -192,6 +198,11 @@ impl App {
                     .and_then(|()| plan::computer_name(&self.host))
                     .err()
             }
+            Page::Review if self.keyboard().is_none() => Some(
+                "This keyboard layout cannot be taken along, and with another one your passwords would come out \
+                 differently. Choose one in Settings, under Keyboard, then open this window again."
+                    .into(),
+            ),
             _ => None,
         }
     }
@@ -229,6 +240,11 @@ impl App {
                 column(vec![
                     radio(self.disk == Some(i), head).on_press(Msg::Choose(i)),
                     row(vec![space().width(Length::Fixed(26.0)), small(holds)]).width(Length::FILL),
+                    row(vec![
+                        space().width(Length::Fixed(26.0)),
+                        small(format!("This is {}.", which(&d.name, &d.serial))),
+                    ])
+                    .width(Length::FILL),
                 ])
                 .spacing(3.0)
                 .width(Length::FILL),
@@ -335,18 +351,19 @@ impl App {
         vec![
             title("Ready to install"),
             group(theme, vec![
-                line("Disk", format!("{}, {}", named(d), size(d.bytes))),
+                line("Disk", format!("{}, {} ({})", named(d), size(d.bytes), which(&d.name, &d.serial))),
                 line("", lost),
                 rule(),
                 line("Account", who),
                 line("Computer", self.host.clone()),
                 line("Protection", protection.into()),
                 rule(),
-                line("From this session", "Time zone, keyboard layout and Wi-Fi networks".into()),
+                line("Keyboard", self.keyboard().map_or(self.computer.keys.layout.clone(), |k| k.name.into())),
+                line("From this session", "Time zone and Wi-Fi networks".into()),
             ]),
             small("Old files are no longer listed, but they are not wiped: until they are written over, someone with special tools may still recover them.".into()),
             words("Next, Vergence itself asks you to confirm and to choose the password. The disk is erased only after that."),
-            note(&self.said),
+            note(&self.wrong().unwrap_or(self.said.clone())),
         ]
     }
 
@@ -653,6 +670,17 @@ mod tests {
         assert_eq!(of("disk sda 512110190592 inside A | a Windows volume\n"), None);
         assert_eq!(of("disk sda 512110190592 inside A\ndisk sdb 512110190592 inside B\n"), None);
         assert_eq!(of(""), None);
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_taken_along_is_said() {
+        let of = |keys: &str| {
+            let a = App::new(Computer::made_up(&format!("disk sda 512110190592 inside A\n{keys}"))).shown("review");
+            (a.plan().map(|p| p.keyboard.name), a.wrong().is_some())
+        };
+        assert_eq!(of(""), (Some("English (US)"), false));
+        assert_eq!(of("keyboard de"), (Some("German"), false));
+        assert_eq!(of("keyboard us,ru"), (None, true));
     }
 
     #[test]

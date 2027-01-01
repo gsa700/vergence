@@ -5,7 +5,7 @@
 scenario() {
     fixture=$OUT/installer.txt
     cat >"$fixture" <<'EOF'
-disk sda 512110190592 inside Example SSD 500 | a Windows volume; photos
+disk sda,00AB12 512110190592 inside Example SSD 500 | a Windows volume; photos
 disk sdb 2000398934016 usb Example Drive
 no sdc it is too small: 16 GB are needed
 told declined
@@ -48,6 +48,7 @@ EOF
     check "$(yes_if "wait_for 5 has 'Give me a recovery key too'")" "encryption brings the recovery key"
     picture "Install Vergence" protection >/dev/null
     press 'button "Continue"'; wait_for 5 has 'Ready to install'
+    check "$(yes_if "has 'sda, serial number ending in 00AB12' && has 'English (US)'")" "which of two disks alike, and the keyboard layout"
     check "$(yes_if "has 'Everything on it is lost: a Windows volume, photos' && has 'a password and a recovery key'")" "everything is said once more"
     picture "Install Vergence" review >/dev/null
     press 'button "Install'

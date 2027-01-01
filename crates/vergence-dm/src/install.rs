@@ -31,6 +31,10 @@ pub const STATE: &str = "/run/vergence-install.state";
 /// What the engine finds of one disk that may be installed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
+    /// The kernel's name for it.
+    pub name: String,
+    /// The end of its serial number; empty where it tells none.
+    pub serial: String,
     pub sequence: u64,
     pub bytes: u64,
     pub usb: bool,
@@ -39,15 +43,25 @@ pub struct Facts {
     pub holds: Vec<String>,
 }
 
+/// Which disk it is, where two are of one make and size: said in the window and
+/// in the prompt in the same words, for the person to compare.
+pub fn which(name: &str, serial: &str) -> String {
+    if serial.is_empty() { name.into() } else { format!("{name}, serial number ending in {serial}") }
+}
+
 impl Facts {
-    /// In lines: `fit SEQUENCE BYTES usb|inside`, `model WORDS` and a `holds
-    /// WORDS` each; or `no WHY`.
+    /// In lines: `fit SEQUENCE BYTES usb|inside`, `name WORD`, `serial WORDS`,
+    /// `model WORDS` and a `holds WORDS` each; or `no WHY`.
     pub fn say(looked: &Result<Facts, String>) -> String {
         match looked {
             Ok(f) => {
                 let place = if f.usb { "usb" } else { "inside" };
-                let mut lines =
-                    vec![format!("fit {} {} {place}", f.sequence, f.bytes), format!("model {}", one_line(&f.model))];
+                let mut lines = vec![
+                    format!("fit {} {} {place}", f.sequence, f.bytes),
+                    format!("name {}", one_line(&f.name)),
+                    format!("serial {}", one_line(&f.serial)),
+                    format!("model {}", one_line(&f.model)),
+                ];
                 lines.extend(f.holds.iter().map(|h| format!("holds {}", one_line(h))));
                 lines.join("\n")
             }
@@ -66,6 +80,8 @@ impl Facts {
             return Err(unknown());
         };
         let mut f = Facts {
+            name: String::new(),
+            serial: String::new(),
             sequence: sequence.parse().map_err(|_| unknown())?,
             bytes: bytes.parse().map_err(|_| unknown())?,
             usb: place == "usb",
@@ -74,17 +90,19 @@ impl Facts {
         };
         for l in lines {
             match l.split_once(' ') {
+                Some(("name", n)) => f.name = n.into(),
+                Some(("serial", s)) => f.serial = s.into(),
                 Some(("model", m)) => f.model = m.into(),
                 Some(("holds", h)) => f.holds.push(h.into()),
                 _ => return Err(unknown()),
             }
         }
-        if f.model.is_empty() { Err(unknown()) } else { Ok(f) }
+        if f.model.is_empty() || f.name.is_empty() { Err(unknown()) } else { Ok(f) }
     }
 
     /// Whether it is the disk that was chosen.
     pub fn of(&self, plan: &plan::Plan) -> Result<(), String> {
-        if self.sequence == plan.sequence && self.bytes == plan.bytes {
+        if self.name == plan.disk && self.sequence == plan.sequence && self.bytes == plan.bytes {
             Ok(())
         } else {
             Err("another disk is there now than the one that was chosen".into())
@@ -139,8 +157,11 @@ impl State {
 
     /// Whole or not at all: it is read at any moment.
     fn keep(&self, file: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let beside = file.with_extension("new");
         std::fs::write(&beside, self.line() + "\n")?;
+        // Set outright, whatever vdm's umask: the window and the session read it.
+        std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o644))?;
         std::fs::rename(beside, file)
     }
 }
@@ -230,6 +251,8 @@ mod tests {
     #[test]
     fn what_is_said_of_a_disk() {
         let f = Facts {
+            name: "nvme0n1".into(),
+            serial: "00AB12".into(),
             sequence: 9,
             bytes: 512_110_190_592,
             usb: false,
@@ -238,12 +261,22 @@ mod tests {
         };
         let mut read = Facts::parse(&Facts::say(&Ok(f.clone()))).unwrap();
         assert_eq!(read.holds.pop().unwrap(), "two lines");
-        assert_eq!((read.sequence, read.bytes, read.usb, read.model), (9, f.bytes, false, f.model));
+        assert_eq!(which(&read.name, &read.serial), "nvme0n1, serial number ending in 00AB12");
+        assert_eq!((read.sequence, read.bytes, read.usb, &read.model), (9, f.bytes, false, &f.model));
+        let none = Facts { serial: String::new(), ..f };
+        let read = Facts::parse(&Facts::say(&Ok(none))).unwrap();
+        assert_eq!(which(&read.name, &read.serial), "nvme0n1");
         let no = Facts::parse(&Facts::say(&Err("it is in use".into()))).unwrap_err();
         assert!(no.ends_with(": it is in use"));
-        for bad in
-            ["", "fit 9", "fit x 5 usb\nmodel a", "fit 1 5 there\nmodel a", "fit 1 5 usb", "fit 1 5 usb\nmodel a\nx"]
-        {
+        for bad in [
+            "",
+            "fit 9",
+            "fit x 5 usb\nmodel a",
+            "fit 1 5 there\nmodel a",
+            "fit 1 5 usb",
+            "fit 1 5 usb\nmodel a",
+            "fit 1 5 usb\nname b\nmodel a\nx",
+        ] {
             assert!(Facts::parse(bad).is_err(), "{bad}");
         }
     }

@@ -52,10 +52,12 @@ fn engine_with(program: &Path) -> Command {
 }
 
 /// Has the engine look at a disk. The caller reaps it and reads its output,
-/// which fits a pipe whole.
+/// which fits a pipe whole. It leads a group of its own, with the tools it
+/// starts: one that hangs on a dead disk is ended with it.
 pub fn look(disk: &str) -> Result<Child, String> {
     let program = engine().ok_or("the installer is not on this system")?;
-    let c = engine_with(&program).args(["look", disk]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    let c =
+        engine_with(&program).args(["look", disk]).stdin(Stdio::null()).stdout(Stdio::piped()).process_group(0).spawn();
     c.map_err(|e| format!("the disk could not be looked at: {e}"))
 }
 
@@ -174,10 +176,11 @@ fn erase(asking: &mut Asking, f: &Facts) -> Result<(), Over> {
         h => format!("On it now: {}.", shown_name(&h.join(", "))),
     };
     let what = format!(
-        "\u{201c}{}\u{201d}, {}, {}. Vergence is installed on it, and everything on it is lost. This cannot be undone. {}",
+        "\u{201c}{}\u{201d}, {}, {} ({}). Vergence is installed on it, and everything on it is lost. This cannot be undone. {}",
         shortened(&shown_name(&f.model), 60),
         crate::disks::size_words(f.bytes),
         if f.usb { "connected by USB" } else { "inside this computer" },
+        shown_name(&super::which(&f.name, &f.serial)),
         shortened(&holds, 200),
     );
     for n in 0..TRIES {
@@ -277,15 +280,40 @@ pub fn crashed() {
     let _ = State::Failed(CRASHED.into()).keep(Path::new(STATE));
 }
 
+/// Whether an engine is at work, also one that the vdm before this one started:
+/// it says so, and holds its log.
+pub fn at_work() -> bool {
+    at_work_in(Path::new(STATE), &Path::new(WORK).join("log"))
+}
+
+fn at_work_in(state: &Path, log: &Path) -> bool {
+    matches!(State::read(state), Some(State::Step(..)))
+        && std::fs::File::open(log).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// As vdm starts: one that ended while no vdm was there to say so is not for
+/// ever at its last step, which would keep the session from a restart.
+pub fn left_over() {
+    if matches!(State::now(), Some(State::Step(..))) && !at_work() {
+        crashed();
+    }
+}
+
 /// Why, and then what became of the disk: that end is never what is cut off.
 fn fitting(why: &str) -> String {
-    let (mut most, mut said) = (why.chars().count(), why.to_string());
-    while said.len() > proto::MAX_TEXT {
-        most -= 16;
-        let end: String = why.chars().skip(why.chars().count().saturating_sub(160)).collect();
-        said = format!("{}{end}", shortened(why, most.saturating_sub(160)));
+    const DOTS: &str = "\u{2026}";
+    if why.len() <= proto::MAX_TEXT {
+        return why.into();
     }
-    said
+    let half = proto::MAX_TEXT / 2;
+    let (mut head, mut end) = (half - DOTS.len(), why.len() - half);
+    while !why.is_char_boundary(head) {
+        head -= 1;
+    }
+    while !why.is_char_boundary(end) {
+        end += 1;
+    }
+    format!("{}{DOTS}{}", &why[..head], &why[end..])
 }
 
 /// The engine, from its start to its end; its last word.
@@ -357,7 +385,8 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
 
     fn facts() -> Facts {
         let holds = vec!["a Windows volume".into(), "photos\u{202e}".into()];
-        Facts { sequence: 9, bytes: 25_769_803_776, usb: false, model: "Fine Disk".into(), holds }
+        let (name, serial, model) = ("vdb".into(), "00AB12".into(), "Fine Disk".into());
+        Facts { name, serial, sequence: 9, bytes: 25_769_803_776, usb: false, model, holds }
     }
 
     /// The pages shown, and what came out for the engine, when each page is
@@ -422,6 +451,7 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
         assert!(key::whole(out[2].as_bytes()));
         assert_eq!(pages.len(), 7, "{pages:?}");
         assert!(pages[0].contains("Fine Disk") && pages[0].contains("26 GB") && pages[0].contains("a Windows volume"));
+        assert!(pages[0].contains("(vdb, serial number ending in 00AB12)"), "one of two alike: {}", pages[0]);
         assert!(!pages[0].contains('\u{202e}'));
         let plain = PLAN.replace("encrypt=yes\nrecovery=yes", "encrypt=no\nrecovery=no");
         let (pages, out) = asked(&plain, |t, _| Some(usual(t)));
@@ -569,10 +599,33 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
     #[test]
     fn what_became_of_the_disk_is_never_cut_off() {
         let end = "What was on the disk is lost, and it does not start.";
-        for filler in ["x", "\u{e9}", "\u{65e5}"] {
+        for filler in ["x", "\u{e9}", "\u{65e5}", "\u{1f600}"] {
             let said = fitting(&format!("{}. {end}", filler.repeat(900)));
             assert!(said.len() <= proto::MAX_TEXT && said.ends_with(end) && said.starts_with(filler), "{said}");
         }
         assert_eq!(fitting(end), end);
+        for n in 500..530 {
+            assert!(fitting(&"\u{1f600}".repeat(n)).len() <= proto::MAX_TEXT);
+        }
+    }
+
+    #[test]
+    fn an_install_that_an_earlier_vdm_began() {
+        let d = std::env::temp_dir().join(format!("vdm-install-at-work-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (state, log) = (d.join("state"), d.join("log"));
+        assert!(!at_work_in(&state, &log), "none was");
+        let engine = std::fs::File::create(&log).unwrap();
+        engine.try_lock().unwrap();
+        State::Step(5, 9, "Copying".into()).keep(&state).unwrap();
+        assert_eq!(std::fs::metadata(&state).unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(at_work_in(&state, &log));
+        drop(engine);
+        assert!(!at_work_in(&state, &log), "it is gone, whatever its last word was");
+        let _engine = std::fs::File::open(&log).unwrap().try_lock();
+        State::Done.keep(&state).unwrap();
+        assert!(!at_work_in(&state, &log));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

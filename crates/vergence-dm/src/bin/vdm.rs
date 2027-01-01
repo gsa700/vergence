@@ -1391,12 +1391,23 @@ impl Looking {
     /// What the engine said, once it has ended; refused where that is not the
     /// disk the window named, whatever the window said of it.
     fn found(&mut self, status: c_int) -> Result<vergence_dm::install::Facts, String> {
-        let mut text = String::new();
-        let read = (&mut self.said).take(64 * 1024).read_to_string(&mut text);
-        if status != 0 || read.is_err() {
-            return Err("the disk could not be looked at".into());
+        let unknown = || "the disk could not be looked at".to_string();
+        if status != 0 {
+            return Err(unknown());
         }
-        let facts = vergence_dm::install::Facts::parse(&text)?;
+        // What is there, without a wait for more: a tool it started may outlive
+        // it and have the pipe open still.
+        let (mut all, mut part) = (Vec::new(), [0; 4096]);
+        let there = [Some(self.said.as_raw_fd())];
+        while all.len() < 64 * 1024
+            && vergence_protocol::sock::poll_readable(&there, Some(Duration::ZERO)).is_ok_and(|r| r[0])
+        {
+            match self.said.read(&mut part).map_err(|_| unknown())? {
+                0 => break,
+                n => all.extend(&part[..n]),
+            }
+        }
+        let facts = vergence_dm::install::Facts::parse(&String::from_utf8(all).map_err(|_| unknown())?)?;
         facts.of(&self.plan).map(|()| facts)
     }
 }
@@ -1719,6 +1730,11 @@ static ERASE_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::syn
 /// The same for Vergence being installed on one.
 static INSTALL_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::sync::Mutex::new(None);
 
+/// Also one that was begun before this vdm was started.
+fn installing() -> bool {
+    INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some() || vergence_dm::install::run::at_work()
+}
+
 /// What is being done to a drive now: nothing else is begun on one, and the
 /// computer stays on.
 fn drive_work() -> Option<&'static str> {
@@ -1726,7 +1742,7 @@ fn drive_work() -> Option<&'static str> {
         job.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     };
     match () {
-        () if on(&INSTALL_JOB) => Some("Vergence is being installed"),
+        () if installing() => Some("Vergence is being installed"),
         () if on(&ERASE_JOB) => Some("a drive is being erased or written"),
         () => None,
     }
@@ -1777,7 +1793,7 @@ fn install_ended(pid: i32, status: c_int) -> Option<String> {
 /// before that is between it and the child.
 fn erase_begins(job_asked: &vergence_dm::disks::Job, program: UnixStream, words: String) {
     let mut job = ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner());
-    let started = if job.is_some() || INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    let started = if job.is_some() || installing() {
         Err("Another drive is being erased or written. Try again when it is finished.".to_string())
     } else {
         vergence_dm::disks::look(&vergence_dm::disks::Places::system(), job_asked)
@@ -2392,6 +2408,7 @@ fn main() {
     // Elevation requests waiting for their prompt's answer, one per person.
     let mut elevations: Vec<Elevation> = Vec::new();
     let mut looking: Vec<Looking> = Vec::new();
+    vergence_dm::install::run::left_over();
     // When a person last said no to a prompt (or let it run out), and how
     // many times in a row: a new request waits 10 s, then 20, 40 ... up to
     // 5 minutes (elevation review, finding 4: a program asking again and
@@ -2550,6 +2567,8 @@ fn main() {
                     .flatten(),
             );
             ours.extend(elevations.iter().filter_map(|e| e.taken.as_ref().map(|t| t.as_raw_fd())));
+            ours.extend(drive_fds());
+            ours.extend(looking.iter().flat_map(|l| [l.program.as_raw_fd(), l.said.as_raw_fd()]));
             ours.extend(services.fds());
             ours.extend(asking.fds().chain(asking_power.fds()));
             ours.extend(logins.values().flat_map(LoginRun::keys_fds));
@@ -3412,8 +3431,8 @@ fn main() {
         {
             let l = looking.remove(i);
             log(&format!("elevation: an install asked for by {}: the disk did not answer", l.who));
-            // SAFETY: a child of ours that was not reaped yet.
-            unsafe { kill(l.pid, 9) };
+            // SAFETY: a child of ours that was not reaped yet, and its group.
+            unsafe { kill(-l.pid, 9) };
             finish(l.program, Err("the disk does not answer".into()));
         }
         while let Some(i) =
@@ -3666,6 +3685,7 @@ fn main() {
                                     // SAFETY: vdm is single-threaded; the child asks and exits.
                                     let pid = unsafe { fork() };
                                     if pid == 0 {
+                                        drop(taken);
                                         let mut server = theirs;
                                         sys::close_fds(&ours, &[server.as_raw_fd(), window.as_raw_fd()]);
                                         reset_sigterm();
@@ -3847,6 +3867,8 @@ fn main() {
                                         drop(running);
                                         drop(logins);
                                         drop(elevations);
+                                        drop(looking);
+                                        sys::close_fds(&drive_fds(), &[]);
                                         drop(said_parent);
                                         sys::close_fds(&services.fds(), &[]);
                                         // The greeter listener, borrowed here, by its number (finding 10).
@@ -3945,6 +3967,8 @@ fn main() {
             drop(greeter);
             drop(logins);
             drop(elevations);
+            drop(looking);
+            sys::close_fds(&drive_fds(), &[]);
             // SAFETY: the child's own limit: SIGALRM ends it if PAM blocks.
             unsafe { alarm(TIME_LIMIT) };
             let channel = services.hand(uid);

@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use vergence_dm::keyboard::Layout;
 use vergence_install::disk::{self, Found, Places};
 use vergence_install::source;
 
@@ -12,6 +13,8 @@ pub struct Computer {
     pub laptop: bool,
     /// Vergence does not start with it on.
     pub secure_boot: bool,
+    /// What the session's keys type.
+    pub keys: Layout,
     /// What a made-up computer says to each Install, in place of vdm.
     pub told: Option<Vec<Vec<String>>>,
 }
@@ -28,21 +31,25 @@ impl Computer {
             disks: disk::all(&at, stick.as_deref()),
             laptop: std::fs::read_to_string("/sys/class/dmi/id/chassis_type").is_ok_and(|t| portable(&t)),
             secure_boot: std::fs::read(Path::new(SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1)),
+            keys: vergence_dm::keyboard::system().unwrap_or_default(),
             told: None,
         }
     }
 
-    /// For tests and pictures: `disk NAME BYTES usb|inside MODEL | HOLDS; HOLDS`,
+    /// For tests and pictures: `disk NAME BYTES usb|inside MODEL | HOLDS; HOLDS`
+    /// (NAME may have a serial number's end after a comma), `keyboard LAYOUT`,
     /// `no NAME WHY`, `laptop`, `secure-boot`, a line each. And what is heard when
     /// Install is pressed: `told LINE` (a State's, `declined`, or why it is
     /// refused), up to the one that ends it.
     pub fn made_up(text: &str) -> Computer {
-        let mut c = Computer { disks: Vec::new(), laptop: false, secure_boot: false, told: None };
+        let mut c =
+            Computer { disks: Vec::new(), laptop: false, secure_boot: false, keys: Layout::default(), told: None };
         let mut told = vec![Vec::new()];
         for l in text.lines() {
             let mut words = l.splitn(5, ' ');
             match (words.next(), words.next(), words.next(), words.next(), words.next()) {
                 (Some("disk"), Some(name), Some(bytes), Some(place), Some(rest)) => {
+                    let (name, serial) = name.split_once(',').unwrap_or((name, ""));
                     let (model, holds) = rest.split_once(" | ").unwrap_or((rest, ""));
                     let found = Found {
                         name: name.into(),
@@ -50,7 +57,7 @@ impl Computer {
                         bytes: bytes.parse().unwrap_or_default(),
                         sector: 512,
                         model: model.into(),
-                        serial: String::new(),
+                        serial: serial.into(),
                         usb: place == "usb",
                         holds: holds.split("; ").filter(|h| !h.is_empty()).map(str::to_string).collect(),
                         parts: Vec::new(),
@@ -64,6 +71,7 @@ impl Computer {
                         told.push(Vec::new());
                     }
                 }
+                (Some("keyboard"), Some(layout), ..) => c.keys.layout = layout.into(),
                 (Some("laptop"), ..) => c.laptop = true,
                 (Some("secure-boot"), ..) => c.secure_boot = true,
                 (Some("no"), Some(name), ..) => {
