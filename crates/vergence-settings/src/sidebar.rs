@@ -114,7 +114,7 @@ impl App {
             ("Accessibility", vec![("Accessibility".into(), Page::Accessibility, Icon::Accessibility, "accessibility contrast motion transparency size zoom magnifier lens focus ring")]),
             ("Privacy", vec![
                 ("Agents".into(), Page::Agents, Icon::Lock, "agents agent assistant ai claude automation permission allow take back grants privacy mcp"),
-                ("Remote".into(), Page::Remote, Icon::Network, "remote vergence remote ssh viewer kvm desktop sharing access another computer"),
+                ("Remote".into(), Page::Remote, Icon::Network, "remote vergence remote ssh sshd server key keys password viewer kvm desktop sharing access another computer"),
                 ("Recent Files".into(), Page::RecentFiles, Icon::Lock, "recent files history remember opened saved clear privacy shared computer"),
             ]),
             ("System", vec![

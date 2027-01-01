@@ -43,6 +43,7 @@ pub mod proto;
 pub mod resolv;
 pub mod secret;
 pub mod sessions;
+pub mod ssh_server;
 pub mod sshd;
 pub mod sys;
 pub mod vpn;

@@ -61,6 +61,9 @@ pub enum Action {
     TimeZone(String),
     /// The computer's keyboard layout: one of those offered (keyboard.rs).
     KeyboardLayout(&'static crate::keyboard::Choice),
+    /// The system's SSH server on or off, or whether it takes passwords
+    /// (ssh_server.rs).
+    SshServer(crate::ssh_server::Change),
     /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
     /// as the person who asks and checked whole before the prompt
     /// ([`Action::with_file`] fills `read`), so the prompt says where the
@@ -242,6 +245,9 @@ impl Action {
                     .map(Action::KeyboardLayout)
                     .ok_or_else(|| "no such keyboard layout is offered".into())
             }
+            ["ssh-server.set", to] => crate::ssh_server::Change::from_word(to)
+                .map(Action::SshServer)
+                .ok_or_else(|| "the SSH server is set to on, off, keys or passwords".into()),
             ["keys.open"] => Ok(Action::KeysOpen),
             ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
             ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
@@ -297,6 +303,10 @@ impl Action {
             Action::VpnRemove(n) => {
                 (!crate::vpn::saved().contains(n)).then(|| format!("no VPN named {n} is kept here"))
             }
+            // The live account's password is in the note on its desktop.
+            Action::SshServer(c) if *c != crate::ssh_server::Change::Off => crate::sys::live_session().then(|| {
+                "SSH stays off while Vergence runs from its USB stick: the password there is known to everyone".into()
+            }),
             Action::Install { .. } => (!crate::sys::live_session())
                 .then(|| "Vergence can be installed only while it runs from its USB stick".to_string()),
             _ => None,
@@ -358,6 +368,7 @@ impl Action {
                 "Set this computer's keyboard to {}, for everyone: here, at the login screen and on text consoles",
                 k.name
             ),
+            Action::SshServer(c) => c.describe().into(),
             Action::KeysOpen => "Open your saved passwords".into(),
             Action::Keys { purpose, about } => {
                 // The person's own words, but a program could have put them there.
@@ -467,6 +478,7 @@ impl Action {
             Action::WallpapersInstall(n) | Action::WallpapersRemove(n) => format!("{} {n}", self.name()),
             Action::LoginShell(sh) => format!("{} {sh}", self.name()),
             Action::TimeZone(zone) => format!("{} {zone}", self.name()),
+            Action::SshServer(c) => format!("{} {}", self.name(), c.word()),
             Action::KeyboardLayout(k) => format!("{} {} {}", self.name(), k.layout, k.variant).trim_end().to_string(),
             Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
             Action::VpnRemove(n) => format!("{} {n}", self.name()),
@@ -494,6 +506,7 @@ impl Action {
             Action::LoginShell(_) => "login-shell.set",
             Action::TimeZone(_) => "time-zone.set",
             Action::KeyboardLayout(_) => "keyboard-layout.set",
+            Action::SshServer(_) => "ssh-server.set",
             Action::KeysOpen => "keys.open",
             Action::Keys { purpose, .. } => match purpose {
                 Purpose::Show => "keys.show",
@@ -876,6 +889,21 @@ mod tests {
         }
         assert!(Action::parse(&w(&["keyboard-layout.set"])).is_err());
         assert!(Action::parse(&w(&["keyboard-layout.set", "de", "neo", "x"])).is_err());
+    }
+
+    #[test]
+    fn the_ssh_server_by_four_words_only() {
+        use crate::ssh_server::Change;
+        let a = Action::parse(&w(&["ssh-server.set", "on"])).unwrap();
+        assert_eq!((&a, a.logged().as_str()), (&Action::SshServer(Change::On), "ssh-server.set on"));
+        // The live session's password is known to everyone: never unasked there.
+        assert!(!a.free_when_live() && !a.own_account_only());
+        let a = Action::parse(&w(&["ssh-server.set", "passwords"])).unwrap();
+        assert!(a.describe().contains("guesses an account's password"));
+        for bad in ["", "yes", "state", "on;id"] {
+            assert!(Action::parse(&w(&["ssh-server.set", bad])).is_err(), "{bad}");
+        }
+        assert!(Action::parse(&w(&["ssh-server.set"])).is_err());
     }
 
     #[test]

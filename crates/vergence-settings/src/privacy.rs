@@ -169,21 +169,25 @@ impl App {
     /// reach this computer. Off, the desktop opens no socket for it at all.
     pub fn remote_page(&self) -> Element<Message> {
         let on = remote_enabled(&self.desktop);
+        let mut items = vec![self.group(
+            Some("Vergence Remote"),
+            vec![setting(
+                "Allow Vergence Remote",
+                match (on, self.ssh_is_off()) {
+                    (true, true) => {
+                        "On, but SSH is off, and Vergence Remote goes through it: allow SSH connections too."
+                    }
+                    (true, false) => "On: you can reach this computer from another with Vergence Remote, over SSH.",
+                    (false, _) => "Off: no one can view or use this computer with Vergence Remote.",
+                },
+                switch(on, |on| Message::Privacy(PrivacyMsg::Remote(on))).name("Allow Vergence Remote"),
+            )],
+        )];
+        items.extend(self.ssh_groups());
         self.page_layout(
             "Remote",
             "Vergence Remote lets you use this computer from another one as if you were sitting at it: its screens, keyboard and mouse, over SSH with your own keys. Only you can connect (the same account, through SSH); while someone is connected a tile on the dock says who, and End there stops it at once. A connection may blank this computer's screens behind the lock while it works.",
-            vec![self.group(
-                Some("Vergence Remote"),
-                vec![setting(
-                    "Allow Vergence Remote",
-                    if on {
-                        "On: you can reach this computer from another with Vergence Remote, over SSH."
-                    } else {
-                        "Off: nothing listens for it; no one can view or use this computer remotely."
-                    },
-                    switch(on, |on| Message::Privacy(PrivacyMsg::Remote(on))).name("Allow Vergence Remote"),
-                )],
-            )],
+            items,
         )
     }
 
