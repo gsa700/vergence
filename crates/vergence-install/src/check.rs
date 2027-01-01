@@ -5,11 +5,12 @@ use std::path::Path;
 
 /// What the image has for the live session alone, taken away from the copy; the
 /// last three are then written anew (steps.rs), being this computer's own.
-pub const ONLY_LIVE: [&str; 10] = [
+pub const ONLY_LIVE: [&str; 11] = [
     "var/lib/vdm/autologin",
     "etc/vergence/desktop.toml",
     "etc/vergence/live-image",
     "etc/skel/Desktop/About This Live Session.txt",
+    "etc/skel/Desktop/Install Vergence.desktop",
     "etc/skel/.config/autostart/vergence-welcome.desktop",
     "etc/machine-id",
     "var/lib/random-seed",

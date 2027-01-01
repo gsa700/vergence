@@ -12,6 +12,8 @@ pub struct Computer {
     pub laptop: bool,
     /// Vergence does not start with it on.
     pub secure_boot: bool,
+    /// What a made-up computer says to each Install, in place of vdm.
+    pub told: Option<Vec<Vec<String>>>,
 }
 
 impl Computer {
@@ -26,13 +28,17 @@ impl Computer {
             disks: disk::all(&at, stick.as_deref()),
             laptop: std::fs::read_to_string("/sys/class/dmi/id/chassis_type").is_ok_and(|t| portable(&t)),
             secure_boot: std::fs::read(Path::new(SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1)),
+            told: None,
         }
     }
 
     /// For tests and pictures: `disk NAME BYTES usb|inside MODEL | HOLDS; HOLDS`,
-    /// `no NAME WHY`, `laptop`, `secure-boot`, a line each.
+    /// `no NAME WHY`, `laptop`, `secure-boot`, a line each. And what is heard when
+    /// Install is pressed: `told LINE` (a State's, `declined`, or why it is
+    /// refused), up to the one that ends it.
     pub fn made_up(text: &str) -> Computer {
-        let mut c = Computer { disks: Vec::new(), laptop: false, secure_boot: false };
+        let mut c = Computer { disks: Vec::new(), laptop: false, secure_boot: false, told: None };
+        let mut told = vec![Vec::new()];
         for l in text.lines() {
             let mut words = l.splitn(5, ' ');
             match (words.next(), words.next(), words.next(), words.next(), words.next()) {
@@ -51,6 +57,13 @@ impl Computer {
                     };
                     c.disks.push((name.into(), Ok(found)));
                 }
+                (Some("told"), ..) => {
+                    let line = l.split_once(' ').map_or("", |(_, t)| t);
+                    told.last_mut().expect("never empty").push(line.to_string());
+                    if !line.starts_with("step ") {
+                        told.push(Vec::new());
+                    }
+                }
                 (Some("laptop"), ..) => c.laptop = true,
                 (Some("secure-boot"), ..) => c.secure_boot = true,
                 (Some("no"), Some(name), ..) => {
@@ -60,6 +73,7 @@ impl Computer {
                 _ => {}
             }
         }
+        c.told = Some(told);
         c
     }
 }

@@ -6,7 +6,21 @@
 use super::*;
 use vergence_types::zone;
 
+/// The installer's window, where it has something to do: in a session from the
+/// live image. An installed system has the program too, and no use for it.
+pub(crate) fn installer() -> Option<std::path::PathBuf> {
+    let p = std::env::current_exe().ok()?.with_file_name("vergence-installer");
+    (vergence_dm::sys::live_session() && p.is_file()).then_some(p)
+}
+
 impl App {
+    pub(crate) fn open_installer(&mut self) {
+        let Some(program) = &self.installer else { return };
+        if let Err(e) = std::process::Command::new(program).spawn() {
+            self.status = vergence_widgets::words::not_started("The installer", &e);
+        }
+    }
+
     /// The page a finished choice goes back to: Welcome in its window, else `p`.
     pub(crate) fn back_page(&self, p: Page) -> Page {
         if self.welcome && matches!(p, Page::DateTime | Page::Keyboard) { Page::Welcome } else { p }
@@ -61,6 +75,24 @@ impl App {
                 button,
             ));
         }
+        let installs = self.installer.is_some();
+        let mut last =
+            vec![label("You can change all of this later in Settings.").size(11.0).dim().wrap().width(Length::FILL)];
+        if installs {
+            last.push(
+                button(label("Install Vergence\u{2026}"))
+                    .padding(Padding::hv(6.0, 18.0))
+                    .on_press(Message::InstallVergence)
+                    .name("Install Vergence"),
+            );
+        }
+        last.push(
+            button(label("Try Vergence"))
+                .look(ButtonLook::Accent)
+                .padding(Padding::hv(6.0, 18.0))
+                .on_press(Message::TryVergence)
+                .name("Try Vergence"),
+        );
         let head = row(vec![
             about::logo_mark(52.0),
             column(vec![
@@ -76,21 +108,15 @@ impl App {
         self.page_layout_headed(
             "Welcome to Vergence",
             Some(head),
-            "Vergence is running from the USB stick, so look around as you like. Nothing you do here is kept after a restart, and the disks in this computer are left alone unless you open them yourself.",
+            if installs {
+                "Vergence is running from the USB stick, so look around as you like. Nothing you do here is kept after a restart, and the disks in this computer are left alone unless you open them yourself or install Vergence on one."
+            } else {
+                "Vergence is running from the USB stick, so look around as you like. Nothing you do here is kept after a restart, and the disks in this computer are left alone unless you open them yourself."
+            },
             vec![
                 self.group(None, rows),
                 self.status_line(),
-                row(vec![
-                    label("You can change all of this later in Settings.").size(11.0).dim().width(Length::FILL),
-                    button(label("Try Vergence"))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(6.0, 18.0))
-                        .on_press(Message::TryVergence)
-                        .name("Try Vergence"),
-                ])
-                .spacing(12.0)
-                .align(Align::Center)
-                .width(Length::FILL),
+                row(last).spacing(12.0).align(Align::Center).width(Length::FILL),
             ],
         )
     }

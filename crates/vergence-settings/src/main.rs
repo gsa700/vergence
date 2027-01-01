@@ -210,6 +210,7 @@ enum Message {
     Go(Page),
     /// Welcome's own button: its window closes.
     TryVergence,
+    InstallVergence,
     /// About: the summary to the clipboard; System Monitor.
     CopySummary,
     OpenHardware,
@@ -425,6 +426,8 @@ impl Mail {
 struct App {
     /// This is the Welcome window (welcome.rs), not Settings.
     welcome: bool,
+    /// What installs Vergence, where it can be (welcome.rs).
+    installer: Option<std::path::PathBuf>,
     /// The strip under the server's frosted bar (Theme::top), for the pages' layout.
     top: std::cell::Cell<f32>,
     /// What is typed in the sidebar's search field (settings milestone 1).
@@ -632,6 +635,7 @@ impl App {
         let mail = Mail { tx, waker: Arc::new(OnceLock::new()) };
         let mut app = App {
             welcome: false,
+            installer: None,
             page: Page::Appearance,
             top: std::cell::Cell::new(0.0),
             search: String::new(),
@@ -1040,6 +1044,7 @@ impl App {
             }
             // Copied in update, which has the window.
             Message::CopySummary | Message::TryVergence => {}
+            Message::InstallVergence => self.open_installer(),
             Message::Said(words) => self.status = words,
             Message::OpenHardware => {
                 if let Err(e) = std::process::Command::new("vergence-hw").spawn() {
@@ -1703,6 +1708,7 @@ fn main() -> std::io::Result<()> {
     app.read_interfaces();
     if welcome {
         app.welcome = true;
+        app.installer = welcome::installer();
         app.open(Page::Welcome);
         return vergence_widgets::run(app, (640, 500));
     }

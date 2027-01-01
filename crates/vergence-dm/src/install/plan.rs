@@ -1,8 +1,10 @@
-//! What the person chose, as the asking program hands it over: `key=value`
+//! What the person chose, as the installer's window hands it over: `key=value`
 //! lines. No password is ever among them; a plan that has one is refused, so
-//! that nobody comes to rely on it.
+//! that nobody comes to rely on it. Read by this one function wherever it
+//! arrives: in vdm before anything is asked, and in the engine before anything
+//! is done.
 
-use vergence_dm::keyboard;
+use crate::keyboard;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -97,6 +99,25 @@ pub fn disk_password(p: &[u8]) -> Result<(), String> {
 }
 
 impl Plan {
+    /// Its lines, as [`Plan::parse`] reads them.
+    pub fn lines(&self) -> Vec<String> {
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        let keys = format!("{} {}", self.keyboard.layout, self.keyboard.variant);
+        vec![
+            format!("disk={}", self.disk),
+            format!("sequence={}", self.sequence),
+            format!("bytes={}", self.bytes),
+            format!("encrypt={}", yes(self.encrypt)),
+            format!("recovery={}", yes(self.recovery)),
+            format!("user={}", self.user),
+            format!("name={}", self.full_name),
+            format!("computer={}", self.computer),
+            format!("zone={}", self.zone),
+            format!("keyboard={}", keys.trim_end()),
+            format!("networks={}", yes(self.networks)),
+        ]
+    }
+
     /// The zone is only looked at for its form here: whether it is one is
     /// asked of the system that is installed.
     pub fn parse(text: &str) -> Result<Plan, String> {
@@ -155,10 +176,10 @@ impl Plan {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
-    pub(crate) const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
+    const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
 name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\n";
 
     #[test]
@@ -168,6 +189,7 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
         assert!(p.encrypt && p.recovery && !p.networks);
         let p = Plan::parse(&PLAN.replace("keyboard=de", "keyboard=us dvorak")).unwrap();
         assert_eq!(p.keyboard.console, "dvorak");
+        assert_eq!(Plan::parse(&p.lines().join("\n")), Ok(p));
     }
 
     #[test]

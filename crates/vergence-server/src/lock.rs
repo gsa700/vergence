@@ -58,6 +58,8 @@ pub(crate) struct Page {
     pub words: String,
     pub label: String,
     pub echo: bool,
+    /// Nothing typed is an answer too.
+    pub empty: bool,
     pub key: Option<proto::ShownKey>,
 }
 
@@ -87,6 +89,7 @@ pub(crate) enum Heard {
         id: u128,
         what: String,
         who: String,
+        pages: bool,
     },
     /// vdm: that prompt is over.
     Withdrawn(u128),
@@ -257,8 +260,8 @@ fn session(heard: channel::Sender<Heard>, replies: std::sync::mpsc::Receiver<Rep
                         break;
                     }
                 }
-                Ok(FromVdm::Ask { id, what, who }) => {
-                    if heard.send(Heard::Ask { id, what, who }).is_err() {
+                Ok(FromVdm::Ask { id, what, who, pages }) => {
+                    if heard.send(Heard::Ask { id, what, who, pages }).is_err() {
                         return;
                     }
                 }
@@ -331,8 +334,8 @@ pub(crate) fn converse(
         match proto::read_from_vdm(&mut s) {
             Ok(asks @ (FromVdm::Prompt { .. } | FromVdm::Page { .. })) => {
                 let (h, limit) = match asks {
-                    FromVdm::Page { title, words, label, echo, key } => {
-                        let page = Page { title, words, label, echo, key };
+                    FromVdm::Page { title, words, label, echo, empty, key } => {
+                        let page = Page { title, words, label, echo, empty, key };
                         (Heard::Page(page), Duration::from_secs(proto::PAGE_SECONDS))
                     }
                     FromVdm::Prompt { echo, text } => (Heard::Prompt { echo, text }, ANSWER_LIMIT),
@@ -380,6 +383,7 @@ pub(crate) fn converse(
                 | FromVdm::PowerKey
                 | FromVdm::Sshd(_)
                 | FromVdm::HandOver
+                | FromVdm::At { .. }
                 | FromVdm::Progress { .. },
             ) => {
                 let _ = say(Heard::Gone("vdm: a session's message on the unlock socket".into()));

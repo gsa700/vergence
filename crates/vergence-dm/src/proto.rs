@@ -38,9 +38,16 @@
 //!   vdm -> program  Progress { step, done }            how far it is, in bytes
 //!   program -> vdm  Cancel                             any time until the last step
 //!
+//! An install from a live session (install.rs), which goes on when the program
+//! does not:
+//!
+//!   vdm -> program  At { step, of, words }             how far it is, in steps
+//!
 //! To the server meanwhile:
 //!
 //!   vdm -> server   Ask { id, what, who }              show the prompt
+//!                   Ask { .., pages }                  the same, but vdm asks it all in pages of
+//!                                                      its own: the server answers at once
 //!                   Withdrawn { id }                   it ended (answered, timed out)
 //!   server -> vdm   Hello { Elevate }, Answering { id }, then the conversation
 //!                   Hello { Elevate }, Decline { id }  the person said no
@@ -48,7 +55,8 @@
 //! After its yes, a check that makes a store of passwords goes on in vdm's own words
 //! (keys/run.rs), each page answered as a Prompt is:
 //!
-//!   vdm -> server   Page { title, words, label, echo, key }   key: the recovery key, to be shown
+//!   vdm -> server   Page { title, words, label, echo, empty, key }   key: the recovery key, to be shown
+//!                                                      empty: nothing typed is an answer too
 //!
 //! The elevate socket also takes a question of the server's (sshd.rs):
 //!
@@ -141,6 +149,9 @@ pub enum FromVdm {
         id: u128,
         what: String,
         who: String,
+        /// Everything is asked in pages of vdm's own, and nothing before them:
+        /// no password says yes to it.
+        pages: bool,
     },
     /// Another page of the prompt that is up, and a question like a Prompt:
     /// what it says, what is to be typed, and whether that is shown. One with
@@ -150,6 +161,8 @@ pub enum FromVdm {
         words: String,
         label: String,
         echo: bool,
+        /// Nothing typed is an answer too.
+        empty: bool,
         key: Option<ShownKey>,
     },
     /// Prompt `id` is over: close it.
@@ -165,6 +178,12 @@ pub enum FromVdm {
     Progress {
         step: crate::disks::Step,
         done: u64,
+    },
+    /// How far an install is.
+    At {
+        step: u8,
+        of: u8,
+        words: String,
     },
 }
 
@@ -257,6 +276,8 @@ mod kind {
     pub const HAND_OVER: u8 = 25;
     pub const PROGRESS: u8 = 26;
     pub const PAGE: u8 = 27;
+    pub const AT: u8 = 28;
+    pub const ASK_IN_PAGES: u8 = 29;
 }
 
 /// A Cancel as it is sent.
@@ -422,7 +443,13 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
                 (image || words[0] == crate::disks::ERASE) && words.len() == 6 && !words[5].contains(char::is_control);
             let checked = if named { &words[..5] } else { &words[..] };
             let most = if image { 512 } else { 256 };
-            let fits = if names_a_file || zone {
+            // An install's are a plan's lines, one of them with the person's
+            // name; Plan::parse checks every one.
+            let plan = words[0] == crate::install::INSTALL
+                && len <= 1024
+                && words.len() <= 16
+                && !words.iter().any(|w| w.contains(char::is_control));
+            let fits = if names_a_file || zone || plan {
                 ok(&words[0])
             } else {
                 len <= most && words.len() <= 8 && checked.iter().all(ok)
@@ -512,19 +539,20 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
             header(w, kind::SSHD, 1)?;
             w.write_all(&[u8::from(*yes)])?;
         }
-        FromVdm::Ask { id, what, who } => {
+        FromVdm::At { step, of, words } => text(w, kind::AT, &[*step, *of], words)?,
+        FromVdm::Ask { id, what, who, pages } => {
             let (what, who) = (clean(what), clean(who));
-            header(w, kind::ASK, 18 + what.len() + who.len())?;
+            header(w, if *pages { kind::ASK_IN_PAGES } else { kind::ASK }, 18 + what.len() + who.len())?;
             w.write_all(&id.to_be_bytes())?;
             w.write_all(&(what.len() as u16).to_be_bytes())?;
             w.write_all(what.as_bytes())?;
             w.write_all(who.as_bytes())?;
         }
-        FromVdm::Page { title, words, label, echo, key } => {
+        FromVdm::Page { title, words, label, echo, empty, key } => {
             let texts = [clean(title), clean(words), clean(label)];
             let key: &[u8] = key.as_ref().map_or(&[], |k| k.text().as_bytes());
             header(w, kind::PAGE, 1 + texts.iter().map(|t| 2 + t.len()).sum::<usize>() + key.len())?;
-            w.write_all(&[u8::from(*echo)])?;
+            w.write_all(&[u8::from(*echo) | u8::from(*empty) << 1])?;
             for t in &texts {
                 w.write_all(&(t.len() as u16).to_be_bytes())?;
                 w.write_all(t.as_bytes())?;
@@ -565,16 +593,17 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
             done: done.iter().fold(0, |n, x| n << 8 | u64::from(*x)),
         }),
         (kind::SSHD, [yes @ (0 | 1)]) => Ok(FromVdm::Sshd(*yes == 1)),
-        (kind::ASK, b) if b.len() >= 18 => {
+        (kind::AT, [step, of, rest @ ..]) => Ok(FromVdm::At { step: *step, of: *of, words: text(rest)? }),
+        (kind::ASK | kind::ASK_IN_PAGES, b) if b.len() >= 18 => {
             let id = u128::from_be_bytes(b[..16].try_into().map_err(|_| ProtoError::Bad("ask"))?);
             let n = u16::from_be_bytes([b[16], b[17]]) as usize;
             let rest = &b[18..];
             if n > rest.len() {
                 return Err(ProtoError::Bad("ask"));
             }
-            Ok(FromVdm::Ask { id, what: text(&rest[..n])?, who: text(&rest[n..])? })
+            Ok(FromVdm::Ask { id, what: text(&rest[..n])?, who: text(&rest[n..])?, pages: k == kind::ASK_IN_PAGES })
         }
-        (kind::PAGE, [echo @ (0 | 1), rest @ ..]) => {
+        (kind::PAGE, [how @ 0..=3, rest @ ..]) => {
             let mut rest = rest;
             let mut part = || {
                 let (len, tail) = rest.split_first_chunk::<2>().ok_or(ProtoError::Bad("page"))?;
@@ -588,7 +617,7 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
                 [] => None,
                 k => Some(ShownKey::new(k).ok_or(ProtoError::Bad("key"))?),
             };
-            Ok(FromVdm::Page { title, words, label, echo: *echo == 1, key })
+            Ok(FromVdm::Page { title, words, label, echo: how & 1 != 0, empty: how & 2 != 0, key })
         }
         (kind::WITHDRAWN, b) if b.len() == 16 => {
             Ok(FromVdm::Withdrawn(u128::from_be_bytes(b.try_into().map_err(|_| ProtoError::Bad("withdrawn"))?)))
@@ -643,6 +672,7 @@ mod tests {
                 words: "Type it".into(),
                 label: "Password".into(),
                 echo: false,
+                empty: true,
                 key: None,
             },
             FromVdm::Page {
@@ -650,13 +680,17 @@ mod tests {
                 words: "Write this down".into(),
                 label: String::new(),
                 echo: true,
+                empty: false,
                 key: ShownKey::new(b"7K2QF-9XWMB-31HTD"),
             },
             FromVdm::Ask {
                 id: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
                 what: "Turn on automatic login for alice".into(),
                 who: "System Settings".into(),
+                pages: false,
             },
+            FromVdm::Ask { id: 1, what: "Install".into(), who: "Install Vergence".into(), pages: true },
+            FromVdm::At { step: 5, of: 9, words: "Copying the system".into() },
             FromVdm::Withdrawn(u128::MAX - 7),
             FromVdm::PowerKey,
             FromVdm::Sshd(true),
@@ -747,6 +781,16 @@ mod tests {
             assert_eq!(read, words);
             assert!(crate::elevate::Action::parse(&read).is_ok(), "{name}");
         }
+        // An install's: a plan's lines, the person's name among them; the
+        // names of actions stay as they are, and no line is broken in two.
+        let act = |words: &[&str]| {
+            let mut b = Vec::new();
+            send_to_vdm(&mut b, &ToVdm::Act(words.iter().map(|w| w.to_string()).collect())).unwrap();
+            read_to_vdm(&mut Cursor::new(b)).is_ok()
+        };
+        assert!(act(&["system.install", "disk=vdb", "name=Élodie d'Été", "keyboard=us dvorak"]));
+        assert!(!act(&["system.install", "name=a\nb"]) && !act(&["system.other", "name=A B"]));
+        assert!(!act(&["system.install", &"x".repeat(1100)]) && !act(&["system.install"; 17]));
         // An image's: as long as a file's name can be.
         let long = "é".repeat(127);
         let words: Vec<String> =

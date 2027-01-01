@@ -2,7 +2,8 @@
 # The core: the server, the login screen, Settings, Files, Force Quit, the web
 # service and the helpers. Each app is a package of its own
 # (tools/make-app-packages.py writes theirs, and `vergence`, which brings in
-# the core and the apps); _apps are the programs left to them.
+# the core and the apps); _apps are the programs left to them. The installer's
+# window stays here, with its engine and vdm: the three go together.
 pkgname=vergence-core
 version=0.7.4
 revision=1

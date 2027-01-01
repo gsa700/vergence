@@ -68,24 +68,6 @@ pub fn networks(given: &str) -> String {
 
 pub const ADMINISTRATORS: &str = "%wheel ALL=(ALL:ALL) ALL\n";
 
-/// The recovery key: digits, which every layout can type, 48 of them (159
-/// bits). Bytes that would make some digits likelier are passed over.
-pub fn recovery(mut random: impl FnMut() -> std::io::Result<u8>) -> std::io::Result<String> {
-    let mut key = String::with_capacity(48);
-    while key.len() < 48 {
-        let b = random()?;
-        if b < 250 {
-            key.push(char::from(b'0' + b % 10));
-        }
-    }
-    Ok(key)
-}
-
-/// It as shown to be written down: in eight groups.
-pub fn in_groups(key: &str) -> String {
-    key.as_bytes().chunks(6).map(|c| String::from_utf8_lossy(c)).collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,18 +100,5 @@ mod tests {
         assert_eq!(t.matches("network={").count(), 2);
         assert!(t.contains("psk=\"a}b\"") && !t.contains("evil") && !t.contains("load=1") && !t.contains("/tmp"));
         assert_eq!(networks("").lines().count(), 2);
-    }
-
-    #[test]
-    fn a_recovery_key() {
-        let mut b = 240u8;
-        let k = recovery(|| {
-            b = b.wrapping_add(1);
-            Ok(b)
-        })
-        .unwrap();
-        assert!(k.len() == 48 && k.bytes().all(|b| b.is_ascii_digit()));
-        assert_eq!(in_groups(&k).split(' ').count(), 8);
-        assert!(k.starts_with("123456789012"), "250 to 255 are passed over: {k}");
     }
 }

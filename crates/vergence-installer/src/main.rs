@@ -8,12 +8,15 @@
 //!
 //! Start reading: [`Page`], then `App::view`.
 
+mod asking;
 mod computer;
 
+use asking::{Line, News};
 use computer::{Computer, size};
+use vergence_dm::install::State;
 use vergence_install::disk::Found;
-use vergence_install::plan;
-use vergence_ui::sym;
+use vergence_install::plan::{self, Plan};
+use vergence_ui::{Waker, sym};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, checkbox, column, field, label,
     panel, progress, radio, row, rule, scroll, space,
@@ -23,7 +26,7 @@ const SIZE: (u32, u32) = (640, 520);
 const PAD: f32 = 28.0;
 
 /// The pages, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Page {
     Disk,
     Person,
@@ -31,9 +34,10 @@ enum Page {
     /// Everything said once more, before the system's own question.
     Review,
     /// The step the engine is at, of how many, and its words.
-    Working(usize, usize, &'static str),
+    Working(u8, u8, String),
     Done,
-    Failed,
+    /// The engine's words, which say what became of the disk too.
+    Failed(String),
 }
 
 /// Those a person goes through, and may go back in.
@@ -49,6 +53,7 @@ enum Msg {
     Recovery,
     Next,
     Back,
+    Restart,
     Close,
 }
 
@@ -65,6 +70,14 @@ struct App {
     host_own: bool,
     encrypt: bool,
     recovery: bool,
+    line: Line,
+    /// vdm's prompt is up, or about to be.
+    asking: bool,
+    /// Why the last thing asked for did not come about.
+    said: String,
+    /// The install that is shown was begun by another window: what was chosen
+    /// is not known here.
+    another: bool,
 }
 
 /// An account's name made from a person's: "Ada Lovelace" is "ada".
@@ -93,7 +106,71 @@ impl App {
             user_own: false,
             host: String::new(),
             host_own: false,
+            line: Line::default(),
+            asking: false,
+            said: String::new(),
+            another: false,
         }
+    }
+
+    /// One that runs, or is done, is what there is to see.
+    fn found_at(mut self, now: Option<State>) -> App {
+        if let Some(s @ (State::Step(..) | State::Done)) = now {
+            self.another = true;
+            self.hear(News::At(s));
+        }
+        self
+    }
+
+    /// What was chosen, and what the session has: its time zone, its keyboard
+    /// and its networks.
+    fn plan(&self) -> Option<Plan> {
+        let d = self.chosen()?;
+        let keys = vergence_dm::keyboard::system().unwrap_or_default();
+        let keyboard = vergence_dm::keyboard::offered(&keys.layout, &keys.variant)
+            .or_else(|| vergence_dm::keyboard::offered(&keys.layout, ""))
+            .or_else(|| vergence_dm::keyboard::offered("us", ""))?;
+        Some(Plan {
+            disk: d.name.clone(),
+            sequence: d.sequence,
+            bytes: d.bytes,
+            encrypt: self.encrypt,
+            recovery: self.encrypt && self.recovery,
+            user: self.user.clone(),
+            full_name: self.full_name.trim().into(),
+            computer: self.host.clone(),
+            zone: vergence_types::zone::current().unwrap_or("UTC".into()),
+            keyboard,
+            networks: std::path::Path::new("/etc/wpa_supplicant/wpa_supplicant.conf").exists(),
+        })
+    }
+
+    fn install(&mut self) {
+        let Some(plan) = self.plan().filter(|_| !self.asking) else { return };
+        (self.asking, self.said) = (true, String::new());
+        match &mut self.computer.told {
+            None => self.line.install(plan),
+            Some(told) if told.is_empty() => self.asking = false,
+            Some(told) => self.line.pretend(told.remove(0)),
+        }
+    }
+
+    fn hear(&mut self, n: News) {
+        match n {
+            News::At(State::Step(n, of, words)) => self.page = Page::Working(n, of, words),
+            News::At(State::Done) => self.page = Page::Done,
+            News::At(State::Failed(why)) => self.page = Page::Failed(why),
+            News::Declined => self.said = "Nothing was changed.".into(),
+            News::Refused(why) => {
+                let why = capital(why.trim_end_matches('.'));
+                let after = if why.contains("Nothing was changed") { "" } else { " Nothing was changed." };
+                self.said = format!("{why}.{after}");
+            }
+            News::NoRestart(why) => {
+                self.said = format!("{}. Restart from the Vergence menu.", capital(why.trim_end_matches('.')));
+            }
+        }
+        self.asking = false;
     }
 
     fn chosen(&self) -> Option<&Found> {
@@ -269,23 +346,28 @@ impl App {
             ]),
             small("Old files are no longer listed, but they are not wiped: until they are written over, someone with special tools may still recover them.".into()),
             words("Next, Vergence itself asks you to confirm and to choose the password. The disk is erased only after that."),
+            note(&self.said),
         ]
     }
 
-    fn working_page(&self, at: usize, of: usize, doing: &str) -> Vec<Element<Msg>> {
+    fn working_page(&self, at: u8, of: u8, doing: &str) -> Vec<Element<Msg>> {
         vec![
             title("Installing Vergence"),
             words("This takes a minute or two on a fast disk, longer on a slow one."),
             space().height(Length::Fixed(10.0)),
-            progress((at.saturating_sub(1)) as f32 / of.max(1) as f32, false).width(Length::FILL),
+            progress(f32::from(at.saturating_sub(1)) / f32::from(of.max(1)), false).width(Length::FILL),
             small(format!("Step {at} of {of}: {doing}")),
             space().height(Length::Fixed(10.0)),
-            words("Leave the stick in and the computer on. You can go on using Vergence meanwhile."),
+            words(
+                "Leave the stick in and the computer on. You can go on using Vergence meanwhile; closing this window does not stop it.",
+            ),
         ]
     }
 
     fn done_page(&self) -> Vec<Element<Msg>> {
-        let first = if self.encrypt {
+        let first = if self.another {
+            "If its disk is encrypted, it asks for the disk's password first. Then it shows the login screen."
+        } else if self.encrypt {
             "It asks for the disk's password first, then shows the login screen."
         } else {
             "It starts with the login screen."
@@ -295,17 +377,15 @@ impl App {
             words("Restart, and take the stick out when the screen goes dark."),
             words(first),
             small("What you did in this session stays on neither the stick nor the disk. Copy anything you want to keep to another drive first.".into()),
+            note(&self.said),
         ]
     }
 
-    fn failed_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
+    fn failed_page(&self, theme: &Theme, why: &str) -> Vec<Element<Msg>> {
         vec![
             title("Installing did not work"),
-            group(theme, vec![words("The system could not be copied: the stick could not be read.")]),
-            words(
-                "What was on the disk is lost, and it does not start. Installing can be tried again from the beginning.",
-            ),
-            small("What was done is written in /run/vergence-install/log, until the next restart.".into()),
+            group(theme, vec![words(&capital(why))]),
+            small("What was done is written in /run/vergence-install/log until the next restart, for an administrator to read.".into()),
         ]
     }
 
@@ -314,9 +394,9 @@ impl App {
         let accent =
             |words: &str, m: Msg| button(label(words)).look(ButtonLook::Accent).padding(wide).on_press(m).name(words);
         let plain = |words: &str, m: Msg| button(label(words)).padding(wide).on_press(m).name(words);
-        let mut v = match (self.place(), self.page) {
+        let mut v = match (self.place(), &self.page) {
             (Some(at), _) => {
-                let ready = self.wrong().is_none();
+                let ready = self.wrong().is_none() && !self.asking;
                 let last = at + 1 == ASKING.len();
                 let words = if last { "Install\u{2026}" } else { "Continue" };
                 let next = if ready {
@@ -332,8 +412,8 @@ impl App {
                     next,
                 ]
             }
-            (None, Page::Done) => vec![plain("Later", Msg::Close), accent("Restart", Msg::Close)],
-            (None, Page::Failed) => vec![plain("Close", Msg::Close), accent("Try Again", Msg::Back)],
+            (None, Page::Done) => vec![plain("Later", Msg::Close), accent("Restart\u{2026}", Msg::Restart)],
+            (None, Page::Failed(_)) => vec![plain("Close", Msg::Close), accent("Try Again", Msg::Back)],
             _ => vec![],
         };
         if self.place().is_none() {
@@ -345,7 +425,7 @@ impl App {
     fn turn(&mut self, by: isize) {
         let Some(at) = self.place() else { return };
         if let Some(p) = at.checked_add_signed(by).and_then(|n| ASKING.get(n)) {
-            self.page = *p;
+            self.page = p.clone();
         }
     }
 }
@@ -406,14 +486,14 @@ impl Program for App {
     }
 
     fn view(&self, theme: &Theme) -> Element<Msg> {
-        let body = match self.page {
+        let body = match &self.page {
             Page::Disk => self.disk_page(theme),
             Page::Person => self.person_page(),
             Page::Protection => self.protection_page(theme),
             Page::Review => self.review_page(theme),
-            Page::Working(at, of, doing) => self.working_page(at, of, doing),
+            Page::Working(at, of, doing) => self.working_page(*at, *of, doing),
             Page::Done => self.done_page(),
-            Page::Failed => self.failed_page(theme),
+            Page::Failed(why) => self.failed_page(theme, why),
         };
         let body = scroll(column(body).spacing(12.0).width(Length::FILL)).name("Install").width(Length::FILL);
         panel(
@@ -427,6 +507,10 @@ impl Program for App {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // The prompt is over this: it asks for what was chosen then.
+        if self.asking && !matches!(m, Msg::Close) {
+            return;
+        }
         match m {
             Msg::Choose(i) => self.disk = Some(i),
             Msg::FullName(n) => {
@@ -447,12 +531,40 @@ impl Program for App {
             }
             Msg::Encrypt => self.encrypt = !self.encrypt,
             Msg::Recovery => self.recovery = !self.recovery,
+            Msg::Next if self.page == Page::Review => self.install(),
             Msg::Next => self.turn(1),
-            Msg::Back if self.place().is_none() => self.page = Page::Disk,
+            // What is on the disks is not what it was.
+            Msg::Back if self.place().is_none() => {
+                if self.computer.told.is_none() {
+                    self.computer = Computer::read();
+                }
+                (self.page, self.disk, self.another) = (Page::Disk, None, false);
+            }
+            Msg::Restart => {
+                self.said.clear();
+                self.line.restart();
+            }
             Msg::Back => self.turn(-1),
             Msg::Close => window.close(),
         }
         window.redraw();
+    }
+
+    fn waker(&mut self, waker: Waker) {
+        self.line.heard_by(waker);
+        if self.another {
+            self.line.watch();
+        }
+    }
+
+    fn woken(&mut self, window: &mut Window) -> bool {
+        let news = self.line.take();
+        let any = !news.is_empty();
+        news.into_iter().for_each(|n| self.hear(n));
+        if any {
+            window.redraw();
+        }
+        any
     }
 
     /// Return goes on, but never past the review: that button is pressed.
@@ -492,9 +604,9 @@ impl App {
             "person" => Page::Person,
             "protection" => Page::Protection,
             "review" => Page::Review,
-            "working" => Page::Working(5, 9, "copying the system"),
+            "working" => Page::Working(5, 9, "Copying the system".into()),
             "done" => Page::Done,
-            "failed" => Page::Failed,
+            "failed" => Page::Failed("the system could not be copied: the disk is full. What was on the disk is lost, and it does not start. Installing can be tried again from the beginning.".into()),
             _ => Page::Disk,
         };
         self
@@ -513,6 +625,8 @@ fn main() {
         && std::env::var_os("VERGENCE_INSTALLER_FIXTURE").is_some()
     {
         app = app.shown(page);
+    } else if app.computer.told.is_none() {
+        app = app.found_at(State::now());
     }
     if let Err(e) = vergence_widgets::run(app, SIZE) {
         eprintln!("vergence-installer: {e}");
@@ -539,6 +653,30 @@ mod tests {
         assert_eq!(of("disk sda 512110190592 inside A | a Windows volume\n"), None);
         assert_eq!(of("disk sda 512110190592 inside A\ndisk sdb 512110190592 inside B\n"), None);
         assert_eq!(of(""), None);
+    }
+
+    #[test]
+    fn what_is_asked_for_and_heard() {
+        let mut a = App::new(Computer::made_up("disk sda 512110190592 inside A\ntold declined\n")).shown("review");
+        (a.encrypt, a.recovery) = (false, true);
+        let p = a.plan().unwrap();
+        assert_eq!((p.disk.as_str(), p.sequence, p.bytes, p.user.as_str()), ("sda", 1, 512_110_190_592, "ada"));
+        assert!(!p.recovery, "a key is for an encrypted disk");
+        assert_eq!(Plan::parse(&p.lines().join("\n")), Ok(p));
+        a.asking = true;
+        a.hear(News::Declined);
+        assert!(a.page == Page::Review && !a.asking);
+        a.hear(News::Refused("the last request was declined; wait 9 s".into()));
+        assert!(a.said.starts_with("The last") && a.said.ends_with("9 s. Nothing was changed."));
+        a.hear(News::At(State::Step(5, 9, "Copying".into())));
+        assert_eq!(a.page, Page::Working(5, 9, "Copying".into()));
+        a.hear(News::At(State::Failed("It is full. Lost.".into())));
+        assert_eq!(a.page, Page::Failed("It is full. Lost.".into()));
+        // Opened again: one that runs is shown, one that failed is over.
+        let again = |s| App::new(Computer::made_up("")).found_at(s).page;
+        assert_eq!(again(Some(State::Step(2, 9, "x".into()))), Page::Working(2, 9, "x".into()));
+        assert_eq!(again(Some(State::Done)), Page::Done);
+        assert_eq!(again(Some(State::Failed("x".into()))), Page::Disk);
     }
 
     #[test]
