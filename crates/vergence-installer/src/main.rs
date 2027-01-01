@@ -155,9 +155,7 @@ impl App {
             Page::Disk if fit == 0 => None,
             Page::Disk => Some(Film::Take { other, holds }),
             Page::Starting if self.beside().starts.is_empty() => None,
-            Page::Starting => {
-                Some(Film::Start { windows_first: self.windows_first && self.beside().listed(), menu: self.in_menu() })
-            }
+            Page::Starting => Some(Film::Start { windows_first: self.first_windows(), menu: self.in_menu() }),
             Page::Working(at, ..) => Some(Film::Work { at, other, holds }),
             Page::Done => Some(Film::Work { at: 9, other, holds }),
             _ => None,
@@ -192,7 +190,7 @@ impl App {
             keyboard,
             networks: std::path::Path::new("/etc/wpa_supplicant/wpa_supplicant.conf").exists(),
             windows_menu: self.in_menu(),
-            windows_first: self.windows_first && self.beside().listed(),
+            windows_first: self.first_windows(),
         })
     }
 
@@ -266,6 +264,11 @@ impl App {
         self.chosen().map(|d| self.computer.windows.beside(&d.name)).unwrap_or_default()
     }
 
+    /// Asked for, and the computer's list can be told so.
+    fn first_windows(&self) -> bool {
+        self.windows_first && self.beside().listed()
+    }
+
     /// BitLocker is on a disk here, whichever is chosen.
     fn locked(&self) -> bool {
         self.computer.windows.volumes.iter().any(|(_, locked)| *locked)
@@ -304,7 +307,7 @@ impl App {
         v.extend(self.art.view(theme));
         v.push(group(theme, vec![
             step("1.", "On your phone or another computer, open aka.ms/myrecoverykey and sign in with the Microsoft account you use in Windows. Write the key down. (From work or school: aka.ms/aadrecoverykey.)"),
-            step("2.", "In Windows, search for \u{201c}Manage BitLocker\u{201d} and choose \u{201c}Suspend protection\u{201d}. Do this last: it holds only until Windows starts again."),
+            step("2.", "Start Windows, search for \u{201c}Manage BitLocker\u{201d} and choose \u{201c}Suspend protection\u{201d}. Do this last: it holds only until Windows starts again."),
             rule(),
             checkbox(self.have_key, "I have my recovery key, or I no longer need this Windows").on_press(Msg::HaveKey),
         ]));
@@ -433,9 +436,11 @@ impl App {
         let b = self.beside();
         let mut v = vec![
             title("Windows and Vergence side by side"),
-            words(
-                "Each stays on its own disk. The Windows disk is not written to, and Windows stays in the computer's own list of what it can start.",
-            ),
+            words(if b.listed() {
+                "Each stays on its own disk. The Windows disk is not written to, and Windows stays in the computer's own list of what it can start."
+            } else {
+                "Each stays on its own disk. The Windows disk is not written to. To start it without Vergence, choose that disk in the computer's own list, which a key opens as it is turned on (often F12, F11 or Esc)."
+            }),
         ];
         v.extend(self.art.view(theme));
         let mut rows = Vec::new();
@@ -461,9 +466,7 @@ impl App {
             }
         }
         if rows.is_empty() {
-            rows.push(words(
-                "This Windows starts in an older way, which Vergence's menu does not do. Choose its disk in the computer's own list, which a key opens as it is turned on (often F12, F11 or Esc).",
-            ));
+            rows.push(words("This Windows starts in an older way, which Vergence's menu does not do."));
         }
         v.push(group(theme, rows));
         v.push(small(
@@ -498,7 +501,7 @@ impl App {
             v.push(note(BREAKS));
         }
         let windows = self.beside().there.then(|| {
-            let first = if self.windows_first { "Starts first" } else { "Stays, on its own disk" };
+            let first = if self.first_windows() { "Starts first" } else { "Stays, on its own disk" };
             line("Windows", format!("{first}{}", if self.in_menu() { ", and is in Vergence's menu" } else { "" }))
         });
         let mut rows = vec![

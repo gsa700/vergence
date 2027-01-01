@@ -24,7 +24,10 @@ rm -f "$root/var/lib/dbus/machine-id" "$root/etc/machine-id"
 # Keeping the right time, the live session leaves the computer's own clock as it
 # is: a Windows there has it in local time, and this system would write UTC. An
 # installed system sets it (crates/vergence-install/src/check.rs leaves these out).
-[ ! -e "$root/etc/sv/chronyd/conf" ] && grep -q '^rtcsync' "$root/etc/chrony.conf" && grep -q OPTS "$root/etc/sv/chronyd/run"
+if [ -e "$root/etc/sv/chronyd/conf" ] || ! grep -q '^rtcsync' "$root/etc/chrony.conf" || ! grep -q OPTS "$root/etc/sv/chronyd/run"; then
+    echo "postsetup: chrony is not as expected" >&2
+    exit 1
+fi
 grep -v '^rtcsync' "$root/etc/chrony.conf" > "$root/etc/vergence/live-chrony.conf"
 echo 'OPTS="-f /etc/vergence/live-chrony.conf"' > "$root/etc/sv/chronyd/conf"
 
