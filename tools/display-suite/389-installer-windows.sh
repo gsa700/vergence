@@ -33,7 +33,11 @@ scenario() {
     check "$(yes_if "has \"Show Windows in Vergence's menu\" && ! ticked")" "Windows in the menu is not ticked"
     picture "Install Vergence" starting >/dev/null
     on 'Ready to install'
-    check "$(yes_if "has 'Stays, on its own disk' && ! has \"Vergence's menu\"")" "and Windows is not in the menu unasked"
+    check "$(yes_if "has 'Starts first' && ! has \"Vergence's menu\"")" "unasked: Windows starts first, and is not in the menu"
+    press 'button "Back"'; wait_for 5 has '4 of 5'
+    press 'Start Vergence first'; sleep 0.3
+    on 'Ready to install'
+    check "$(yes_if "has 'Stays, on its own disk'")" "Vergence first, when it is asked for"
     press 'button "Back"'; wait_for 5 has '4 of 5'
     press 'Start Windows first'; press "Show Windows in Vergence's menu"; sleep 0.3
     check "$(yes_if ticked)" "until it is pressed"
@@ -55,7 +59,7 @@ scenario() {
     check "$(yes_if "has 'Windows will ask for its recovery key'")" "BitLocker: what the menu means is said"
     picture "Install Vergence" starting-bitlocker >/dev/null
     on 'Ready to install'
-    check "$(yes_if "has 'Stays, on its own disk' && ! has \"Vergence's menu\"")" "nor is it with BitLocker"
+    check "$(yes_if "has 'Starts first' && ! has \"Vergence's menu\"")" "the same with BitLocker"
     shut
 
     opens 'Example SSD 500' 'windows sda\n'
@@ -66,4 +70,20 @@ scenario() {
     check "$(yes_if "has 'To keep Windows, do not choose this disk'")" "what Windows starts from is on the chosen disk: warned"
     picture "Install Vergence" breaks >/dev/null
     shut
+
+    # The last page says what the computer's own list says, not what was asked.
+    ends() { # what its list starts, what is then said, the picture
+        opens 'Example SSD 900' "windows sda\nfirst $1\ntold done\n"
+        on 'Who will use it?'; named
+        on 'Should the disk be encrypted?'
+        on 'Windows and Vergence side by side'
+        on 'Ready to install'
+        press 'button "Install'; wait_for 5 has 'Vergence is installed'
+        check "$(yes_if "has '$2'")" "the last page, when its list starts $1"
+        picture "Install Vergence" "done-$1" >/dev/null
+        shut
+    }
+    ends windows 'and choose Vergence.'
+    ends unnamed 'choose the disk Vergence is on'
+    ends vergence 'this computer did not take that'
 }
