@@ -39,6 +39,9 @@ CASES = {
     "bios-damaged": dict(kind="bios", disk="virtio", keyboard="us", damaged=1),
     "window-uefi-encrypted": dict(kind="uefi", disk="nvme", encrypt=1, recovery=1, keyboard="us", window=1),
     "window-bios-plain": dict(kind="bios", disk="sata", keyboard="us", window=1, icon=1),
+    # Two disks alike; and vdm started anew in the middle, which goes on, and
+    # still holds a restart back.
+    "window-vdm-anew": dict(kind="uefi", disk="nvme", keyboard="us", window=1, twin=1, anew=1),
     "window-declined": dict(kind="uefi", disk="virtio", encrypt=1, recovery=1, keyboard="us", window=1, declined=1),
 }
 NAMES = {"virtio": ("vdb", "vdc"), "nvme": ("nvme0n1", "nvme1n1"), "sata": ("sda", "sdb"), "emmc": ("mmcblk0", "")}
@@ -217,7 +220,8 @@ def open_window(m):
 def to_prompt(m):
     """Every page of the window, as far as vdm's prompt."""
     m.picture("1-disk")
-    m.keys("tab", "spc", "tab", "tab", "ret")
+    # Past the other disk too, where there is one: Return on Not Now closes it.
+    m.keys("tab", "spc", *["tab"] * ("twin" in m.case), "tab", "tab", "ret")
     m.keys("'Ada Lovelace")
     m.picture("2-person")
     m.keys("ret")
@@ -282,6 +286,9 @@ def in_window(m):
         m.keys("ret")
     time.sleep(4)
     m.picture("9-working")
+    if "anew" in m.case:
+        m.console("anon", "voidlinux", "window")
+        return to_the_end(m)
     # The window closed in the middle, and opened again: it is where it was.
     m.keys("ctrl-q")
     time.sleep(1)
@@ -307,9 +314,15 @@ def in_window(m):
     m.keys(f"'echo {key.replace('-', '')} > /tmp/key\n", "'exit\n")
     time.sleep(2)
     m.console("anon", "voidlinux", "window")
+    to_the_end(m)
+
+
+def to_the_end(m):
+    """What the console says of the install, and the window's Restart."""
     m.answers(m.case.get("patience", 400))
     m.keys("'exit\n")
-    for back in ("ctrl-alt-f7", "ctrl-alt-f8"):
+    # A vdm started anew has put its login screen on the first of these.
+    for back in ("ctrl-alt-f8", "ctrl-alt-f7") if "anew" in m.case else ("ctrl-alt-f7", "ctrl-alt-f8"):
         # The session's own screen: one with colors.
         m.keys(back)
         time.sleep(3)
@@ -373,6 +386,12 @@ def run(name, image, out, engine):
         size = "8G" if k == "small" else case.get("size", "24G")
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(f), size], check=True)
         files.append(f)
+    if "window" in case and "twin" in case:
+        # Nothing is to be written to the one that was not chosen.
+        empty = out / "empty.qcow2"
+        empty.unlink(missing_ok=True)
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(empty), case.get("size", "24G")], check=True)
+        files.append(empty)
     if "declined" in case:
         # Something on it, at the start and far in.
         subprocess.run(["qemu-io", "-f", "qcow2", "-c", "write -q -P 0x5a 0 8M", "-c", "write -q -P 0xa5 9G 8M", str(files[0])],
@@ -386,7 +405,7 @@ def run(name, image, out, engine):
         f"target={first}\nother={second if 'twin' in case else ''}\nsmall={second if 'small' in case else ''}\n"
         f"old={case.get('old', '')}\nstopped={case.get('stopped', '')}\ndamaged={case.get('damaged', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
         f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
-        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\n")
+        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\n")
     if "damaged" in case:
         copy = out / "damaged.iso"
         subprocess.run(["cp", "--reflink=auto", str(image), str(copy)], check=True)
@@ -412,6 +431,9 @@ def run(name, image, out, engine):
         fails = list(m.fails)
     finally:
         m.end()
+    if "window" in case and "twin" in case:
+        m.say("ok the other disk was not touched" if same(empty, files[1]) else "FAIL the other disk was written to")
+        fails = list(m.fails)
     if "declined" in case:
         m.say("ok the disk is the same, byte for byte" if same(before, files[0]) else "FAIL the disk was written to")
         fails = list(m.fails)

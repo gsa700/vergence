@@ -53,6 +53,16 @@ if [ "$1" = window ]; then
         echo; echo END
         exit
     fi
+    if [ -n "$anew" ]; then
+        before=$(pgrep -o -x vdm)
+        grep -q ^step $state && ok "it runs: $(cat $state)" || bad "too late: $(cat $state)"
+        sv restart vdm | sed 's/^/note /'
+        sleep 2
+        grep -q ^step $state && ok "it goes on: $(cat $state)" || bad "it ended too soon: $(cat $state)"
+        [ "$(pgrep -o -x vdm)" != "$before" ] && ok "another vdm" || note "vdm is $before still"
+        said=$(zsh -c 'zmodload zsh/net/socket; zsocket /run/vdm/power && print -u $REPLY restart && read -t 5 -u $REPLY said; print -r -- $said')
+        case $said in "no: Vergence is being installed"*) ok "no restart: $said" ;; *) bad "a restart was not refused: $said" ;; esac
+    fi
     n=0
     while grep -q ^step $state && [ $n -lt 600 ]; do sleep 1; n=$((n + 1)); done
     [ "$(cat $state)" = done ] && ok "installed by the window" || bad "the install ended: $(cat $state)"
