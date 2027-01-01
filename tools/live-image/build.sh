@@ -119,7 +119,7 @@ done
 
 # chronyd: the computer's own clock may be far off, and with it no secure site
 # or package download works.
-services="dbus seatd polkitd rtkit vdm dhcpcd chronyd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid"
+services="dbus seatd polkitd rtkit vdm dhcpcd chronyd wpa_supplicant bluetoothd socklog-unix nanoklogd acpid zramen"
 name=vergence-$version-live-x86_64
 [ -z "$packages" ] || name=vergence-$version-live-UNPUBLISHED-x86_64
 if [ -n "$lab" ]; then
@@ -138,11 +138,14 @@ installer="cryptsetup grub grub-x86_64-efi efibootmgr btrfs-progs dosfstools e2f
 video="intel-media-driver"
 # What the computer is, at a glance in Terminal: many people look for it.
 extras="fastfetch"
+# More room when memory is full: what is used least is kept in it compressed,
+# and none of it ever reaches a disk. postsetup.sh says how much.
+memory="zramen"
 
 cd "$mk"
 # The repository named last is asked first.
 ./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" ${packages:+-r "$packages"} -c "$work/cache" -H "$work/cache" \
-    -p "vergence wpa_supplicant dhcpcd chrony $installer $video $extras" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
+    -p "vergence wpa_supplicant dhcpcd chrony $installer $video $extras $memory" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
     -C "live.shell=/bin/zsh plymouth.enable=0" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
 cd "$work/out"

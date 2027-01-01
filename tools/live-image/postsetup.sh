@@ -31,6 +31,21 @@ fi
 grep -v '^rtcsync' "$root/etc/chrony.conf" > "$root/etc/vergence/live-chrony.conf"
 echo 'OPTS="-f /etc/vergence/live-chrony.conf"' > "$root/etc/sv/chronyd/conf"
 
+# Compressed memory for what is used least, in place of a swap partition: up to
+# half the memory, 8 GB at most, and none of it taken before it is needed. It is
+# far faster than a disk, so the kernel uses it sooner, and a page at a time.
+if ! grep -q ZRAM_MAX_SIZE "$root/etc/sv/zramen/conf" || ! grep -q '\./conf' "$root/etc/sv/zramen/run"; then
+    echo "postsetup: zramen is not as expected" >&2
+    exit 1
+fi
+cat > "$root/etc/sv/zramen/conf" <<'EOF'
+export ZRAM_COMP_ALGORITHM=zstd
+export ZRAM_SIZE=50
+export ZRAM_MAX_SIZE=8192
+EOF
+mkdir -p "$root/etc/sysctl.d"
+printf 'vm.swappiness=100\nvm.page-cluster=0\n' > "$root/etc/sysctl.d/60-compressed-memory.conf"
+
 # To a DHCP server a computer is the same one by its network card. Void's setting
 # names it by a number made anew at each install: a computer installed again was
 # another one, and its reserved address was still taken by the one it had been.
