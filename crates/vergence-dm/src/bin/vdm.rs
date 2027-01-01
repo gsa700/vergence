@@ -1646,7 +1646,8 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
         },
         Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
         // Answered when it is done: see erase_begins.
-        Action::Disk { .. } | Action::Install { .. } => Err("not carried out here".into()),
+        // And the SSH server: see ssh_server_set.
+        Action::Disk { .. } | Action::Install { .. } | Action::SshServer(_) => Err("not carried out here".into()),
         Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
@@ -1663,6 +1664,19 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
     }
+}
+
+/// The SSH server set as asked, by a process of its own that takes seconds: the
+/// program that asked hears of it from a thread.
+fn ssh_server_set(c: vergence_dm::ssh_server::Change, program: UnixStream, words: String) {
+    std::thread::spawn(move || {
+        let done = vergence_dm::ssh_server::ask_anew(c.word());
+        log(&match &done {
+            Ok(said) => format!("{words}: {said}"),
+            Err(why) => format!("{words}: failed: {why}"),
+        });
+        finish(program, done);
+    });
 }
 
 /// The wallpaper collection being installed or removed: its package
@@ -2197,6 +2211,7 @@ fn main() {
                 std::process::exit(0);
             }
             Some(vergence_dm::install::run::RUN) => std::process::exit(vergence_dm::install::run::carry_out(&words)),
+            Some(vergence_dm::ssh_server::RUN) => std::process::exit(vergence_dm::ssh_server::carry_out(&words)),
             Some(run::WRITE_IMAGE) => std::process::exit(run::write_image(&words).code()),
             Some(run::WRITE) if words == ["check"] => std::process::exit(run::try_to_escape()),
             Some(run::WRITE) => std::process::exit(run::write(&words).code()),
@@ -2737,6 +2752,15 @@ fn main() {
                             erase_begins(job, program, words);
                             continue;
                         }
+                        Elevation {
+                            action: vergence_dm::elevate::Action::SshServer(c),
+                            asker: Asker::Program(program),
+                            ..
+                        } => {
+                            let words = format!("elevation: {} by {} through {}", e.action.logged(), e.name, e.who);
+                            ssh_server_set(c, program, words);
+                            continue;
+                        }
                         e => e,
                     };
                     let asker = account(&e.name).filter(|a| a.uid == e.uid);
@@ -3236,6 +3260,25 @@ fn main() {
                             log(&format!("{} for {who}: {}", wanted.words(), answer.split(' ').next().unwrap_or("?")));
                         }
                         let _ = s.write_all(format!("{answer}\n").as_bytes());
+                        VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+            } else if line.trim() == vergence_dm::ssh_server::RUN {
+                // Whether the SSH server is on, and takes passwords: a process of
+                // its own, whose tools take a moment.
+                if !uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u))) {
+                    log_refused(&format!("{} for {who}: refused (no session here)", line.trim()));
+                    let _ = s.write_all(b"no: only someone logged in at this machine can ask that\n");
+                } else if VPN_BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= VPN_AT_ONCE {
+                    VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = s.write_all(b"no: busy\n");
+                } else {
+                    std::thread::spawn(move || {
+                        let answer = match vergence_dm::ssh_server::ask_anew("state") {
+                            Ok(said) => format!("ok {said}\n"),
+                            Err(why) => format!("no: {why}\n"),
+                        };
+                        let _ = s.write_all(answer.as_bytes());
                         VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     });
                 }

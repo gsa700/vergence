@@ -81,6 +81,7 @@ mod screens;
 mod session;
 mod sidebar;
 mod sound;
+mod ssh;
 mod vpn;
 mod wallpaper;
 mod windows;
@@ -222,6 +223,8 @@ enum Message {
     Color(ColorMsg),
     /// The VPN page (vpn.rs).
     Vpn(vpn::VpnMsg),
+    /// Privacy > Remote's SSH (ssh.rs).
+    Ssh(ssh::SshMsg),
     /// Time to read the battery again (battery.rs).
     BatterySample,
     /// A screen's resolution or refresh rate picked (modes.rs), and the
@@ -445,6 +448,8 @@ struct App {
     color: color::ColorState,
     /// The VPN page's tunnels (vpn.rs).
     vpn: vpn::Vpns,
+    /// Privacy > Remote's SSH (ssh.rs).
+    ssh: ssh::Ssh,
     /// The Battery page's state (battery.rs).
     battery: battery::BatteryPage,
     /// Apps that have sent cards, newest first (notify.rs, read when the page opens).
@@ -645,6 +650,7 @@ impl App {
             bt: Default::default(),
             color: Default::default(),
             vpn: Default::default(),
+            ssh: Default::default(),
             battery: Default::default(),
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
@@ -994,6 +1000,11 @@ impl App {
         } else {
             self.color_close();
         }
+        if p == Page::Remote {
+            self.ssh_read();
+        } else {
+            self.ssh_close();
+        }
         if p == Page::Vpn {
             self.vpn_open();
         } else {
@@ -1060,6 +1071,7 @@ impl App {
             Message::Wifi(m) => self.wifi_handle(m),
             Message::Bluetooth(m) => self.bluetooth_handle(m),
             Message::Vpn(m) => self.vpn_handle(m),
+            Message::Ssh(m) => self.ssh_handle(m),
             Message::Color(m) => self.color_message(m),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
@@ -1477,6 +1489,9 @@ impl Program for App {
             window.copy(line);
         }
         // The file dialog for a VPN's settings file is a window of this one's.
+        if matches!(m, Message::Ssh(ssh::SshMsg::Choose)) {
+            self.ssh_choose(window);
+        }
         if matches!(m, Message::Vpn(vpn::VpnMsg::Import)) {
             self.vpn_choose(window);
         }
