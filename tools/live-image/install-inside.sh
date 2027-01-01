@@ -94,12 +94,21 @@ if [ "$1" = install ]; then
             udevadm settle
             mkfs.vfat -F 32 -i 5A8060FA "/dev/${p}1" > /dev/null
             # Its own volume, as far as blkid looks: a boot sector and the records it points at.
-            at() { printf "$2" | dd of="/dev/${p}3" bs=1 seek="$1" conv=notrunc status=none; }
+            # In one write: after each, udev looks at it anew.
+            truncate -s 36864 /tmp/volume
+            at() { printf "$2" | dd of=/tmp/volume bs=1 seek="$1" conv=notrunc status=none; }
             at 3 'NTFS    '; at 11 '\000\002\010'; at 21 '\370'; at 40 '\377\377\037'; at 48 '\004'; at 56 '\010'
             at 64 '\366'; at 68 '\001'; at 72 '\001\002\003\004\005\006\007\010'; at 510 '\125\252'
             at 16384 FILE; at 19456 FILE; at 32768 FILE
-            udevadm trigger --settle "/dev/${p}3"
-            [ "$(blkid -p -s TYPE -o value "/dev/${p}3")" = ntfs ] || bad "no volume of Windows' kind"
+            dd if=/tmp/volume of="/dev/${p}3" bs=36864 conv=fsync status=none
+            # What udev says of it is what the installer reads.
+            for _ in 1 2 3 4 5; do
+                udevadm settle
+                udevadm info -q property "/dev/${p}3" | grep -qx ID_FS_TYPE=ntfs && break
+                echo "note udev does not have the volume yet"
+                sleep 1; udevadm trigger --settle "/dev/${p}3"
+            done
+            udevadm info -q property "/dev/${p}3" | grep -qx ID_FS_TYPE=ntfs || bad "no volume of Windows' kind"
             printf 'serial --unit=0 --speed=115200\nterminal_output serial\necho\necho "ok Windows starts"\necho END\nsleep 60\n' > /tmp/theirs.cfg
             mkdir -p /tmp/m && mount "/dev/${p}1" /tmp/m && mkdir -p /tmp/m/EFI/Microsoft/Boot
             grub-mkstandalone -O x86_64-efi -o /tmp/m/EFI/Microsoft/Boot/bootmgfw.efi boot/grub/grub.cfg=/tmp/theirs.cfg \
