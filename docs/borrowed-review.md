@@ -83,6 +83,14 @@ encoding's characters for bytes 0x80 to 0xFF, 128 a table) by
 The decoding and encoding, the detection and Edit's questions are ours
 (crates/vergence-edit/src/encoding/mod.rs).
 
+For mail, which arrives in whatever set its writer's program used: the
+index file of every single-byte encoding the standard has (27 of them),
+and `encodings.json` for the names each goes by, unchanged, made into
+`crates/vergence-mime/src/charset/tables.rs` by the same tool
+(`tools/make-text-encodings.py mail`). The reading is ours
+(crates/vergence-mime/src/charset.rs), and runs only in the confined
+helper. The encodings of more than one byte are not taken.
+
 Review: none needed for the code. The tables are the standard's
 definitions; a newer index is the generator run again.
 
