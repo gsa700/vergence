@@ -133,10 +133,16 @@ fi
 # The installer's tools: it fetches nothing. grub brings the old BIOS way.
 installer="cryptsetup grub grub-x86_64-efi efibootmgr btrfs-progs dosfstools e2fsprogs plymouth"
 
+# Videos on the graphics chip, in Navigate and elsewhere. The core brings AMD's
+# and Nouveau's driver and leaves Intel's to Intel computers; this is for any.
+video="intel-media-driver"
+# What the computer is, at a glance in Terminal: many people look for it.
+extras="fastfetch"
+
 cd "$mk"
 # The repository named last is asked first.
 ./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" ${packages:+-r "$packages"} -c "$work/cache" -H "$work/cache" \
-    -p "vergence wpa_supplicant dhcpcd chrony $installer" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
+    -p "vergence wpa_supplicant dhcpcd chrony $installer $video $extras" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
     -C "live.shell=/bin/zsh plymouth.enable=0" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
 cd "$work/out"
