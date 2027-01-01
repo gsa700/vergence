@@ -52,7 +52,7 @@ fn main() {
     put("part.png", svg(130, 10, r##"<rect width="130" height="10" rx="5" fill="#8fa9ff"/>"##).as_bytes(), 130, 10);
     // The installer puts the one that is used beside the others, as yours.png.
     for c in vergence_dm::keyboard::LAYOUTS {
-        let name = format!("../keyboards/{}{}{}.png", c.layout, if c.variant.is_empty() { "" } else { "-" }, c.variant);
+        let name = format!("../keyboards/{}", vergence_dm::keyboard::picture(&c));
         words(&name, 24, 400, "#8088a8", &format!("Keyboard: {}", c.name));
     }
 }
