@@ -17,6 +17,7 @@ use vergence_dm::install::{State, which};
 use vergence_dm::keyboard::{Choice, offered};
 use vergence_install::disk::Found;
 use vergence_install::plan::{self, Plan};
+use vergence_install::windows::Beside;
 use vergence_ui::{Waker, sym};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, checkbox, column, field, label,
@@ -32,6 +33,8 @@ enum Page {
     Disk,
     Person,
     Protection,
+    /// How the computer starts, where a Windows stays on another disk.
+    Starting,
     /// Everything said once more, before the system's own question.
     Review,
     /// The step the engine is at, of how many, and its words.
@@ -41,9 +44,6 @@ enum Page {
     Failed(String),
 }
 
-/// Those a person goes through, and may go back in.
-const ASKING: [Page; 4] = [Page::Disk, Page::Person, Page::Protection, Page::Review];
-
 #[derive(Clone)]
 enum Msg {
     Choose(usize),
@@ -52,6 +52,8 @@ enum Msg {
     Host(String),
     Encrypt,
     Recovery,
+    WindowsMenu,
+    WindowsFirst(bool),
     Next,
     Back,
     Restart,
@@ -71,6 +73,9 @@ struct App {
     host_own: bool,
     encrypt: bool,
     recovery: bool,
+    /// Windows in our menu; none said: so unless BitLocker minds.
+    windows_menu: Option<bool>,
+    windows_first: bool,
     line: Line,
     /// vdm's prompt is up, or about to be.
     asking: bool,
@@ -80,6 +85,8 @@ struct App {
     /// is not known here.
     another: bool,
 }
+
+const BREAKS: &str = "The chosen disk has what Windows starts from, and another disk may have Windows itself. If so, Windows will not start any more once this disk is erased. Choose the other way around, or go on only if you no longer need that Windows.";
 
 /// An account's name made from a person's: "Ada Lovelace" is "ada".
 fn suggested(full: &str) -> String {
@@ -99,6 +106,8 @@ impl App {
         App {
             encrypt: computer.laptop,
             recovery: true,
+            windows_menu: None,
+            windows_first: false,
             computer,
             page: Page::Disk,
             disk,
@@ -140,6 +149,8 @@ impl App {
             zone: vergence_types::zone::current().unwrap_or("UTC".into()),
             keyboard,
             networks: std::path::Path::new("/etc/wpa_supplicant/wpa_supplicant.conf").exists(),
+            windows_menu: self.in_menu(),
+            windows_first: self.windows_first && self.beside().listed(),
         })
     }
 
@@ -207,8 +218,27 @@ impl App {
         }
     }
 
+    /// The Windows that stays, with the chosen disk erased.
+    fn beside(&self) -> Beside {
+        self.chosen().map(|d| self.computer.windows.beside(&d.name)).unwrap_or_default()
+    }
+
+    fn in_menu(&self) -> bool {
+        let b = self.beside();
+        !b.starts.is_empty() && self.windows_menu.unwrap_or(!b.bitlocker)
+    }
+
+    /// The pages a person goes through, and may go back in.
+    fn asking_pages(&self) -> Vec<Page> {
+        let mut pages = vec![Page::Disk, Page::Person, Page::Protection, Page::Review];
+        if self.beside().there {
+            pages.insert(3, Page::Starting);
+        }
+        pages
+    }
+
     fn place(&self) -> Option<usize> {
-        ASKING.iter().position(|p| *p == self.page)
+        self.asking_pages().iter().position(|p| *p == self.page)
     }
 
     // ---- the pages ----
@@ -249,6 +279,9 @@ impl App {
                 .spacing(3.0)
                 .width(Length::FILL),
             );
+        }
+        if self.beside().breaks {
+            v.push(note(BREAKS));
         }
         if rows.is_empty() {
             rows.push(words("This computer has no disk that Vergence can be installed on."));
@@ -327,6 +360,55 @@ impl App {
         v
     }
 
+    fn starting_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
+        let b = self.beside();
+        let mut v = vec![
+            title("Starting Windows and Vergence"),
+            words(
+                "Windows is on another disk of this computer. That disk is not written to, and Windows stays in the computer's own list of what it can start.",
+            ),
+        ];
+        if b.bitlocker {
+            v.push(note(
+                "Windows is encrypted here, with BitLocker. After a change in how the computer starts it may ask for its recovery key. Have that key at hand before you go on: Windows shows it under \u{201c}Manage BitLocker\u{201d}, and most often it is also kept in your Microsoft account.",
+            ));
+        }
+        let mut rows = Vec::new();
+        if b.listed() {
+            rows.extend([
+                radio(!self.windows_first, "Start Vergence first").on_press(Msg::WindowsFirst(false)),
+                indented("The computer starts with Vergence's menu, which waits a few seconds."),
+                radio(self.windows_first, "Start Windows first").on_press(Msg::WindowsFirst(true)),
+                indented(
+                    "The computer starts as it does now. To start Vergence, choose it in the computer's own list, which a key opens as it is turned on (often F12, F11 or Esc).",
+                ),
+            ]);
+        }
+        if !b.starts.is_empty() {
+            if !rows.is_empty() {
+                rows.push(rule());
+            }
+            rows.extend([
+                checkbox(self.in_menu(), "Show Windows in Vergence's menu").on_press(Msg::WindowsMenu),
+                indented(if b.bitlocker {
+                    "Started from there, Windows may ask for its recovery key. Without this, start it from the computer's own list."
+                } else {
+                    "So that you can choose between the two as the computer starts."
+                }),
+            ]);
+        }
+        if rows.is_empty() {
+            rows.push(words(
+                "This Windows starts in an older way, which Vergence's menu does not do. Choose its disk in the computer's own list, which a key opens as it is turned on (often F12, F11 or Esc).",
+            ));
+        }
+        v.push(group(theme, rows));
+        v.push(small(
+            "The computer's clock stays in local time, as Windows keeps it, so both show the right time.".into(),
+        ));
+        v
+    }
+
     fn review_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
         let Some(d) = self.chosen() else { return vec![title("No disk is chosen")] };
         let line = |name: &str, what: String| {
@@ -348,23 +430,35 @@ impl App {
             (true, false) => "Encrypted, with a password",
             (true, true) => "Encrypted, with a password and a recovery key",
         };
-        vec![
-            title("Ready to install"),
-            group(theme, vec![
-                line("Disk", format!("{}, {} ({})", named(d), size(d.bytes), which(&d.name, &d.serial))),
-                line("", lost),
-                rule(),
-                line("Account", who),
-                line("Computer", self.host.clone()),
-                line("Protection", protection.into()),
-                rule(),
-                line("Keyboard", self.keyboard().map_or(self.computer.keys.layout.clone(), |k| k.name.into())),
-                line("From this session", "Time zone and Wi-Fi networks".into()),
-            ]),
+        let mut v = vec![title("Ready to install")];
+        if self.beside().breaks {
+            v.push(note(BREAKS));
+        }
+        let windows = self.beside().there.then(|| {
+            let first = if self.windows_first { "Starts first" } else { "Stays, on its own disk" };
+            line("Windows", format!("{first}{}", if self.in_menu() { ", and is in Vergence's menu" } else { "" }))
+        });
+        let mut rows = vec![
+            line("Disk", format!("{}, {} ({})", named(d), size(d.bytes), which(&d.name, &d.serial))),
+            line("", lost),
+            rule(),
+            line("Account", who),
+            line("Computer", self.host.clone()),
+            line("Protection", protection.into()),
+        ];
+        rows.extend(windows);
+        rows.extend([
+            rule(),
+            line("Keyboard", self.keyboard().map_or(self.computer.keys.layout.clone(), |k| k.name.into())),
+            line("From this session", "Time zone and Wi-Fi networks".into()),
+        ]);
+        v.extend([
+            group(theme, rows),
             small("Old files are no longer listed, but they are not wiped: until they are written over, someone with special tools may still recover them.".into()),
             words("Next, Vergence itself asks you to confirm and to choose the password. The disk is erased only after that."),
             note(&self.wrong().unwrap_or(self.said.clone())),
-        ]
+        ]);
+        v
     }
 
     fn working_page(&self, at: u8, of: u8, doing: &str) -> Vec<Element<Msg>> {
@@ -414,7 +508,8 @@ impl App {
         let mut v = match (self.place(), &self.page) {
             (Some(at), _) => {
                 let ready = self.wrong().is_none() && !self.asking;
-                let last = at + 1 == ASKING.len();
+                let of = self.asking_pages().len();
+                let last = at + 1 == of;
                 let words = if last { "Install\u{2026}" } else { "Continue" };
                 let next = if ready {
                     accent(words, Msg::Next)
@@ -422,12 +517,7 @@ impl App {
                     button(label(words)).look(ButtonLook::Accent).padding(wide).name(words)
                 };
                 let back = if at == 0 { plain("Not Now", Msg::Close) } else { plain("Back", Msg::Back) };
-                vec![
-                    label(format!("{} of {}", at + 1, ASKING.len())).size(11.0).dim(),
-                    space().width(Length::FILL),
-                    back,
-                    next,
-                ]
+                vec![label(format!("{} of {of}", at + 1)).size(11.0).dim(), space().width(Length::FILL), back, next]
             }
             (None, Page::Done) => vec![plain("Later", Msg::Close), accent("Restart\u{2026}", Msg::Restart)],
             (None, Page::Failed(_)) => vec![plain("Close", Msg::Close), accent("Try Again", Msg::Back)],
@@ -441,8 +531,8 @@ impl App {
 
     fn turn(&mut self, by: isize) {
         let Some(at) = self.place() else { return };
-        if let Some(p) = at.checked_add_signed(by).and_then(|n| ASKING.get(n)) {
-            self.page = p.clone();
+        if let Some(p) = at.checked_add_signed(by).and_then(|n| self.asking_pages().get(n).cloned()) {
+            self.page = p;
         }
     }
 }
@@ -507,6 +597,7 @@ impl Program for App {
             Page::Disk => self.disk_page(theme),
             Page::Person => self.person_page(),
             Page::Protection => self.protection_page(theme),
+            Page::Starting => self.starting_page(theme),
             Page::Review => self.review_page(theme),
             Page::Working(at, of, doing) => self.working_page(*at, *of, doing),
             Page::Done => self.done_page(),
@@ -548,6 +639,8 @@ impl Program for App {
             }
             Msg::Encrypt => self.encrypt = !self.encrypt,
             Msg::Recovery => self.recovery = !self.recovery,
+            Msg::WindowsMenu => self.windows_menu = Some(!self.in_menu()),
+            Msg::WindowsFirst(first) => self.windows_first = first,
             Msg::Next if self.page == Page::Review => self.install(),
             Msg::Next => self.turn(1),
             // What is on the disks is not what it was.
@@ -620,6 +713,7 @@ impl App {
         self.page = match page {
             "person" => Page::Person,
             "protection" => Page::Protection,
+            "starting" => Page::Starting,
             "review" => Page::Review,
             "working" => Page::Working(5, 9, "Copying the system".into()),
             "done" => Page::Done,
@@ -705,6 +799,30 @@ mod tests {
         assert_eq!(again(Some(State::Step(2, 9, "x".into()))), Page::Working(2, 9, "x".into()));
         assert_eq!(again(Some(State::Done)), Page::Done);
         assert_eq!(again(Some(State::Failed("x".into()))), Page::Disk);
+    }
+
+    #[test]
+    fn a_windows_on_the_other_disk() {
+        let disks = "disk sda 512110190592 inside A | x\ndisk sdb 512110190592 inside B\n";
+        let of = |more: &str, disk| {
+            let mut a = App::new(Computer::made_up(&format!("{disks}{more}"))).shown("review");
+            a.disk = Some(disk);
+            a
+        };
+        let mut a = of("windows sda", 1);
+        assert_eq!(a.asking_pages().len(), 5);
+        let p = a.plan().unwrap();
+        assert!(p.windows_menu && !p.windows_first);
+        (a.windows_menu, a.windows_first) = (Some(false), true);
+        let p = a.plan().unwrap();
+        assert!(!p.windows_menu && p.windows_first);
+        // Its own disk is chosen: there is none any more.
+        let gone = of("windows sda", 0);
+        assert!(gone.asking_pages().len() == 4 && !gone.beside().breaks && !gone.plan().unwrap().windows_menu);
+        // BitLocker: not in the menu unless it is asked for.
+        assert!(!of("windows sda bitlocker", 1).plan().unwrap().windows_menu);
+        // In two halves, and the one it starts from is chosen.
+        assert!(of("windows sda start\nwindows sdb files", 0).beside().breaks);
     }
 
     #[test]

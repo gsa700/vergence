@@ -5,7 +5,9 @@ use std::path::Path;
 
 /// What the image has for the live session alone, taken away from the copy; the
 /// last three are then written anew (steps.rs), being this computer's own.
-pub const ONLY_LIVE: [&str; 11] = [
+pub const ONLY_LIVE: [&str; 13] = [
+    "etc/sv/chronyd/conf",
+    "etc/vergence/live-chrony.conf",
     "var/lib/vdm/autologin",
     "etc/vergence/desktop.toml",
     "etc/vergence/live-image",

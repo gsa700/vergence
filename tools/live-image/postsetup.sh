@@ -21,6 +21,13 @@ install -m 755 "$root/usr/share/applications/vergence-installer.desktop" "$root/
 # every one installed from it, would have the same number. D-Bus makes one.
 rm -f "$root/var/lib/dbus/machine-id" "$root/etc/machine-id"
 
+# Keeping the right time, the live session leaves the computer's own clock as it
+# is: a Windows there has it in local time, and this system would write UTC. An
+# installed system sets it (crates/vergence-install/src/check.rs leaves these out).
+[ ! -e "$root/etc/sv/chronyd/conf" ] && grep -q '^rtcsync' "$root/etc/chrony.conf" && grep -q OPTS "$root/etc/sv/chronyd/run"
+grep -v '^rtcsync' "$root/etc/chrony.conf" > "$root/etc/vergence/live-chrony.conf"
+echo 'OPTS="-f /etc/vergence/live-chrony.conf"' > "$root/etc/sv/chronyd/conf"
+
 # The start-up image an installed system uses, made now, the slow part of an
 # install: with etc/dracut.conf.d/10-vergence.conf it fits any computer.
 for k in "$root"/boot/vmlinuz-*; do

@@ -24,6 +24,10 @@ pub struct Plan {
     pub keyboard: &'static keyboard::Choice,
     /// Take along the Wi-Fi networks joined in the live session.
     pub networks: bool,
+    /// A Windows that is on another disk in our loader's menu, and first in the
+    /// computer's own list of what it starts.
+    pub windows_menu: bool,
+    pub windows_first: bool,
 }
 
 /// Names that are, or may become, an account of the system's.
@@ -115,6 +119,8 @@ impl Plan {
             format!("zone={}", self.zone),
             format!("keyboard={}", keys.trim_end()),
             format!("networks={}", yes(self.networks)),
+            format!("windows-menu={}", yes(self.windows_menu)),
+            format!("windows-first={}", yes(self.windows_first)),
         ]
     }
 
@@ -161,6 +167,8 @@ impl Plan {
             zone,
             keyboard: keyboard::offered(layout, variant).ok_or("the plan's keyboard layout is not one offered")?,
             networks: yes("networks", take("networks")?)?,
+            windows_menu: yes("windows-menu", take("windows-menu")?)?,
+            windows_first: yes("windows-first", take("windows-first")?)?,
         };
         if let Some(k) = had.keys().next() {
             return Err(format!("the plan has something that does not belong there ({k})"));
@@ -180,13 +188,13 @@ mod tests {
     use super::*;
 
     const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
-name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\n";
+name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=yes\nwindows-first=no\n";
 
     #[test]
     fn a_plan_is_read() {
         let p = Plan::parse(PLAN).unwrap();
         assert_eq!((p.disk.as_str(), p.sequence, p.keyboard.console), ("vdb", 9, "de-latin1"));
-        assert!(p.encrypt && p.recovery && !p.networks);
+        assert!(p.encrypt && p.recovery && !p.networks && p.windows_menu && !p.windows_first);
         let p = Plan::parse(&PLAN.replace("keyboard=de", "keyboard=us dvorak")).unwrap();
         assert_eq!(p.keyboard.console, "dvorak");
         assert_eq!(Plan::parse(&p.lines().join("\n")), Ok(p));

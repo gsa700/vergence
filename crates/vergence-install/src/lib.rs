@@ -18,6 +18,8 @@
 //!   the result is looked over (check.rs) before the disk can start.
 //! - **The disk starts only once everything is done**: the boot loader comes
 //!   last, and until then the table calls the system "not finished".
+//! - **A Windows on another disk starts as it did before** (windows.rs): nothing
+//!   of it is written to or mounted, and its clock is kept as it has it.
 //! - **A password is never in a file, an argument or a log.** They come in on
 //!   standard input and go to the tools the same way (tools.rs).
 //!
@@ -31,6 +33,7 @@ pub mod source;
 pub mod steps;
 pub mod texts;
 pub mod tools;
+pub mod windows;
 
 /// vdm reads the same plan before it asks the person anything.
 pub use vergence_dm::install::plan;
@@ -38,7 +41,7 @@ pub use vergence_dm::install::plan;
 /// A plan for the tests.
 #[cfg(test)]
 pub(crate) const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
-name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\n";
+name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=no\nwindows-first=no\n";
 
 /// Why it stopped, in words for the person.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -18,7 +18,7 @@ keyboard and a mouse and nothing else. The recovery key is read off the screen,
 which only the prompt ever shows it on. One of them declines at each page, and
 its disk, which something is on, has to be the same afterwards, byte for byte.
 """
-import argparse, concurrent.futures, json, os, pathlib, socket, subprocess, sys, tarfile, time
+import argparse, concurrent.futures, datetime, json, os, pathlib, socket, subprocess, sys, tarfile, time, zoneinfo
 
 import test as live
 
@@ -31,6 +31,9 @@ CASES = {
     "uefi-plain": dict(kind="uefi", disk="sata", keyboard="de", old=1),
     "bios-large": dict(kind="bios", disk="nvme", size="3T", keyboard="us"),
     "uefi-4k": dict(kind="uefi", disk="virtio", sector=4096, encrypt=1, keyboard="de"),
+    # A Windows on the disk beside, with a program of ours in its place: in our
+    # menu, which starts it, and first in the computer's own list.
+    "uefi-windows": dict(kind="uefi", disk="nvme", keyboard="us", twin=1, windows=1),
     # Written to very slowly by QEMU.
     "uefi-emmc": dict(kind="uefi", disk="emmc", size="32G", keyboard="us", patience=600),
     # Killed in the middle, and installed again.
@@ -111,6 +114,12 @@ class Machine(live.Machine):
         if not self.stick:
             # QEMU's old BIOS starts no NVMe disk where memory goes past 4 GB.
             cmd[cmd.index("-m") + 1] = "2048"
+        if "windows" in c:
+            # As Windows keeps it, where the plan says the computer is.
+            at = datetime.datetime.now(zoneinfo.ZoneInfo("America/Chicago"))
+            cmd += ["-rtc", at.strftime("base=%Y-%m-%dT%H:%M:%S")]
+            if not self.stick:
+                cmd[cmd.index("-nic") + 1] = "none"
         if "window" in c:
             # A restart ends it: then it did restart.
             cmd += ["-no-reboot", "-qmp", f"unix:{self.sock}q,server,nowait"]
@@ -370,6 +379,22 @@ def start(case, image, out, files, what):
         m.end()
 
 
+def windows_in_menu(case, image, out, files):
+    """Chosen in Vergence's menu, the other system starts."""
+    m = Machine(case, image, out, files, stick=False)
+    try:
+        # It stays where it is, and the menu stops counting down.
+        for _ in range(24):
+            m.told("sendkey home")
+            time.sleep(0.5)
+        m.picture("menu")
+        m.keys("down", "down", "ret")
+        m.answers(30)
+        return m.fails
+    finally:
+        m.end()
+
+
 def same(before, after):
     return subprocess.run(["qemu-img", "compare", "-q", "-f", "qcow2", "-F", "qcow2", str(before), str(after)]).returncode == 0
 
@@ -405,7 +430,8 @@ def run(name, image, out, engine):
         f"target={first}\nother={second if 'twin' in case else ''}\nsmall={second if 'small' in case else ''}\n"
         f"old={case.get('old', '')}\nstopped={case.get('stopped', '')}\ndamaged={case.get('damaged', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
         f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
-        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\n")
+        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\nwindows={case.get('windows', '')}\n"
+        f"windows_menu={yes('windows')}\nwindows_first={yes('windows')}\nnow={int(time.time())}\n")
     if "damaged" in case:
         copy = out / "damaged.iso"
         subprocess.run(["cp", "--reflink=auto", str(image), str(copy)], check=True)
@@ -441,6 +467,8 @@ def run(name, image, out, engine):
         fails += start(case, image, out / "first", files[:1], "installed again")
     if not fails and not {"damaged", "declined"} & case.keys():
         fails += start(case, image, out / "second", files[:1], "installed")
+    if not fails and "windows" in case:
+        fails += windows_in_menu(case, image, out / "windows", files[:2])
     print(f"{name}: {'PASS' if not fails else f'{len(fails)} failed'}", flush=True)
     if not fails:
         for f in files:

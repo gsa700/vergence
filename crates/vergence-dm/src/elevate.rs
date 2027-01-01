@@ -1152,6 +1152,8 @@ mod tests {
             "zone=America/Chicago",
             "keyboard=us dvorak",
             "networks=no",
+            "windows-menu=no",
+            "windows-first=no",
         ];
         let mut b = Vec::new();
         crate::proto::send_to_vdm(&mut b, &crate::proto::ToVdm::Act(w(&lines))).unwrap();
