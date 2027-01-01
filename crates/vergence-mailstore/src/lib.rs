@@ -415,8 +415,10 @@ pub struct Store {
     dir: PathBuf,
     db: Db,
     reader: Box<dyn Summarize + Send>,
-    /// Held for as long as this is: one Store writes an account.
-    _lock: std::fs::File,
+    /// Held for as long as this is: one Store writes an account. Being
+    /// open since before any message was written, it is also what a batch
+    /// is flushed through (files.rs, sync_all_of, says why that matters).
+    lock: std::fs::File,
 }
 
 /// From this many messages on, a batch is flushed by one flush of the whole
@@ -470,7 +472,7 @@ impl Store {
         }
         let mut db = Db::open(&dir.join("account.db"))?;
         schema::bring_up_to_date(&mut db)?;
-        let store = Store { dir: dir.to_path_buf(), db, reader, _lock: lock };
+        let store = Store { dir: dir.to_path_buf(), db, reader, lock };
         // Under the lock: no arrival of another Store can be among them.
         store.clear_staging()?;
         Ok(store)
@@ -622,7 +624,10 @@ impl Store {
     ///
     /// A batch is held in the staging folder until it is kept, and nothing
     /// of it is recorded before all of it is: a hundred or so messages at a
-    /// time gains nearly all there is to gain.
+    /// time gains nearly all there is to gain. Each message of a batch has
+    /// its file open until the batch is kept, and a process may usually
+    /// have 1024 files open: a batch near a thousand fails where it is
+    /// begun ([`Store::incoming`]), so a few hundred is the most to ask for.
     ///
     /// The order holds as for one: every file is on the disk under its
     /// lasting name before the one transaction that records them. Stopped
@@ -630,7 +635,7 @@ impl Store {
     /// the caller asks the server for the batch again.
     pub fn keep_all(&mut self, arrivals: Vec<(Incoming, Arrival)>) -> Result<Vec<MessageId>> {
         // A few are flushed each by itself; from here on, all at once.
-        let at_once = arrivals.len() >= AT_ONCE;
+        let at_once = files::FLUSHES_AT_ONCE && arrivals.len() >= AT_ONCE;
         let mut linked: Vec<PathBuf> = Vec::new();
         let done = self.keep_these(arrivals, at_once, &mut linked);
         match &done {
@@ -715,7 +720,7 @@ impl Store {
         // On the disk, the files and their names: all the file system has
         // in one go, or each folder that got a name.
         if at_once {
-            files::sync_all_of(&self.dir)?;
+            files::sync_all_of(&self.lock)?;
         } else {
             if made_folder {
                 files::sync_dir(&self.dir.join(files::MESSAGES))?;
