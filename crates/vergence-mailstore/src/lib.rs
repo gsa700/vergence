@@ -410,6 +410,24 @@ impl Report {
     }
 }
 
+/// That an account is open, for as long as this is there. Let go by name and
+/// not only by closing it: a program started meanwhile, by another thread,
+/// holds a copy of the open file for a moment, and the lock with it.
+struct Lock(std::fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl std::ops::Deref for Lock {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
 /// An account's mail on this computer, open for writing.
 pub struct Store {
     dir: PathBuf,
@@ -418,7 +436,7 @@ pub struct Store {
     /// Held for as long as this is: one Store writes an account. Being
     /// open since before any message was written, it is also what a batch
     /// is flushed through (files.rs, sync_all_of, says why that matters).
-    lock: std::fs::File,
+    lock: Lock,
 }
 
 /// From this many messages on, a batch is flushed by one flush of the whole
@@ -461,6 +479,8 @@ impl Store {
             Err(std::fs::TryLockError::WouldBlock) => return Err(Error::InUse),
             Err(std::fs::TryLockError::Error(e)) => return Err(Error::Io(e)),
         }
+        // From here on, so that an opening that fails lets go of it too.
+        let lock = Lock(lock);
         let inner = [dir.join(files::MESSAGES), dir.join(files::STAGING)];
         let made = inner.iter().any(|p| !p.is_dir());
         for p in &inner {
