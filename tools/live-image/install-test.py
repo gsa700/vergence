@@ -11,8 +11,14 @@ for things it must refuse, and then installs. The disk is started without the
 stick, its password typed where it is encrypted, and the new system looked over
 (install-inside.sh); then once more, with the start-up image made again as a new
 kernel does. --engine tries a vergence-install that is not the image's own.
+
+The window-* cases go a person's way instead: the installer's window, opened
+from Welcome or the desktop, vdm's prompt, and Restart at the end, with a
+keyboard and a mouse and nothing else. The recovery key is read off the screen,
+which only the prompt ever shows it on. One of them declines at each page, and
+its disk, which something is on, has to be the same afterwards, byte for byte.
 """
-import argparse, concurrent.futures, os, pathlib, subprocess, sys, tarfile, time
+import argparse, concurrent.futures, json, os, pathlib, socket, subprocess, sys, tarfile, time
 
 import test as live
 
@@ -31,10 +37,59 @@ CASES = {
     "bios-stopped": dict(kind="bios", disk="sata", encrypt=1, keyboard="us", stopped=1),
     # A stick that reads otherwise than it was written: nothing may be erased.
     "bios-damaged": dict(kind="bios", disk="virtio", keyboard="us", damaged=1),
+    "window-uefi-encrypted": dict(kind="uefi", disk="nvme", encrypt=1, recovery=1, keyboard="us", window=1),
+    "window-bios-plain": dict(kind="bios", disk="sata", keyboard="us", window=1, icon=1),
+    "window-declined": dict(kind="uefi", disk="virtio", encrypt=1, recovery=1, keyboard="us", window=1, declined=1),
 }
 NAMES = {"virtio": ("vdb", "vdc"), "nvme": ("nvme0n1", "nvme1n1"), "sata": ("sda", "sdb"), "emmc": ("mmcblk0", "")}
 # What is pressed on a US keyboard for a German one to say it.
 GERMAN = {"y": "z", "z": "y", "/": "shift-7", "-": "slash"}
+live.KEYS[">"] = "shift-dot"
+# The digits as the prompt draws them at scale 1, 12 by 15 points: bright or
+# not, a bit each. Any two differ in at least 28.
+CELL = (12, 15)
+DIGITS = {
+    "-": 0x0000000000000000000000001f8000000000000000000,
+    "0": 0x0f01f830c30c20620620626626620620630430c3dc1f8,
+    "1": 0x0600f03f03300300300300300300300300300303fe3fe,
+    "2": 0x0f01f830c30c20c00c00c0180380700e01c03803fc3fe,
+    "3": 0x3fc3fc01c0380700600f803c00c00c00c60c30c3fc1f0,
+    "4": 0x0100300700600c00c018030c30c60c7fc3fc00c00c00c,
+    "5": 0x3fc3fc3003003003003f83fc00c00c00c30c30c3fc1f8,
+    "6": 0x0300600600c00c01801f83fc30c60660660630c3fc1f8,
+    "7": 0x3fe3fe30630c00c00c0180180300300300600600c00c0,
+    "8": 0x0f01f830c30c30c30c1f80f839c30c60660630c3fc1f8,
+    "9": 0x0f01f830c70660660630e38c1fc0180380300700600c0,
+}
+
+
+def key_on(picture):
+    """The recovery key on a picture of the prompt: two rows of four groups of
+    six digits. None where it cannot be read for certain."""
+    w, h, rgb = picture
+    on = lambda x, y: 0 <= x < w and 0 <= y < h and min(rgb[(y * w + x) * 3:(y * w + x) * 3 + 3]) > 150
+    wide = 27 * CELL[0]
+    left = (w - wide) // 2
+    read, y = [], 0
+    while y < h - CELL[1]:
+        # A row of it starts under an empty line, and fills every cell.
+        row = ""
+        if not any(on(x, y) for x in range(left, left + wide)):
+            for n in range(27):
+                seen = 0
+                for dy in range(1, CELL[1] + 1):
+                    for dx in range(CELL[0]):
+                        seen = seen << 1 | on(left + n * CELL[0] + dx, y + dy)
+                off, digit = min((bin(seen ^ d).count("1"), c) for c, d in DIGITS.items())
+                if off > 3:
+                    break
+                row += digit
+        if len(row) == 27:
+            read.append(row)
+            y += CELL[1]
+        y += 1
+    key = "-".join(read)
+    return key if len(read) == 2 and [len(g) for g in key.split("-")] == [6] * 8 else None
 
 
 class Machine(live.Machine):
@@ -53,6 +108,9 @@ class Machine(live.Machine):
         if not self.stick:
             # QEMU's old BIOS starts no NVMe disk where memory goes past 4 GB.
             cmd[cmd.index("-m") + 1] = "2048"
+        if "window" in c:
+            # A restart ends it: then it did restart.
+            cmd += ["-no-reboot", "-qmp", f"unix:{self.sock}q,server,nowait"]
         boot = "" if self.stick else ",bootindex=0"
         for n, f in enumerate(self.files):
             cmd += ["-drive", f"file={f},format=qcow2,if=none,id=t{n},discard=unmap"]
@@ -88,6 +146,38 @@ class Machine(live.Machine):
             self.type(line + "\n")
             time.sleep(wait)
 
+    def keys(self, *keys):
+        """Keys, one after another; words are typed."""
+        for k in keys:
+            if k.startswith("'"):
+                self.type(k[1:])
+            else:
+                self.told("sendkey " + k)
+            time.sleep(0.6)
+
+    def double_click(self, x, y, size):
+        """With the tablet: QEMU's monitor moves only a mouse."""
+        q = socket.socket(socket.AF_UNIX)
+        q.connect(self.sock + "q")
+        f = q.makefile("rw")
+        f.readline()
+        at = [dict(type="abs", data=dict(axis=a, value=v * 32767 // s)) for a, v, s in zip("xy", (x, y), size)]
+        button = lambda down: [dict(type="btn", data=dict(button="left", down=down))]
+        for ask in [dict(execute="qmp_capabilities")] + [
+                dict(execute="input-send-event", arguments=dict(events=e))
+                for e in (at, button(True), button(False), button(True), button(False))]:
+            f.write(json.dumps(ask) + "\n")
+            f.flush()
+            while "return" not in (said := json.loads(f.readline())):
+                if "error" in said:
+                    raise RuntimeError(f"the mouse: {said}")
+            time.sleep(0.08)
+        q.close()
+
+    def end(self):
+        super().end()
+        pathlib.Path(self.sock + "q").unlink(missing_ok=True)
+
     def answers(self, wait):
         end = time.monotonic() + wait
         begun = time.monotonic() + 60
@@ -112,6 +202,132 @@ class Machine(live.Machine):
         print(f"{self.case['name']}: {line}", flush=True)
         if line.startswith("FAIL"):
             self.fails.append(line)
+
+
+def open_window(m):
+    """The installer's window: its icon on the desktop, or Welcome's button."""
+    if "icon" in m.case:
+        m.double_click(60, 345, (1280, 800))
+    else:
+        # From the time zone's Change on: the keyboard's, the field, Install.
+        m.keys("tab", "tab", "tab", "tab", "ret")
+    time.sleep(4)
+
+
+def to_prompt(m):
+    """Every page of the window, as far as vdm's prompt."""
+    m.picture("1-disk")
+    m.keys("tab", "spc", "tab", "tab", "ret")
+    m.keys("'Ada Lovelace")
+    m.picture("2-person")
+    m.keys("ret")
+    if m.case.get("encrypt"):
+        m.keys("tab", "spc")
+        m.picture("3-protection")
+        m.keys("tab", "tab", "tab", "ret")
+    else:
+        m.picture("3-protection")
+        m.keys("tab", "tab", "tab", "ret")
+    m.picture("4-review")
+    m.keys("ret")
+    time.sleep(3)
+    m.picture("5-erase")
+
+
+def passwords(m):
+    """From ERASE to the recovery key, which is what comes back."""
+    m.keys("'ERASE", "ret", "'" + LOGIN, "ret", "'" + LOGIN, "ret")
+    if not m.case.get("encrypt"):
+        return ""
+    m.picture("6-disk-password")
+    m.keys("'" + SECRET, "ret", "'" + SECRET, "ret")
+    time.sleep(1)
+    key = key_on(m.picture("7-key"))
+    m.say("ok the recovery key can be read" if key else "FAIL no recovery key on the screen (7-key.png)")
+    return key or ""
+
+
+def in_window(m):
+    """One install through the window, or everything declined in it."""
+    for k in ("tab", "ret", "tab", "tab", "'chicago", "tab", "ret"):
+        m.keys(k)
+        time.sleep(1)
+    time.sleep(2)
+    open_window(m)
+    to_prompt(m)
+    if "declined" in m.case:
+        # At the first page, at a password, and with the key on the screen.
+        m.keys("esc")
+        m.picture("declined-1")
+        # Not at once, and not by Return pressed once too often.
+        time.sleep(12)
+        m.keys("tab", "tab", "ret")
+        time.sleep(3)
+        m.keys("'ERASE", "ret", "'" + LOGIN, "ret", "esc")
+        m.picture("declined-2")
+        # Not at once, and not by Return pressed once too often.
+        # Each pause is longer than the one before.
+        time.sleep(35)
+        m.keys("tab", "tab", "ret")
+        time.sleep(3)
+        passwords(m)
+        m.keys("esc")
+        m.picture("declined-3")
+        m.console("anon", "voidlinux", "window")
+        return m.answers(60)
+    key = passwords(m)
+    if key:
+        m.keys("ret", "'" + key)
+        m.picture("8-typed")
+        m.keys("ret")
+    time.sleep(4)
+    m.picture("9-working")
+    # The window closed in the middle, and opened again: it is where it was.
+    m.keys("ctrl-q")
+    time.sleep(1)
+    m.picture("10-closed")
+    if "icon" not in m.case:
+        # Welcome has the keyboard again, on the same button.
+        m.keys("ret")
+        time.sleep(3)
+    else:
+        open_window(m)
+    m.picture("11-again")
+    # Restart, in the middle: refused, and the session goes on.
+    m.keys("ctrl-alt-delete", "tab", "tab", "ret")
+    time.sleep(2)
+    m.picture("12-no-restart")
+    m.keys("esc")
+    m.told("sendkey ctrl-alt-f2")
+    time.sleep(4)
+    m.keys("'anon\n")
+    time.sleep(2)
+    m.keys("'voidlinux\n")
+    time.sleep(4)
+    m.keys(f"'echo {key.replace('-', '')} > /tmp/key\n", "'exit\n")
+    time.sleep(2)
+    m.console("anon", "voidlinux", "window")
+    m.answers(m.case.get("patience", 400))
+    m.keys("'exit\n")
+    for back in ("ctrl-alt-f7", "ctrl-alt-f8"):
+        # The session's own screen: one with colors.
+        m.keys(back)
+        time.sleep(3)
+        if live.colors(m.picture("13-done")) > 300:
+            break
+    if m.fails:
+        return
+    # Later, then Restart; in the dialog it opens, Restart again.
+    m.keys("tab", "tab", "ret")
+    time.sleep(2)
+    m.picture("14-restart")
+    m.keys("tab", "tab", "ret")
+    try:
+        m.proc.wait(90)
+        m.say("ok Restart restarts")
+    except subprocess.TimeoutExpired:
+        m.picture("15-still-on")
+        m.say("FAIL it did not restart")
 
 
 def start(case, image, out, files, what):
@@ -141,6 +357,10 @@ def start(case, image, out, files, what):
         m.end()
 
 
+def same(before, after):
+    return subprocess.run(["qemu-img", "compare", "-q", "-f", "qcow2", "-F", "qcow2", str(before), str(after)]).returncode == 0
+
+
 def run(name, image, out, engine):
     case = dict(CASES[name], name=name)
     out.mkdir(parents=True, exist_ok=True)
@@ -153,12 +373,20 @@ def run(name, image, out, engine):
         size = "8G" if k == "small" else case.get("size", "24G")
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(f), size], check=True)
         files.append(f)
+    if "declined" in case:
+        # Something on it, at the start and far in.
+        subprocess.run(["qemu-io", "-f", "qcow2", "-c", "write -q -P 0x5a 0 8M", "-c", "write -q -P 0xa5 9G 8M", str(files[0])],
+                       check=True, stdout=subprocess.DEVNULL)
+        before = out / "before.qcow2"
+        subprocess.run(["cp", "--reflink=auto", str(files[0]), str(before)], check=True)
+        files.append(before)
     yes = lambda k: "yes" if case.get(k) else "no"
     env = out / "case.env"
     env.write_text(
         f"target={first}\nother={second if 'twin' in case else ''}\nsmall={second if 'small' in case else ''}\n"
         f"old={case.get('old', '')}\nstopped={case.get('stopped', '')}\ndamaged={case.get('damaged', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
-        f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n")
+        f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
+        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\n")
     if "damaged" in case:
         copy = out / "damaged.iso"
         subprocess.run(["cp", "--reflink=auto", str(image), str(copy)], check=True)
@@ -175,16 +403,21 @@ def run(name, image, out, engine):
     m = Machine(case, image, out / "install", files[:len(kinds)], stick=True)
     try:
         live.desktop(m)
-        if not m.fails:
+        if not m.fails and "window" in case:
+            in_window(m)
+        elif not m.fails:
             m.console("anon", "voidlinux", "install")
             m.answers(600)
+            m.told("sync", 5)
         fails = list(m.fails)
-        m.told("sync", 5)
     finally:
         m.end()
-    if not fails and "damaged" not in case:
+    if "declined" in case:
+        m.say("ok the disk is the same, byte for byte" if same(before, files[0]) else "FAIL the disk was written to")
+        fails = list(m.fails)
+    if not fails and not {"damaged", "declined"} & case.keys():
         fails += start(case, image, out / "first", files[:1], "installed again")
-    if not fails and "damaged" not in case:
+    if not fails and not {"damaged", "declined"} & case.keys():
         fails += start(case, image, out / "second", files[:1], "installed")
     print(f"{name}: {'PASS' if not fails else f'{len(fails)} failed'}", flush=True)
     if not fails:

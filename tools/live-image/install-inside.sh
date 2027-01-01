@@ -1,6 +1,7 @@
 #!/bin/sh
 # The parts of install-test.py that run inside the machines, as root, from a
-# text console. "install" in the live session; "installed" in the new system.
+# text console. "install" in the live session; "window" there, where the
+# installer's window was told everything already; "installed" in the new system.
 # case.env, beside it, says what is wanted. Answers go to the serial port, a
 # line each: "ok ...", "FAIL ...", "note ..." and "END".
 exec > /dev/ttyS0 2>&1
@@ -13,7 +14,10 @@ engine=$here/vergence-install
 
 # A password's length in four bytes, and the password.
 framed() { printf "\\$(printf %03o ${#1})\\000\\000\\000%s" "$1"; }
-passwords() { framed "$login"; framed "$secret"; }
+# As vdm makes one: 48 digits.
+key=
+[ "$recovery" = no ] || key=$(tr -dc 0-9 < /dev/urandom | head -c 48)
+passwords() { framed "$login"; framed "$secret"; framed "$key"; }
 plan() { # disk sequence bytes
     printf 'disk=%s\nsequence=%s\nbytes=%s\nencrypt=%s\nrecovery=%s\nuser=ada\nname=Ada Lovelace\ncomputer=engine\n' \
         "$1" "$2" "$3" "$encrypt" "$recovery"
@@ -26,6 +30,40 @@ refused() { # what is wrong, words of the answer; the plan on standard input
     said=$(passwords | "$engine" run /tmp/plan 2>&1 | tail -1)
     case $said in "failed "*"$2"*"Nothing was changed."*) ok "refused, $1: $said" ;; *) bad "not refused, $1: $said" ;; esac
 }
+
+# What has to be true once an install is over.
+left_behind() {
+    if [ "$recovery" = yes ]; then
+        printf %s "$key" | cryptsetup open --test-passphrase --key-file=- "$(blkid -t TYPE=crypto_LUKS -o device | head -1)" \
+            && ok "the recovery key opens the disk" || bad "the recovery key does not open it"
+    fi
+    [ ! -e /dev/mapper/vergence-install ] && ok "nothing stays open" || bad "the encrypted disk stays open"
+    grep -qF -e "$login" -e "${secret:-$login}" /run/vergence-install/log && bad "a password is in the log" || ok "no password in the log"
+    [ -z "$key" ] || ! grep -qF "$(printf %s "$key" | cut -c1-6)" /run/vergence-install/log || bad "the recovery key is in the log"
+}
+
+if [ "$1" = window ]; then
+    # Begun in the window, or declined there. The recovery key, as it was read
+    # from the screen, is in a file: sudo keeps what it is called with in a log.
+    key=$(cat /tmp/key 2> /dev/null)
+    state=/run/vergence-install.state
+    if [ -n "$declined" ]; then
+        [ ! -e $state ] && ok "nothing was begun" || bad "begun: $(cat $state)"
+        pgrep -f "^$engine" > /dev/null && bad "the engine runs" || ok "no engine runs"
+        echo; echo END
+        exit
+    fi
+    n=0
+    while grep -q ^step $state && [ $n -lt 600 ]; do sleep 1; n=$((n + 1)); done
+    [ "$(cat $state)" = done ] && ok "installed by the window" || bad "the install ended: $(cat $state)"
+    left_behind
+    grep -rqsF -e "$login" -e "${secret:-$login}" ${key:+-e "$key" -e "$(printf %s "$key" | sed 's/....../&-/')"} /var/log /run/vergence-install* /home/anon/.cache /home/anon/.local/state \
+        && bad "a password or the key is in a log" || ok "no password in any log"
+    ls -la /run/vergence-install* | sed 's/^/note /'
+    sed 's/^/log /' /run/vergence-install/log
+    echo; echo END
+    exit
+fi
 
 if [ "$1" = install ]; then
     "$engine" disks | sed 's/^/note /'
@@ -82,16 +120,8 @@ if [ "$1" = install ]; then
     code=$?
     sed 's/^/note /' /tmp/said
     [ $code = 0 ] && ok "installed in $(($(date +%s) - start)) s" || bad "the install ended with $code"
-    sed -n 's/^recovery //p' /tmp/said | tr -d ' \n' > /tmp/recovery
-    if [ "$recovery" = yes ]; then
-        cryptsetup open --test-passphrase --key-file=/tmp/recovery "$(blkid -t TYPE=crypto_LUKS -o device | head -1)" \
-            && ok "the recovery key opens the disk" || bad "the recovery key does not open it"
-    fi
     [ "$(wc -l < /proc/self/mountinfo)" = "$umount_before" ] && ok "nothing stays mounted" || bad "something stays mounted"
-    [ ! -e /dev/mapper/vergence-install ] && ok "nothing stays open" || bad "the encrypted disk stays open"
-    grep -qF -e "$login" -e "${secret:-$login}" /run/vergence-install/log && bad "a password is in the log" || ok "no password in the log"
-    [ ! -s /tmp/recovery ] || ! grep -qF "$(sed 's/^recovery //;s/ .*//' /tmp/recovery | cut -c1-6)" /run/vergence-install/log \
-        || bad "the recovery key is in the log"
+    left_behind
     [ -z "$other" ] || { [ "$(sha256sum < "/dev/$other")" = "$before" ] && ok "the disk beside it is untouched" || bad "the disk beside it was changed"; }
     lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL | sed 's/^/note /'
     sed 's/^/log /' /run/vergence-install/log
@@ -101,7 +131,7 @@ fi
 
 # ---- the new system ----
 is() { [ "$2" = "$3" ] && ok "$1: $2" || bad "$1: $2, not $3"; }
-is "computer" "$(cat /proc/sys/kernel/hostname)" engine
+is "computer" "$(cat /proc/sys/kernel/hostname)" "$computer"
 is "zone" "$(readlink /etc/localtime)" /usr/share/zoneinfo/America/Chicago
 is "root is on" "$(findmnt -rno FSTYPE /)" btrfs
 for m in / /home /var/log /var/cache /.snapshots /boot /boot/efi; do
