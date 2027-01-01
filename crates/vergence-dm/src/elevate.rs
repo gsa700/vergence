@@ -1256,17 +1256,17 @@ pub fn write_image(
     })
 }
 
-/// As [`request`], to have Vergence installed: `on` with each step, and its
-/// words. None is heard before the person's yes.
-pub fn install(plan: &crate::install::plan::Plan, mut on: impl FnMut(u8, u8, String)) -> Result<String, String> {
+/// As [`request`], to have Vergence installed: `on` with each step, how
+/// much of it is done (of a hundred), and its words. None is heard before the person's yes.
+pub fn install(plan: &crate::install::plan::Plan, mut on: impl FnMut(u8, u8, u8, String)) -> Result<String, String> {
     use crate::proto::FromVdm;
     let lines = plan.lines();
     let mut all = vec![crate::install::INSTALL];
     all.extend(lines.iter().map(String::as_str));
     // The longest silence is the copying, from a slow stick to a slow disk.
     converse(&all, 6 * 60 * 60, |_, said| match said {
-        FromVdm::At { step, of, words } => {
-            on(step, of, words);
+        FromVdm::At { step, of, part, words } => {
+            on(step, of, part, words);
             Ok(())
         }
         _ => Err("vdm answered out of turn".into()),

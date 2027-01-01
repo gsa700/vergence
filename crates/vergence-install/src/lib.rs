@@ -29,6 +29,7 @@ pub mod check;
 pub mod disk;
 pub mod early;
 pub mod layout;
+mod progress;
 pub mod source;
 pub mod steps;
 pub mod texts;

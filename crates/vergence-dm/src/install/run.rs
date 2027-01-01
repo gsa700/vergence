@@ -346,11 +346,11 @@ fn watched(program: &Path, work: &Path, state: &Path, plan: &Plan, window: Optio
     let (mut last, mut begun) = (None, false);
     for line in BufReader::new(child.stdout.take().expect("piped")).split(b'\n').map_while(Result::ok) {
         let Some(s) = State::parse(&String::from_utf8_lossy(&line)) else { continue };
-        if let State::Step(n, of, words) = &s {
+        if let State::Step(n, of, part, words) = &s {
             // The first is the look at the stick.
             begun |= *n > 1;
             let _ = s.keep(state);
-            let at = FromVdm::At { step: *n, of: *of, words: words.clone() };
+            let at = FromVdm::At { step: *n, of: *of, part: *part, words: words.clone() };
             if window.as_mut().is_some_and(|w| proto::send_from_vdm(w, &at).is_err()) {
                 window = None;
             }
@@ -550,8 +550,8 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
             let mut ours = ours.try_clone().unwrap();
             std::thread::spawn(move || {
                 let mut all = Vec::new();
-                while let Ok(FromVdm::At { step, of, words }) = proto::read_from_vdm(&mut ours) {
-                    all.push(format!("{step}/{of} {words}"));
+                while let Ok(FromVdm::At { step, of, part, words }) = proto::read_from_vdm(&mut ours) {
+                    all.push(format!("{step}+{part}/{of} {words}"));
                 }
                 all
             })
@@ -568,10 +568,13 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
 
     #[test]
     fn the_engine_heard_to_its_end() {
-        let steps = "echo step 1 9 Looking; echo noise; echo step 5 9 Copying the system";
+        let steps = "echo step 1 9 Looking; echo noise; echo step 5+40 9 Copying the system";
         let (ended, kept, heard) = engine_says("done", &format!("{steps}; echo done"), true);
-        assert_eq!((ended, heard), (State::Done, vec!["1/9 Looking".into(), "5/9 Copying the system".to_string()]));
-        assert_eq!(kept, Some(State::Step(5, 9, "Copying the system".into())));
+        assert_eq!(
+            (ended, heard),
+            (State::Done, vec!["1+0/9 Looking".into(), "5+40/9 Copying the system".to_string()])
+        );
+        assert_eq!(kept, Some(State::Step(5, 9, 40, "Copying the system".into())));
         // Nobody hears it: it goes on all the same.
         assert_eq!(
             engine_says("alone", &format!("{steps}; sleep 0.2; echo step 9 9 x; echo done"), false).0,
@@ -603,7 +606,7 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
     #[test]
     fn the_state_is_for_everyone_to_read() {
         let state = std::env::temp_dir().join(format!("vdm-install-state-{}", std::process::id()));
-        State::Step(5, 9, "Copying".into()).keep(&state).unwrap();
+        State::Step(5, 9, 40, "Copying".into()).keep(&state).unwrap();
         assert_eq!(std::fs::metadata(&state).unwrap().permissions().mode() & 0o777, 0o644);
         std::fs::remove_file(&state).unwrap();
     }

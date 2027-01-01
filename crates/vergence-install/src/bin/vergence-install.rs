@@ -21,7 +21,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 
-use vergence_dm::install::{Facts, key};
+use vergence_dm::install::{Facts, State, key};
 use vergence_dm::secret::Wiping;
 use vergence_install::layout::Numbers;
 use vergence_install::plan::{self, Plan};
@@ -156,7 +156,8 @@ fn run(file: &Path, dry: bool) -> Result<(), Wrong> {
         tools.run(job("mount", ["--make-rprivate", "/"])).map_err(Wrong::before)?;
     }
     let numbers = Numbers::new().map_err(|e| Wrong::before(format!("no random numbers ({e})")))?;
-    let tell = Box::new(|Told(n, of, words): Told| say(&format!("step {n} {of} {words}")));
+    let tell =
+        Box::new(|Told(n, of, part, words): Told| say(&State::Step(n as u8, of as u8, part, words.into()).line()));
     let secrets = Secrets { login: &login.0, disk: &disk.0, recovery: &recovery.0 };
     Install::new(&plan, secrets, numbers, tools, tell).run()
 }
