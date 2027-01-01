@@ -2216,6 +2216,7 @@ dependencies = [
  "png 0.18.1",
  "vergence-config",
  "vergence-look",
+ "vergence-net",
  "vergence-protocol",
  "vergence-scene",
  "vergence-types",

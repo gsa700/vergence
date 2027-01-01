@@ -11,6 +11,7 @@ description = "Navigate, Vergence's web browser: web views from vergence-web in 
 # window (web milestone 2). Its window is the toolkit's.
 [dependencies]
 vergence-look.workspace = true
+vergence-net.workspace = true
 vergence-protocol.workspace = true
 vergence-scene.workspace = true
 vergence-types.workspace = true

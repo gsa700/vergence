@@ -45,6 +45,7 @@ mod dialog;
 mod drops;
 mod library;
 mod loadline;
+mod network;
 mod notify;
 mod places;
 mod settings;
@@ -385,6 +386,8 @@ struct Tab {
     /// it if need be, only once something is to be shown in it.
     born: std::time::Instant,
     resting: bool,
+    /// The page it was opened for, until that has come.
+    waiting: Option<network::Waiting>,
     /// Its page was opened from its start page: Back past the page's own
     /// history goes to the start page; and from there, Forward to the page
     /// again (kept behind it), while `start_ahead`.
@@ -615,6 +618,8 @@ struct Navigate {
     kept_at: Option<std::time::Instant>,
     /// The look at tabs long in back is due (timer::UNLOAD).
     unload_armed: bool,
+    /// The next look at the network is due.
+    network_armed: bool,
     /// The mouse's forward button was pressed over the start page (acted on
     /// in saw_changed).
     side_forward: bool,
@@ -723,6 +728,7 @@ impl Navigate {
             fullscreen_at: None,
             kept_at: None,
             unload_armed: false,
+            network_armed: false,
             side_forward: false,
             side_back: false,
             right_at: (0.0, 0.0),
@@ -980,6 +986,7 @@ impl Navigate {
         let web = Navigate::tab_web(self.prefs.page_color_site);
         let id = self.next_id;
         self.next_id += 1;
+        let waiting = uri.map(|u| network::Waiting::new(u, network::now()));
         match uri {
             Some(u) => {
                 match given {
@@ -1056,6 +1063,7 @@ impl Navigate {
                 unloaded: None,
                 born: std::time::Instant::now(),
                 resting: false,
+                waiting,
                 from_start: false,
                 start_ahead: false,
                 left_start: false,
@@ -3067,6 +3075,8 @@ mod timer {
     pub const DESKTOP: u64 = 6;
     /// A page opened from the start page has had ARRIVING_AT_MOST to draw.
     pub const ARRIVING: u64 = 7;
+    /// The network looked at, for pages that failed without it (network.rs).
+    pub const NETWORK: u64 = 8;
 }
 
 /// How often desktop.toml's time is looked at where the server does not
@@ -3868,6 +3878,31 @@ impl Navigate {
             self.show_front_address();
         }
         self.show_front();
+    }
+
+    /// Pages that failed before there was a network loaded again when it has
+    /// come, and looked for again in a moment while one waits.
+    fn look_for_network(&mut self, window: &mut Window) {
+        if self.network_armed {
+            return;
+        }
+        let mut now = None;
+        let mut waits = false;
+        for t in &mut self.tabs {
+            let Some(w) = t.waiting.as_mut().filter(|w| w.has_failed()) else { continue };
+            if t.unloaded.is_some() || w.is_over() {
+                t.waiting = None;
+                continue;
+            }
+            if w.again(now.get_or_insert_with(network::now)) {
+                t.web.reload();
+            }
+            waits = true;
+        }
+        if waits {
+            self.network_armed = true;
+            window.wake_after(timer::NETWORK, network::LOOK);
+        }
     }
 
     /// The look at tabs long in back, due in unload_every(), if any could be
@@ -5129,6 +5164,11 @@ impl Program for Navigate {
             self.arm_unload(window);
             return false;
         }
+        if id == timer::NETWORK {
+            self.network_armed = false;
+            self.look_for_network(window);
+            return false;
+        }
         if id == timer::KEEP {
             let _ = self.keep(false);
             return false;
@@ -5618,6 +5658,11 @@ impl Navigate {
                         told_places = Some((tab.id, back, list, places, more));
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
+                    WebEvent::LoadFailed { uri, .. } => {
+                        if let Some(w) = &mut tab.waiting {
+                            w.failed(&uri);
+                        }
+                    }
                     WebEvent::Painted { .. } => {
                         tab.arriving = None;
                         tab.left_start = false;
@@ -5842,6 +5887,14 @@ impl Navigate {
             {
                 t.known = (f.uri.clone(), f.title);
             }
+            // Come, or gone elsewhere: nothing to load again by itself.
+            let elsewhere = !f.uri.is_empty() && f.uri != "about:blank";
+            if t.waiting
+                .as_mut()
+                .is_some_and(|w| elsewhere && !w.is_for(&f.uri) || w.has_come(f.progress.0, f.progress.1))
+            {
+                t.waiting = None;
+            }
             // A page opened from the start page that has drawn nothing in
             // ARRIVING_AT_MOST, or cannot be shown: no longer waited for.
             if t.arriving.is_some_and(|at| at.elapsed() > ARRIVING_AT_MOST) || t.refused.is_some() || t.start {
@@ -5888,6 +5941,7 @@ impl Navigate {
             }
         }
         self.arm_unload(window);
+        self.look_for_network(window);
         self.check_fullscreen(window);
         if asked {
             window.wake_after(timer::ALLOW, ALLOW_AFTER + std::time::Duration::from_millis(30));
