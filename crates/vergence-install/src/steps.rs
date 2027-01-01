@@ -9,6 +9,7 @@ use crate::layout::{self, FINISHED, Numbers};
 use crate::plan::Plan;
 use crate::source::{self, IMAGE, KIND, STICK, SYSTEM};
 use crate::tools::{Job, SECOND, Tools, job};
+use crate::windows::{self, Beside, Seen};
 use crate::{Wrong, check, early, texts};
 
 /// Everything of an install that is mounted or kept while it runs.
@@ -39,6 +40,8 @@ pub struct Install<'a> {
     begun: bool,
     found: Option<Found>,
     starts: bool,
+    /// The Windows on the disks that were not chosen.
+    windows: Beside,
 }
 
 const STEPS: usize = 9;
@@ -51,7 +54,17 @@ impl<'a> Install<'a> {
         tools: Tools,
         tell: Box<dyn FnMut(Told) + 'a>,
     ) -> Install<'a> {
-        Install { plan, secrets, numbers, tools, tell, begun: false, found: None, starts: false }
+        Install {
+            plan,
+            secrets,
+            numbers,
+            tools,
+            tell,
+            begun: false,
+            found: None,
+            starts: false,
+            windows: Beside::default(),
+        }
     }
 
     /// From the first look to a disk that starts. Whatever happens, nothing
@@ -72,6 +85,10 @@ impl<'a> Install<'a> {
         // the disk is opened.
         if !self.tools.dry() {
             self.look()?;
+        }
+        if !self.tools.dry() {
+            self.windows = Seen::look(&Places::system()).beside(&self.plan.disk);
+            self.tools.note(&format!("Windows on other disks: {:?}", self.windows));
         }
         self.step(1, "Checking the USB stick");
         check_stick(&mut self.tools)?;
@@ -326,6 +343,13 @@ impl<'a> Install<'a> {
             .map_err(|e| format!("the time zone could not be set ({e})"))?;
         vergence_dm::keyboard::set_in(&self.new_system(""), self.plan.keyboard)
             .map_err(|e| format!("the keyboard layout could not be set ({e})"))?;
+        if self.windows.there {
+            let rc = std::fs::read_to_string(self.new_system("etc/rc.conf")).unwrap_or_default();
+            self.write("etc/rc.conf", &texts::local_clock(&rc, &self.plan.zone), 0o644)?;
+        }
+        if self.plan.windows_menu && !self.windows.starts.is_empty() {
+            self.write("etc/grub.d/15_windows", &texts::windows_menu(&self.windows.starts), 0o755)?;
+        }
         if self.plan.networks {
             let joined = std::fs::read_to_string(Path::new("/").join(NETWORKS));
             let joined = texts::networks(&joined.map_err(|e| format!("no networks to take along ({e})"))?);
@@ -443,8 +467,24 @@ impl<'a> Install<'a> {
             if let Err(why) = self.tools.run(efi(&["--bootloader-id=Vergence"])) {
                 self.tools.note(&format!("no entry in the computer's own list: {why}"));
             }
+            if self.plan.windows_first {
+                self.windows_first();
+            }
         }
         Ok(())
+    }
+
+    /// The computer's own list as it was, with ours behind Windows. Where it
+    /// does not take that, both are in it and a person can put them in order.
+    fn windows_first(&mut self) {
+        let order = windows::windows_first(&Places::system().efi, &self.windows.starts, &self.numbers.parts[1]);
+        let done = match order {
+            Some(order) => self.tools.run(job("efibootmgr", ["-q", "-o", &order])).map(drop),
+            None => Err("the computer's own list does not have both".into()),
+        };
+        if let Err(why) = done {
+            self.tools.note(&format!("Windows could not be put first: {why}"));
+        }
     }
 
     /// Everything unmounted and closed, also after a failure.

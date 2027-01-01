@@ -2454,9 +2454,13 @@ dependencies = [
 name = "vergence-installer"
 version = "0.7.4"
 dependencies = [
+ "vergence-decode",
  "vergence-dm",
  "vergence-install",
  "vergence-protocol",
+ "vergence-render",
+ "vergence-scene",
+ "vergence-text",
  "vergence-types",
  "vergence-ui",
  "vergence-widgets",

@@ -41,6 +41,32 @@ pub fn grub(given: &str, n: &Numbers, encrypt: bool) -> String {
     out
 }
 
+/// The system's Windows in the menu, after Vergence. In a file of its own in
+/// etc/grub.d, so that it is there again when the menu is made anew with each
+/// kernel. Windows' own program is started, where it is; nothing is mounted.
+pub fn windows_menu(starts: &[crate::windows::Start]) -> String {
+    let mut out = String::from("#!/bin/sh\n# Written when Vergence was installed.\ncat <<'EOF'\n");
+    out += "if [ \"$grub_platform\" = efi ]; then\n";
+    for (n, s) in starts.iter().enumerate() {
+        let name = if n == 0 { "Windows".to_string() } else { format!("Windows ({})", n + 1) };
+        out += &format!(
+            "menuentry '{name}' --class windows --id windows-{fat} {{\n\tinsmod part_gpt\n\tinsmod fat\n\tinsmod chain\n\
+             \tsearch --no-floppy --fs-uuid --set=root {fat}\n\tchainloader /EFI/Microsoft/Boot/bootmgfw.efi\n}}\n",
+            fat = s.fat
+        );
+    }
+    out + "fi\nEOF\n"
+}
+
+/// /etc/rc.conf with the computer's clock in local time, as Windows has it.
+/// The start goes by the zone that is named here, before it knows the other.
+pub fn local_clock(given: &str, zone: &str) -> String {
+    let ours = |l: &str| ["HARDWARECLOCK=", "TIMEZONE="].iter().any(|k| l.trim_start().starts_with(k));
+    let mut out: String = given.lines().filter(|l| !ours(l)).map(|l| format!("{l}\n")).collect();
+    out += &format!("HARDWARECLOCK=\"localtime\"\nTIMEZONE=\"{zone}\"\n");
+    out
+}
+
 /// How a start-up image is made from now on. The live image's own was made
 /// the same way (tools/live-image/postsetup.sh).
 pub const START_UP: &str = include_str!("../../../tools/live-image/start-up.conf");
@@ -91,6 +117,17 @@ mod tests {
         assert_eq!(t.matches("GRUB_CMDLINE_LINUX_DEFAULT").count(), 1);
         assert!(t.contains("rd.luks.uuid=") && t.contains("GRUB_DISTRIBUTOR=\"Vergence\"") && t.contains("#GRUB_X=1"));
         assert!(!grub(given, &numbers(), false).contains("luks"));
+    }
+
+    #[test]
+    fn windows_in_the_menu_and_its_clock() {
+        let start = |fat: &str| crate::windows::Start { part: String::new(), fat: fat.into(), listed: true };
+        let t = windows_menu(&[start("5A80-60FA"), start("1111-2222")]);
+        assert!(t.starts_with("#!/bin/sh\n") && t.contains("menuentry 'Windows' ") && t.contains("'Windows (2)'"));
+        assert!(t.contains("--set=root 5A80-60FA\n\tchainloader /EFI/Microsoft/Boot/bootmgfw.efi\n}"));
+        assert_eq!(t.matches('{').count(), t.matches('}').count());
+        let t = local_clock("#HARDWARECLOCK=\"UTC\"\nTIMEZONE=UTC\nKEYMAP=us", "Asia/Tokyo");
+        assert_eq!(t, "#HARDWARECLOCK=\"UTC\"\nKEYMAP=us\nHARDWARECLOCK=\"localtime\"\nTIMEZONE=\"Asia/Tokyo\"\n");
     }
 
     #[test]

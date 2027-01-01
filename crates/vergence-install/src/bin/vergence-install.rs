@@ -1,6 +1,6 @@
 //! `vergence-install` (libexec), as root in a live session:
 //!
-//!     vergence-install disks               the disks, and which may be installed on
+//!     vergence-install disks               the disks, which may be installed on, and any Windows
 //!     vergence-install look DISK           one of them, for vdm
 //!     vergence-install check               whether the stick is as it was made
 //!     vergence-install run PLAN [--dry-run]
@@ -27,7 +27,7 @@ use vergence_install::layout::Numbers;
 use vergence_install::plan::{self, Plan};
 use vergence_install::steps::{Install, Secrets, Told, WORK, check_stick};
 use vergence_install::tools::{Tools, framed, job};
-use vergence_install::{Wrong, disk, source};
+use vergence_install::{Wrong, disk, source, windows};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,6 +80,15 @@ fn disks() {
             }
             Err(why) => say(&format!("{name} no: {why}")),
         }
+    }
+    let windows = windows::Seen::look(&at);
+    for (name, s) in &windows.starts {
+        let listed = if s.listed { ", and is in the computer's own list" } else { "" };
+        say(&format!("Windows starts from {name}, file system {}{listed}", s.fat));
+    }
+    windows.old.iter().for_each(|name| say(&format!("Windows starts from {name}, the old way")));
+    for (name, _) in windows.volumes.iter().filter(|(_, locked)| *locked) {
+        say(&format!("{name} has a volume encrypted with BitLocker"));
     }
 }
 

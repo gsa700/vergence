@@ -18,7 +18,7 @@ keyboard and a mouse and nothing else. The recovery key is read off the screen,
 which only the prompt ever shows it on. One of them declines at each page, and
 its disk, which something is on, has to be the same afterwards, byte for byte.
 """
-import argparse, concurrent.futures, json, os, pathlib, socket, subprocess, sys, tarfile, time
+import argparse, concurrent.futures, datetime, json, os, pathlib, socket, subprocess, sys, tarfile, time, zoneinfo
 
 import test as live
 
@@ -31,6 +31,9 @@ CASES = {
     "uefi-plain": dict(kind="uefi", disk="sata", keyboard="de", old=1),
     "bios-large": dict(kind="bios", disk="nvme", size="3T", keyboard="us"),
     "uefi-4k": dict(kind="uefi", disk="virtio", sector=4096, encrypt=1, keyboard="de"),
+    # A Windows on the disk beside, with a program of ours in its place: in our
+    # menu, which starts it, and first in the computer's own list.
+    "uefi-windows": dict(kind="uefi", disk="nvme", keyboard="us", twin=1, windows=1),
     # Written to very slowly by QEMU.
     "uefi-emmc": dict(kind="uefi", disk="emmc", size="32G", keyboard="us", patience=600),
     # Killed in the middle, and installed again.
@@ -111,6 +114,12 @@ class Machine(live.Machine):
         if not self.stick:
             # QEMU's old BIOS starts no NVMe disk where memory goes past 4 GB.
             cmd[cmd.index("-m") + 1] = "2048"
+        if "windows" in c:
+            # As Windows keeps it, where the plan says the computer is.
+            at = datetime.datetime.now(zoneinfo.ZoneInfo("America/Chicago"))
+            cmd += ["-rtc", at.strftime("base=%Y-%m-%dT%H:%M:%S")]
+            if not self.stick:
+                cmd[cmd.index("-nic") + 1] = "none"
         if "window" in c:
             # A restart ends it: then it did restart.
             cmd += ["-no-reboot", "-qmp", f"unix:{self.sock}q,server,nowait"]
@@ -370,8 +379,32 @@ def start(case, image, out, files, what):
         m.end()
 
 
+def windows_in_menu(case, image, out, files):
+    """Chosen in Vergence's menu, the other system starts."""
+    m = Machine(case, image, out, files, stick=False)
+    try:
+        # It stays where it is, and the menu stops counting down.
+        for _ in range(24):
+            m.told("sendkey home")
+            time.sleep(0.5)
+        m.picture("menu")
+        m.keys("down", "down", "ret")
+        m.answers(30)
+        return m.fails
+    finally:
+        m.end()
+
+
 def same(before, after):
     return subprocess.run(["qemu-img", "compare", "-q", "-f", "qcow2", "-F", "qcow2", str(before), str(after)]).returncode == 0
+
+
+def turn_a_bit(file, at):
+    with open(file, "r+b") as f:
+        f.seek(at)
+        byte = f.read(1)
+        f.seek(at)
+        f.write(bytes([byte[0] ^ 1]))
 
 
 def run(name, image, out, engine):
@@ -405,23 +438,35 @@ def run(name, image, out, engine):
         f"target={first}\nother={second if 'twin' in case else ''}\nsmall={second if 'small' in case else ''}\n"
         f"old={case.get('old', '')}\nstopped={case.get('stopped', '')}\ndamaged={case.get('damaged', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
         f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
-        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\n")
+        f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\nwindows={case.get('windows', '')}\n"
+        f"windows_menu={yes('windows')}\nwindows_first={yes('windows')}\nnow={int(time.time())}\n")
+    case["brought"] = [env] + ([engine] if engine else [])
     if "damaged" in case:
         copy = out / "damaged.iso"
         subprocess.run(["cp", "--reflink=auto", str(image), str(copy)], check=True)
         copy.chmod(0o600)
-        with open(copy, "r+b") as f:
-            # Its middle is in the middle of the compressed system.
-            f.seek(copy.stat().st_size // 2)
-            byte = f.read(1)
-            f.seek(-1, os.SEEK_CUR)
-            f.write(bytes([byte[0] ^ 1]))
         image = copy
         files.append(copy)
-    case["brought"] = [env] + ([engine] if engine else [])
-    m = Machine(case, image, out / "install", files[:len(kinds)], stick=True)
+        # In the compressed system. The desktop has to start all the same, and
+        # which files it needs are where is another thing in every image.
+        for eighths in (4, 5, 3, 6):
+            turn_a_bit(copy, copy.stat().st_size * eighths // 8)
+            m = Machine(case, image, out / "install", files[:1], stick=True)
+            try:
+                live.desktop(m)
+            except BaseException:
+                m.end()
+                raise
+            if not m.fails:
+                break
+            m.end()
+            m.say(f"note the desktop needs what is at {eighths} eighths: damaged elsewhere")
+            turn_a_bit(copy, copy.stat().st_size * eighths // 8)
+    else:
+        m = Machine(case, image, out / "install", files[:len(kinds)], stick=True)
     try:
-        live.desktop(m)
+        if "damaged" not in case:
+            live.desktop(m)
         if not m.fails and "window" in case:
             in_window(m)
         elif not m.fails:
@@ -441,6 +486,8 @@ def run(name, image, out, engine):
         fails += start(case, image, out / "first", files[:1], "installed again")
     if not fails and not {"damaged", "declined"} & case.keys():
         fails += start(case, image, out / "second", files[:1], "installed")
+    if not fails and "windows" in case:
+        fails += windows_in_menu(case, image, out / "windows", files[:2])
     print(f"{name}: {'PASS' if not fails else f'{len(fails)} failed'}", flush=True)
     if not fails:
         for f in files:

@@ -20,6 +20,8 @@ pub struct Places {
     pub udev: PathBuf,
     pub mounts: PathBuf,
     pub swaps: PathBuf,
+    /// The firmware's own variables.
+    pub efi: PathBuf,
 }
 
 impl Places {
@@ -29,6 +31,7 @@ impl Places {
             udev: "/run/udev/data".into(),
             mounts: "/proc/self/mountinfo".into(),
             swaps: "/proc/swaps".into(),
+            efi: "/sys/firmware/efi/efivars".into(),
         }
     }
 }
@@ -50,7 +53,7 @@ pub struct Found {
     pub parts: Vec<Stretch>,
 }
 
-fn line(p: &Path) -> Option<String> {
+pub(crate) fn line(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
@@ -181,7 +184,7 @@ fn vendor(v: &str) -> &str {
     if v == "ATA" || v.starts_with("0x") { "" } else { v }
 }
 
-fn property<'a>(udev: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn property<'a>(udev: &'a str, key: &str) -> Option<&'a str> {
     udev.lines().find_map(|l| l.strip_prefix("E:")?.strip_prefix(key)?.strip_prefix('='))
 }
 
@@ -427,10 +430,15 @@ pub(crate) mod tests {
                 udev: self.0.join("udev"),
                 mounts: self.0.join("mounts"),
                 swaps: self.0.join("swaps"),
+                efi: self.0.join("efi"),
             }
         }
 
         pub fn put(&self, file: &str, text: &str) {
+            self.put_bytes(file, text.as_bytes());
+        }
+
+        pub fn put_bytes(&self, file: &str, text: &[u8]) {
             let p = self.0.join(file);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();

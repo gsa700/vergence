@@ -21,7 +21,8 @@ passwords() { framed "$login"; framed "$secret"; framed "$key"; }
 plan() { # disk sequence bytes
     printf 'disk=%s\nsequence=%s\nbytes=%s\nencrypt=%s\nrecovery=%s\nuser=ada\nname=Ada Lovelace\ncomputer=engine\n' \
         "$1" "$2" "$3" "$encrypt" "$recovery"
-    printf 'zone=America/Chicago\nkeyboard=%s\nnetworks=%s\n' "$keyboard" "$networks"
+    printf 'zone=America/Chicago\nkeyboard=%s\nnetworks=%s\nwindows-menu=%s\nwindows-first=%s\n' \
+        "$keyboard" "$networks" "${windows_menu:-no}" "${windows_first:-no}"
 }
 seq_of() { cat "/sys/block/$1/diskseq"; }
 bytes_of() { echo $(($(cat "/sys/block/$1/size") * 512)); }
@@ -84,9 +85,46 @@ if [ "$1" = install ]; then
     plan "$stick" "$(seq_of "$stick")" "$(bytes_of "$stick")" | refused "the stick" "running from it"
     [ -z "$small" ] || plan "$small" "$(seq_of "$small")" "$(bytes_of "$small")" | refused "too small" "too small"
     if [ -n "$other" ]; then
-        # Its twin is in use: a mounted file system on the whole disk.
-        mkfs.ext4 -qF "/dev/$other"
-        mkdir -p /tmp/m && mount "/dev/$other" /tmp/m && echo kept > /tmp/m/kept
+        if [ -n "$windows" ]; then
+            # Divided as Windows does it, with a program of ours in its place.
+            p=$other; case $p in *[0-9]) p=${p}p ;; esac
+            printf 'label: gpt\nsize=100M,type=%s\nsize=16M,type=%s\nsize=1G,type=%s\n' \
+                C12A7328-F81F-11D2-BA4B-00A0C93EC93B E3C9E316-0B5C-4DB8-817D-F92DF00215AE \
+                EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 | sfdisk -q "/dev/$other"
+            udevadm settle
+            mkfs.vfat -F 32 -i 5A8060FA "/dev/${p}1" > /dev/null
+            # Its own volume, as far as blkid looks: a boot sector and the records it points at.
+            # In one write: after each, udev looks at it anew.
+            truncate -s 36864 /tmp/volume
+            at() { printf "$2" | dd of=/tmp/volume bs=1 seek="$1" conv=notrunc status=none; }
+            at 3 'NTFS    '; at 11 '\000\002\010'; at 21 '\370'; at 40 '\377\377\037'; at 48 '\004'; at 56 '\010'
+            at 64 '\366'; at 68 '\001'; at 72 '\001\002\003\004\005\006\007\010'; at 510 '\125\252'
+            at 16384 FILE; at 19456 FILE; at 32768 FILE
+            dd if=/tmp/volume of="/dev/${p}3" bs=36864 conv=fsync status=none
+            # What udev says of it is what the installer reads.
+            for _ in 1 2 3 4 5; do
+                udevadm settle
+                udevadm info -q property "/dev/${p}3" | grep -qx ID_FS_TYPE=ntfs && break
+                echo "note udev does not have the volume yet"
+                sleep 1; udevadm trigger --settle "/dev/${p}3"
+            done
+            udevadm info -q property "/dev/${p}3" | grep -qx ID_FS_TYPE=ntfs || bad "no volume of Windows' kind"
+            printf 'serial --unit=0 --speed=115200\nterminal_output serial\necho\necho "ok Windows starts"\necho END\nsleep 60\n' > /tmp/theirs.cfg
+            mkdir -p /tmp/m && mount "/dev/${p}1" /tmp/m && mkdir -p /tmp/m/EFI/Microsoft/Boot
+            grub-mkstandalone -O x86_64-efi -o /tmp/m/EFI/Microsoft/Boot/bootmgfw.efi boot/grub/grub.cfg=/tmp/theirs.cfg \
+                || bad "no program in the place of Windows'"
+            umount /tmp/m
+            efibootmgr -q -c -d "/dev/$other" -p 1 -L "Windows Boot Manager" -l '\EFI\Microsoft\Boot\bootmgfw.efi'
+            udevadm settle
+            "$engine" disks | grep '^Windows starts from .*5A80-60FA, and is in' | sed 's/^/ok /' | grep . || bad "no Windows is found"
+            # The disk as a whole, which is what the next lines use.
+            set -- "$1" "/dev/${p}1"
+        else
+            set -- "$1" "/dev/$other"
+            mkfs.ext4 -qF "$2"
+        fi
+        # The disk beside is in use: something on it is mounted.
+        mkdir -p /tmp/m && mount "$2" /tmp/m && echo kept > /tmp/m/kept
         plan "$other" "$(seq_of "$other")" "$(bytes_of "$other")" | refused "in use" "in use"
         umount /tmp/m
         before=$(sha256sum < "/dev/$other")
@@ -133,6 +171,14 @@ if [ "$1" = install ]; then
     [ "$(wc -l < /proc/self/mountinfo)" = "$umount_before" ] && ok "nothing stays mounted" || bad "something stays mounted"
     left_behind
     [ -z "$other" ] || { [ "$(sha256sum < "/dev/$other")" = "$before" ] && ok "the disk beside it is untouched" || bad "the disk beside it was changed"; }
+    if [ -n "$windows" ]; then
+        efibootmgr | cut -c1-70 | sed 's/^/note /'
+        n() { efibootmgr | sed -n "s/^Boot\(....\)\* $1.*/\1/p" | head -1; }
+        case $(efibootmgr | sed -n 's/^BootOrder: //p') in
+            "$(n 'Windows Boot Manager'),$(n Vergence)"*) ok "Windows first, then Vergence" ;;
+            *) bad "the computer's list is not in the order asked for" ;;
+        esac
+    fi
     lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL | sed 's/^/note /'
     sed 's/^/log /' /run/vergence-install/log
     echo; echo END
@@ -143,6 +189,12 @@ fi
 is() { [ "$2" = "$3" ] && ok "$1: $2" || bad "$1: $2, not $3"; }
 is "computer" "$(cat /proc/sys/kernel/hostname)" "$computer"
 is "zone" "$(readlink /etc/localtime)" /usr/share/zoneinfo/America/Chicago
+if [ -n "$windows" ]; then
+    # Started without a network, so that only the computer's clock was asked.
+    off=$(($(date +%s) - now))
+    [ $off -gt -60 ] && [ $off -lt 900 ] && ok "the time is right from a clock in local time" || bad "the time is $off s off"
+    grep -q "chainloader /EFI/Microsoft/Boot/bootmgfw.efi" /boot/grub/grub.cfg && ok "Windows is in the menu" || bad "no Windows in the menu"
+fi
 is "root is on" "$(findmnt -rno FSTYPE /)" btrfs
 for m in / /home /var/log /var/cache /.snapshots /boot /boot/efi; do
     findmnt -rno TARGET "$m" > /dev/null && ok "mounted: $m" || bad "not mounted: $m"
