@@ -14,8 +14,20 @@ pub(crate) fn installer() -> Option<std::path::PathBuf> {
 }
 
 impl App {
+    /// Opens it by the server, which knows then that the person asked for the
+    /// window and gives it the keyboard; started from here it would open behind
+    /// this one's keys, and Return pressed again would open another.
     pub(crate) fn open_installer(&mut self) {
         let Some(program) = &self.installer else { return };
+        if let Ok(mut bus) = vergence_protocol::Client::connect("vergence-settings-welcome")
+            && let Ok(ServerMsg::Done { .. }) = bus.request(|serial| ClientMsg::Open {
+                serial,
+                items: vec![],
+                app: "vergence-installer.desktop".into(),
+            })
+        {
+            return;
+        }
         if let Err(e) = std::process::Command::new(program).spawn() {
             self.status = vergence_widgets::words::not_started("The installer", &e);
         }

@@ -861,7 +861,17 @@ impl Desktop {
             self.notice = Some(format!("“{}” is not a launcher this can start.", e.name));
             return;
         };
-        for argv in vergence_shell::open::commands(&entry, &[]) {
+        // An installed application's is started by the server, which gives the
+        // window the keyboard then, as one started from the Dock.
+        let commands = vergence_shell::open::commands(&entry, &[]);
+        let same =
+            |a: &&vergence_shell::desktop::Entry| !a.hidden && vergence_shell::open::commands(a, &[]) == commands;
+        if let Some(app) = vergence_shell::apps::installed().iter().find(same)
+            && crate::open_files_with(&[], Some(&app.id)).is_ok()
+        {
+            return;
+        }
+        for argv in commands {
             if let Some((p, rest)) = argv.split_first() {
                 let _ = crate::start(std::process::Command::new(p).args(rest).stdin(std::process::Stdio::null()));
             }

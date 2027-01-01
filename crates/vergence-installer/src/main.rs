@@ -431,7 +431,7 @@ impl App {
 }
 
 fn named(d: &Found) -> String {
-    if d.model.is_empty() { d.name.clone() } else { d.model.clone() }
+    if d.model.is_empty() { d.name.clone() } else { capital(&d.model) }
 }
 
 fn capital(s: &str) -> String {

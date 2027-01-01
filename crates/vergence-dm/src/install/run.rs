@@ -180,9 +180,10 @@ fn erase(asking: &mut Asking, f: &Facts) -> Result<(), Over> {
         if f.usb { "connected by USB" } else { "inside this computer" },
         shortened(&holds, 200),
     );
-    for _ in 0..TRIES {
+    for n in 0..TRIES {
         let label = "To go on, type the word ERASE";
-        let w = Words { title: "Erase this disk?", words: &what, label, echo: true, empty: false };
+        let words = if n == 0 { what.clone() } else { format!("That was another word. {what}") };
+        let w = Words { title: "Erase this disk?", words: &words, label, echo: true, empty: false };
         if asking.ask(w, None)?.as_bytes().trim_ascii().eq_ignore_ascii_case(b"ERASE") {
             return Ok(());
         }
@@ -445,11 +446,11 @@ name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=
         let (pages, out) = asked(PLAN, |_, _| Some("yes".into()));
         assert_eq!((pages.len(), out), (TRIES, Err(Over)));
         let mut n = 0;
-        let (_, out) = asked(PLAN, |t, _| {
+        let (pages, out) = asked(PLAN, |t, _| {
             n += 1;
             Some(if n == 1 { "ERASED".into() } else { usual(t) })
         });
-        assert!(out.is_ok(), "another try");
+        assert!(out.is_ok() && pages[1].contains("another word"), "another try, and why: {pages:?}");
     }
 
     #[test]
