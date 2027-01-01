@@ -479,6 +479,8 @@ impl Store {
             Err(std::fs::TryLockError::WouldBlock) => return Err(Error::InUse),
             Err(std::fs::TryLockError::Error(e)) => return Err(Error::Io(e)),
         }
+        // From here on, so that an opening that fails lets go of it too.
+        let lock = Lock(lock);
         let inner = [dir.join(files::MESSAGES), dir.join(files::STAGING)];
         let made = inner.iter().any(|p| !p.is_dir());
         for p in &inner {
@@ -490,7 +492,7 @@ impl Store {
         }
         let mut db = Db::open(&dir.join("account.db"))?;
         schema::bring_up_to_date(&mut db)?;
-        let store = Store { dir: dir.to_path_buf(), db, reader, lock: Lock(lock) };
+        let store = Store { dir: dir.to_path_buf(), db, reader, lock };
         // Under the lock: no arrival of another Store can be among them.
         store.clear_staging()?;
         Ok(store)
