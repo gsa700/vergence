@@ -452,7 +452,11 @@ def run(name, image, out, engine):
         for eighths in (4, 5, 3, 6):
             turn_a_bit(copy, copy.stat().st_size * eighths // 8)
             m = Machine(case, image, out / "install", files[:1], stick=True)
-            live.desktop(m)
+            try:
+                live.desktop(m)
+            except BaseException:
+                m.end()
+                raise
             if not m.fails:
                 break
             m.end()
