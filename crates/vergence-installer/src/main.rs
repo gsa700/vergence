@@ -8,9 +8,11 @@
 //!
 //! Start reading: [`Page`], then `App::view`.
 
+mod art;
 mod asking;
 mod computer;
 
+use art::{Art, Film, Other};
 use asking::{Line, News};
 use computer::{Computer, size};
 use vergence_dm::install::{State, which};
@@ -24,12 +26,14 @@ use vergence_widgets::{
     panel, progress, radio, row, rule, scroll, space,
 };
 
-const SIZE: (u32, u32) = (640, 520);
+const SIZE: (u32, u32) = (640, 640);
 const PAD: f32 = 28.0;
 
 /// The pages, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Page {
+    /// BitLocker's key, before anything is changed: where a disk has it.
+    Key,
     Disk,
     Person,
     Protection,
@@ -52,6 +56,7 @@ enum Msg {
     Host(String),
     Encrypt,
     Recovery,
+    HaveKey,
     WindowsMenu,
     WindowsFirst(bool),
     Next,
@@ -76,6 +81,9 @@ struct App {
     /// Windows in our menu; none said: so unless BitLocker minds.
     windows_menu: Option<bool>,
     windows_first: bool,
+    /// BitLocker's key is at hand, or not needed: the person says so.
+    have_key: bool,
+    art: Art,
     line: Line,
     /// vdm's prompt is up, or about to be.
     asking: bool,
@@ -86,7 +94,7 @@ struct App {
     another: bool,
 }
 
-const BREAKS: &str = "The chosen disk has what Windows starts from, and another disk may have Windows itself. If so, Windows will not start any more once this disk is erased. Choose the other way around, or go on only if you no longer need that Windows.";
+const BREAKS: &str = "To keep Windows, do not choose this disk. It holds the part Windows starts from, even if Windows itself is on another disk. Erase it, and that Windows no longer starts.";
 
 /// An account's name made from a person's: "Ada Lovelace" is "ada".
 fn suggested(full: &str) -> String {
@@ -103,11 +111,13 @@ impl App {
             [one] if computer.disks[*one].1.as_ref().is_ok_and(|f| f.holds.is_empty()) => Some(*one),
             _ => None,
         };
-        App {
+        let mut app = App {
             encrypt: computer.laptop,
             recovery: true,
             windows_menu: None,
             windows_first: false,
+            have_key: false,
+            art: Art::new(),
             computer,
             page: Page::Disk,
             disk,
@@ -120,6 +130,37 @@ impl App {
             asking: false,
             said: String::new(),
             another: false,
+        };
+        app.page = app.first();
+        app.art.show(app.film());
+        app
+    }
+
+    fn first(&self) -> Page {
+        if self.locked() { Page::Key } else { Page::Disk }
+    }
+
+    /// What the page's drawing shows.
+    fn film(&self) -> Option<Film> {
+        let fit = self.computer.disks.iter().filter(|(_, d)| d.is_ok()).count();
+        let other = match self.beside().there {
+            true => Other::Windows,
+            false if fit > 1 => Other::Disk,
+            false => Other::None,
+        };
+        // Not known of an install that another window began.
+        let holds = self.chosen().is_none_or(|d| !d.holds.is_empty());
+        match self.page {
+            Page::Key => Some(Film::Key),
+            Page::Disk if fit == 0 => None,
+            Page::Disk => Some(Film::Take { other, holds }),
+            Page::Starting if self.beside().starts.is_empty() => None,
+            Page::Starting => {
+                Some(Film::Start { windows_first: self.windows_first && self.beside().listed(), menu: self.in_menu() })
+            }
+            Page::Working(at, ..) => Some(Film::Work { at, other, holds }),
+            Page::Done => Some(Film::Work { at: 9, other, holds }),
+            _ => None,
         }
     }
 
@@ -128,6 +169,7 @@ impl App {
         if let Some(s @ (State::Step(..) | State::Done)) = now {
             self.another = true;
             self.hear(News::At(s));
+            self.art.show(self.film());
         }
         self
     }
@@ -198,6 +240,7 @@ impl App {
     /// still to fill in.
     fn wrong(&self) -> Option<String> {
         match self.page {
+            Page::Key => (!self.have_key).then(String::new),
             Page::Disk if self.computer.secure_boot => Some(String::new()),
             Page::Disk => self.chosen().is_none().then(String::new),
             Page::Person => {
@@ -223,6 +266,11 @@ impl App {
         self.chosen().map(|d| self.computer.windows.beside(&d.name)).unwrap_or_default()
     }
 
+    /// BitLocker is on a disk here, whichever is chosen.
+    fn locked(&self) -> bool {
+        self.computer.windows.volumes.iter().any(|(_, locked)| *locked)
+    }
+
     fn in_menu(&self) -> bool {
         let b = self.beside();
         !b.starts.is_empty() && self.windows_menu.unwrap_or(!b.bitlocker)
@@ -234,6 +282,9 @@ impl App {
         if self.beside().there {
             pages.insert(3, Page::Starting);
         }
+        if self.locked() {
+            pages.insert(0, Page::Key);
+        }
         pages
     }
 
@@ -243,18 +294,36 @@ impl App {
 
     // ---- the pages ----
 
+    fn key_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
+        let mut v = vec![
+            title("First, get your Windows recovery key"),
+            words(
+                "Windows is locked with BitLocker on this computer. When the way a computer starts is changed, Windows can ask for a key of 48 digits. Without it your files in Windows cannot be opened, by you or by anyone else.",
+            ),
+        ];
+        v.extend(self.art.view(theme));
+        v.push(group(theme, vec![
+            step("1.", "On your phone or another computer, open aka.ms/myrecoverykey and sign in with the Microsoft account you use in Windows. Write the key down. (From work or school: aka.ms/aadrecoverykey.)"),
+            step("2.", "In Windows, search for \u{201c}Manage BitLocker\u{201d} and choose \u{201c}Suspend protection\u{201d}. Do this last: it holds only until Windows starts again."),
+            rule(),
+            checkbox(self.have_key, "I have my recovery key, or I no longer need this Windows").on_press(Msg::HaveKey),
+        ]));
+        v
+    }
+
     fn disk_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
         let mut v = vec![
             title("Where should Vergence go?"),
             words(
-                "It takes a whole disk, and everything on that disk is lost. Nothing happens to any disk until the very end, after you are asked once more.",
+                "Vergence takes one whole disk and erases it. Your other disks are left alone. Nothing happens until the very end, after you are asked once more.",
             ),
         ];
         if self.computer.secure_boot {
             v.push(note(
-                "Secure Boot is on. Vergence does not start with it, so it has to be turned off first: restart, open the computer's own setup (often F2 or Del as it starts), and turn Secure Boot off there. Then start from this stick again.",
+                "Secure Boot is on, and Vergence does not start with it. Restart, open the computer's own setup (often F2 or Del as it starts) and turn Secure Boot off. Some computers call it OS Type: choose Other OS there, not Windows UEFI mode. Then start from this stick again.",
             ));
         }
+        v.extend(self.art.view(theme));
         let fit = self.computer.disks.iter().enumerate().filter_map(|(i, (_, d))| Some((i, d.as_ref().ok()?)));
         let mut rows: Vec<Element<Msg>> = Vec::new();
         for (i, d) in fit {
@@ -363,16 +432,12 @@ impl App {
     fn starting_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
         let b = self.beside();
         let mut v = vec![
-            title("Starting Windows and Vergence"),
+            title("Windows and Vergence side by side"),
             words(
-                "Windows is on another disk of this computer. That disk is not written to, and Windows stays in the computer's own list of what it can start.",
+                "Each stays on its own disk. The Windows disk is not written to, and Windows stays in the computer's own list of what it can start.",
             ),
         ];
-        if b.bitlocker {
-            v.push(note(
-                "Windows is encrypted here, with BitLocker. After a change in how the computer starts it may ask for its recovery key. Have that key at hand before you go on: Windows shows it under \u{201c}Manage BitLocker\u{201d}, and most often it is also kept in your Microsoft account.",
-            ));
-        }
+        v.extend(self.art.view(theme));
         let mut rows = Vec::new();
         if b.listed() {
             rows.extend([
@@ -388,14 +453,12 @@ impl App {
             if !rows.is_empty() {
                 rows.push(rule());
             }
-            rows.extend([
-                checkbox(self.in_menu(), "Show Windows in Vergence's menu").on_press(Msg::WindowsMenu),
-                indented(if b.bitlocker {
-                    "Started from there, Windows may ask for its recovery key. Without this, start it from the computer's own list."
-                } else {
-                    "So that you can choose between the two as the computer starts."
-                }),
-            ]);
+            rows.push(checkbox(self.in_menu(), "Show Windows in Vergence's menu").on_press(Msg::WindowsMenu));
+            if b.bitlocker {
+                rows.push(indented(
+                    "Started from there, Windows may ask for its recovery key. Without this, start it from the computer's own list.",
+                ));
+            }
         }
         if rows.is_empty() {
             rows.push(words(
@@ -461,11 +524,11 @@ impl App {
         v
     }
 
-    fn working_page(&self, at: u8, of: u8, doing: &str) -> Vec<Element<Msg>> {
+    fn working_page(&self, theme: &Theme, at: u8, of: u8, doing: &str) -> Vec<Element<Msg>> {
         vec![
             title("Installing Vergence"),
             words("This takes a minute or two on a fast disk, longer on a slow one."),
-            space().height(Length::Fixed(10.0)),
+            self.art.view(theme).unwrap_or_else(space),
             progress(f32::from(at.saturating_sub(1)) / f32::from(of.max(1)), false).width(Length::FILL),
             small(format!("Step {at} of {of}: {doing}")),
             space().height(Length::Fixed(10.0)),
@@ -475,7 +538,7 @@ impl App {
         ]
     }
 
-    fn done_page(&self) -> Vec<Element<Msg>> {
+    fn done_page(&self, theme: &Theme) -> Vec<Element<Msg>> {
         let first = if self.another {
             "If its disk is encrypted, it asks for the disk's password first. Then it shows the login screen."
         } else if self.encrypt {
@@ -485,6 +548,7 @@ impl App {
         };
         vec![
             title("Vergence is installed"),
+            self.art.view(theme).unwrap_or_else(space),
             words("Restart, and take the stick out when the screen goes dark."),
             words(first),
             small("What you did in this session stays on neither the stick nor the disk. Copy anything you want to keep to another drive first.".into()),
@@ -562,6 +626,10 @@ fn note(t: &str) -> Element<Msg> {
     label(t).weight(600).wrap().width(Length::FILL)
 }
 
+fn step(number: &str, t: &str) -> Element<Msg> {
+    row(vec![label(number).weight(600).width(Length::Fixed(20.0)), words(t)]).width(Length::FILL)
+}
+
 fn indented(t: &str) -> Element<Msg> {
     row(vec![space().width(Length::Fixed(26.0)), small(t.into())]).width(Length::FILL)
 }
@@ -594,13 +662,14 @@ impl Program for App {
 
     fn view(&self, theme: &Theme) -> Element<Msg> {
         let body = match &self.page {
+            Page::Key => self.key_page(theme),
             Page::Disk => self.disk_page(theme),
             Page::Person => self.person_page(),
             Page::Protection => self.protection_page(theme),
             Page::Starting => self.starting_page(theme),
             Page::Review => self.review_page(theme),
-            Page::Working(at, of, doing) => self.working_page(*at, *of, doing),
-            Page::Done => self.done_page(),
+            Page::Working(at, of, doing) => self.working_page(theme, *at, *of, doing),
+            Page::Done => self.done_page(theme),
             Page::Failed(why) => self.failed_page(theme, why),
         };
         let body = scroll(column(body).spacing(12.0).width(Length::FILL)).name("Install").width(Length::FILL);
@@ -639,6 +708,7 @@ impl Program for App {
             }
             Msg::Encrypt => self.encrypt = !self.encrypt,
             Msg::Recovery => self.recovery = !self.recovery,
+            Msg::HaveKey => self.have_key = !self.have_key,
             Msg::WindowsMenu => self.windows_menu = Some(!self.in_menu()),
             Msg::WindowsFirst(first) => self.windows_first = first,
             Msg::Next if self.page == Page::Review => self.install(),
@@ -649,6 +719,9 @@ impl Program for App {
                     self.computer = Computer::read();
                 }
                 (self.page, self.disk, self.another) = (Page::Disk, None, false);
+                if !self.have_key {
+                    self.page = self.first();
+                }
             }
             Msg::Restart => {
                 self.said.clear();
@@ -657,6 +730,7 @@ impl Program for App {
             Msg::Back => self.turn(-1),
             Msg::Close => window.close(),
         }
+        self.art.show(self.film());
         window.redraw();
     }
 
@@ -671,6 +745,7 @@ impl Program for App {
         let news = self.line.take();
         let any = !news.is_empty();
         news.into_iter().for_each(|n| self.hear(n));
+        self.art.show(self.film());
         if any {
             window.redraw();
         }
@@ -684,12 +759,25 @@ impl Program for App {
             return false;
         }
         self.turn(1);
+        self.art.show(self.film());
         window.redraw();
         true
     }
 
+    fn animating(&self) -> bool {
+        self.art.moving(self.theme().reduced_motion)
+    }
+
+    fn changes_at(&self) -> Option<std::time::Instant> {
+        self.art.next(self.theme().reduced_motion)
+    }
+
+    fn scale(&mut self, scale: f32) -> bool {
+        std::mem::replace(&mut self.art.scale, scale) != scale
+    }
+
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { min: (560.0, 480.0), ..Default::default() }
+        vergence_ui::Style { min: (640.0, 480.0), ..Default::default() }
     }
 }
 
@@ -713,6 +801,7 @@ impl App {
         self.page = match page {
             "person" => Page::Person,
             "protection" => Page::Protection,
+            "key" => Page::Key,
             "starting" => Page::Starting,
             "review" => Page::Review,
             "working" => Page::Working(5, 9, "Copying the system".into()),
@@ -720,6 +809,7 @@ impl App {
             "failed" => Page::Failed("the system could not be copied: the disk is full. What was on the disk is lost, and it does not start. Installing can be tried again from the beginning.".into()),
             _ => Page::Disk,
         };
+        self.art.show(self.film());
         self
     }
 }
@@ -819,8 +909,18 @@ mod tests {
         // Its own disk is chosen: there is none any more.
         let gone = of("windows sda", 0);
         assert!(gone.asking_pages().len() == 4 && !gone.beside().breaks && !gone.plan().unwrap().windows_menu);
-        // BitLocker: not in the menu unless it is asked for.
+        // BitLocker: not in the menu unless it is asked for, and its key comes first.
         assert!(!of("windows sda bitlocker", 1).plan().unwrap().windows_menu);
+        let mut locked = App::new(Computer::made_up(&format!("{disks}windows sda bitlocker")));
+        assert!(locked.page == Page::Key && locked.wrong().is_some());
+        assert_eq!(locked.asking_pages().len(), 5);
+        locked.have_key = true;
+        assert!(locked.wrong().is_none());
+        // The drawing says "Windows disk" only of one that stays.
+        let film = |a: App| App { page: Page::Disk, ..a }.film();
+        assert_eq!(film(of("windows sda", 1)), Some(Film::Take { other: Other::Windows, holds: false }));
+        assert_eq!(film(of("windows sda", 0)), Some(Film::Take { other: Other::Disk, holds: true }));
+        assert_eq!(film(App::new(Computer::made_up("no sda it is the stick"))), None);
         // In two halves, and the one it starts from is chosen.
         assert!(of("windows sda start\nwindows sdb files", 0).beside().breaks);
     }

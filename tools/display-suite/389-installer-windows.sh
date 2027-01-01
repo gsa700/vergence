@@ -8,12 +8,12 @@ scenario() {
     node() { vctl tree | grep -F "$1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
     press() { vctl act "$w" "$(node "$1")" press >/dev/null; }
     closed() { ! win_up vergence-installer; }
-    opens() { # the page, what of Windows is where
+    opens() { # what is pressed first, what of Windows is where, the first page
         printf 'disk sda,00AB12 1000204886016 inside Example SSD 500 | a Windows volume\ndisk sdb,77CD34 1000204886016 inside Example SSD 900\n%b' "$2" > "$OUT/computer.txt"
         vctl spawn "env VERGENCE_INSTALLER_FIXTURE=$OUT/computer.txt $TARGET/vergence-installer" >/dev/null
         wait_for 10 win_up vergence-installer || check 0 "the window opened"
         w=$(vctl windows | grep '"vergence-installer"' | head -1 | cut -d' ' -f1)
-        wait_for 5 has 'Where should Vergence go?'
+        wait_for 5 has "${3:-Where should Vergence go?}"
         press "$1"; sleep 0.3
     }
     on() { press 'button "Continue"'; wait_for 5 has "$1"; }
@@ -26,8 +26,8 @@ scenario() {
     opens 'Example SSD 900' 'windows sda\n'
     on 'Who will use it?'; named
     on 'Should the disk be encrypted?'
-    on 'Starting Windows and Vergence'
-    check "$(yes_if "has '4 of 5' && has 'That disk is not written to'")" "Windows stays: a page about starting the two"
+    on 'Windows and Vergence side by side'
+    check "$(yes_if "has '4 of 5' && has 'The Windows disk is not written to'")" "Windows stays: a page about starting the two"
     check "$(yes_if "! has 'BitLocker'")" "no word of BitLocker where there is none"
     picture "Install Vergence" starting >/dev/null
     press 'Start Windows first'; sleep 0.3
@@ -36,12 +36,16 @@ scenario() {
     picture "Install Vergence" review >/dev/null
     shut
 
-    opens 'Example SSD 900' 'windows sda bitlocker\n'
+    opens 'button "Continue"' 'windows sda bitlocker\n' 'First, get your Windows recovery key'
+    check "$(yes_if "has 'aka.ms/myrecoverykey' && has 'Suspend protection' && has '1 of 5'")" "BitLocker: its key is spoken of first"
+    check "$(yes_if "! has 'Where should Vergence go?'")" "and without the key there is no going on"
+    check "$(yes_if "wait_for 12 has 'label \"2. Pause BitLocker'")" "the drawing goes on by itself"
+    sleep 1; picture "Install Vergence" key >/dev/null
+    press 'I have my recovery key'; sleep 0.3
+    on 'Where should Vergence go?'; press 'Example SSD 900'; sleep 0.3
     on 'Who will use it?'; named
     on 'Should the disk be encrypted?'
-    on 'Starting Windows and Vergence'
-    check "$(yes_if "has 'recovery key. Have that key at hand before you go on'")" "BitLocker: its key is spoken of first"
-    picture "Install Vergence" bitlocker >/dev/null
+    on 'Windows and Vergence side by side'
     on 'Ready to install'
     check "$(yes_if "has 'Stays, on its own disk' && ! has \"Vergence's menu\"")" "and Windows is not in the menu unasked"
     shut
@@ -51,7 +55,7 @@ scenario() {
     shut
 
     opens 'Example SSD 500' 'windows sda start\nwindows sdb files\n'
-    check "$(yes_if "has 'Windows will not start any more once this disk is erased'")" "what Windows starts from is on the chosen disk: warned"
+    check "$(yes_if "has 'To keep Windows, do not choose this disk'")" "what Windows starts from is on the chosen disk: warned"
     picture "Install Vergence" breaks >/dev/null
     shut
 }

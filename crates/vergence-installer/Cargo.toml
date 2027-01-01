@@ -15,5 +15,10 @@ vergence-dm.workspace = true
 # The session's dialog with Restart in it.
 vergence-protocol.workspace = true
 vergence-types.workspace = true
+# The drawings of what will happen (art.rs): our own shapes, made into pictures here.
+vergence-scene.workspace = true
+vergence-text.workspace = true
+vergence-render.workspace = true
+vergence-decode.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true
