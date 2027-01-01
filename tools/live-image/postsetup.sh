@@ -54,8 +54,12 @@ for k in "$root"/boot/vmlinuz-*; do
 done
 echo 'start-up=ready' >> "$root/etc/vergence/live-image"
 
+# Vergence's setup for bash too, for an account that chooses it: at the end of
+# the system's own file, whose prompt would win otherwise.
+echo 'source /usr/share/vergence/bashrc' >> "$root/etc/skel/.bashrc"
+
 # What the live session stands on: better no image than one without these.
-for f in usr/bin/vdm usr/bin/vergence-installer usr/libexec/vergence/vergence-install usr/share/vergence/zshrc etc/runit/core-services/95-vergence-start-up.sh bin/zsh bin/fastfetch usr/share/alsa/alsa.conf.d/50-pipewire.conf \
+for f in usr/bin/vdm usr/bin/vergence-installer usr/libexec/vergence/vergence-install usr/share/vergence/zshrc usr/share/vergence/bashrc bin/bash etc/runit/core-services/95-vergence-start-up.sh bin/zsh bin/fastfetch usr/share/alsa/alsa.conf.d/50-pipewire.conf \
     bin/cryptsetup bin/grub-install bin/efibootmgr bin/mkfs.btrfs bin/mkfs.vfat bin/mkfs.ext4 bin/sfdisk \
     usr/lib/grub/i386-pc usr/lib/grub/x86_64-efi usr/lib/dri/iHD_drv_video.so usr/lib/dri/radeonsi_drv_video.so; do
     [ -e "$root/$f" ] || { echo "postsetup: the image has no /$f" >&2; exit 1; }

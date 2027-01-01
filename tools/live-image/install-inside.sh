@@ -19,8 +19,8 @@ key=
 [ "$recovery" = no ] || key=$(tr -dc 0-9 < /dev/urandom | head -c 48)
 passwords() { framed "$login"; framed "$secret"; framed "$key"; }
 plan() { # disk sequence bytes
-    printf 'disk=%s\nsequence=%s\nbytes=%s\nencrypt=%s\nrecovery=%s\nuser=ada\nname=Ada Lovelace\ncomputer=engine\n' \
-        "$1" "$2" "$3" "$encrypt" "$recovery"
+    printf 'disk=%s\nsequence=%s\nbytes=%s\nencrypt=%s\nrecovery=%s\nuser=ada\nname=Ada Lovelace\nshell=%s\ncomputer=engine\n' \
+        "$1" "$2" "$3" "$encrypt" "$recovery" "$shell"
     printf 'zone=America/Chicago\nkeyboard=%s\nnetworks=%s\nwindows-menu=%s\nwindows-first=%s\n' \
         "$keyboard" "$networks" "${windows_menu:-no}" "${windows_first:-no}"
 }
@@ -213,6 +213,11 @@ else
     grep -q 'plymouth.enable=0' /proc/cmdline && ok "without the start-up screen" || bad "a start-up screen with nothing to ask"
 fi
 pgrep plymouthd > /dev/null && bad "the start-up screen holds the display still" || ok "the start-up screen is over"
+said=$(getent passwd ada | cut -d: -f7)
+[ "$said" = "/bin/$shell" ] && ok "their shell: $said" || bad "their shell: $said, not $shell"
+# As a terminal starts it: Vergence's setup is loaded, and its prompt is shown.
+said=$(su -s "/bin/$shell" ada -c "HOME=/home/ada $shell -ic 'typeset -f' 2>/dev/null" | grep -c _vg_load)
+[ "$said" -gt 0 ] && ok "with Vergence's setup" || bad "without Vergence's setup"
 id ada | grep -q wheel && ok "an administrator" || bad "not an administrator: $(id ada)"
 id anon > /dev/null 2>&1 && bad "the live account is there" || ok "no live account"
 is "root's password" "$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)" "!"

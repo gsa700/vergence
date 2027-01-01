@@ -29,7 +29,7 @@ CASES = {
     # German at the disk's prompt; a disk just like it beside; something on it before.
     "bios-encrypted": dict(kind="bios", disk="virtio", encrypt=1, recovery=1, keyboard="de", twin=1, old=1),
     "uefi-encrypted": dict(kind="uefi", disk="nvme", encrypt=1, keyboard="us", small=1),
-    "uefi-plain": dict(kind="uefi", disk="sata", keyboard="de", old=1),
+    "uefi-plain": dict(kind="uefi", disk="sata", keyboard="de", old=1, shell="bash"),
     "bios-large": dict(kind="bios", disk="nvme", size="3T", keyboard="us"),
     "uefi-4k": dict(kind="uefi", disk="virtio", sector=4096, encrypt=1, keyboard="de"),
     # A Windows on the disk beside, with a program of ours in its place: in our
@@ -447,7 +447,7 @@ def run(name, image, out, engine):
     env.write_text(
         f"target={first}\nother={second if 'twin' in case else ''}\nsmall={second if 'small' in case else ''}\n"
         f"old={case.get('old', '')}\nstopped={case.get('stopped', '')}\ndamaged={case.get('damaged', '')}\nlogin={LOGIN}\nsecret={SECRET if case.get('encrypt') else ''}\n"
-        f"encrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
+        f"shell={case.get('shell', 'zsh')}\nencrypt={yes('encrypt')}\nrecovery={yes('recovery')}\nkeyboard={case['keyboard']}\nnetworks=no\n"
         f"computer={'ada-desktop' if 'window' in case else 'engine'}\ndeclined={case.get('declined', '')}\nanew={case.get('anew', '')}\nwindows={case.get('windows', '')}\n"
         f"windows_menu={yes('windows')}\nwindows_first={yes('windows')}\nnow={int(time.time())}\n")
     case["brought"] = [env] + ([engine] if engine else [])

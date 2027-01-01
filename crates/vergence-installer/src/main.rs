@@ -17,6 +17,7 @@ use ahead::Ahead;
 use art::{Art, Film, Other};
 use asking::{Line, News};
 use computer::{Computer, size};
+use vergence_dm::elevate::LOGIN_SHELLS;
 use vergence_dm::install::{State, which};
 use vergence_dm::keyboard::{Choice, offered};
 use vergence_install::disk::Found;
@@ -24,8 +25,8 @@ use vergence_install::plan::{self, Plan};
 use vergence_install::windows::{Beside, First};
 use vergence_ui::{Waker, sym};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, checkbox, column, field, label,
-    panel, progress, radio, row, rule, scroll, space,
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, checkbox, choice, column,
+    field, label, panel, progress, radio, row, rule, scroll, space,
 };
 
 const SIZE: (u32, u32) = (640, 720);
@@ -57,6 +58,7 @@ enum Msg {
     FullName(String),
     User(String),
     Host(String),
+    Shell(usize),
     Encrypt,
     Recovery,
     HaveKey,
@@ -77,6 +79,8 @@ struct App {
     user: String,
     /// The person wrote it: no longer made from their name.
     user_own: bool,
+    /// In [`LOGIN_SHELLS`].
+    shell: usize,
     host: String,
     host_own: bool,
     encrypt: bool,
@@ -142,6 +146,7 @@ impl App {
             full_name: String::new(),
             user: String::new(),
             user_own: false,
+            shell: 0,
             host: String::new(),
             host_own: false,
             line: Line::default(),
@@ -204,6 +209,7 @@ impl App {
             recovery: self.encrypt && self.recovery,
             user: self.user.clone(),
             full_name: self.full_name.trim().into(),
+            shell: LOGIN_SHELLS[self.shell],
             computer: self.host.clone(),
             zone: vergence_types::zone::current().unwrap_or("UTC".into()),
             keyboard,
@@ -422,6 +428,11 @@ impl App {
                 "Short, in small letters. Your home folder has this name.",
             ),
             line("Computer name", field(self.host.clone(), Msg::Host), "How this computer is called on your network."),
+            line(
+                "Shell",
+                choice(LOGIN_SHELLS.map(String::from).to_vec(), Some(self.shell), Msg::Shell),
+                "What runs in Terminal. Settings can change it later.",
+            ),
             words("Your password is asked for at the end, by Vergence's own prompt. This window never sees it."),
             note(&wrong.unwrap_or_default()),
         ]
@@ -533,7 +544,7 @@ impl App {
             line("Disk", format!("{}, {} ({})", named(d), size(d.bytes), which(&d.name, &d.serial))),
             line("", lost),
             rule(),
-            line("Account", who),
+            line("Account", format!("{who}, with {}", LOGIN_SHELLS[self.shell])),
             line("Computer", self.host.clone()),
             line("Protection", protection.into()),
         ];
@@ -755,6 +766,7 @@ impl Program for App {
                 self.host_own = !n.is_empty();
                 self.host = n;
             }
+            Msg::Shell(i) => self.shell = i,
             Msg::Encrypt => self.encrypt = !self.encrypt,
             Msg::Recovery => self.recovery = !self.recovery,
             Msg::HaveKey => self.have_key = !self.have_key,

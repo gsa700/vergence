@@ -388,13 +388,14 @@ impl<'a> Install<'a> {
         let new = self.new_system("").to_string_lossy().into_owned();
         let user = self.plan.user.as_str();
         let home = self.new_system("home").join(user);
+        let shell = format!("/bin/{}", self.plan.shell);
         let (home, home_there) = (home.to_string_lossy().into_owned(), format!("/home/{user}"));
         // A person's home is a part of its own, and so is what programs keep
         // only for speed: snapshots of the first leave the second out.
         self.tools.run(job("btrfs", ["-q", "subvolume", "create", &home]))?;
         self.tools.run(job("cp", ["-a", &self.new_system("etc/skel/.").to_string_lossy(), &home]))?;
         self.tools.run(job("btrfs", ["-q", "subvolume", "create", &format!("{home}/.cache")]))?;
-        let add = [&new, "useradd", "-M", "-d", &home_there, "-s", "/bin/zsh", "-c", &self.plan.full_name, "-G"];
+        let add = [&new, "useradd", "-M", "-d", &home_there, "-s", &shell, "-c", &self.plan.full_name, "-G"];
         self.tools.run(job("chroot", add.into_iter().chain(["wheel,audio,video,_seatd", user])))?;
         self.tools.run(job("chroot", [&new, "chown", "-R", &format!("{user}:{user}"), &home_there]))?;
         self.tools.run(job("chroot", [&new, "chmod", "700", &home_there]))?;

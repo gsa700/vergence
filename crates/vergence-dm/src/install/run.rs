@@ -372,7 +372,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
-name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=no\nwindows-first=no";
+name=Ada Lovelace\nshell=zsh\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\nwindows-menu=no\nwindows-first=no";
 
     fn facts() -> Facts {
         let holds = vec!["a Windows volume".into(), "photos\u{202e}".into()];
