@@ -8,10 +8,12 @@
 //!
 //! Start reading: [`Page`], then `App::view`.
 
+mod ahead;
 mod art;
 mod asking;
 mod computer;
 
+use ahead::Ahead;
 use art::{Art, Film, Other};
 use asking::{Line, News};
 use computer::{Computer, size};
@@ -92,6 +94,8 @@ struct App {
     /// The install that is shown was begun by another window: what was chosen
     /// is not known here.
     another: bool,
+    /// The stick is being read, up to the install's start.
+    ahead: Option<Ahead>,
 }
 
 const BREAKS: &str = "To keep Windows, do not choose this disk. It holds the part Windows starts from, even if Windows itself is on another disk. Erase it, and that Windows no longer starts.";
@@ -130,6 +134,7 @@ impl App {
             asking: false,
             said: String::new(),
             another: false,
+            ahead: None,
         };
         app.page = app.first();
         app.art.show(app.film());
@@ -214,7 +219,11 @@ impl App {
 
     fn hear(&mut self, n: News) {
         match n {
-            News::At(State::Step(n, of, words)) => self.page = Page::Working(n, of, words),
+            News::At(State::Step(n, of, words)) => {
+                // It reads the stick itself now.
+                self.ahead = None;
+                self.page = Page::Working(n, of, words);
+            }
             News::At(State::Done) => self.page = Page::Done,
             News::At(State::Failed(why)) => self.page = Page::Failed(why),
             News::Declined => self.said = "Nothing was changed.".into(),
@@ -831,6 +840,9 @@ fn main() {
         app = app.shown(page);
     } else if app.computer.told.is_none() {
         app = app.found_at(State::now());
+        if !app.another {
+            app.ahead = Ahead::begin();
+        }
     }
     if let Err(e) = vergence_widgets::run(app, SIZE) {
         eprintln!("vergence-installer: {e}");

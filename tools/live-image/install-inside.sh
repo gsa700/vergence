@@ -49,6 +49,9 @@ if [ "$1" = window ]; then
     key=$(cat /tmp/key 2> /dev/null)
     state=/run/vergence-install.state
     if [ -n "$declined" ]; then
+        # The window read it meanwhile, where there is room for it.
+        set -- $(fincore -b -n -o RES,SIZE /run/initramfs/live/LiveOS/squashfs.img)
+        [ "$1" = "$2" ] && ok "the stick's system is in memory" || bad "of the stick's system, $1 of $2 bytes are in memory"
         [ ! -e $state ] && ok "nothing was begun" || bad "begun: $(cat $state)"
         pgrep -f "^$engine" > /dev/null && bad "the engine runs" || ok "no engine runs"
         echo; echo END
