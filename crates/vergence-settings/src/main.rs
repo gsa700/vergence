@@ -1721,6 +1721,7 @@ fn main() -> std::io::Result<()> {
     app.battery.power = vergence_power::power();
     // Whether there is Wi-Fi, for the sidebar.
     app.read_interfaces();
+    app.wifi_listen();
     if welcome {
         app.welcome = true;
         app.installer = welcome::installer();

@@ -20,6 +20,9 @@ use super::*;
 
 /// How often the networks are scanned again while the page is open.
 const RESCAN: Duration = Duration::from_secs(10);
+/// How often a Wi-Fi device, or its wpa_supplicant, is looked for while there
+/// is none: a card whose firmware is slow to load comes after the session.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The setting's words in desktop.toml, in the choice's order.
 pub const WIFI_WORDS: [&str; 3] = ["off", "on", "auto"];
@@ -104,8 +107,10 @@ pub enum WifiMsg {
     PowerSave(bool),
 }
 
-/// The thread: wpa_supplicant's events, and a tick every RESCAN.
+/// The thread: wpa_supplicant's events, and a tick every RESCAN, and at once
+/// when a Wi-Fi device or its wpa_supplicant comes or goes.
 fn listen(mail: Mail) {
+    let mut told: Option<(Vec<String>, std::time::Instant)> = None;
     loop {
         let wifi: Vec<String> = ifaces::list()
             .unwrap_or_default()
@@ -115,16 +120,23 @@ fn listen(mail: Mail) {
             .collect();
         let sock = wpa::sockets().into_iter().find(|(n, _)| wifi.contains(n)).map(|(_, p)| p);
         let Some(sock) = sock else {
-            std::thread::sleep(RESCAN);
-            if !mail.send(Message::Wifi(WifiMsg::Tick)) {
-                return;
+            if told.as_ref().is_none_or(|(w, at)| *w != wifi || at.elapsed() >= RESCAN) {
+                told = Some((wifi, std::time::Instant::now()));
+                if !mail.send(Message::Wifi(WifiMsg::Tick)) {
+                    return;
+                }
             }
+            std::thread::sleep(LOOK);
             continue;
         };
         let Ok(events) = wpa::Events::attach(&sock) else {
             std::thread::sleep(Duration::from_secs(3));
             continue;
         };
+        told = None;
+        if !mail.send(Message::Wifi(WifiMsg::Tick)) {
+            return;
+        }
         let mut last = std::time::Instant::now();
         let mut sampled = std::time::Instant::now();
         loop {
@@ -339,6 +351,16 @@ impl App {
         }
     }
 
+    /// Starts the thread, once: from the start, so that Wi-Fi that comes while
+    /// the window is open gets its page whatever page is shown.
+    pub fn wifi_listen(&mut self) {
+        if !self.wifi.started {
+            self.wifi.started = true;
+            let mail = self.mail.clone();
+            let _ = std::thread::Builder::new().name("wifi".into()).spawn(move || listen(mail));
+        }
+    }
+
     /// Read everything again (the page opened, a scan finished, a tick).
     pub fn wifi_read(&mut self) {
         // The Network page's cables are sampled whether or not there is Wi-Fi.
@@ -354,11 +376,7 @@ impl App {
                 }
             });
         }
-        if !self.wifi.started {
-            self.wifi.started = true;
-            let mail = self.mail.clone();
-            let _ = std::thread::Builder::new().name("wifi".into()).spawn(move || listen(mail));
-        }
+        self.wifi_listen();
         let all = ifaces::list().unwrap_or_default();
         self.wifi.all = all.clone();
         self.wifi.cable = all.iter().any(ifaces::is_cable);
@@ -422,7 +440,7 @@ impl App {
                 if !matches!(self.page, Page::WiFi | Page::Network | Page::Welcome) {
                     self.read_interfaces();
                 }
-                if self.page == Page::Network {
+                if matches!(self.page, Page::Network | Page::Welcome) {
                     self.wifi_read();
                 }
                 if self.page == Page::WiFi {
@@ -515,6 +533,11 @@ impl App {
                                 }
                             }
                             self.wifi.said = format!("Joined {}.", wpa::ssid_text(&name));
+                            // In Welcome a finished choice leads back, as a time
+                            // zone's does; its row says the network joined.
+                            if self.welcome && self.page == Page::WiFi {
+                                self.open(Page::Welcome);
+                            }
                         }
                     }
                     wpa::Event::WrongKey { id } => {
@@ -533,7 +556,8 @@ impl App {
                     }
                     _ => {}
                 }
-                if matches!(self.page, Page::WiFi | Page::Network) && !matches!(e, wpa::Event::Other(_)) {
+                if matches!(self.page, Page::WiFi | Page::Network | Page::Welcome) && !matches!(e, wpa::Event::Other(_))
+                {
                     self.wifi_read();
                 }
             }
