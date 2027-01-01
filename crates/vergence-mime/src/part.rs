@@ -110,8 +110,9 @@ impl Part {
         }
         let mut bytes = self.decoded(raw, most);
         // Cut in the middle of a UTF-8 letter: its first bytes go too, so
-        // that the cut does not read as a broken message.
-        if bytes.len() == most {
+        // that the cut does not read as a broken message. Not in a set of
+        // one byte to a letter, where the same bytes are whole letters.
+        if bytes.len() == most && !self.charset.as_deref().is_some_and(charset::single_byte) {
             let lead = bytes.iter().rposition(|b| b & 0xC0 != 0x80).unwrap_or(0);
             let needs = match bytes.get(lead) {
                 Some(0xC0..=0xDF) => 2,

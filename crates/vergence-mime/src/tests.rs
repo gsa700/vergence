@@ -69,8 +69,8 @@ fn encoded_words() {
     assert_eq!(t("=?utf-8?Q?no end", &mut n), "=?utf-8?Q?no end");
     assert!(n.is_empty());
     // A set this cannot read is said, and its plain letters still show.
-    assert_eq!(t("=?koi8-r?Q?abc?=", &mut n), "abc");
-    assert_eq!(t("=?koi8-r?B?8NLJ18XU?=", &mut n).chars().count(), 6);
+    assert_eq!(t("=?shift_jis?Q?abc?=", &mut n), "abc");
+    assert_eq!(t("=?shift_jis?B?k/qWew==?=", &mut n).chars().count(), 4);
     assert_eq!(n, [Note::UnknownCharset]);
     // Bytes that should have been encoded: UTF-8, else Windows-1252.
     assert_eq!(words::text("Caf\u{e9}".as_bytes(), &mut Vec::new()), "Café");
@@ -469,8 +469,77 @@ fn an_identifier_without_its_brackets() {
 }
 
 #[test]
-fn a_body_in_a_set_not_read_here_is_said() {
+fn the_single_byte_sets() {
+    // Each by a name mail gives it, bytes as another program wrote them.
+    for (name, bytes, text) in [
+        ("koi8-r", &b"\xd0\xd2\xc9\xd7\xc5\xd4"[..], "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}"),
+        ("KOI8-U", &b"\xa7\xd6\xc1\xcb"[..], "\u{457}\u{436}\u{430}\u{43a}"),
+        ("windows-1251", &b"\xcf\xf0\xe8\xe2\xe5\xf2"[..], "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}"),
+        ("cp866", &b"\x8f\xe0\xa8\xa2\xa5\xe2"[..], "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}"),
+        ("ISO-8859-5", &b"\xbf\xe0\xd8\xd2\xd5\xe2"[..], "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}"),
+        (
+            "iso-8859-2",
+            &b"Za\xbf\xf3\xb3\xe6 g\xea\xb6l\xb1 ja\xbc\xf1"[..],
+            "Za\u{17c}\u{f3}\u{142}\u{107} g\u{119}\u{15b}l\u{105} ja\u{17a}\u{144}",
+        ),
+        (
+            "windows-1250",
+            &b"P\xf8\xedli\x9a \x9elu\x9dou\xe8k\xfd"[..],
+            "P\u{159}\u{ed}li\u{161} \u{17e}lu\u{165}ou\u{10d}k\u{fd}",
+        ),
+        ("iso-8859-7", &b"\xc5\xeb\xeb\xdc\xe4\xe1"[..], "\u{395}\u{3bb}\u{3bb}\u{3ac}\u{3b4}\u{3b1}"),
+        ("windows-1253", &b"\xc5\xeb\xeb\xdc\xe4\xe1"[..], "\u{395}\u{3bb}\u{3bb}\u{3ac}\u{3b4}\u{3b1}"),
+        ("windows-1255", &b"\xf9\xec\xe5\xed"[..], "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
+        ("iso-8859-8-i", &b"\xf9\xec\xe5\xed"[..], "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
+        ("windows-1256", &b"\xd3\xe1\xc7\xe3"[..], "\u{633}\u{644}\u{627}\u{645}"),
+        ("tis-620", &b"\xe4\xb7\xc2"[..], "\u{e44}\u{e17}\u{e22}"),
+        ("iso-8859-9", &b"\xddstanbul"[..], "\u{130}stanbul"),
+        ("windows-1257", &b"A\xe8i\xfb"[..], "A\u{10d}i\u{16b}"),
+        ("windows-1258", &b"\xd0\xe0"[..], "\u{110}\u{e0}"),
+        ("iso-8859-15", &b"5 \xa4 \xbcuvre"[..], "5 \u{20ac} \u{152}uvre"),
+        ("latin1", &b"5 \x80 \x8cuvre"[..], "5 \u{20ac} \u{152}uvre"),
+        ("macintosh", &b"Caf\x8e"[..], "Caf\u{e9}"),
+        ("ISO-8859-4", &b"A\xe8i\xfe"[..], "A\u{10d}i\u{16b}"),
+        ("iso-8859-13", &b"A\xe8i\xfb"[..], "A\u{10d}i\u{16b}"),
+        ("iso-8859-16", &b"\xaatiin\xfee"[..], "\u{218}tiin\u{21b}e"),
+        ("iso-8859-10", &b"\xde\xf3r"[..], "\u{de}\u{f3}r"),
+        ("iso-8859-14", &b"\xd0y"[..], "\u{174}y"),
+        ("iso-8859-3", &b"\xd8is"[..], "\u{11c}is"),
+    ] {
+        assert_eq!(crate::charset::decode(bytes, Some(name)), (text.to_string(), true), "{name}");
+    }
+    // A byte a set has nothing at is marked, and said.
+    assert_eq!(crate::charset::decode(b"a\xaeb", Some("iso-8859-7")), ("a\u{fffd}b".to_string(), false));
+    // Plain letters are the same in all of them, and every name is one only.
+    let mut names = std::collections::BTreeSet::new();
+    for t in &crate::charset::tables::TABLES {
+        for l in t.labels {
+            assert!(names.insert(*l) && *l == l.to_ascii_lowercase(), "{l}");
+            assert_eq!(crate::charset::decode(b"Plain 123 ~", Some(l)), ("Plain 123 ~".to_string(), true));
+        }
+    }
+    // Cut anywhere, a letter is whole: nothing more is taken off, as it is
+    // where a UTF-8 letter was cut in two.
     let raw = b"Content-Type: text/plain; charset=koi8-r\r\n\r\n\xd0\xd2\xc9\xd7\xc5\xd4";
+    assert_eq!(read(raw).root.text(raw, 4).as_deref(), Some("\u{43f}\u{440}\u{438}\u{432}"));
+    let raw = "Content-Type: text/plain; charset=utf-8\r\n\r\n\u{43f}\u{440}\u{438}".as_bytes();
+    assert_eq!(read(raw).root.text(raw, 3).as_deref(), Some("\u{43f}"));
+    // Japanese written in plain letters after an escape is not read, and
+    // is said: its bytes alone do not show it.
+    let mut notes = Vec::new();
+    let subject = words::text(b"=?iso-2022-jp?B?GyRCRnxLXBsoQg==?=", &mut notes);
+    assert_eq!((subject.contains("$BF|K"), notes), (true, vec![Note::UnknownCharset]));
+    assert!(!crate::charset::decode(b"\x1b$BF|K\\\x1b(B", Some("iso-2022-jp")).1);
+    assert!(crate::charset::decode(b"plain", Some("iso-2022-jp")).1);
+    // The sets of more than one byte are still not read.
+    for name in ["shift_jis", "gbk", "big5", "euc-kr", "iso-2022-jp", "utf-16"] {
+        assert!(!crate::charset::known(name), "{name}");
+    }
+}
+
+#[test]
+fn a_body_in_a_set_not_read_here_is_said() {
+    let raw = b"Content-Type: text/plain; charset=shift_jis\r\n\r\n\x93\xfa\x96\x7b";
     let m = read(raw);
     assert_eq!(m.notes, vec![Note::UnknownCharset]);
     assert!(!m.root.charset_is_read());

@@ -1,56 +1,80 @@
 //! Bytes in a named character set made text.
 //!
-//! Read here: UTF-8, US-ASCII, ISO-8859-1 and Windows-1252 (mail that says
-//! the first almost always means the second, as browsers take it), and
-//! ISO-8859-15. Any other is not known: the caller is told, and the text is
-//! shown as UTF-8 if it is that, else as Windows-1252, so that its plain
-//! letters can still be read.
+//! Read here: UTF-8 and US-ASCII, and the single-byte sets of Europe, of
+//! Cyrillic, Greek, Turkish, Hebrew, Arabic, Thai and Vietnamese writing
+//! (tables.rs has them all, and their names). As browsers do it, mail that
+//! says ISO-8859-1 is read as Windows-1252, ISO-8859-9 as Windows-1254 and
+//! ISO-8859-11 as Windows-874: each is the other with more in it, and
+//! programs have long named the one and meant the other.
+//!
+//! Not read: the sets of Chinese, Japanese and Korean writing, and UTF-16.
+//! For those the caller is told, and the text is shown as UTF-8 if it is
+//! that, else as Windows-1252, so that its plain letters can still be read.
+//!
+//! Hebrew in ISO-8859-8 may be written in the order it is seen, right to
+//! left; it is given here in the order of its bytes.
+
+pub(crate) mod tables;
 
 /// The sets read here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Set {
     Utf8,
-    Latin1,
-    Latin9,
+    /// What it has at 0x80 and above.
+    Single(&'static [char; 128]),
 }
 
 fn named(name: &str) -> Option<Set> {
     let n = name.trim().to_ascii_lowercase();
-    Some(match n.as_str() {
-        "utf-8" | "utf8" | "us-ascii" | "ascii" | "ansi_x3.4-1968" | "iso646-us" => Set::Utf8,
-        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "l1" | "windows-1252" | "cp1252" | "x-cp1252" => {
-            Set::Latin1
-        }
-        "iso-8859-15" | "iso8859-15" | "iso_8859-15" | "latin9" | "latin-9" => Set::Latin9,
-        _ => return None,
-    })
-}
-
-/// What Windows-1252 has at 0x80 to 0x9F; the five it leaves empty are the
-/// control characters ISO-8859-1 has there.
-const WINDOWS: [char; 32] = [
-    '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2C6}', '\u{2030}',
-    '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}',
-    '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}',
-    '\u{17E}', '\u{178}',
-];
-
-fn latin1(b: u8) -> char {
-    if (0x80..0xA0).contains(&b) { WINDOWS[(b - 0x80) as usize] } else { b as char }
-}
-
-fn latin9(b: u8) -> char {
-    match b {
-        0xA4 => '\u{20AC}',
-        0xA6 => '\u{160}',
-        0xA8 => '\u{161}',
-        0xB4 => '\u{17D}',
-        0xB8 => '\u{17E}',
-        0xBC => '\u{152}',
-        0xBD => '\u{153}',
-        0xBE => '\u{178}',
-        _ => b as char,
+    if matches!(n.as_str(), "utf-8" | "utf8" | "us-ascii" | "ascii" | "ansi_x3.4-1968" | "iso646-us") {
+        return Some(Set::Utf8);
     }
+    // A few names mail uses that the standard's list has not.
+    let n = match n.as_str() {
+        "iso8859-1" | "x-cp1252" => "windows-1252",
+        "latin9" | "latin-9" => "iso-8859-15",
+        n => n,
+    };
+    tables::TABLES.iter().find(|t| t.labels.contains(&n)).map(|t| Set::Single(&t.high))
+}
+
+/// Windows-1252: what text is taken for when nothing better is known.
+fn latin1(b: u8) -> char {
+    const WINDOWS: &[char; 128] = match named_table("windows-1252") {
+        Some(t) => t,
+        None => panic!("no Windows-1252"),
+    };
+    if b < 0x80 { b as char } else { WINDOWS[(b - 0x80) as usize] }
+}
+
+const fn named_table(label: &str) -> Option<&'static [char; 128]> {
+    let mut i = 0;
+    while i < tables::TABLES.len() {
+        let labels = tables::TABLES[i].labels;
+        let mut j = 0;
+        while j < labels.len() {
+            if same(labels[j].as_bytes(), label.as_bytes()) {
+                return Some(&tables::TABLES[i].high);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// Bytes that should be UTF-8 and are not quite. If any letter of more
@@ -67,13 +91,20 @@ fn damaged(bytes: &[u8]) -> String {
     }
 }
 
+/// Whether a set of this name has one byte to a letter, so that text in it
+/// can be cut anywhere.
+pub(crate) fn single_byte(name: &str) -> bool {
+    matches!(named(name), Some(Set::Single(_)))
+}
+
 /// Whether a set of this name is read here.
 pub(crate) fn known(name: &str) -> bool {
     named(name).is_some()
 }
 
 /// `bytes` as text. The second answer is false when the set is not one read
-/// here, or when the bytes were not what it said (broken UTF-8).
+/// here, or when the bytes were not what it said (broken UTF-8, or a byte
+/// its set has nothing at, which is then U+FFFD).
 pub(crate) fn decode(bytes: &[u8], charset: Option<&str>) -> (String, bool) {
     match charset.map(named) {
         // None named: plain letters, by the standard; in practice UTF-8.
@@ -81,11 +112,18 @@ pub(crate) fn decode(bytes: &[u8], charset: Option<&str>) -> (String, bool) {
             Ok(s) => (s.to_string(), true),
             Err(_) => (damaged(bytes), charset.is_none()),
         },
-        Some(Some(Set::Latin1)) => (bytes.iter().map(|b| latin1(*b)).collect(), true),
-        Some(Some(Set::Latin9)) => (bytes.iter().map(|b| latin9(*b)).collect(), true),
+        Some(Some(Set::Single(high))) => {
+            let text: String =
+                bytes.iter().map(|b| if *b < 0x80 { *b as char } else { high[(*b - 0x80) as usize] }).collect();
+            // A byte the set has nothing at: not what it said it was.
+            let whole = !text.contains('\u{FFFD}');
+            (text, whole)
+        }
         Some(None) => match std::str::from_utf8(bytes) {
-            // All plain letters read the same in nearly every set.
-            Ok(s) => (s.to_string(), bytes.is_ascii()),
+            // All plain letters read the same in nearly every set; but
+            // some sets write other letters with plain ones after an
+            // escape (ISO-2022-JP), and those are not read.
+            Ok(s) => (s.to_string(), bytes.is_ascii() && !bytes.contains(&0x1B)),
             Err(_) => (damaged(bytes), false),
         },
     }

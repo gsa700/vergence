@@ -549,15 +549,16 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### The WHATWG Encoding Standard's index files, Edit's Western encodings (CC BY 4.0)
+### The WHATWG Encoding Standard's index files and names, Edit's and Mail's character sets (CC BY 4.0)
 
-crates/vergence-edit/src/encoding/tables.rs is made from data/encodings/index-windows-1252.txt and index-iso-8859-15.txt by tools/make-text-encodings.py (editor milestone 2); data, not code.
+crates/vergence-edit/src/encoding/tables.rs is made from data/encodings/index-windows-1252.txt and index-iso-8859-15.txt, and crates/vergence-mime/src/charset/tables.rs from every index file there and encodings.json, by tools/make-text-encodings.py; data, not code.
 
 ```
-The index files in this folder (index-windows-1252.txt,
-index-iso-8859-15.txt) are from the WHATWG Encoding Standard,
-https://encoding.spec.whatwg.org/ (downloaded 2026-12-15; index date
-2024-09-18), unchanged.
+The index files in this folder (index-*.txt, one for each single-byte
+encoding) and encodings.json (the names each encoding goes by) are from
+the WHATWG Encoding Standard, https://encoding.spec.whatwg.org/
+(index-windows-1252.txt and index-iso-8859-15.txt downloaded 2026-12-15,
+the others 2026-12-31; index date 2024-09-18), unchanged.
 
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 
