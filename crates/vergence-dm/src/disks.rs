@@ -537,7 +537,7 @@ fn listed(all: &[String]) -> String {
 }
 
 /// A size as it is printed on the drive.
-fn size_words(bytes: u64) -> String {
+pub(crate) fn size_words(bytes: u64) -> String {
     let (n, unit) = match bytes {
         b if b >= 1_000_000_000_000 => (b as f64 / 1e12, "TB"),
         b if b >= 1_000_000_000 => (b as f64 / 1e9, "GB"),

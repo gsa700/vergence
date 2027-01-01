@@ -553,7 +553,7 @@ pub(crate) mod tests {
     fn another_disk_of_the_same_name_is_not_it() {
         let c = Computer::new("another");
         c.disk("vdb", "pci/virtio1", 0);
-        let plan = Plan::parse(crate::plan::tests::PLAN).unwrap();
+        let plan = Plan::parse(crate::PLAN).unwrap();
         let f = chosen(&c.at(), &plan, Some(&[])).unwrap();
         assert!(still(&c.at().sys, &f));
         c.put("sys/devices/pci/virtio1/vdb/diskseq", "10");

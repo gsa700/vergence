@@ -104,7 +104,7 @@ fn register(answer: Arc<Mutex<String>>) -> String {
         while let Ok(m) = proto::read_from_vdm(&mut s) {
             match m {
                 FromVdm::LockNow => drop(proto::send_to_vdm(&mut s, &ToVdm::Presented)),
-                FromVdm::Ask { id, what, who } => {
+                FromVdm::Ask { id, what, who, .. } => {
                     let a = answer.lock().unwrap().clone();
                     std::fs::write(format!("/tmp/asked-{}", sys::euid()), format!("{who}: {what}")).unwrap();
                     std::thread::spawn(move || match a.as_str() {

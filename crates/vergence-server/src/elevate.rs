@@ -11,6 +11,10 @@
 //! After the yes vdm may go on with pages of its own (vergence_dm::keys::run):
 //! a recovery key to be written down is shown here and nowhere else, so no
 //! program has it. The prompt is in no screenshot and no recording.
+//!
+//! An install from a live session (vergence_dm::install) is asked for in such
+//! pages from the start: the session's password is known to everyone there, so
+//! none is asked for, and nothing is shown before vdm's first page.
 
 use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
@@ -48,6 +52,8 @@ pub struct Ask {
     pub id: u128,
     pub what: String,
     pub who: String,
+    /// vdm asks it all in pages of its own.
+    pub pages: bool,
 }
 
 #[derive(Default)]
@@ -92,6 +98,11 @@ impl Elevate {
     fn only_read(&self) -> bool {
         self.page.as_ref().is_some_and(|p| p.key.is_some())
     }
+
+    /// vdm asks in its own words by now: there is no password to try again.
+    fn in_pages(&self) -> bool {
+        self.page.is_some() || self.ask.as_ref().is_some_and(|a| a.pages)
+    }
 }
 
 /// How long the prompt takes nothing after it comes up.
@@ -112,9 +123,9 @@ impl Server {
     /// vdm's session messages for the prompt: show it, or it is over.
     pub(crate) fn elevate_from_vdm(&mut self, h: Heard) {
         match h {
-            Heard::Ask { id, what, who } => {
+            Heard::Ask { id, what, who, pages } => {
                 if self.elevate.over.is_some() && self.elevate.next.is_none() {
-                    self.elevate.next = Some(Ask { id, what, who });
+                    self.elevate.next = Some(Ask { id, what, who, pages });
                     return;
                 }
                 if self.elevate.ask.is_some() {
@@ -151,7 +162,7 @@ impl Server {
                 let e = &mut self.elevate;
                 e.shown_at = Some(Instant::now());
                 e.focus = 0;
-                e.ask = Some(Ask { id, what, who });
+                e.ask = Some(Ask { id, what, who, pages });
                 e.field = Secret::new();
                 e.prompt = "Password".into();
                 e.echo = false;
@@ -161,6 +172,9 @@ impl Server {
                 e.asked = false;
                 e.submit = false;
                 e.waiting = false;
+                if pages {
+                    self.elevate.waiting = self.elevate_talks();
+                }
                 self.redraw_all();
             }
             Heard::Withdrawn(id) if self.elevate.next.as_ref().is_some_and(|a| a.id == id) => self.elevate.next = None,
@@ -261,8 +275,8 @@ impl Server {
             }
         }
         self.redraw_all();
-        if let Some(Ask { id, what, who }) = next {
-            self.elevate_from_vdm(Heard::Ask { id, what, who });
+        if let Some(Ask { id, what, who, pages }) = next {
+            self.elevate_from_vdm(Heard::Ask { id, what, who, pages });
         }
     }
 
@@ -365,28 +379,34 @@ impl Server {
         }
         // A page has its question already: nothing typed is no answer to it.
         let e = &self.elevate;
-        if e.page.is_some() && !e.only_read() && e.field.as_ref().is_none_or(Secret::is_empty) {
+        if e.page.as_ref().is_some_and(|p| !p.empty) && !e.only_read() && e.field.as_ref().is_none_or(Secret::is_empty)
+        {
             return;
         }
-        if self.elevate.talk.is_none() {
-            let (Some(a), Some(heard)) = (self.elevate.ask.clone(), self.elevate.heard.clone()) else { return };
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.elevate.talk = Some(tx);
-            self.elevate.talks += 1;
-            let number = self.elevate.talks;
-            let first =
-                vec![ToVdm::Hello { version: proto::VERSION, service: Service::Elevate }, ToVdm::Answering(a.id)];
-            if let Err(e) = std::thread::Builder::new()
-                .name("elevate".into())
-                .spawn(move || crate::lock::converse(number, heard, rx, vergence_dm::paths::ELEVATE_SOCKET, first))
-            {
-                tracing::warn!("elevate: {e}");
-                self.elevate.talk = None;
-                return;
-            }
+        if self.elevate.talk.is_none() && !self.elevate_talks() {
+            return;
         }
         self.elevate.submit = true;
         self.elevate_answer();
+    }
+
+    /// The conversation with vdm begun; false when it could not be.
+    fn elevate_talks(&mut self) -> bool {
+        let (Some(a), Some(heard)) = (self.elevate.ask.clone(), self.elevate.heard.clone()) else { return false };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.elevate.talk = Some(tx);
+        self.elevate.talks += 1;
+        let number = self.elevate.talks;
+        let first = vec![ToVdm::Hello { version: proto::VERSION, service: Service::Elevate }, ToVdm::Answering(a.id)];
+        let begun = std::thread::Builder::new()
+            .name("elevate".into())
+            .spawn(move || crate::lock::converse(number, heard, rx, vergence_dm::paths::ELEVATE_SOCKET, first));
+        if let Err(e) = begun {
+            tracing::warn!("elevate: {e}");
+            self.elevate.talk = None;
+            return false;
+        }
+        true
     }
 
     fn elevate_answer(&mut self) {
@@ -433,6 +453,9 @@ impl Server {
                     // The Enter of the page before must not take the key away.
                     e.focus = 2;
                     e.shown_at = Some(Instant::now());
+                } else if e.page.is_none() && e.ask.as_ref().is_some_and(|a| a.pages) {
+                    // The first of it that is seen.
+                    e.shown_at = Some(Instant::now());
                 }
                 e.page = Some(page);
             }
@@ -443,7 +466,7 @@ impl Server {
                 return self.elevate_close();
             }
             // Nothing to try again: vdm says why to who asked.
-            Heard::Done { ok: false, .. } if self.elevate.page.is_some() => {
+            Heard::Done { ok: false, .. } if self.elevate.in_pages() => {
                 self.elevate.waiting = false;
                 return self.elevate_over();
             }
@@ -466,7 +489,7 @@ impl Server {
                 tracing::warn!("elevate: {why}");
                 // vdm, which would say when it is over, may be gone: a recovery
                 // key must not stay on the screen.
-                if self.elevate.page.is_some() {
+                if self.elevate.in_pages() {
                     self.elevate.waiting = false;
                     return self.elevate_over();
                 }
@@ -491,7 +514,7 @@ impl Server {
         let id = |w: &str| w.parse::<u128>().unwrap_or(0);
         match words {
             ["ask", n, what @ ..] => {
-                self.elevate_from_vdm(Heard::Ask { id: id(n), what: what.join(" "), who: "Test".into() });
+                self.elevate_from_vdm(Heard::Ask { id: id(n), what: what.join(" "), who: "Test".into(), pages: false });
             }
             ["left"] => self.elevate_from_vdm(Heard::Left),
             ["withdraw", n] => self.elevate_from_vdm(Heard::Withdrawn(id(n))),
@@ -502,6 +525,7 @@ impl Server {
                     label: String::new(),
                     key: proto::ShownKey::new(key.as_bytes()),
                     echo: false,
+                    empty: false,
                 });
                 self.redraw_all();
             }
@@ -573,6 +597,10 @@ impl Server {
         let e = &self.elevate;
         let hidden = far && e.only_read();
         let ask = e.ask.as_ref()?;
+        // Only dimmed until vdm's first page is here.
+        if ask.pages && e.page.is_none() && e.over.is_none() {
+            return None;
+        }
         let (title, what, label) = match &e.page {
             _ if e.over.is_some() => (
                 "This question is over".into(),
@@ -758,11 +786,12 @@ impl Drawn {
             );
         }
         if let Some(key) = recovery {
-            // Letters of one width, in two lines of three groups.
+            // Letters of one width, in two lines: six groups of letters, or the
+            // eight of digits an encrypted disk's has.
             let mono = fonts.face("monospace", 400, false).unwrap_or(face);
             let groups: Vec<&str> = key.text().split('-').collect();
             let m = fonts.metrics(mono, 20.0);
-            for (i, row) in groups.chunks(3).enumerate() {
+            for (i, row) in groups.chunks(groups.len().div_ceil(2)).enumerate() {
                 let row = row.join("-");
                 let w = fonts.layout(mono, 20.0, &row).1;
                 let y = field_top - 12.0 + i as f32 * 33.0 + m.ascent;
@@ -794,7 +823,11 @@ impl Drawn {
             );
             match shown {
                 Some(t) => {
-                    let t = std::str::from_utf8(t).unwrap_or_default();
+                    let mut t = std::str::from_utf8(t).unwrap_or_default();
+                    // Its end, where there is not room for all of it.
+                    while fonts.layout(face, 14.0, t).1 > field.w - 24.0 {
+                        t = t.char_indices().nth(1).map_or("", |(i, _)| &t[i..]);
+                    }
                     let m = fonts.metrics(face, 14.0);
                     vergence_render::text(
                         &mut scene,
@@ -932,13 +965,21 @@ mod tests {
         assert!(write.recovery.is_some());
         let mut back = page("Type your recovery key", "From the paper.", "Recovery key");
         back.shown = Some(Wiping(key.into()));
+        let digits = "123456-789012-345678-901234-567890-123456-789012-345678";
+        let mut disk = page("Write down your recovery key", words, "");
+        (disk.recovery, disk.focus) = (proto::ShownKey::new(digits.as_bytes()), 2);
+        assert!(disk.recovery.is_some());
+        let mut typed = page("Type your recovery key", "From the paper.", "Recovery key");
+        typed.shown = Some(Wiping(digits.into()));
         let mut over = page(
             "This question is over",
             "What Passwords asked went away by itself. Nothing you type now goes anywhere.",
             "",
         );
         (over.over, over.yes, over.focus) = (true, "Close", 2);
-        for (name, mut p) in [("ask", ask), ("write", write), ("back", back), ("over", over)] {
+        for (name, mut p) in
+            [("ask", ask), ("write", write), ("back", back), ("disk", disk), ("typed", typed), ("over", over)]
+        {
             for light in [false, true] {
                 p.light = light;
                 let Some(scene) = p.scene(&mut fonts) else { return eprintln!("no fonts here: not drawn") };

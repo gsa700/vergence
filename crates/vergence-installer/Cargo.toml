@@ -1,0 +1,19 @@
+[package]
+name = "vergence-installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The installer's window, in a live session: asks which disk, who, and how it is protected, and shows how far the install is"
+
+[dependencies]
+# The disks and the rules for names: the engine's own, so that nothing is
+# offered here that it would refuse.
+vergence-install.workspace = true
+# vdm, which asks for the yes and the passwords, and the keyboard's layout.
+vergence-dm.workspace = true
+# The session's dialog with Restart in it.
+vergence-protocol.workspace = true
+vergence-types.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true

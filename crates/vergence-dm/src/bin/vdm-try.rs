@@ -75,6 +75,7 @@ fn main() {
                 | FromVdm::Sshd(_)
                 | FromVdm::HandOver
                 | FromVdm::Progress { .. }
+                | FromVdm::At { .. }
                 | FromVdm::Page { .. },
             ) => {
                 eprintln!("vdm-try: vdm sent a session's message on the unlock socket");

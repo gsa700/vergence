@@ -2451,6 +2451,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-installer"
+version = "0.7.4"
+dependencies = [
+ "vergence-dm",
+ "vergence-install",
+ "vergence-protocol",
+ "vergence-types",
+ "vergence-ui",
+ "vergence-widgets",
+]
+
+[[package]]
 name = "vergence-keys"
 version = "0.7.4"
 dependencies = [

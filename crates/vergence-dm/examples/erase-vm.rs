@@ -181,7 +181,7 @@ fn serve(words: &[&str]) {
     std::thread::sleep(Duration::from_millis(1500));
     let mut asking = Command::new(std::env::current_exe().unwrap()).arg("ask").args(words).spawn().unwrap();
     while asking.try_wait().unwrap().is_none() {
-        if let Ok(FromVdm::Ask { id, what, who }) = proto::read_from_vdm(&mut session) {
+        if let Ok(FromVdm::Ask { id, what, who, .. }) = proto::read_from_vdm(&mut session) {
             println!("ASKED {what} | {who}");
             let mut answer = UnixStream::connect(paths::ELEVATE_SOCKET).unwrap();
             proto::send_to_vdm(&mut answer, &ToVdm::Hello { version: proto::VERSION, service: Service::Elevate })

@@ -4,6 +4,9 @@ Nothing here is kept: files, settings and passwords are gone when the
 computer restarts. The disks inside the computer are left alone unless you
 open them yourself.
 
+To put Vergence on a disk of this computer, open Install Vergence on the
+desktop. That erases the disk, and asks you first.
+
 If you are asked for a password:
 
     account    anon

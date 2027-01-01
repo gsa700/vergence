@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Install Vergence
+Comment=Put Vergence on a disk of this computer, from a live session
+Exec=vergence-installer
+Icon=vergence-installer
+Terminal=false
+NoDisplay=true
+StartupWMClass=vergence-installer
+OnlyShowIn=Vergence;

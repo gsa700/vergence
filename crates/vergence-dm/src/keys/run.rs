@@ -538,7 +538,8 @@ fn try_set_up(
     let mut first = typed.filter(|y| y.answers().next().is_some()).ok_or(Refusal::NoPassword)?;
     let _ = server.set_read_timeout(Some(Duration::from_secs(10)));
     let mut ask = |title: &str, words: &str, label: &str, key: Option<ShownKey>, echo| {
-        let page = FromVdm::Page { title: title.into(), words: words.into(), label: label.into(), echo, key };
+        let page =
+            FromVdm::Page { title: title.into(), words: words.into(), label: label.into(), echo, empty: false, key };
         ask(server, line, &page).ok_or(Refusal::Declined)
     };
     let title = match purpose {

@@ -177,7 +177,7 @@ impl Ended {
 }
 
 /// This program anew, with these words and nothing of the environment.
-fn anew(name: &str) -> Command {
+pub(crate) fn anew(name: &str) -> Command {
     // The kernel's own link: right also when an update has replaced the file.
     let me =
         if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe().unwrap_or_default() };

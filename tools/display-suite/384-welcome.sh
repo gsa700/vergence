@@ -13,7 +13,7 @@ scenario() {
     w=$(vctl windows | grep '"vergence-welcome"' | head -1 | cut -d' ' -f1)
     check "$(yes_if 'has "button \"Try Vergence\""')" "the window opens with its button"
     check "$(yes_if '! tree | grep -q "Search settings"')" "it has no sidebar"
-    check "$(yes_if '! tree | grep -q "Install"')" "and offers no install, which is not built yet"
+    check "$(yes_if '! tree | grep -q "Install"')" "and offers no install: this is no live session"
     sleep 0.5
     shot MEM-1 welcome >/dev/null
     press 'button "Change the time zone"'

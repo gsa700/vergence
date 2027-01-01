@@ -33,9 +33,9 @@ scenario() {
     tree > "$OUT/tree-taken.txt"
     # The line as typed, its wraps joined: the prompt names the folder, and
     # from a long one (a worktree's) "ls --color" wraps at the window's edge
-    # and reads "ls --co\nlor".
+    # and reads "ls --co\nlor", or "ls\n--color" with the space gone.
     taken=$(sed 's/\\n//g' "$OUT/tree-taken.txt")
-    check "$(yes_if 'printf "%s\n" "$taken" | grep -q "ls --colo" && ! printf "%s\n" "$taken" | grep -q "list \"suggestions\""')" "Alt+Enter takes it into the shell's line; the list goes"
+    check "$(yes_if 'printf "%s\n" "$taken" | grep -q "ls *--colo" && ! printf "%s\n" "$taken" | grep -q "list \"suggestions\""')" "Alt+Enter takes it into the shell's line; the list goes"
     vctl key ctrl+u >/dev/null; sleep 0.3
 
     # A subcommand's options are its own: git commit's from git-commit(1).

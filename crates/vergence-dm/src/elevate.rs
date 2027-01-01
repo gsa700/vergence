@@ -80,6 +80,13 @@ pub enum Action {
         job: crate::disks::Job,
         found: Option<crate::disks::Found>,
     },
+    /// Vergence installed on a disk of this computer, from a live session
+    /// (install.rs). The engine looks at the disk before the prompt (`found`),
+    /// and what is asked is asked in vdm's own pages, without the password.
+    Install {
+        plan: Box<crate::install::plan::Plan>,
+        found: Option<crate::install::Facts>,
+    },
 }
 
 /// The login shells Settings > Shell offers: the ones Vergence sets up.
@@ -241,6 +248,10 @@ impl Action {
             [action @ (crate::disks::ERASE | crate::disks::WRITE), rest @ ..] => {
                 Ok(Action::Disk { job: crate::disks::Job::parse(action, rest)?, found: None })
             }
+            [crate::install::INSTALL, lines @ ..] => {
+                let plan = crate::install::plan::Plan::parse(&lines.join("\n"))?;
+                Ok(Action::Install { plan: Box::new(plan), found: None })
+            }
             [name, ..] => Err(format!("{NO_SUCH}: {name}")),
             [] => Err("no action".into()),
         }
@@ -286,6 +297,8 @@ impl Action {
             Action::VpnRemove(n) => {
                 (!crate::vpn::saved().contains(n)).then(|| format!("no VPN named {n} is kept here"))
             }
+            Action::Install { .. } => (!crate::sys::live_session())
+                .then(|| "Vergence can be installed only while it runs from its USB stick".to_string()),
             _ => None,
         }
     }
@@ -435,6 +448,11 @@ impl Action {
                 format!("Remove the VPN \u{201c}{n}\u{201d} from this computer, turning it off first")
             }
             Action::Disk { job, found } => job.describe(found.as_ref()),
+            // The pages say it all; this is for what has no room for them.
+            Action::Install { plan, found } => {
+                let disk = found.as_ref().map_or(&plan.disk, |f| &f.model);
+                format!("Install Vergence on \u{201c}{}\u{201d}", shortened(&shown_name(disk), 60))
+            }
         }
     }
 
@@ -453,6 +471,9 @@ impl Action {
             Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
             Action::VpnRemove(n) => format!("{} {n}", self.name()),
             Action::Disk { job, .. } => job.logged(),
+            Action::Install { plan, .. } => {
+                format!("{} {} {} {}", self.name(), plan.disk, plan.sequence, plan.bytes)
+            }
             _ => self.name().to_string(),
         }
     }
@@ -491,6 +512,7 @@ impl Action {
             Action::VpnAdd { .. } => "vpn.add",
             Action::VpnRemove(_) => "vpn.remove",
             Action::Disk { job, .. } => job.action(),
+            Action::Install { .. } => crate::install::INSTALL,
         }
     }
 
@@ -734,6 +756,9 @@ pub fn program_shown(pid: u32) -> String {
         }
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-disks") => "Disks".into(),
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == PASSWORDS) => "Passwords".into(),
+        Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-installer") => {
+            "Install Vergence".into()
+        }
         Some(p) => format!("A program ({})", crate::proto::clean(&p.display().to_string())),
         None => format!("A program (process {pid})"),
     }
@@ -1111,6 +1136,41 @@ mod tests {
         assert!(Action::parse(&w(&["disks.erase", "/dev/sda", "7", "32010928128", "exfat", ""])).is_err());
         assert!(Action::parse(&w(&["disks.erase"])).is_err());
     }
+
+    #[test]
+    fn an_install_by_its_plan() {
+        let lines = [
+            "system.install",
+            "disk=vdb",
+            "sequence=9",
+            "bytes=25769803776",
+            "encrypt=yes",
+            "recovery=yes",
+            "user=ada",
+            "name=Ada Lovelace",
+            "computer=engine",
+            "zone=America/Chicago",
+            "keyboard=us dvorak",
+            "networks=no",
+        ];
+        let mut b = Vec::new();
+        crate::proto::send_to_vdm(&mut b, &crate::proto::ToVdm::Act(w(&lines))).unwrap();
+        let Ok(crate::proto::ToVdm::Act(got)) = crate::proto::read_to_vdm(&mut &b[..]) else { panic!("not through") };
+        let a = Action::parse(&got).unwrap();
+        assert_eq!(a.logged(), "system.install vdb 9 25769803776");
+        assert!(a.describe().contains("vdb"));
+        // Asked for even where a live session does other things unasked, and
+        // an administrator's to ask.
+        assert!(!a.free_when_live() && !a.own_account_only() && !a.sets_up());
+        // This is no live session.
+        assert!(a.refused_now().is_some());
+        for (at, bad) in [(1, "disk=/dev/vdb"), (6, "user=root"), (7, "password=x"), (11, "networks=no\nx=y")] {
+            let mut lines = lines;
+            lines[at] = bad;
+            assert!(Action::parse(&w(&lines)).is_err(), "{bad}");
+        }
+        assert!(Action::parse(&w(&lines[..11])).is_err(), "one is missing");
+    }
 }
 
 /// What [`request`] says when the person said no.
@@ -1160,6 +1220,23 @@ pub fn write_image(
         }
         FromVdm::Progress { step, done } => {
             on(step, done);
+            Ok(())
+        }
+        _ => Err("vdm answered out of turn".into()),
+    })
+}
+
+/// As [`request`], to have Vergence installed: `on` with each step, and its
+/// words. None is heard before the person's yes.
+pub fn install(plan: &crate::install::plan::Plan, mut on: impl FnMut(u8, u8, String)) -> Result<String, String> {
+    use crate::proto::FromVdm;
+    let lines = plan.lines();
+    let mut all = vec![crate::install::INSTALL];
+    all.extend(lines.iter().map(String::as_str));
+    // The longest silence is the copying, from a slow stick to a slow disk.
+    converse(&all, 6 * 60 * 60, |_, said| match said {
+        FromVdm::At { step, of, words } => {
+            on(step, of, words);
             Ok(())
         }
         _ => Err("vdm answered out of turn".into()),

@@ -71,6 +71,13 @@ fn there(monitorless: bool) -> Vec<usize> {
     (0..BUTTONS.len()).filter(|i| !(monitorless && BUTTONS[*i].0 == Button::Lock)).collect()
 }
 
+/// Whether a live session's installer is at work. vdm refuses then whoever
+/// asks; asked only after the apps have closed, that would leave the person at
+/// the login screen, without a word.
+fn installing() -> bool {
+    matches!(vergence_dm::install::State::now(), Some(vergence_dm::install::State::Step(..)))
+}
+
 /// The next button from `from`, or the one before it, round the ends.
 fn next(there: &[usize], from: usize, back: bool) -> usize {
     let n = there.len();
@@ -137,14 +144,21 @@ impl Server {
     }
 
     fn session_dialog_do(&mut self, i: usize) {
-        if let Some(why) = BUTTONS.get(i).and_then(|b| b.0.refused()).filter(|_| crate::monitorless()) {
+        let b = BUTTONS.get(i).map(|b| b.0);
+        if let Some(why) = b.and_then(Button::refused).filter(|_| crate::monitorless()) {
             tracing::info!("session: {why}");
             self.session_dialog.focus = i;
             self.session_dialog.said = Some(why);
             return self.redraw_all();
         }
+        if matches!(b, Some(Button::Sleep | Button::Restart | Button::ShutDown)) && installing() {
+            tracing::info!("session: not while Vergence is being installed");
+            self.session_dialog.focus = i;
+            self.session_dialog.said = Some("Vergence is being installed. This has to wait until it is finished.");
+            return self.redraw_all();
+        }
         self.session_dialog_close();
-        match BUTTONS.get(i).map(|b| b.0) {
+        match b {
             Some(Button::Lock) => {
                 self.lock_request("the log out dialog");
             }

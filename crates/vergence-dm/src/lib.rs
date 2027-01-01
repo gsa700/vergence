@@ -30,6 +30,7 @@ pub mod ddc;
 pub mod disks;
 pub mod elevate;
 pub mod encryption;
+pub mod install;
 pub mod keyboard;
 pub mod keys;
 pub mod monitor;

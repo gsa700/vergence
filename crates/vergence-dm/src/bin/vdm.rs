@@ -1371,6 +1371,45 @@ struct Elevation {
     /// Declined while that ran: over when it ends, whatever PAM says.
     given_up: bool,
     since: std::time::Instant,
+    /// What an install's prompt took, on its way to the engine: never read here.
+    taken: Option<std::io::PipeReader>,
+}
+
+/// A disk being looked at by the installer's engine, before anything is asked.
+struct Looking {
+    pid: c_int,
+    said: std::process::ChildStdout,
+    uid: u32,
+    name: String,
+    plan: Box<vergence_dm::install::plan::Plan>,
+    who: String,
+    program: UnixStream,
+    since: std::time::Instant,
+}
+
+impl Looking {
+    /// What the engine said, once it has ended; refused where that is not the
+    /// disk the window named, whatever the window said of it.
+    fn found(&mut self, status: c_int) -> Result<vergence_dm::install::Facts, String> {
+        let unknown = || "the disk could not be looked at".to_string();
+        if status != 0 {
+            return Err(unknown());
+        }
+        // What is there, without a wait for more: a tool it started may outlive
+        // it and have the pipe open still.
+        let (mut all, mut part) = (Vec::new(), [0; 4096]);
+        let there = [Some(self.said.as_raw_fd())];
+        while all.len() < 64 * 1024
+            && vergence_protocol::sock::poll_readable(&there, Some(Duration::ZERO)).is_ok_and(|r| r[0])
+        {
+            match self.said.read(&mut part).map_err(|_| unknown())? {
+                0 => break,
+                n => all.extend(&part[..n]),
+            }
+        }
+        let facts = vergence_dm::install::Facts::parse(&String::from_utf8(all).map_err(|_| unknown())?)?;
+        facts.of(&self.plan).map(|()| facts)
+    }
 }
 
 /// Who asks for an action.
@@ -1606,7 +1645,7 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
         },
         Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
         // Answered when it is done: see erase_begins.
-        Action::Disk { .. } => Err("not carried out here".into()),
+        Action::Disk { .. } | Action::Install { .. } => Err("not carried out here".into()),
         Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
@@ -1688,6 +1727,65 @@ fn wallpapers_ended(pid: i32, status: c_int) -> Option<String> {
 /// The drive being erased or written: its process, who waits to hear, and the words for
 /// the log. One at a time.
 static ERASE_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::sync::Mutex::new(None);
+/// The same for Vergence being installed on one.
+static INSTALL_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::sync::Mutex::new(None);
+
+/// Also one that was begun before this vdm was started.
+fn installing() -> bool {
+    INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some() || vergence_dm::install::run::at_work()
+}
+
+/// What is being done to a drive now: nothing else is begun on one, and the
+/// computer stays on.
+fn drive_work() -> Option<&'static str> {
+    let on = |job: &std::sync::Mutex<Option<(i32, UnixStream, String)>>| {
+        job.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    };
+    match () {
+        () if installing() => Some("Vergence is being installed"),
+        () if on(&ERASE_JOB) => Some("a drive is being erased or written"),
+        () => None,
+    }
+}
+
+/// After the last page: the engine started. What the window hears from here on
+/// is that process's (install/run.rs), unless it ends without a word.
+fn install_begins(
+    plan: &vergence_dm::install::plan::Plan,
+    taken: std::io::PipeReader,
+    program: UnixStream,
+    words: String,
+) {
+    let started = match drive_work() {
+        Some(what) => Err(format!("{what}. Try again when it is finished.")),
+        None => vergence_dm::install::run::start(plan, taken.into(), &program),
+    };
+    match started {
+        Ok(pid) => {
+            log(&format!("{words}: begun"));
+            *INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid as i32, program, words));
+        }
+        Err(why) => {
+            log(&format!("{words}: failed: {why}"));
+            finish(program, Err(why));
+        }
+    }
+}
+
+/// If `pid` was that process: the words to log.
+fn install_ended(pid: i32, status: c_int) -> Option<String> {
+    let (_, program, words) =
+        INSTALL_JOB.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(going, ..)| *going == pid)?;
+    Some(match (status & 0x7f == 0).then_some((status >> 8) & 0xff) {
+        Some(0) => format!("{words}: installed"),
+        Some(1) => format!("{words}: failed"),
+        _ => {
+            vergence_dm::install::run::crashed();
+            finish(program, Err(vergence_dm::install::run::CRASHED.into()));
+            format!("{words}: ended without a word (status {status:#x})")
+        }
+    })
+}
 
 /// After the yes: the drive looked at again (the prompt may have waited two
 /// minutes) and the work started as a child vdm does not wait for. The program
@@ -1695,7 +1793,7 @@ static ERASE_JOB: std::sync::Mutex<Option<(i32, UnixStream, String)>> = std::syn
 /// before that is between it and the child.
 fn erase_begins(job_asked: &vergence_dm::disks::Job, program: UnixStream, words: String) {
     let mut job = ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner());
-    let started = if job.is_some() {
+    let started = if job.is_some() || installing() {
         Err("Another drive is being erased or written. Try again when it is finished.".to_string())
     } else {
         vergence_dm::disks::look(&vergence_dm::disks::Places::system(), job_asked)
@@ -1722,10 +1820,12 @@ fn erase_ended(pid: i32, status: c_int) -> Option<String> {
     Some(format!("{words}: {ended:?}"))
 }
 
-/// The connection of the program waiting for a drive, if there is one: also
-/// whether one is being erased or written.
-fn erase_waits() -> Option<c_int> {
-    ERASE_JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, program, _)| program.as_raw_fd())
+/// The connections of the programs waiting for a drive.
+fn drive_fds() -> Vec<c_int> {
+    [&ERASE_JOB, &INSTALL_JOB]
+        .iter()
+        .filter_map(|j| j.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, program, _)| program.as_raw_fd()))
+        .collect()
 }
 
 /// The most a login screen picture may be (an 8K JPEG is about 20 MB).
@@ -2088,6 +2188,7 @@ fn main() {
                 run::take(&words);
                 std::process::exit(0);
             }
+            Some(vergence_dm::install::run::RUN) => std::process::exit(vergence_dm::install::run::carry_out(&words)),
             Some(run::WRITE_IMAGE) => std::process::exit(run::write_image(&words).code()),
             Some(run::WRITE) if words == ["check"] => std::process::exit(run::try_to_escape()),
             Some(run::WRITE) => std::process::exit(run::write(&words).code()),
@@ -2306,6 +2407,8 @@ fn main() {
     let mut allowed_cache: Option<(std::time::Instant, Result<String, String>)> = None;
     // Elevation requests waiting for their prompt's answer, one per person.
     let mut elevations: Vec<Elevation> = Vec::new();
+    let mut looking: Vec<Looking> = Vec::new();
+    vergence_dm::install::run::left_over();
     // When a person last said no to a prompt (or let it run out), and how
     // many times in a row: a new request waits 10 s, then 20, 40 ... up to
     // 5 minutes (elevation review, finding 4: a program asking again and
@@ -2463,6 +2566,9 @@ fn main() {
                     .flat_map(|e| [e.asker.fd(), e.checking.as_ref().map(|(_, s)| s.as_raw_fd())])
                     .flatten(),
             );
+            ours.extend(elevations.iter().filter_map(|e| e.taken.as_ref().map(|t| t.as_raw_fd())));
+            ours.extend(drive_fds());
+            ours.extend(looking.iter().flat_map(|l| [l.program.as_raw_fd(), l.said.as_raw_fd()]));
             ours.extend(services.fds());
             ours.extend(asking.fds().chain(asking_power.fds()));
             ours.extend(logins.values().flat_map(LoginRun::keys_fds));
@@ -2498,7 +2604,10 @@ fn main() {
             if services.ended(pid, status) {
                 continue;
             }
-            if let Some(words) = wallpapers_ended(pid, status).or_else(|| erase_ended(pid, status)) {
+            if let Some(words) = wallpapers_ended(pid, status)
+                .or_else(|| erase_ended(pid, status))
+                .or_else(|| install_ended(pid, status))
+            {
                 log(&words);
                 continue;
             }
@@ -2519,6 +2628,71 @@ fn main() {
                 } else if greeter_run.on {
                     let pause = 1u64 << greeter_run.quick.min(6);
                     greeter_run.next = Some(std::time::Instant::now() + Duration::from_secs(pause));
+                }
+                continue;
+            }
+            if let Some(i) = looking.iter().position(|l| l.pid == pid) {
+                let mut l = looking.remove(i);
+                let found = l.found(status);
+                let Looking { uid, name, plan, who, program, .. } = l;
+                let id = vergence_dm::elevate::random_id();
+                match found {
+                    Err(why) => {
+                        log(&format!("elevation: an install asked for by {who} ({name}): {why}"));
+                        finish(program, Err(why));
+                    }
+                    Ok(found) => {
+                        let action = vergence_dm::elevate::Action::Install { plan, found: Some(found) };
+                        let ask = FromVdm::Ask { id, what: action.describe(), who: who.clone(), pages: true };
+                        if tell_servers(&mut sessions, uid, &ask) {
+                            log(&format!("elevation: {who} asks for {} ({name})", action.logged()));
+                            elevations.push(Elevation {
+                                id,
+                                uid,
+                                name,
+                                action,
+                                who,
+                                asker: Asker::Program(program),
+                                checking: None,
+                                given_up: false,
+                                since: std::time::Instant::now(),
+                                taken: None,
+                            });
+                        } else {
+                            finish(program, Err("the prompt could not be shown".into()));
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(i) = elevations.iter().position(|e| {
+                matches!(e.action, vergence_dm::elevate::Action::Install { .. })
+                    && e.checking.as_ref().is_some_and(|(p, _)| *p == pid)
+            }) {
+                // Its pages, where a yes is a word and no password was checked.
+                let mut e = elevations.remove(i);
+                let yes = status == 0 && !e.given_up && !e.asker.gone(e.uid, &services);
+                if let Some((_, mut server)) = e.checking.take() {
+                    let _ = server.set_write_timeout(Some(Duration::from_secs(1)));
+                    let _ = proto::send_from_vdm(&mut server, &FromVdm::Done { ok: yes, wait: 0 });
+                }
+                tell_servers(&mut sessions, e.uid, &FromVdm::Withdrawn(e.id));
+                let words = format!("elevation: {} by {} through {}", e.action.logged(), e.name, e.who);
+                match (e.action, e.asker, e.taken) {
+                    (vergence_dm::elevate::Action::Install { plan, .. }, Asker::Program(program), Some(taken))
+                        if yes =>
+                    {
+                        declined.remove(&e.uid);
+                        withdrawn.0.remove(&e.uid);
+                        install_begins(&plan, taken, program, words);
+                    }
+                    (_, asker, _) => {
+                        log(&format!("{words}: declined"));
+                        said_no(&mut declined, e.uid);
+                        let wait = wait_declined(&declined, e.uid);
+                        let no = Err(vergence_dm::elevate::DECLINED.into());
+                        asker.finish(e.uid, &services, no, (keys::Refusal::Declined, wait));
+                    }
                 }
                 continue;
             }
@@ -2725,6 +2899,7 @@ fn main() {
         // answer goes out as soon as it ends; none: a second's wait.
         let wait = if running.is_empty()
             && elevations.iter().all(|e| e.checking.is_none())
+            && looking.is_empty()
             && greeter_run.next.is_none()
             && greeter_run.back_to.is_none()
             && logins.values().all(|l| l.yes && l.keys.is_none())
@@ -2911,7 +3086,7 @@ fn main() {
                             no(Refusal::TooLong, 0);
                             continue;
                         }
-                        let ask = FromVdm::Ask { id, what, who: who.clone() };
+                        let ask = FromVdm::Ask { id, what, who: who.clone(), pages: false };
                         if tell_servers(&mut sessions, uid, &ask) {
                             log(&format!("elevation: {who} asks for {} ({})", action.name(), person.name));
                             elevations.push(Elevation {
@@ -2924,6 +3099,7 @@ fn main() {
                                 checking: None,
                                 given_up: false,
                                 since: std::time::Instant::now(),
+                                taken: None,
                             });
                         } else {
                             no(Refusal::Trouble, 0);
@@ -3203,14 +3379,13 @@ fn main() {
                             if !allowed {
                                 log_refused(&format!("power: {} for {who}: refused (no session here)", p.word()));
                                 "no: only someone logged in at this machine can do that".to_string()
-                            } else if word != vergence_dm::power::BATTERY_SHUT_DOWN && erase_waits().is_some() {
-                                // The drive would be left without a volume. An empty
-                                // battery does not wait for it.
-                                log_refused(&format!(
-                                    "power: {} for {who}: refused (a drive is being erased or written)",
-                                    p.word()
-                                ));
-                                "no: a drive is being erased or written; try again when it is finished".to_string()
+                            } else if let Some(what) =
+                                drive_work().filter(|_| word != vergence_dm::power::BATTERY_SHUT_DOWN)
+                            {
+                                // The drive would be left without a volume, or with
+                                // half a system. An empty battery does not wait for it.
+                                log_refused(&format!("power: {} for {who}: refused ({what})", p.word()));
+                                format!("no: {what}; try again when it is finished")
                             } else if p != vergence_dm::power::Power::Sleep
                                 && word != vergence_dm::power::BATTERY_SHUT_DOWN
                                 && u != 0
@@ -3250,6 +3425,16 @@ fn main() {
         }
         // Elevation prompts that waited too long: over.
         let now = std::time::Instant::now();
+        // A disk that does not answer: nothing is asked then.
+        while let Some(i) =
+            looking.iter().position(|l| now.duration_since(l.since) > vergence_dm::install::run::LOOK_LIMIT)
+        {
+            let l = looking.remove(i);
+            log(&format!("elevation: an install asked for by {}: the disk did not answer", l.who));
+            // SAFETY: a child of ours that was not reaped yet, and its group.
+            unsafe { kill(-l.pid, 9) };
+            finish(l.program, Err("the disk does not answer".into()));
+        }
         while let Some(i) =
             elevations.iter().position(|e| e.checking.is_none() && now.duration_since(e.since) > ELEVATION_LIMIT)
         {
@@ -3335,7 +3520,9 @@ fn main() {
                             ));
                             finish(c, outcome);
                         }
-                        (Some(_), Ok(_)) if elevations.iter().any(|e| e.uid == uid) => {
+                        (Some(_), Ok(_))
+                            if elevations.iter().any(|e| e.uid == uid) || looking.iter().any(|l| l.uid == uid) =>
+                        {
                             refuse_with(c, "another request is waiting at the prompt")
                         }
                         (Some(_), Ok(_)) if wait_declined > 0 => {
@@ -3362,6 +3549,28 @@ fn main() {
                         (Some(_), Ok(vergence_dm::elevate::Action::KeysOpen)) if services.hand(uid).is_none() => {
                             refuse_with(c, "the saved passwords' service is not running")
                         }
+                        // The engine looks at the disk, which may take a moment: in a
+                        // process of its own, and the prompt comes when that has ended.
+                        (Some(a), Ok(vergence_dm::elevate::Action::Install { plan, .. })) => {
+                            let begun = match drive_work() {
+                                Some(what) => Err(format!("{what} already; try again when it is finished")),
+                                None => vergence_dm::install::run::look(&plan.disk),
+                            };
+                            match begun.map(|mut child| (child.id(), child.stdout.take())) {
+                                Ok((pid, Some(said))) => looking.push(Looking {
+                                    pid: pid as c_int,
+                                    said,
+                                    uid,
+                                    name: a.name,
+                                    plan,
+                                    who,
+                                    program: c,
+                                    since: std::time::Instant::now(),
+                                }),
+                                Ok(_) => refuse_with(c, "the disk could not be looked at"),
+                                Err(why) => refuse_with(c, &why),
+                            }
+                        }
                         // A VPN's settings file is read now, as the person who asks, and
                         // checked whole: the prompt says what the tunnel is, and a file
                         // that is not one never reaches a prompt.
@@ -3373,7 +3582,7 @@ fn main() {
                             Ok(action) => {
                                 let id = vergence_dm::elevate::random_id();
                                 let what = action.describe();
-                                let ask = FromVdm::Ask { id, what: what.clone(), who: who.clone() };
+                                let ask = FromVdm::Ask { id, what: what.clone(), who: who.clone(), pages: false };
                                 if what.len() > proto::MAX_TEXT {
                                     refuse_with(c, "this is too long to be shown in the question");
                                 } else if tell_servers(&mut sessions, uid, &ask) {
@@ -3388,6 +3597,7 @@ fn main() {
                                         checking: None,
                                         given_up: false,
                                         since: std::time::Instant::now(),
+                                        taken: None,
                                     });
                                 } else {
                                     refuse_with(c, "the prompt could not be shown");
@@ -3405,6 +3615,8 @@ fn main() {
                         .flat_map(|e| [e.asker.fd(), e.checking.as_ref().map(|(_, st)| st.as_raw_fd())])
                         .flatten()
                         .collect();
+                    let taken_fds: Vec<c_int> =
+                        elevations.iter().filter_map(|e| e.taken.as_ref().map(|t| t.as_raw_fd())).collect();
                     match elevations.iter_mut().find(|e| e.id == id && e.uid == uid && e.checking.is_none()) {
                         Some(e) if pauses.wait(uid) == 0 => {
                             let _ = c.set_read_timeout(Some(IO_LIMIT));
@@ -3436,7 +3648,9 @@ fn main() {
                                         .flatten(),
                                 );
                                 ours.extend(&elevation_fds);
-                                ours.extend(erase_waits());
+                                ours.extend(drive_fds());
+                                ours.extend(looking.iter().flat_map(|l| [l.program.as_raw_fd(), l.said.as_raw_fd()]));
+                                ours.extend(&taken_fds);
                                 ours.push(c.as_raw_fd());
                                 ours.extend(services.fds());
                                 ours.extend(logins.values().flat_map(LoginRun::keys_fds));
@@ -3458,6 +3672,42 @@ fn main() {
                                     });
                                 }
                                 let vdm = std::process::id();
+                                // An install's pages, which ask for no password of the live
+                                // session's: everyone knows that one.
+                                if let vergence_dm::elevate::Action::Install { plan, found: Some(found) } = &e.action
+                                    && let Asker::Program(window) = &e.asker
+                                {
+                                    use vergence_dm::install::run;
+                                    let Ok((taken, mut to)) = std::io::pipe() else {
+                                        let _ = proto::send_from_vdm(&mut c, &FromVdm::Done { ok: false, wait: 0 });
+                                        continue;
+                                    };
+                                    // SAFETY: vdm is single-threaded; the child asks and exits.
+                                    let pid = unsafe { fork() };
+                                    if pid == 0 {
+                                        drop(taken);
+                                        let mut server = theirs;
+                                        sys::close_fds(&ours, &[server.as_raw_fd(), window.as_raw_fd()]);
+                                        reset_sigterm();
+                                        // SAFETY: this process's own limit.
+                                        unsafe { alarm(run::PROMPT_LIMIT.as_secs() as c_uint) };
+                                        // It holds passwords: not longer than vdm waits for them.
+                                        let code = if sys::end_with_parent(vdm)
+                                            && run::prompt(&mut server, window, plan, found, &mut to).is_ok()
+                                        {
+                                            0
+                                        } else {
+                                            UNMADE
+                                        };
+                                        // SAFETY: leave without running the parent's exit handlers.
+                                        unsafe { _exit(code) };
+                                    }
+                                    if pid > 0 {
+                                        e.taken = Some(taken);
+                                        e.checking = Some((pid, c));
+                                    }
+                                    continue;
+                                }
                                 // SAFETY: vdm is single-threaded; the child runs check() and exits.
                                 let pid = unsafe { fork() };
                                 if pid == 0 {
@@ -3617,6 +3867,8 @@ fn main() {
                                         drop(running);
                                         drop(logins);
                                         drop(elevations);
+                                        drop(looking);
+                                        sys::close_fds(&drive_fds(), &[]);
                                         drop(said_parent);
                                         sys::close_fds(&services.fds(), &[]);
                                         // The greeter listener, borrowed here, by its number (finding 10).
@@ -3715,6 +3967,8 @@ fn main() {
             drop(greeter);
             drop(logins);
             drop(elevations);
+            drop(looking);
+            sys::close_fds(&drive_fds(), &[]);
             // SAFETY: the child's own limit: SIGALRM ends it if PAM blocks.
             unsafe { alarm(TIME_LIMIT) };
             let channel = services.hand(uid);

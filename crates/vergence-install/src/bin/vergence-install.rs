@@ -1,20 +1,27 @@
 //! `vergence-install` (libexec), as root in a live session:
 //!
 //!     vergence-install disks               the disks, and which may be installed on
+//!     vergence-install look DISK           one of them, for vdm
 //!     vergence-install check               whether the stick is as it was made
 //!     vergence-install run PLAN [--dry-run]
 //!
-//! `run` reads two passwords from its standard input, the account's and the
-//! disk's (empty without encryption), each as its length in four bytes, the
-//! smallest first, and then itself. It says how far it is on its standard
-//! output, a line each: `step N OF WORDS`, `recovery KEY`, and at the end `done`
-//! or `failed WORDS`. What it did is in /run/vergence-install/log.
+//! `run` reads three secrets from its standard input: the account's password,
+//! the disk's (empty without encryption) and the recovery key (empty where none
+//! is wanted), each as its length in four bytes, the smallest first, and then
+//! itself. vdm has shown the key to the person, and had it typed back, before
+//! this is started: nothing that is still to be written down comes out of it.
+//! It says how far it is on its standard output, a line each: `step N OF WORDS`,
+//! and at the end `done` or `failed WORDS`. What it did is in
+//! /run/vergence-install/log.
+//!
+//! `look` says what install::Facts (vergence-dm) reads.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 
+use vergence_dm::install::{Facts, key};
 use vergence_dm::secret::Wiping;
 use vergence_install::layout::Numbers;
 use vergence_install::plan::{self, Plan};
@@ -30,11 +37,15 @@ fn main() -> ExitCode {
             disks();
             return ExitCode::SUCCESS;
         }
+        ["look", name] => {
+            say(&looked(name));
+            return ExitCode::SUCCESS;
+        }
         ["check"] => ready(false).and_then(|mut t| check_stick(&mut t).map_err(Wrong::before)),
         ["run", plan] => run(Path::new(plan), false),
         ["run", plan, "--dry-run"] => run(Path::new(plan), true),
         _ => {
-            eprintln!("usage: vergence-install disks | check | run PLAN [--dry-run]");
+            eprintln!("usage: vergence-install disks | look DISK | check | run PLAN [--dry-run]");
             return ExitCode::from(2);
         }
     };
@@ -72,6 +83,22 @@ fn disks() {
     }
 }
 
+fn looked(name: &str) -> String {
+    let at = disk::Places::system();
+    let mounts = std::fs::read_to_string(&at.mounts).unwrap_or_default();
+    let stick = source::disks(&mounts, &at.sys, source::STICK);
+    let facts = disk::look(&at, name, stick.as_deref()).map(|f| Facts {
+        name: f.name.clone(),
+        serial: f.serial,
+        sequence: f.sequence,
+        bytes: f.bytes,
+        usb: f.usb,
+        model: if f.model.is_empty() { f.name } else { f.model },
+        holds: f.holds,
+    });
+    Facts::say(&facts)
+}
+
 /// The log open, in a folder only root sees, and no other install running.
 fn ready(dry: bool) -> Result<Tools, Wrong> {
     if dry {
@@ -98,12 +125,15 @@ fn run(file: &Path, dry: bool) -> Result<(), Wrong> {
     let plan = Plan::parse(&text).map_err(Wrong::before)?;
     let mut input = std::io::stdin().lock();
     let mut secret = || framed(&mut input, 1024).map(Wiping).map_err(|_| Wrong::before("no password was handed over"));
-    let (login, disk) = (secret()?, secret()?);
+    let (login, disk, recovery) = (secret()?, secret()?, secret()?);
     plan::password(&login.0).map_err(Wrong::before)?;
     if plan.encrypt {
         plan::disk_password(&disk.0).map_err(Wrong::before)?;
     } else if !disk.0.is_empty() {
         return Err(Wrong::before("a disk's password came for a disk that is not to be encrypted"));
+    }
+    if recovery.0.is_empty() == plan.recovery || plan.recovery && !key::whole(&recovery.0) {
+        return Err(Wrong::before("the recovery key handed over is not what the plan says"));
     }
     if !dry {
         // What is mounted from here on, no other program sees; and it goes with
@@ -112,11 +142,9 @@ fn run(file: &Path, dry: bool) -> Result<(), Wrong> {
         tools.run(job("mount", ["--make-rprivate", "/"])).map_err(Wrong::before)?;
     }
     let numbers = Numbers::new().map_err(|e| Wrong::before(format!("no random numbers ({e})")))?;
-    let tell = Box::new(|t: Told| match t {
-        Told::Step(n, of, words) => say(&format!("step {n} {of} {words}")),
-        Told::Recovery(key) => say(&format!("recovery {key}")),
-    });
-    Install::new(&plan, Secrets { login: &login.0, disk: &disk.0 }, numbers, tools, tell).run()
+    let tell = Box::new(|Told(n, of, words): Told| say(&format!("step {n} {of} {words}")));
+    let secrets = Secrets { login: &login.0, disk: &disk.0, recovery: &recovery.0 };
+    Install::new(&plan, secrets, numbers, tools, tell).run()
 }
 
 #[cfg(target_os = "linux")]

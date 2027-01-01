@@ -21,17 +21,24 @@
 //! - **A password is never in a file, an argument or a log.** They come in on
 //!   standard input and go to the tools the same way (tools.rs).
 //!
-//! Start reading: plan.rs, then steps.rs, which is the whole install in order.
+//! Start reading: vergence-dm's install/plan.rs, then steps.rs, which is the whole install in order.
 
 pub mod check;
 pub mod disk;
 pub mod early;
 pub mod layout;
-pub mod plan;
 pub mod source;
 pub mod steps;
 pub mod texts;
 pub mod tools;
+
+/// vdm reads the same plan before it asks the person anything.
+pub use vergence_dm::install::plan;
+
+/// A plan for the tests.
+#[cfg(test)]
+pub(crate) const PLAN: &str = "disk=vdb\nsequence=9\nbytes=25769803776\nencrypt=yes\nrecovery=yes\nuser=ada\n\
+name=Ada Lovelace\ncomputer=engine\nzone=America/Chicago\nkeyboard=de\nnetworks=no\n";
 
 /// Why it stopped, in words for the person.
 #[derive(Debug, Clone, PartialEq, Eq)]

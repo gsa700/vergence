@@ -16,19 +16,17 @@ pub const WORK: &str = "/run/vergence-install";
 /// The Wi-Fi networks, in the session and in the new system.
 const NETWORKS: &str = "etc/wpa_supplicant/wpa_supplicant.conf";
 
-/// What the person hears of it.
-pub enum Told<'a> {
-    /// Step this of so many, in words.
-    Step(usize, usize, &'a str),
-    /// To be written down: it is shown once and kept nowhere.
-    Recovery(&'a str),
-}
+/// What the person hears of it: step this of so many, in words.
+pub struct Told<'a>(pub usize, pub usize, pub &'a str);
 
 pub struct Secrets<'a> {
     /// The account's.
     pub login: &'a [u8],
     /// The disk's; empty when it is not encrypted.
     pub disk: &'a [u8],
+    /// The recovery key, which the person has on paper by now; empty when none
+    /// was wanted.
+    pub recovery: &'a [u8],
 }
 
 pub struct Install<'a> {
@@ -103,7 +101,7 @@ impl<'a> Install<'a> {
 
     fn step(&mut self, n: usize, words: &str) {
         self.tools.note(&format!("== {n}/{STEPS} {words}"));
-        (self.tell)(Told::Step(n, STEPS, words));
+        (self.tell)(Told(n, STEPS, words));
     }
 
     /// The new system's folder, and a file in it.
@@ -232,20 +230,14 @@ impl<'a> Install<'a> {
             ["luksFormat", "--type", "luks2", "--batch-mode", "--uuid", &self.numbers.luks, "--key-file=-", &part];
         self.tools.run(job("cryptsetup", format).input(self.secrets.disk))?;
         if self.plan.recovery {
-            let random = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
-            let mut random = std::io::Read::bytes(random);
-            let key =
-                texts::recovery(|| random.next().unwrap_or_else(|| Err(std::io::ErrorKind::UnexpectedEof.into())));
-            let key = key.map_err(|e| format!("no recovery key could be made ({e})"))?;
             // Of 159 random bits nothing can be guessed, so it needs no slow
             // hashing, which is there for passwords.
             let quick = ["--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"];
             let add =
                 ["luksAddKey", "--batch-mode", "--key-file=-"].into_iter().chain(quick).chain([part.as_str(), SECOND]);
-            self.tools.run(job("cryptsetup", add).input(self.secrets.disk).second(key.as_bytes()))?;
+            self.tools.run(job("cryptsetup", add).input(self.secrets.disk).second(self.secrets.recovery))?;
             let try_it = ["open", "--test-passphrase", "--key-file=-", &part];
-            self.tools.run(job("cryptsetup", try_it).input(key.as_bytes()))?;
-            (self.tell)(Told::Recovery(&texts::in_groups(&key)));
+            self.tools.run(job("cryptsetup", try_it).input(self.secrets.recovery))?;
         }
         // With the password itself: that it opens the disk is thereby shown.
         let open = ["open", "--key-file=-", &part, OPENED];
@@ -570,18 +562,18 @@ mod tests {
     use crate::layout::tests::numbers;
     use crate::tools::tests::Kept;
 
+    const KEY: &[u8] = b"123456789012345678901234567890123456789012345678";
+
     fn dry(plan: &str) -> (String, Vec<String>) {
         let plan = Plan::parse(plan).unwrap();
         let log = Kept::default();
         let told = std::cell::RefCell::new(Vec::new());
         let tell = Box::new(|t: Told| {
-            told.borrow_mut().push(match t {
-                Told::Step(n, of, w) => format!("{n}/{of} {w}"),
-                Told::Recovery(k) => format!("key {k}"),
-            });
+            told.borrow_mut().push(format!("{}/{} {}", t.0, t.1, t.2));
         });
         let disk: &[u8] = if plan.encrypt { b"disk-secret" } else { b"" };
-        let secrets = Secrets { login: b"login-secret", disk };
+        let recovery: &[u8] = if plan.recovery { KEY } else { b"" };
+        let secrets = Secrets { login: b"login-secret", disk, recovery };
         let tools = Tools::new(Box::new(log.clone()), true);
         Install::new(&plan, secrets, numbers(), tools, tell).run().unwrap();
         (log.text(), told.into_inner())
@@ -589,16 +581,17 @@ mod tests {
 
     #[test]
     fn no_password_is_in_the_log_or_an_argument() {
-        let (log, told) = dry(crate::plan::tests::PLAN);
-        assert!(!log.contains("disk-secret") && !log.contains("login-secret"));
-        let key = told.iter().find_map(|t| t.strip_prefix("key ")).unwrap();
-        assert!(key.split(' ').all(|g| !log.contains(g)), "the recovery key");
+        let (log, told) = dry(crate::PLAN);
+        for said in [log.as_str(), &told.join("\n")] {
+            assert!(!said.contains("disk-secret") && !said.contains("login-secret"));
+            assert!(!said.contains("123456"), "the recovery key");
+        }
         assert!(log.contains("luksAddKey"));
     }
 
     #[test]
     fn the_loader_comes_after_everything() {
-        let (log, _) = dry(crate::plan::tests::PLAN);
+        let (log, _) = dry(crate::PLAN);
         let at = |what: &str| log.find(what).unwrap_or_else(|| panic!("{what} is not in {log}"));
         let order =
             ["sha256sum", "write the table", "luksFormat", "mkfs.btrfs", "$ cp -a", "chpasswd", "grub-mkconfig"];
@@ -609,15 +602,15 @@ mod tests {
 
     #[test]
     fn a_disk_without_encryption() {
-        let plain = crate::plan::tests::PLAN.replace("encrypt=yes\nrecovery=yes", "encrypt=no\nrecovery=no");
+        let plain = crate::PLAN.replace("encrypt=yes\nrecovery=yes", "encrypt=no\nrecovery=no");
         let (log, told) = dry(&plain);
         assert!(!log.contains("cryptsetup") && !log.contains("mapper"));
-        assert!(!told.iter().any(|t| t.starts_with("key ") || t.contains("Encrypting")));
+        assert!(!told.iter().any(|t| t.contains("Encrypting")));
     }
 
     #[test]
     fn partitions_only_by_the_number_given() {
-        let (log, _) = dry(crate::plan::tests::PLAN);
+        let (log, _) = dry(crate::PLAN);
         // The disk by its name only where the loader and the last word go on it.
         let named: Vec<&str> = log.lines().filter(|l| l.contains("/dev/vdb")).collect();
         assert_eq!(named.len(), 3, "{named:?}");
