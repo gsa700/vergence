@@ -31,6 +31,16 @@ fi
 grep -v '^rtcsync' "$root/etc/chrony.conf" > "$root/etc/vergence/live-chrony.conf"
 echo 'OPTS="-f /etc/vergence/live-chrony.conf"' > "$root/etc/sv/chronyd/conf"
 
+# To a DHCP server a computer is the same one by its network card. Void's setting
+# names it by a number made anew at each install: a computer installed again was
+# another one, and its reserved address was still taken by the one it had been.
+dhcp=$root/etc/dhcpcd.conf
+sed -i 's/^duid$/clientid/' "$dhcp"
+if grep -q '^duid' "$dhcp" || [ "$(grep -c '^clientid$' "$dhcp")" != 1 ]; then
+    echo "postsetup: dhcpcd.conf is not as expected" >&2
+    exit 1
+fi
+
 # The start-up image an installed system uses, made now, the slow part of an
 # install: with etc/dracut.conf.d/10-vergence.conf it fits any computer.
 for k in "$root"/boot/vmlinuz-*; do

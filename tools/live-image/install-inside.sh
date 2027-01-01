@@ -223,6 +223,7 @@ down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -e /var/service/sshd ] && bad "an ssh server is on" || ok "no ssh server"
 [ -s /var/lib/dbus/machine-id ] && ok "machine number $(cat /var/lib/dbus/machine-id)" || bad "no machine number"
 grep -q anon /etc/issue && bad "the live session's greeting"
+grep -qx clientid /etc/dhcpcd.conf && ! grep -q '^duid' /etc/dhcpcd.conf && ok "known to a DHCP server by its network card" || bad "another computer to a DHCP server at each install"
 for f in /var/lib/vdm/autologin /etc/vergence/desktop.toml /etc/vergence/live-image /etc/sudoers.d/99-void-live; do
     [ -e "$f" ] && bad "left of the live session: $f"
 done
