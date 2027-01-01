@@ -22,7 +22,7 @@ pub struct Start {
     pub part: String,
     /// Its file system's, by which GRUB finds it.
     pub fat: String,
-    /// The computer's own list has Windows, from here.
+    /// The computer's own list has Windows, from here, and in its order.
     pub listed: bool,
 }
 
@@ -62,7 +62,11 @@ const FIRMWARE: &str = "-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
 impl Seen {
     pub fn look(at: &Places) -> Seen {
-        let listed: Vec<String> = entries(&at.efi).into_iter().filter(Entry::windows).map(|e| e.part).collect();
+        let order = order(&at.efi).unwrap_or_default();
+        let known: Vec<(String, bool)> =
+            entries(&at.efi).into_iter().filter(Entry::windows).map(|e| (e.part, order.contains(&e.number))).collect();
+        // Those the list names, also where it leaves them out of its order.
+        let mut named = Vec::new();
         let mut seen = Seen::default();
         for name in std::fs::read_dir(at.sys.join("block"))
             .into_iter()
@@ -104,18 +108,21 @@ impl Seen {
                 if let (true, Some(part), Some(fat)) =
                     (kind(u, EFI), property(u, "ID_PART_ENTRY_UUID"), property(u, "ID_FS_UUID"))
                 {
-                    let listed = listed.iter().any(|l| l == part);
+                    let known = known.iter().filter(|(p, _)| p == part);
+                    let (is_named, listed) = known.fold((false, false), |(_, l), (_, o)| (true, l || *o));
                     // It goes into a file that is run.
                     let plain = fat.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-                    if plain && (listed || whole) {
+                    if plain && (is_named || whole) {
+                        if is_named {
+                            named.push((name.clone(), part.to_string()));
+                        }
                         seen.starts.push((name.clone(), Start { part: part.into(), fat: fat.into(), listed }));
                     }
                 }
             }
         }
         // Where the computer's list names one on a disk, the others there are not it.
-        let named: Vec<String> = seen.starts.iter().filter(|(_, s)| s.listed).map(|(d, _)| d.clone()).collect();
-        seen.starts.retain(|(d, s)| s.listed || !named.contains(d));
+        seen.starts.retain(|(d, s)| !named.iter().any(|(n, _)| n == d) || named.iter().any(|(_, p)| *p == s.part));
         seen.starts.sort_by(|a, b| a.0.cmp(&b.0));
         seen
     }
@@ -199,11 +206,16 @@ fn entries(efi: &Path) -> Vec<Entry> {
     all
 }
 
+/// The numbers in the order they are tried in.
+fn order(efi: &Path) -> Option<Vec<u16>> {
+    let kept = std::fs::read(efi.join(format!("BootOrder{FIRMWARE}"))).ok()?;
+    Some(kept.get(4..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect())
+}
+
 /// The list's order with Windows first and ours after it, as efibootmgr takes
 /// it. `ours`: the number of our partition. None where one is not in the list.
 pub fn windows_first(efi: &Path, starts: &[Start], ours: &str) -> Option<String> {
-    let kept = std::fs::read(efi.join(format!("BootOrder{FIRMWARE}"))).ok()?;
-    let now: Vec<u16> = kept.get(4..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let now = order(efi)?;
     let all = entries(efi);
     // As it stood: of two Windows, the one that came first does so still, and
     // one that was left out of the order stays out.
@@ -271,6 +283,10 @@ mod tests {
         assert_eq!(Seen::look(&c.at()).beside("sda"), Beside::default());
         udev(&c, 3, MICROSOFT_DATA, "BitLocker", "");
         c.put_bytes(&format!("efi/Boot0002{FIRMWARE}"), &entry(PART, "\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI"));
+        // In the list, but left out of its order: it cannot be told to go first.
+        let b = Seen::look(&c.at()).beside("sdb");
+        assert!(b.bitlocker && b.there && !b.listed());
+        c.put_bytes(&format!("efi/BootOrder{FIRMWARE}"), &[7, 0, 0, 0, 2, 0]);
         let b = Seen::look(&c.at()).beside("sdb");
         assert!(b.bitlocker && b.listed());
     }
