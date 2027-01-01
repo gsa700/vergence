@@ -155,6 +155,10 @@ impl Entry {
         self.file.to_ascii_lowercase().ends_with("\\microsoft\\boot\\bootmgfw.efi")
     }
 
+    fn ours(&self) -> bool {
+        self.file.to_ascii_lowercase().starts_with("\\efi\\vergence\\")
+    }
+
     /// UEFI 2.10, 3.1.3 and 10.3.5: a name, then where the program is.
     fn read(number: u16, bytes: &[u8]) -> Option<Entry> {
         let long = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize);
@@ -222,10 +226,33 @@ pub fn windows_first(efi: &Path, starts: &[Start], ours: &str) -> Option<String>
     let place = |e: &&Entry| now.iter().position(|n| *n == e.number);
     let theirs = all.iter().filter(|e| e.windows() && starts.iter().any(|s| s.part == e.part));
     let theirs = theirs.filter(|e| place(e).is_some()).min_by_key(place)?;
-    let own = all.iter().find(|e| e.part == ours && e.file.to_ascii_lowercase().starts_with("\\efi\\vergence\\"))?;
+    let own = all.iter().find(|e| e.part == ours && e.ours())?;
     let first = [theirs.number, own.number];
     let order = first.into_iter().chain(now.into_iter().filter(|n| !first.contains(n)));
     Some(order.map(|n| format!("{n:04X}")).collect::<Vec<_>>().join(","))
+}
+
+/// Which of the two the computer starts by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum First {
+    Windows {
+        /// Vergence is in the list too, by its name.
+        ours: bool,
+    },
+    Vergence,
+}
+
+/// As the computer's own list stands now, whatever was asked of it: some take
+/// no new entry, or no other order. None: no Windows is in its order.
+pub fn first(efi: &Path) -> Option<First> {
+    let now = order(efi)?;
+    let all = entries(efi);
+    let place = |of: &dyn Fn(&Entry) -> bool| now.iter().position(|n| all.iter().any(|e| e.number == *n && of(e)));
+    let theirs = place(&Entry::windows)?;
+    Some(match place(&Entry::ours) {
+        Some(own) if own < theirs => First::Vergence,
+        own => First::Windows { ours: own.is_some() },
+    })
 }
 
 #[cfg(test)]
@@ -348,10 +375,15 @@ mod tests {
         let starts = Seen::look(&c.at()).beside("sdb").starts;
         let order = || windows_first(&c.at().efi, &starts, OURS);
         assert_eq!(order(), None, "ours is not there");
+        assert_eq!(first(&c.at().efi), Some(First::Windows { ours: false }));
         put("Boot0004", &entry(OURS, "\\EFI\\VERGENCE\\GRUBX64.EFI"));
         put("Boot0006", &entry(OURS, "\\EFI\\BOOT\\BOOTX64.EFI"));
         assert_eq!(order().as_deref(), Some("0002,0004,0006,0000"));
+        assert_eq!(first(&c.at().efi), Some(First::Vergence));
+        put("BootOrder", &[7, 0, 0, 0, 2, 0, 4, 0, 6, 0, 0, 0]);
+        assert_eq!(first(&c.at().efi), Some(First::Windows { ours: true }));
         put("BootOrder", &[7, 0, 0, 0, 4, 0, 6, 0, 0, 0]);
         assert_eq!(order(), None, "Windows was left out of the order");
+        assert_eq!(first(&c.at().efi), None);
     }
 }

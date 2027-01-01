@@ -6,7 +6,7 @@ use std::path::Path;
 use vergence_dm::keyboard::Layout;
 use vergence_install::disk::{self, Found, Places};
 use vergence_install::source;
-use vergence_install::windows::{Seen, Start};
+use vergence_install::windows::{self, First, Seen, Start};
 
 pub struct Computer {
     /// Each by the kernel's name, fit to be installed on or why not.
@@ -16,6 +16,8 @@ pub struct Computer {
     pub secure_boot: bool,
     /// What of Windows is on them.
     pub windows: Seen,
+    /// What it starts by itself, where its own list has a Windows.
+    pub first: Option<First>,
     /// What the session's keys type.
     pub keys: Layout,
     /// What a made-up computer says to each Install, in place of vdm.
@@ -33,6 +35,7 @@ impl Computer {
         Computer {
             disks: disk::all(&at, stick.as_deref()),
             windows: Seen::look(&at),
+            first: windows::first(&at.efi),
             laptop: std::fs::read_to_string("/sys/class/dmi/id/chassis_type").is_ok_and(|t| portable(&t)),
             secure_boot: std::fs::read(Path::new(SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1)),
             keys: vergence_dm::keyboard::system().unwrap_or_default(),
@@ -40,11 +43,19 @@ impl Computer {
         }
     }
 
+    /// An install changed the computer's own list, or was refused that.
+    pub fn look_again(&mut self) {
+        if self.told.is_none() {
+            self.first = windows::first(&Places::system().efi);
+        }
+    }
+
     /// For tests and pictures: `disk NAME BYTES usb|inside MODEL | HOLDS; HOLDS`
     /// (NAME may have a serial number's end after a comma), `keyboard LAYOUT`,
     /// `no NAME WHY`, `laptop`, `secure-boot`, `windows DISK` (and `start`,
     /// `files` or `bitlocker`: only what it starts from, only its files, or all
-    /// of it and encrypted), a line each. And what is heard when
+    /// of it and encrypted), `first windows|vergence|unnamed` (what its own list
+    /// starts; unnamed: Windows, with Vergence not in it), a line each. And what is heard when
     /// Install is pressed: `told LINE` (a State's, `declined`, or why it is
     /// refused), up to the one that ends it.
     pub fn made_up(text: &str) -> Computer {
@@ -53,6 +64,7 @@ impl Computer {
             laptop: false,
             secure_boot: false,
             windows: Seen::default(),
+            first: None,
             keys: Layout::default(),
             told: None,
         };
@@ -92,6 +104,12 @@ impl Computer {
                     if what != Some("start") {
                         c.windows.volumes.push((disk.into(), what == Some("bitlocker")));
                     }
+                }
+                (Some("first"), Some(what), ..) => {
+                    c.first = Some(match what {
+                        "vergence" => First::Vergence,
+                        _ => First::Windows { ours: what == "windows" },
+                    });
                 }
                 (Some("laptop"), ..) => c.laptop = true,
                 (Some("secure-boot"), ..) => c.secure_boot = true,

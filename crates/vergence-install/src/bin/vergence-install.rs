@@ -86,6 +86,11 @@ fn disks() {
         let listed = if s.listed { ", and is in the computer's own list" } else { "" };
         say(&format!("Windows starts from {name}, file system {}{listed}", s.fat));
     }
+    match windows::first(&at.efi) {
+        Some(windows::First::Windows { .. }) => say("the computer starts Windows by itself"),
+        Some(windows::First::Vergence) => say("the computer starts Vergence by itself"),
+        None => {}
+    }
     windows.old.iter().for_each(|name| say(&format!("Windows starts from {name}, the old way")));
     for (name, _) in windows.volumes.iter().filter(|(_, locked)| *locked) {
         say(&format!("{name} has a volume encrypted with BitLocker"));

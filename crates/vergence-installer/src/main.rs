@@ -21,7 +21,7 @@ use vergence_dm::install::{State, which};
 use vergence_dm::keyboard::{Choice, offered};
 use vergence_install::disk::Found;
 use vergence_install::plan::{self, Plan};
-use vergence_install::windows::Beside;
+use vergence_install::windows::{Beside, First};
 use vergence_ui::{Waker, sym};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, checkbox, column, field, label,
@@ -84,6 +84,7 @@ struct App {
     /// key when Windows is started from there, and may be on where we do not
     /// see it, or be turned on later.
     windows_menu: bool,
+    /// The computer goes on starting as it did, unless it is asked for.
     windows_first: bool,
     /// BitLocker's key is at hand, or not needed: the person says so.
     have_key: bool,
@@ -121,7 +122,7 @@ impl App {
             encrypt: computer.laptop,
             recovery: true,
             windows_menu: false,
-            windows_first: false,
+            windows_first: true,
             have_key: false,
             art: Art::new(),
             computer,
@@ -226,7 +227,10 @@ impl App {
                 self.ahead = None;
                 self.page = Page::Working(n, of, words);
             }
-            News::At(State::Done) => self.page = Page::Done,
+            News::At(State::Done) => {
+                self.computer.look_again();
+                self.page = Page::Done;
+            }
             News::At(State::Failed(why)) => self.page = Page::Failed(why),
             News::Declined => self.said = "Nothing was changed.".into(),
             News::Refused(why) => {
@@ -456,12 +460,12 @@ impl App {
         let mut rows = Vec::new();
         if b.listed() {
             rows.extend([
-                radio(!self.windows_first, "Start Vergence first").on_press(Msg::WindowsFirst(false)),
-                indented("The computer starts with Vergence's menu, which waits a few seconds."),
                 radio(self.windows_first, "Start Windows first").on_press(Msg::WindowsFirst(true)),
                 indented(
                     "The computer starts as it does now. To start Vergence, choose it in the computer's own list, which a key opens as it is turned on (often F12, F11 or Esc).",
                 ),
+                radio(!self.windows_first, "Start Vergence first").on_press(Msg::WindowsFirst(false)),
+                indented("The computer starts with Vergence's menu, which waits a few seconds."),
             ]);
         }
         if !b.starts.is_empty() {
@@ -559,14 +563,35 @@ impl App {
         } else {
             "It starts with the login screen."
         };
-        vec![
-            title("Vergence is installed"),
-            self.art.view(theme).unwrap_or_else(space),
-            words("Restart, and take the stick out when the screen goes dark."),
-            words(first),
-            small("What you did in this session stays on neither the stick nor the disk. Copy anything you want to keep to another drive first.".into()),
-            note(&self.said),
-        ]
+        let mut v = vec![title("Vergence is installed"), self.art.view(theme).unwrap_or_else(space)];
+        match self.computer.first {
+            Some(First::Windows { ours }) => {
+                v.push(words("Restart, and take the stick out when the screen goes dark. The computer starts Windows, as before."));
+                v.push(group(theme, vec![
+                    words("To start Vergence"),
+                    words(if ours {
+                        "As the computer is turned on, press the key that opens its own start list (often F12, F11 or Esc), and choose Vergence."
+                    } else {
+                        "As the computer is turned on, press the key that opens its own start list (often F12, F11 or Esc), and choose the disk Vergence is on. This computer did not take the name Vergence into its list."
+                    }),
+                    words(first),
+                ]));
+            }
+            own => {
+                v.push(words("Restart, and take the stick out when the screen goes dark."));
+                v.push(words(first));
+                // It was asked for, and the list says otherwise.
+                if own.is_some() && !self.another && self.first_windows() {
+                    v.push(words("You chose to start Windows first, but this computer did not take that: it starts Vergence. Its BIOS settings may let you change the order."));
+                }
+                if own.is_some() || self.beside().there {
+                    v.push(words("To start Windows, press the key that opens the computer's own start list as it is turned on (often F12, F11 or Esc), and choose Windows or its disk."));
+                }
+            }
+        }
+        v.push(small("What you did in this session stays on neither the stick nor the disk. Copy anything you want to keep to another drive first.".into()));
+        v.push(note(&self.said));
+        v
     }
 
     fn failed_page(&self, theme: &Theme, why: &str) -> Vec<Element<Msg>> {
@@ -918,10 +943,10 @@ mod tests {
         let mut a = of("windows sda", 1);
         assert_eq!(a.asking_pages().len(), 5);
         let p = a.plan().unwrap();
-        assert!(!p.windows_menu && !p.windows_first, "in the menu only when asked for");
-        (a.windows_menu, a.windows_first) = (true, true);
+        assert!(!p.windows_menu && p.windows_first, "in the menu only when asked for, and it starts as before");
+        (a.windows_menu, a.windows_first) = (true, false);
         let p = a.plan().unwrap();
-        assert!(p.windows_menu && p.windows_first);
+        assert!(p.windows_menu && !p.windows_first);
         // Its own disk is chosen: there is none any more.
         let mut gone = of("windows sda", 0);
         gone.windows_menu = true;

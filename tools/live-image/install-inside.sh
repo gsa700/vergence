@@ -183,6 +183,7 @@ if [ "$1" = install ]; then
             "$(n 'Windows Boot Manager'),$(n Vergence)"*) ok "Windows first, then Vergence" ;;
             *) bad "the computer's list is not in the order asked for" ;;
         esac
+        "$engine" disks | grep -qx "the computer starts Windows by itself" && ok "which the installer reads back" || bad "the installer reads another order"
     fi
     lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL | sed 's/^/note /'
     sed 's/^/log /' /run/vergence-install/log
