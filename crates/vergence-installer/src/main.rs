@@ -28,7 +28,7 @@ use vergence_widgets::{
     panel, progress, radio, row, rule, scroll, space,
 };
 
-const SIZE: (u32, u32) = (640, 640);
+const SIZE: (u32, u32) = (640, 720);
 const PAD: f32 = 28.0;
 
 /// The pages, in order.
