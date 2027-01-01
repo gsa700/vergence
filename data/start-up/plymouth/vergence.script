@@ -1,0 +1,113 @@
+# Void and Vergence side by side; under them the question for the disk's
+# password, and once it is open a light that goes to and fro. The pictures are made for
+# a screen 2160 pixels high and made smaller for others.
+
+Window.SetBackgroundTopColor(0.13, 0.15, 0.27);
+Window.SetBackgroundBottomColor(0.04, 0.05, 0.10);
+
+high = Window.GetHeight();
+size = high / 2160;
+if (size < 0.4) size = 0.4;
+if (size > 1) size = 1;
+middle = Window.GetX() + Window.GetWidth() / 2;
+top = Window.GetY() + high / 2 - 470 * size;
+
+fun picture(name) {
+    local.p = Image(name);
+    if (p) return p.Scale(Math.Int(p.GetWidth() * size), Math.Int(p.GetHeight() * size));
+    return NULL;
+}
+
+# A picture with its middle at dx from the screen's, its top dy below the logos'.
+fun put(name, dx, dy, z) {
+    local.s = Sprite();
+    local.p = picture(name);
+    if (p) {
+        s.SetImage(p);
+        s.SetPosition(Math.Int(middle + dx * size - p.GetWidth() / 2), Math.Int(top + dy * size), z);
+    }
+    s.SetOpacity(0);
+    return s;
+}
+
+# Smaller than the other, which has an edge of nothing around it: 16 lower, their middles are level.
+void_logo = put("void.png", -156, 16, 1);
+our_logo = put("vergence.png", 156, 0, 1);
+unlock = put("unlock.png", 0, 320, 1);
+starting = put("starting.png", 0, 320, 1);
+field = put("field.png", 0, 420, 1);
+wrong_field = put("field-wrong.png", 0, 420, 2);
+help = put("help.png", 0, 520, 1);
+wrong = put("wrong.png", 0, 520, 1);
+keyboard = put("yours.png", 0, 590, 1);
+track = put("track.png", 0, 440, 1);
+
+dot = picture("dot.png");
+for (i = 0; i < 24; i++) {
+    dots[i] = Sprite(dot);
+    dots[i].SetPosition(Math.Int(middle + (i * 20 - 236) * size), Math.Int(top + 449 * size), 3);
+    dots[i].SetOpacity(0);
+}
+
+light = put("part.png", 0, 440, 2);
+
+asked = 0;      # how often the password was asked for
+asking = 0;
+typed = 0;
+ticks = 0;
+
+fun show_question(seen) {
+    unlock.SetOpacity(seen);
+    keyboard.SetOpacity(seen);
+    again = 0;
+    if (asked > 1) again = seen;
+    field.SetOpacity(seen - again);
+    help.SetOpacity(seen - again);
+    wrong_field.SetOpacity(again);
+    wrong.SetOpacity(again);
+}
+
+fun password(prompt, bullets) {
+    # Called for each key too: a question begins when none was up.
+    if (!asking) {
+        asking = 1;
+        asked++;
+        starting.SetOpacity(0);
+        track.SetOpacity(0);
+        light.SetOpacity(0);
+    }
+    show_question(1);
+    for (i = 0; i < 24; i++) {
+        if (i < bullets) dots[i].SetOpacity(1);
+        else dots[i].SetOpacity(0);
+    }
+}
+
+fun normal() {
+    if (asking) {
+        asking = 0;
+        show_question(0);
+        for (i = 0; i < 24; i++) dots[i].SetOpacity(0);
+    }
+    starting.SetOpacity(1);
+    track.SetOpacity(1);
+    light.SetOpacity(1);
+}
+
+fun refresh() {
+    if (asking) {
+        void_logo.SetOpacity(1);
+        our_logo.SetOpacity(1);
+        return;
+    }
+    # The two glow in turn, and the light goes along its track.
+    ticks++;
+    light.SetX(Math.Int(middle - 65 * size - Math.Cos(ticks / 25) * 185 * size));
+    void_logo.SetOpacity(0.78 + 0.22 * Math.Sin(ticks / 20));
+    our_logo.SetOpacity(0.78 - 0.22 * Math.Sin(ticks / 20));
+}
+
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetRefreshFunction(refresh);
+normal();

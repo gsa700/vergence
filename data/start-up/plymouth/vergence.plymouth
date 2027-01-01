@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Vergence
+Description=Void and Vergence, and the disk's password
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/vergence
+ScriptFile=/usr/share/plymouth/themes/vergence/vergence.script

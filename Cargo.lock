@@ -2445,6 +2445,8 @@ dependencies = [
 name = "vergence-install"
 version = "0.7.4"
 dependencies = [
+ "image",
+ "vergence-decode",
  "vergence-diskfmt",
  "vergence-dm",
  "vergence-types",
