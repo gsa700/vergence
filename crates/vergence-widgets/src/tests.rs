@@ -197,6 +197,22 @@ fn a_long_wrapped_text_is_measured_about_once() {
 }
 
 #[test]
+fn a_choice_of_many_is_measured_once() {
+    // Every installed font, in a row's row, as on the settings app's fonts page:
+    // each box around it asks for its size more than once.
+    let fonts: Vec<String> = (0..250).map(|i| format!("Font family {i:03}")).collect();
+    let text: usize = fonts.iter().map(|f| f.len()).sum();
+    let mut page: Element<Msg> = row(vec![choice(fonts, Some(0), |_| Msg::A).width(Length::Fixed(20.0))]);
+    for _ in 0..4 {
+        page = column(vec![panel(page).width(Length::FILL)]).width(Length::FILL);
+    }
+    let mut counting = Counting(0);
+    let mut ui = Ui::new();
+    ui.layout(page, 300.0, 300.0, &mut counting, 10.0);
+    assert!(counting.0 < 2 * text, "measured {} characters for options of {text}", counting.0);
+}
+
+#[test]
 fn meaning_links_each_widget_to_its_nearest_meaningful_ancestor() {
     // A scroll area holding a column (no meaning of its own) of a label and a
     // button whose text is its name: both point at the scroll area; the

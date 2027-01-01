@@ -237,6 +237,10 @@ pub(crate) struct Layout<'a> {
     pub lines_seen: HashMap<LinesKey, (Vec<Line>, f32)>,
     /// A rich text's lines, likewise, by a hash of its spans, size and width.
     pub rich_seen: HashMap<u64, (Vec<RichLine>, f32)>,
+    /// How wide a choice's longest option is, likewise, by a hash of its
+    /// options: a list of every installed font is hundreds of names, and the
+    /// settings app's fonts page took most of a second to follow a resize.
+    pub widest_seen: HashMap<u64, f32>,
     /// How far each scrolling place is scrolled (Ui's), so a grid in one
     /// builds only the rows in view.
     pub offsets: HashMap<Id, f32>,
@@ -285,6 +289,21 @@ impl Layout<'_> {
         let w = clamp_w(&root, resolve(root.width, area.w, natural.w));
         let h = resolve(root.height, area.h, self.measure(&root, w).h);
         self.arrange(root, Rect::new(area.x, area.y, w, h), None, child_id(0, 0, None), out);
+    }
+
+    /// The width of the longest of a choice's options.
+    fn widest(&mut self, options: &[String]) -> f32 {
+        let key = {
+            let mut h = DefaultHasher::new();
+            options.hash(&mut h);
+            h.finish()
+        };
+        if let Some(seen) = self.widest_seen.get(&key) {
+            return *seen;
+        }
+        let widest = options.iter().map(|o| self.measure.width(self.text_size, 400, o)).fold(0.0, f32::max);
+        self.widest_seen.insert(key, widest);
+        widest
     }
 
     fn lines(&mut self, l: &Label, width: Option<f32>) -> (Vec<Line>, f32) {
@@ -511,7 +530,7 @@ impl Layout<'_> {
             Kind::Slider { .. } => Size { w: 200.0, h: crate::element::SLIDER_H },
             Kind::Field { .. } => Size { w: 120.0, h: self.field_height() },
             Kind::Choice { options, least, .. } => {
-                let widest = options.iter().map(|o| self.measure.width(self.text_size, 400, o)).fold(0.0, f32::max);
+                let widest = self.widest(options);
                 Size { w: (widest + 2.0 * FIELD_PAD_H + CHEVRON).ceil().max(*least), h: self.field_height() }
             }
             Kind::Scroll { child, across: false } => self.measure(child, avail),
