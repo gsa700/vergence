@@ -305,7 +305,7 @@ done
 theme=$destdir$prefix/share/plymouth/themes/vergence
 startup=$destdir$prefix/share/vergence/start-up
 mkdir -p "$theme" "$startup/keyboards"
-install -m 644 "$root"/data/start-up/plymouth/*.png "$root"/data/start-up/plymouth/vergence.* "$theme/"
+install -m 644 "$root"/data/start-up/plymouth/*.png "$root"/data/start-up/plymouth/vergence.plymouth "$root"/data/start-up/plymouth/vergence.script "$theme/"
 install -m 644 "$root"/data/start-up/keyboards/*.png "$startup/keyboards/"
 install -m 644 "$root/data/shell/zshrc" "$destdir$prefix/share/vergence/zshrc"
 install -m 644 "$root/data/shell/bashrc" "$destdir$prefix/share/vergence/bashrc"
