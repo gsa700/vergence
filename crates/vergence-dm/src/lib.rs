@@ -28,6 +28,7 @@ pub mod brightness;
 pub mod collections;
 pub mod ddc;
 pub mod disks;
+pub mod drive_work;
 pub mod elevate;
 pub mod encryption;
 pub mod install;

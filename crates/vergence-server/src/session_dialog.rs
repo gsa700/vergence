@@ -71,11 +71,28 @@ fn there(monitorless: bool) -> Vec<usize> {
     (0..BUTTONS.len()).filter(|i| !(monitorless && BUTTONS[*i].0 == Button::Lock)).collect()
 }
 
-/// Whether a live session's installer is at work. vdm refuses then whoever
-/// asks; asked only after the apps have closed, that would leave the person at
-/// the login screen, without a word.
-fn installing() -> bool {
-    matches!(vergence_dm::install::State::now(), Some(vergence_dm::install::State::Step(..)))
+/// Set where the dialog is tried out: the file to read in place of vdm's. Such a
+/// session asks vdm for nothing: the computer a test runs on stays on.
+const TRIED: &str = "VERGENCE_DRIVE_WORK";
+
+/// vdm asked for it, by the dialog.
+pub fn power(p: vergence_dm::power::Power) -> Result<(), String> {
+    if std::env::var_os(TRIED).is_some() {
+        return Err("only tried out".into());
+    }
+    vergence_dm::power::ask(p)
+}
+
+/// Why the computer has to stay on and awake: something is being done to a
+/// drive. vdm refuses then whoever asks; asked only after the apps have closed,
+/// that would leave the person at the login screen, without a word.
+fn drive_at_work() -> Option<&'static str> {
+    use vergence_dm::drive_work::{FILE, Work, now_in};
+    let file = std::env::var_os(TRIED).unwrap_or(FILE.into());
+    Some(match now_in(file.as_ref())? {
+        Work::Install => "Vergence is being installed. This has to wait until it is finished.",
+        Work::Erase => "A drive is being erased or written. This has to wait until it is finished.",
+    })
 }
 
 /// The next button from `from`, or the one before it, round the ends.
@@ -151,10 +168,12 @@ impl Server {
             self.session_dialog.said = Some(why);
             return self.redraw_all();
         }
-        if matches!(b, Some(Button::Sleep | Button::Restart | Button::ShutDown)) && installing() {
-            tracing::info!("session: not while Vergence is being installed");
+        if matches!(b, Some(Button::Sleep | Button::Restart | Button::ShutDown))
+            && let Some(why) = drive_at_work()
+        {
+            tracing::info!("session: not now: {why}");
             self.session_dialog.focus = i;
-            self.session_dialog.said = Some("Vergence is being installed. This has to wait until it is finished.");
+            self.session_dialog.said = Some(why);
             return self.redraw_all();
         }
         self.session_dialog_close();
@@ -170,7 +189,7 @@ impl Server {
             Some(Button::Sleep) => {
                 tracing::info!("session: sleep, by vdm");
                 std::thread::spawn(|| {
-                    if let Err(e) = vergence_dm::power::ask(vergence_dm::power::Power::Sleep) {
+                    if let Err(e) = power(vergence_dm::power::Power::Sleep) {
                         tracing::warn!("session: sleep: {e}");
                     }
                 });

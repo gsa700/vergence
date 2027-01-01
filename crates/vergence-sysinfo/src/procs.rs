@@ -682,6 +682,14 @@ pub fn identity(pid: u32) -> Option<Identity> {
     os::identity(pid)
 }
 
+/// When the process `pid` started, as the kernel counts it: with the number it
+/// says which process is meant, for as long as the computer is on. On Linux it
+/// is counted from the boot and stays the same when the clock is set, which
+/// [`Identity::started`] does not.
+pub fn start_count(pid: u32) -> Option<u64> {
+    os::start_count(pid)
+}
+
 /// The process `pid`'s program, command line, environment (its owner's or
 /// root's to read) and threads.
 pub fn details(pid: u32) -> Details {
@@ -768,6 +776,10 @@ mod os {
 
     pub fn args(pid: u32) -> Vec<String> {
         split_nul(&std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default())
+    }
+
+    pub fn start_count(pid: u32) -> Option<u64> {
+        Some(parse_pid_stat(&read(&format!("/proc/{pid}/stat"))?)?.start_ticks)
     }
 
     pub fn identity(pid: u32) -> Option<Identity> {
@@ -884,6 +896,11 @@ mod os {
         sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_ARGS, pid as i32]).map(|b| split_nul(&b)).unwrap_or_default()
     }
 
+    /// The kernel gives the time alone.
+    pub fn start_count(pid: u32) -> Option<u64> {
+        Some(identity(pid)?.started)
+    }
+
     pub fn identity(pid: u32) -> Option<Identity> {
         let t = parse_kinfo(&sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_PID, pid as i32])?).into_iter().next()?;
         (t.pid == pid).then_some(Identity {
@@ -927,6 +944,10 @@ mod os {
 
     pub fn args(_pid: u32) -> Vec<String> {
         Vec::new()
+    }
+
+    pub fn start_count(_pid: u32) -> Option<u64> {
+        None
     }
 
     pub fn identity(_pid: u32) -> Option<Identity> {

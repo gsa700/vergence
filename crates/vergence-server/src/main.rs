@@ -260,7 +260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         crate::low_battery::shut_down();
     }
     if let Some(p) = state.session_dialog.after_exit.take() {
-        match vergence_dm::power::ask(p) {
+        match session_dialog::power(p) {
             Ok(()) => tracing::info!("session: vdm will {}", p.word()),
             Err(e) => tracing::warn!("session: {}: {e}", p.word()),
         }
