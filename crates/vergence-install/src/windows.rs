@@ -113,22 +113,23 @@ impl Seen {
                 }
             }
         }
+        // Where the computer's list names one on a disk, the others there are not it.
+        let named: Vec<String> = seen.starts.iter().filter(|(_, s)| s.listed).map(|(d, _)| d.clone()).collect();
+        seen.starts.retain(|(d, s)| s.listed || !named.contains(d));
         seen.starts.sort_by(|a, b| a.0.cmp(&b.0));
         seen
     }
 
     /// With this disk erased.
     pub fn beside(&self, chosen: &str) -> Beside {
-        let starts: Vec<Start> = self.starts.iter().filter(|(d, _)| d != chosen).map(|(_, s)| s.clone()).collect();
-        let there = !starts.is_empty() || self.old.iter().any(|d| d != chosen);
         let others = || self.volumes.iter().filter(|(d, _)| d != chosen);
+        // What it starts from is nothing by itself: a volume has to stay too.
+        let stays = others().next().is_some();
+        let starts: Vec<Start> =
+            self.starts.iter().filter(|(d, _)| stays && d != chosen).map(|(_, s)| s.clone()).collect();
+        let there = !starts.is_empty() || self.old.iter().any(|d| d != chosen);
         let here = self.starts.iter().any(|(d, _)| d == chosen);
-        Beside {
-            there,
-            bitlocker: others().any(|(_, locked)| *locked),
-            breaks: here && !there && others().next().is_some(),
-            starts,
-        }
+        Beside { there, bitlocker: others().any(|(_, locked)| *locked), breaks: here && !there && stays, starts }
     }
 }
 
@@ -204,9 +205,11 @@ pub fn windows_first(efi: &Path, starts: &[Start], ours: &str) -> Option<String>
     let kept = std::fs::read(efi.join(format!("BootOrder{FIRMWARE}"))).ok()?;
     let now: Vec<u16> = kept.get(4..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let all = entries(efi);
-    // As it stood: of two Windows, the one that came first does so still.
-    let place = |e: &&Entry| now.iter().position(|n| *n == e.number).unwrap_or(usize::MAX);
-    let theirs = all.iter().filter(|e| e.windows() && starts.iter().any(|s| s.part == e.part)).min_by_key(place)?;
+    // As it stood: of two Windows, the one that came first does so still, and
+    // one that was left out of the order stays out.
+    let place = |e: &&Entry| now.iter().position(|n| *n == e.number);
+    let theirs = all.iter().filter(|e| e.windows() && starts.iter().any(|s| s.part == e.part));
+    let theirs = theirs.filter(|e| place(e).is_some()).min_by_key(place)?;
     let own = all.iter().find(|e| e.part == ours && e.file.to_ascii_lowercase().starts_with("\\efi\\vergence\\"))?;
     let first = [theirs.number, own.number];
     let order = first.into_iter().chain(now.into_iter().filter(|n| !first.contains(n)));
@@ -287,6 +290,18 @@ mod tests {
     }
 
     #[test]
+    fn of_two_places_to_start_from_the_listed_one() {
+        let c = two("two-places");
+        let other = "11111111-2222-3333-4444-555555555555";
+        part(&c, "sda", 4, 4);
+        udev(&c, 4, EFI, "vfat", &format!("E:ID_PART_ENTRY_UUID={other}\nE:ID_FS_UUID=1111-2222\n"));
+        assert_eq!(Seen::look(&c.at()).beside("sdb").starts.len(), 2, "neither is told apart");
+        c.put_bytes(&format!("efi/Boot0002{FIRMWARE}"), &entry(PART, "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"));
+        let starts = Seen::look(&c.at()).beside("sdb").starts;
+        assert!(starts.len() == 1 && starts[0].part == PART);
+    }
+
+    #[test]
     fn the_old_way_to_start() {
         let c = two("old");
         udev(&c, 1, "0x7", "ntfs", "E:ID_PART_ENTRY_FLAGS=0x80\n");
@@ -303,7 +318,8 @@ mod tests {
         c.put_bytes(&format!("efi/Boot0002{FIRMWARE}"), &entry(PART, "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"));
         let seen = Seen::look(&c.at());
         assert!(seen.beside("sda").breaks && !seen.beside("sda").there);
-        assert!(seen.beside("sdb").there && !seen.beside("sdb").breaks);
+        // Its files erased, what it started from is no Windows that stays.
+        assert_eq!(seen.beside("sdb"), Beside::default());
     }
 
     #[test]
@@ -319,5 +335,7 @@ mod tests {
         put("Boot0004", &entry(OURS, "\\EFI\\VERGENCE\\GRUBX64.EFI"));
         put("Boot0006", &entry(OURS, "\\EFI\\BOOT\\BOOTX64.EFI"));
         assert_eq!(order().as_deref(), Some("0002,0004,0006,0000"));
+        put("BootOrder", &[7, 0, 0, 0, 4, 0, 6, 0, 0, 0]);
+        assert_eq!(order(), None, "Windows was left out of the order");
     }
 }
