@@ -224,6 +224,12 @@ is "root's password" "$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)" "!"
 sudo -k -u ada sudo -n true 2> /dev/null && bad "sudo asks for no password" || ok "sudo asks"
 [ "$(stat -c '%U %a' /home/ada)" = "ada 700" ] && ok "the home is theirs alone" || bad "home: $(stat -c '%U %a' /home/ada)"
 find /home/ada ! -user ada | grep -q . && bad "something in the home is not theirs"
+# Half the memory, 8 GB at most, compressed (postsetup.sh); nothing on a disk.
+want=$(awk '/^MemTotal/ { m = int($2 / 2048); print (m > 8192 ? 8192 : m) }' /proc/meminfo)
+said=$(swapon --show=NAME,SIZE --bytes --noheadings | awk '{ print $1, int($2 / 1048576 + 0.5) }')
+near=$(echo "$said" | awk -v want="$want" 'NR > 1 || $1 !~ /^\/dev\/zram/ || $2 < want - 2 || $2 > want + 2 { bad = 1 } END { print bad ? "no" : "yes" }')
+[ "$near" = yes ] && grep -q '\[zstd\]' /sys/block/zram0/comp_algorithm && [ "$(cat /proc/sys/vm/swappiness)" = 100 ] \
+    && ok "compressed memory: $said MB" || bad "compressed memory: ${said:-none}, $want MB expected"
 down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -z "$down" ] && ok "every service runs" || bad "services: $down"
 [ -e /var/service/sshd ] && bad "an ssh server is on" || ok "no ssh server"

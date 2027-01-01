@@ -22,6 +22,12 @@ grep -q '"vergence-welcome" window .* shown at' "$log" && ok "Welcome opened by 
 zone=$(readlink /etc/localtime)
 case $zone in */Asia/Tokyo) ok "the time zone chosen in Welcome is the computer's" ;; *) bad "the time zone chosen in Welcome: ${zone:-none}" ;; esac
 
+# Half the memory, 8 GB at most, compressed (postsetup.sh); nothing on a disk.
+want=$(awk '/^MemTotal/ { m = int($2 / 2048); print (m > 8192 ? 8192 : m) }' /proc/meminfo)
+said=$(swapon --show=NAME,SIZE --bytes --noheadings | awk '{ print $1, int($2 / 1048576 + 0.5) }')
+near=$(echo "$said" | awk -v want="$want" 'NR > 1 || $1 !~ /^\/dev\/zram/ || $2 < want - 2 || $2 > want + 2 { bad = 1 } END { print bad ? "no" : "yes" }')
+[ "$near" = yes ] && grep -q '\[zstd\]' /sys/block/zram0/comp_algorithm && [ "$(cat /proc/sys/vm/swappiness)" = 100 ] \
+    && ok "compressed memory: $said MB" || bad "compressed memory: ${said:-none}, $want MB expected"
 down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -z "$down" ] && ok "every service runs" || bad "services: $down"
 chronyc -n waitsync 30 0 0 1 > /dev/null 2>&1 && ok "the clock is set from the network" || bad "the clock is not set from the network"
