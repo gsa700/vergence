@@ -11,7 +11,7 @@ no sdc it is too small: 16 GB are needed
 told declined
 told the last request was declined; wait 9 s
 told step 1 9 Checking the USB stick
-told step 5 9 Copying the system
+told step 5+40 9 Copying the system (1.9 of 4.7 GB), about 2 minutes left
 told failed the system could not be copied. What was on the disk is lost, and it does not start.
 told step 1 9 Checking the USB stick
 told step 9 9 Making it start
@@ -56,7 +56,8 @@ EOF
     press 'button "Install'
     check "$(yes_if "wait_for 5 has 'wait 9 s' && has 'Ready to install'")" "refused: why is said there"
     press 'button "Install'
-    check "$(yes_if "wait_for 5 has 'Step 5 of 9: Copying the system'")" "how far it is"
+    check "$(yes_if "wait_for 5 has 'Step 5 of 9: Copying the system (1.9 of 4.7 GB), about 2 minutes left'")" "how far it is"
+    picture "Install Vergence" copying >/dev/null
     check "$(yes_if "wait_for 5 has 'What was on the disk is lost' && has 'did not work'")" "a failure, and what became of the disk"
     picture "Install Vergence" failed >/dev/null
     press 'button "Try Again"'; wait_for 5 has 'Where should Vergence go?'

@@ -44,7 +44,8 @@ enum Page {
     /// Everything said once more, before the system's own question.
     Review,
     /// The step the engine is at, of how many, and its words.
-    Working(u8, u8, String),
+    /// Step this of so many, how much of it is done (of a hundred), in words.
+    Working(u8, u8, u8, String),
     Done,
     /// The engine's words, which say what became of the disk too.
     Failed(String),
@@ -102,6 +103,16 @@ struct App {
 }
 
 const BREAKS: &str = "To keep Windows, do not choose this disk. It holds the part Windows starts from, even if Windows itself is on another disk. Erase it, and that Windows no longer starts.";
+
+/// Where each of the engine's nine steps begins on the bar, and the end: by the
+/// time they take (measured on fast disks and a slow one), mostly the copying.
+const BEGINS: [f32; 10] = [0.0, 0.03, 0.08, 0.13, 0.17, 0.74, 0.75, 0.76, 0.78, 1.0];
+
+/// How much of the install is done: `part` of step `at`, of a hundred.
+fn behind(at: u8, part: u8) -> f32 {
+    let n = usize::from(at).clamp(1, BEGINS.len() - 1);
+    BEGINS[n - 1] + (BEGINS[n] - BEGINS[n - 1]) * f32::from(part.min(100)) / 100.0
+}
 
 /// An account's name made from a person's: "Ada Lovelace" is "ada".
 fn suggested(full: &str) -> String {
@@ -222,10 +233,10 @@ impl App {
 
     fn hear(&mut self, n: News) {
         match n {
-            News::At(State::Step(n, of, words)) => {
+            News::At(State::Step(n, of, part, words)) => {
                 // It reads the stick itself now.
                 self.ahead = None;
-                self.page = Page::Working(n, of, words);
+                self.page = Page::Working(n, of, part, words);
             }
             News::At(State::Done) => {
                 self.computer.look_again();
@@ -541,12 +552,12 @@ impl App {
         v
     }
 
-    fn working_page(&self, theme: &Theme, at: u8, of: u8, doing: &str) -> Vec<Element<Msg>> {
+    fn working_page(&self, theme: &Theme, at: u8, of: u8, part: u8, doing: &str) -> Vec<Element<Msg>> {
         vec![
             title("Installing Vergence"),
             words("This takes a minute or two on a fast disk, longer on a slow one."),
             self.art.view(theme).unwrap_or_else(space),
-            progress(f32::from(at.saturating_sub(1)) / f32::from(of.max(1)), false).width(Length::FILL),
+            progress(behind(at, part), false).width(Length::FILL),
             small(format!("Step {at} of {of}: {doing}")),
             space().height(Length::Fixed(10.0)),
             words(
@@ -706,7 +717,7 @@ impl Program for App {
             Page::Protection => self.protection_page(theme),
             Page::Starting => self.starting_page(theme),
             Page::Review => self.review_page(theme),
-            Page::Working(at, of, doing) => self.working_page(theme, *at, *of, doing),
+            Page::Working(at, of, part, doing) => self.working_page(theme, *at, *of, *part, doing),
             Page::Done => self.done_page(theme),
             Page::Failed(why) => self.failed_page(theme, why),
         };
@@ -842,7 +853,7 @@ impl App {
             "key" => Page::Key,
             "starting" => Page::Starting,
             "review" => Page::Review,
-            "working" => Page::Working(5, 9, "Copying the system".into()),
+            "working" => Page::Working(5, 9, 40, "Copying the system (1.9 of 4.7 GB), about 2 minutes left".into()),
             "done" => Page::Done,
             "failed" => Page::Failed("the system could not be copied: the disk is full. What was on the disk is lost, and it does not start. Installing can be tried again from the beginning.".into()),
             _ => Page::Disk,
@@ -909,6 +920,14 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_only_goes_forward() {
+        let all: Vec<f32> = (1..=9).flat_map(|at| [0, 50, 100].map(|part| behind(at, part))).collect();
+        assert!(all.is_sorted() && all[0] == 0.0 && all[26] == 1.0, "{all:?}");
+        assert!(behind(5, 100) - behind(5, 0) > 0.5, "the copying is most of it");
+        assert!(behind(0, 0) == 0.0 && behind(200, 200) == 1.0);
+    }
+
+    #[test]
     fn what_is_asked_for_and_heard() {
         let mut a = App::new(Computer::made_up("disk sda 512110190592 inside A\ntold declined\n")).shown("review");
         (a.encrypt, a.recovery) = (false, true);
@@ -921,13 +940,13 @@ mod tests {
         assert!(a.page == Page::Review && !a.asking);
         a.hear(News::Refused("the last request was declined; wait 9 s".into()));
         assert!(a.said.starts_with("The last") && a.said.ends_with("9 s. Nothing was changed."));
-        a.hear(News::At(State::Step(5, 9, "Copying".into())));
-        assert_eq!(a.page, Page::Working(5, 9, "Copying".into()));
+        a.hear(News::At(State::Step(5, 9, 40, "Copying".into())));
+        assert_eq!(a.page, Page::Working(5, 9, 40, "Copying".into()));
         a.hear(News::At(State::Failed("It is full. Lost.".into())));
         assert_eq!(a.page, Page::Failed("It is full. Lost.".into()));
         // Opened again: one that runs is shown, one that failed is over.
         let again = |s| App::new(Computer::made_up("")).found_at(s).page;
-        assert_eq!(again(Some(State::Step(2, 9, "x".into()))), Page::Working(2, 9, "x".into()));
+        assert_eq!(again(Some(State::Step(2, 9, 0, "x".into()))), Page::Working(2, 9, 0, "x".into()));
         assert_eq!(again(Some(State::Done)), Page::Done);
         assert_eq!(again(Some(State::Failed("x".into()))), Page::Disk);
     }

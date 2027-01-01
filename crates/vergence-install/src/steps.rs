@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::disk::{self, Found, OPENED, Open, Places};
 use crate::layout::{self, FINISHED, Numbers};
 use crate::plan::Plan;
+use crate::progress::{Copying, Writing};
 use crate::source::{self, IMAGE, KIND, STICK, SYSTEM};
 use crate::tools::{Job, SECOND, Tools, job};
 use crate::windows::{self, Beside, Seen};
@@ -17,8 +18,9 @@ pub const WORK: &str = "/run/vergence-install";
 /// The Wi-Fi networks, in the session and in the new system.
 const NETWORKS: &str = "etc/wpa_supplicant/wpa_supplicant.conf";
 
-/// What the person hears of it: step this of so many, in words.
-pub struct Told<'a>(pub usize, pub usize, pub &'a str);
+/// What the person hears of it: step this of so many, how much of it is done
+/// (of a hundred), in words.
+pub struct Told<'a>(pub usize, pub usize, pub u8, pub &'a str);
 
 pub struct Secrets<'a> {
     /// The account's.
@@ -118,7 +120,7 @@ impl<'a> Install<'a> {
 
     fn step(&mut self, n: usize, words: &str) {
         self.tools.note(&format!("== {n}/{STEPS} {words}"));
-        (self.tell)(Told(n, STEPS, words));
+        (self.tell)(Told(n, STEPS, 0, words));
     }
 
     /// The new system's folder, and a file in it.
@@ -301,8 +303,30 @@ impl<'a> Install<'a> {
             let args = args.chain([to.to_string_lossy().into_owned(), "--".into()]).chain(names);
             job("cp", args).inside(&from)
         });
-        self.tools.together(jobs.collect::<Vec<Job>>()).map_err(|e| format!("the system could not be copied: {e}"))?;
-        self.tools.run(job("sync", ["-f", &to.to_string_lossy()])).map(drop)
+        let jobs: Vec<Job> = jobs.collect();
+        // Not knowing how much there is, is no reason to stop.
+        let args = ["-B1", "--output=used,iused"].map(String::from).into_iter();
+        let size = self.tools.run(job("df", args.chain([from.to_string_lossy().into_owned()]))).unwrap_or_default();
+        let mut copying = Copying::new(&size);
+        let tell = &mut self.tell;
+        let mut look = |numbers: &[u32]| {
+            if let Some((part, words)) = copying.look(numbers) {
+                tell(Told(5, STEPS, part, &words));
+            }
+        };
+        let copied = self.tools.watched(jobs, Some(&mut look));
+        self.tools.note(&copying.said());
+        copied.map_err(|e| format!("the system could not be copied: {e}"))?;
+        // What is copied may be in memory still, most of it on a computer with
+        // much memory and a slow disk.
+        let writing = Writing::new();
+        let tell = &mut self.tell;
+        let mut look = |_: &[u32]| {
+            let (part, words) = writing.look();
+            tell(Told(5, STEPS, part, &words));
+        };
+        look(&[]);
+        self.tools.watched(vec![job("sync", ["-f", &to.to_string_lossy()])], Some(&mut look)).map(drop)
     }
 
     fn undo_live(&mut self) -> Result<(), String> {
@@ -614,7 +638,7 @@ mod tests {
         let log = Kept::default();
         let told = std::cell::RefCell::new(Vec::new());
         let tell = Box::new(|t: Told| {
-            told.borrow_mut().push(format!("{}/{} {}", t.0, t.1, t.2));
+            told.borrow_mut().push(format!("{}/{} {}", t.0, t.1, t.3));
         });
         let disk: &[u8] = if plan.encrypt { b"disk-secret" } else { b"" };
         let recovery: &[u8] = if plan.recovery { KEY } else { b"" };

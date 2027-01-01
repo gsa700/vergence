@@ -117,8 +117,8 @@ fn one_line(s: &str) -> String {
 /// How far an install is, a line of the engine's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// Step this of so many, in words.
-    Step(u8, u8, String),
+    /// Step this of so many, how much of it is done (of a hundred), in words.
+    Step(u8, u8, u8, String),
     Done,
     /// Why, and what became of the disk.
     Failed(String),
@@ -131,8 +131,10 @@ impl State {
             Some(("failed", why)) => Some(State::Failed(why.into())),
             Some(("step", rest)) => {
                 let mut w = rest.splitn(3, ' ');
-                let (n, of, words) = (w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next()?);
-                (1..=of).contains(&n).then(|| State::Step(n, of, words.into()))
+                let (n, of, words) = (w.next()?, w.next()?.parse().ok()?, w.next()?);
+                let (n, part) = n.split_once('+').unwrap_or((n, "0"));
+                let (n, part) = (n.parse().ok()?, part.parse().ok()?);
+                ((1..=of).contains(&n) && part <= 100).then(|| State::Step(n, of, part, words.into()))
             }
             _ => None,
         }
@@ -140,7 +142,8 @@ impl State {
 
     pub fn line(&self) -> String {
         match self {
-            State::Step(n, of, words) => format!("step {n} {of} {words}"),
+            State::Step(n, of, 0, words) => format!("step {n} {of} {words}"),
+            State::Step(n, of, part, words) => format!("step {n}+{part} {of} {words}"),
             State::Done => "done".into(),
             State::Failed(why) => format!("failed {why}"),
         }
@@ -283,10 +286,21 @@ mod tests {
 
     #[test]
     fn how_far_it_is() {
-        for s in [State::Step(5, 9, "Copying the system".into()), State::Done, State::Failed("It is full.".into())] {
+        let copying = |part| State::Step(5, 9, part, "Copying the system".into());
+        for s in [copying(0), copying(40), copying(100), State::Done, State::Failed("It is full.".into())] {
             assert_eq!(State::parse(&s.line()), Some(s));
         }
-        for bad in ["", "step 0 9 x", "step 10 9 x", "step 1 9", "done it", "recovery 1", "failed"] {
+        for bad in [
+            "",
+            "step 0 9 x",
+            "step 10 9 x",
+            "step 1 9",
+            "step 5+101 9 x",
+            "step 5+ 9 x",
+            "done it",
+            "recovery 1",
+            "failed",
+        ] {
             assert_eq!(State::parse(bad), None, "{bad}");
         }
     }

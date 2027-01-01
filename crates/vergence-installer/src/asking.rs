@@ -48,9 +48,9 @@ impl Line {
         let line = self.clone();
         self.thread(move || {
             let mut begun = false;
-            let ended = elevate::install(&plan, |step, of, words| {
+            let ended = elevate::install(&plan, |step, of, part, words| {
                 begun = true;
-                line.say(News::At(State::Step(step, of, words)));
+                line.say(News::At(State::Step(step, of, part, words)));
             });
             let news = ended.map_or_else(|why| after(why, begun, State::now()), |_| News::At(State::Done));
             let goes_on = matches!(news, News::At(State::Step(..)));
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn how_it_ended() {
-        let step = || Some(State::Step(5, 9, "Copying".into()));
+        let step = || Some(State::Step(5, 9, 40, "Copying".into()));
         assert_eq!(after(DECLINED.into(), false, None), News::Declined);
         assert_eq!(after("wait 9 s".into(), false, None), News::Refused("wait 9 s".into()));
         assert_eq!(

@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// One run of one tool.
 pub struct Job<'a> {
@@ -67,6 +67,9 @@ unsafe extern "C" {
     fn fcntl(fd: i32, what: i32, ...) -> i32;
 }
 
+/// Looks at processes, by their numbers, while they run.
+pub type Look<'a> = &'a mut dyn FnMut(&[u32]);
+
 /// Runs tools, or only says what it would run.
 pub struct Tools {
     log: Box<dyn Write>,
@@ -95,6 +98,12 @@ impl Tools {
 
     /// Runs them at the same time and waits for all. The first that failed is the error.
     pub fn together(&mut self, jobs: Vec<Job>) -> Result<Vec<String>, String> {
+        self.watched(jobs, None)
+    }
+
+    /// As [`Tools::together`]; twice a second `look` is given the numbers of
+    /// the processes begun, some of which may have ended.
+    pub fn watched(&mut self, jobs: Vec<Job>, look: Option<Look>) -> Result<Vec<String>, String> {
         for j in &jobs {
             self.note(&format!("$ {}", j.said()));
         }
@@ -114,6 +123,7 @@ impl Tools {
                 }
             }
         }
+        let numbers: Vec<u32> = running.iter().map(|(_, c)| c.id()).collect();
         let ended: Vec<_> = std::thread::scope(|s| {
             let all: Vec<_> = running
                 .into_iter()
@@ -128,6 +138,16 @@ impl Tools {
                     })
                 })
                 .collect();
+            if let Some(look) = look {
+                let mut looked = Instant::now();
+                while all.iter().any(|t| !t.is_finished()) {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if looked.elapsed() >= Duration::from_millis(500) {
+                        looked = Instant::now();
+                        look(&numbers);
+                    }
+                }
+            }
             all.into_iter().filter_map(|t| t.join().ok()).collect()
         });
         let mut said = Vec::new();

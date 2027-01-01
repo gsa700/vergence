@@ -41,7 +41,7 @@
 //! An install from a live session (install.rs), which goes on when the program
 //! does not:
 //!
-//!   vdm -> program  At { step, of, words }             how far it is, in steps
+//!   vdm -> program  At { step, of, part, words }       how far it is, in steps
 //!
 //! To the server meanwhile:
 //!
@@ -183,6 +183,8 @@ pub enum FromVdm {
     At {
         step: u8,
         of: u8,
+        /// How much of this step is behind it, of a hundred.
+        part: u8,
         words: String,
     },
 }
@@ -539,7 +541,7 @@ pub fn send_from_vdm(w: &mut impl Write, m: &FromVdm) -> io::Result<()> {
             header(w, kind::SSHD, 1)?;
             w.write_all(&[u8::from(*yes)])?;
         }
-        FromVdm::At { step, of, words } => text(w, kind::AT, &[*step, *of], words)?,
+        FromVdm::At { step, of, part, words } => text(w, kind::AT, &[*step, *of, *part], words)?,
         FromVdm::Ask { id, what, who, pages } => {
             let (what, who) = (clean(what), clean(who));
             header(w, if *pages { kind::ASK_IN_PAGES } else { kind::ASK }, 18 + what.len() + who.len())?;
@@ -593,7 +595,9 @@ pub fn read_from_vdm(r: &mut impl Read) -> Result<FromVdm, ProtoError> {
             done: done.iter().fold(0, |n, x| n << 8 | u64::from(*x)),
         }),
         (kind::SSHD, [yes @ (0 | 1)]) => Ok(FromVdm::Sshd(*yes == 1)),
-        (kind::AT, [step, of, rest @ ..]) => Ok(FromVdm::At { step: *step, of: *of, words: text(rest)? }),
+        (kind::AT, [step, of, part, rest @ ..]) => {
+            Ok(FromVdm::At { step: *step, of: *of, part: *part, words: text(rest)? })
+        }
         (kind::ASK | kind::ASK_IN_PAGES, b) if b.len() >= 18 => {
             let id = u128::from_be_bytes(b[..16].try_into().map_err(|_| ProtoError::Bad("ask"))?);
             let n = u16::from_be_bytes([b[16], b[17]]) as usize;
@@ -690,7 +694,7 @@ mod tests {
                 pages: false,
             },
             FromVdm::Ask { id: 1, what: "Install".into(), who: "Install Vergence".into(), pages: true },
-            FromVdm::At { step: 5, of: 9, words: "Copying the system".into() },
+            FromVdm::At { step: 5, of: 9, part: 40, words: "Copying the system".into() },
             FromVdm::Withdrawn(u128::MAX - 7),
             FromVdm::PowerKey,
             FromVdm::Sshd(true),
