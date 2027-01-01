@@ -410,6 +410,24 @@ impl Report {
     }
 }
 
+/// That an account is open, for as long as this is there. Let go by name and
+/// not only by closing it: a program started meanwhile, by another thread,
+/// holds a copy of the open file for a moment, and the lock with it.
+struct Lock(std::fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl std::ops::Deref for Lock {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
 /// An account's mail on this computer, open for writing.
 pub struct Store {
     dir: PathBuf,
@@ -418,7 +436,7 @@ pub struct Store {
     /// Held for as long as this is: one Store writes an account. Being
     /// open since before any message was written, it is also what a batch
     /// is flushed through (files.rs, sync_all_of, says why that matters).
-    lock: std::fs::File,
+    lock: Lock,
 }
 
 /// From this many messages on, a batch is flushed by one flush of the whole
@@ -472,7 +490,7 @@ impl Store {
         }
         let mut db = Db::open(&dir.join("account.db"))?;
         schema::bring_up_to_date(&mut db)?;
-        let store = Store { dir: dir.to_path_buf(), db, reader, lock };
+        let store = Store { dir: dir.to_path_buf(), db, reader, lock: Lock(lock) };
         // Under the lock: no arrival of another Store can be among them.
         store.clear_staging()?;
         Ok(store)
