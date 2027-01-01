@@ -8,7 +8,8 @@ for each case at a time. No real disk is ever named to QEMU.
 
 In each case the live session starts from a virtual stick, the engine is asked
 for things it must refuse, and then installs. The disk is started without the
-stick, its password typed where it is encrypted, and the new system looked over
+stick, its password typed where it is encrypted (wrong first, and the recovery key
+in its place the second time), and the new system looked over
 (install-inside.sh); then once more, with the start-up image made again as a new
 kernel does. --engine tries a vergence-install that is not the image's own.
 
@@ -289,6 +290,7 @@ def in_window(m):
         m.console("anon", "voidlinux", "window")
         return m.answers(60)
     key = passwords(m)
+    m.case["key"] = key.replace("-", "")
     if key:
         m.keys("ret", "'" + key)
         m.picture("8-typed")
@@ -359,8 +361,16 @@ def start(case, image, out, files, what):
         m.german = case["keyboard"] == "de"
         if case.get("encrypt"):
             time.sleep(30 if case["kind"] == "uefi" else 25)
-            m.picture("prompt")
-            m.type(SECRET + "\n")
+            asks = live.colors(m.picture("prompt")) > 250
+            m.say("ok the start-up screen asks" if asks else "FAIL no start-up screen (prompt.png)")
+            # Not right, and then right: with the recovery key at the second start.
+            m.type("wrong\n")
+            time.sleep(6)
+            m.picture("prompt-again")
+            key = case.get("key") if what == "installed" else None
+            m.type((key or SECRET) + "\n")
+            if key:
+                m.say("note the recovery key was typed")
         # The login screen, standing still.
         live.desktop(m)
         m.picture("login")
@@ -474,6 +484,9 @@ def run(name, image, out, engine):
             m.answers(600)
             m.told("sync", 5)
         fails = list(m.fails)
+        if case.get("recovery") and "window" not in case:
+            said = (out / "install/serial.log").read_text(errors="replace").replace("\r", "").split("\n")
+            case["key"] = next(l[4:] for l in said if l.startswith("key "))
     finally:
         m.end()
     if "window" in case and "twin" in case:

@@ -219,7 +219,25 @@ pub fn set_in(root: &Path, choice: &Choice) -> Result<(), String> {
     if !kept.is_symlink() {
         text = with(&text, "KEYMAP", choice.console);
     }
-    write(&kept, text)
+    write(&kept, text)?;
+    // The start-up screen says which one it asks with (data/start-up): the
+    // next start-up image takes this along with the layout.
+    let named = root.join("usr/share/vergence/start-up/keyboards").join(picture(choice));
+    let theme = root.join(START_UP_THEME);
+    if theme.is_dir()
+        && let Ok(picture) = std::fs::read(named)
+    {
+        replace(&theme.join("yours.png"), &picture).map_err(|e| format!("{}: {e}", theme.display()))?;
+    }
+    Ok(())
+}
+
+/// The start-up screen's folder, where it is installed.
+pub const START_UP_THEME: &str = "usr/share/plymouth/themes/vergence";
+
+/// The name of a layout's picture there.
+pub fn picture(c: &Choice) -> String {
+    format!("{}{}{}.png", c.layout, if c.variant.is_empty() { "" } else { "-" }, c.variant)
 }
 
 fn names(line: &str, key: &str) -> bool {
@@ -244,6 +262,27 @@ fn with(text: &str, key: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_up_screen_names_the_layout() {
+        let root = std::env::temp_dir().join(format!("vergence-start-up-{}", std::process::id()));
+        let named = root.join("usr/share/vergence/start-up/keyboards");
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join("us-dvorak.png"), b"dvorak").unwrap();
+        let (dvorak, yours) = (offered("us", "dvorak").unwrap(), root.join(START_UP_THEME).join("yours.png"));
+        set_in(&root, dvorak).unwrap();
+        assert!(!yours.exists(), "no such screen here: nothing is made");
+        std::fs::create_dir_all(root.join(START_UP_THEME)).unwrap();
+        set_in(&root, dvorak).unwrap();
+        assert_eq!(std::fs::read(&yours).unwrap(), b"dvorak");
+        std::fs::remove_dir_all(&root).unwrap();
+        // Each layout has a picture of its own in the checkout.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/start-up/keyboards");
+        let names: std::collections::BTreeSet<_> = LAYOUTS.iter().map(picture).collect();
+        assert_eq!(names.len(), LAYOUTS.len());
+        assert!(names.iter().all(|n| here.join(n).is_file()));
+    }
 
     #[test]
     fn debians_script_names_its_keymap() {

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Vergence's logo on its app tile (Apache-2.0 OR GPL-2.0-or-later, like the project). -->
+  <defs><linearGradient id="vt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3c78"/><stop offset="1" stop-color="#14152a"/></linearGradient><radialGradient id="vg" cx="0.5" cy="0.95" r="0.6"><stop offset="0" stop-color="#8a7fd8" stop-opacity="0.6"/><stop offset="1" stop-color="#8a7fd8" stop-opacity="0"/></radialGradient></defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#vt)"/>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#vg)"/>
+  <rect x="4.5" y="4.5" width="55" height="55" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.12"/>
+  <polyline points="20,17.5 32,38 44,17.5" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="46.5" r="3.4" fill="#c9c4ff"/>
+</svg>

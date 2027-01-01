@@ -20,10 +20,13 @@ pub fn fstab(n: &Numbers) -> String {
 
 /// /etc/default/grub with what this system needs on the kernel's line.
 pub fn grub(given: &str, n: &Numbers, encrypt: bool) -> String {
-    let mut line = "loglevel=4".to_string();
-    if encrypt {
-        line += &format!(" rd.luks.uuid={}", n.luks);
-    }
+    // The start-up screen is there to ask for the disk's password. Without one
+    // to ask for, a start is as it is on any Void.
+    let line = if encrypt {
+        format!("loglevel=3 quiet splash rd.luks.uuid={}", n.luks)
+    } else {
+        "loglevel=4 plymouth.enable=0".to_string()
+    };
     let ours = [
         ("GRUB_DISTRIBUTOR", "Vergence"),
         ("GRUB_CMDLINE_LINUX_DEFAULT", line.as_str()),
@@ -116,7 +119,9 @@ mod tests {
         let t = grub(given, &numbers(), true);
         assert_eq!(t.matches("GRUB_CMDLINE_LINUX_DEFAULT").count(), 1);
         assert!(t.contains("rd.luks.uuid=") && t.contains("GRUB_DISTRIBUTOR=\"Vergence\"") && t.contains("#GRUB_X=1"));
-        assert!(!grub(given, &numbers(), false).contains("luks"));
+        assert!(t.contains(" splash "));
+        let t = grub(given, &numbers(), false);
+        assert!(!t.contains("luks") && !t.contains("splash") && t.contains("plymouth.enable=0"));
     }
 
     #[test]

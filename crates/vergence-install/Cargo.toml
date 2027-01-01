@@ -13,3 +13,8 @@ vergence-diskfmt.workspace = true
 vergence-dm.workspace = true
 # The time zones.
 vergence-types.workspace = true
+
+[dev-dependencies]
+# The pictures of the start-up screen (examples/start_up_pictures.rs).
+vergence-decode.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }

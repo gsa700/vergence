@@ -168,6 +168,8 @@ if [ -n "$uninstall" ]; then
     fi
     rm -f "$fonts"/InterVariable*.ttf "$fonts"/JetBrainsMono-Variable*.ttf "$fonts"/Liberation*.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono-OFL.txt "$fonts"/Liberation-OFL.txt
     rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$previews" "$syntax"
+    rm -rf "$destdir$prefix/share/plymouth/themes/vergence" "$destdir$prefix/share/vergence/start-up"
+    rmdir "$destdir$prefix/share/plymouth/themes" "$destdir$prefix/share/plymouth" 2>/dev/null || true
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
     rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc" "$destdir$prefix/share/vergence/version"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
@@ -298,6 +300,13 @@ for d in "$root"/data/wallpaper-previews/*/; do
 done
 # The zsh setup (data/shell/zshrc), loaded by one line in a person's ~/.zshrc,
 # and the bash one (data/shell/bashrc) for their ~/.bashrc.
+# The start-up screen's theme, and each keyboard layout's name for it. It does
+# nothing until Plymouth is installed and told to use it.
+theme=$destdir$prefix/share/plymouth/themes/vergence
+startup=$destdir$prefix/share/vergence/start-up
+mkdir -p "$theme" "$startup/keyboards"
+install -m 644 "$root"/data/start-up/plymouth/*.png "$root"/data/start-up/plymouth/vergence.plymouth "$root"/data/start-up/plymouth/vergence.script "$theme/"
+install -m 644 "$root"/data/start-up/keyboards/*.png "$startup/keyboards/"
 install -m 644 "$root/data/shell/zshrc" "$destdir$prefix/share/vergence/zshrc"
 install -m 644 "$root/data/shell/bashrc" "$destdir$prefix/share/vergence/bashrc"
 # Every app on the machine may use them (GTK, Qt, Firefox find fonts through

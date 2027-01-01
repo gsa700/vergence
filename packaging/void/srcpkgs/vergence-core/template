@@ -97,6 +97,7 @@ do_install() {
 		vinstall "${FILESDIR}/pam.d/${f}" 644 etc/pam.d
 	done
 	vsv vdm
+	vinstall data/start-up/plymouth/handover.sh 644 etc/runit/core-services 95-vergence-start-up.sh
 	vinstall "${FILESDIR}/50-vdm" 755 etc/zzz.d/suspend
 	vinstall "${FILESDIR}/vergence-setup.sh" 644 etc/profile.d
 	vinstall tools/linux/50-vergence-drives.rules 644 usr/share/polkit-1/rules.d

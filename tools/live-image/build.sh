@@ -86,7 +86,7 @@ version=${version%_*}
 
 # ---- laid over the image ----
 rm -rf "$inc"
-mkdir -p "$inc"/etc/{skel/Desktop,vergence,xbps.d,alsa/conf.d,wpa_supplicant,dracut.conf.d} "$inc/var/lib/vdm"
+mkdir -p "$inc"/etc/{skel/Desktop,vergence,xbps.d,alsa/conf.d,wpa_supplicant,dracut.conf.d,plymouth} "$inc/var/lib/vdm"
 chmod 700 "$inc/var/lib/vdm"
 : > "$inc/var/lib/vdm/login-screen"
 echo anon > "$inc/var/lib/vdm/autologin"
@@ -105,6 +105,9 @@ echo "kind=$kind" > "$inc/etc/vergence/live-image"
 # void-mklive's names its own installer, and a sudo that asks for nothing.
 printf 'Vergence, running from a USB stick, on Void Linux.\nAccount anon, password voidlinux.\n\n' > "$inc/etc/issue"
 cp "$here/start-up.conf" "$inc/etc/dracut.conf.d/10-vergence.conf"
+# The start-up screen, for the systems installed from here. The live session has
+# no password to ask for, and starts without it (plymouth.enable=0 below).
+printf '[Daemon]\nTheme=vergence\nShowDelay=0\n' > "$inc/etc/plymouth/plymouthd.conf"
 cp "$here/about.txt" "$inc/etc/skel/Desktop/About This Live Session.txt"
 echo 'source /usr/share/vergence/zshrc' > "$inc/etc/skel/.zshrc"
 # As vergence-setup does on an installed system.
@@ -128,13 +131,13 @@ if [ -n "$lab" ]; then
 fi
 
 # The installer's tools: it fetches nothing. grub brings the old BIOS way.
-installer="cryptsetup grub grub-x86_64-efi efibootmgr btrfs-progs dosfstools e2fsprogs"
+installer="cryptsetup grub grub-x86_64-efi efibootmgr btrfs-progs dosfstools e2fsprogs plymouth"
 
 cd "$mk"
 # The repository named last is asked first.
 ./mklive.sh -a x86_64 -r "$VOID" -r "$OURS" ${packages:+-r "$packages"} -c "$work/cache" -H "$work/cache" \
     -p "vergence wpa_supplicant dhcpcd chrony $installer" -S "$services" -I "$inc" -x "$here/postsetup.sh" \
-    -C "live.shell=/bin/zsh" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
+    -C "live.shell=/bin/zsh plymouth.enable=0" -T "Vergence $version live, on Void Linux" -o "$work/out/$name.iso"
 
 cd "$work/out"
 size=$(stat -c %s "$name.iso")

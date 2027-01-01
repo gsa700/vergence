@@ -415,6 +415,11 @@ impl<'a> Install<'a> {
             let mut f = std::fs::OpenOptions::new().append(true).open(self.new_system(&file)).map_err(failed)?;
             let mut more = vec![0; early::gap(f.metadata().map_err(failed)?.len())];
             more.extend(early::archive("etc", "etc/vconsole.conf", &layout));
+            // Its name, for the start-up screen.
+            let theme = vergence_dm::keyboard::START_UP_THEME;
+            if let Ok(name) = std::fs::read(self.new_system(theme).join("yours.png")) {
+                more.extend(early::archive(theme, &format!("{theme}/yours.png"), &name));
+            }
             f.write_all(&more).and_then(|()| f.sync_all()).map_err(failed)?;
         }
         Ok(())

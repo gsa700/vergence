@@ -170,6 +170,8 @@ if [ "$1" = install ]; then
     [ $code = 0 ] && ok "installed in $(($(date +%s) - start)) s" || bad "the install ended with $code"
     [ "$(wc -l < /proc/self/mountinfo)" = "$umount_before" ] && ok "nothing stays mounted" || bad "something stays mounted"
     left_behind
+    # For the test alone, which types it at a start of the disk.
+    [ -z "$key" ] || echo "key $key"
     [ -z "$other" ] || { [ "$(sha256sum < "/dev/$other")" = "$before" ] && ok "the disk beside it is untouched" || bad "the disk beside it was changed"; }
     if [ -n "$windows" ]; then
         efibootmgr | cut -c1-70 | sed 's/^/note /'
@@ -200,6 +202,13 @@ for m in / /home /var/log /var/cache /.snapshots /boot /boot/efi; do
     findmnt -rno TARGET "$m" > /dev/null && ok "mounted: $m" || bad "not mounted: $m"
 done
 [ "$encrypt" = no ] || { lsblk -rno TYPE "$(findmnt -rno SOURCE / | sed 's/\[.*//')" | grep -q crypt && ok "encrypted" || bad "not encrypted"; }
+if [ "$encrypt" = yes ]; then
+    grep -q ' splash ' /proc/cmdline && ok "with the start-up screen" || bad "no start-up screen: $(cat /proc/cmdline)"
+    [ -s /usr/share/plymouth/themes/vergence/yours.png ] && ok "which names the keyboard layout" || bad "the keyboard layout has no name there"
+else
+    grep -q 'plymouth.enable=0' /proc/cmdline && ok "without the start-up screen" || bad "a start-up screen with nothing to ask"
+fi
+pgrep plymouthd > /dev/null && bad "the start-up screen holds the display still" || ok "the start-up screen is over"
 id ada | grep -q wheel && ok "an administrator" || bad "not an administrator: $(id ada)"
 id anon > /dev/null 2>&1 && bad "the live account is there" || ok "no live account"
 is "root's password" "$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)" "!"
