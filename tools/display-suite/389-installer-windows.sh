@@ -7,6 +7,7 @@ scenario() {
     has() { vctl tree | grep -qF -- "$1"; }
     node() { vctl tree | grep -F "$1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
     press() { vctl act "$w" "$(node "$1")" press >/dev/null; }
+    ticked() { vctl tree | grep -F "Show Windows in Vergence's menu" | grep -q '"on"'; }
     closed() { ! win_up vergence-installer; }
     opens() { # what is pressed first, what of Windows is where, the first page
         printf 'disk sda,00AB12 1000204886016 inside Example SSD 500 | a Windows volume\ndisk sdb,77CD34 1000204886016 inside Example SSD 900\n%b' "$2" > "$OUT/computer.txt"
@@ -28,9 +29,14 @@ scenario() {
     on 'Should the disk be encrypted?'
     on 'Windows and Vergence side by side'
     check "$(yes_if "has '4 of 5' && has 'The Windows disk is not written to'")" "Windows stays: a page about starting the two"
-    check "$(yes_if "! has 'BitLocker'")" "no word of BitLocker where there is none"
+    check "$(yes_if "! has 'will ask for its recovery key' && has 'a Windows locked with BitLocker asks'")" "no BitLocker seen: what the menu would mean with it"
+    check "$(yes_if "has \"Show Windows in Vergence's menu\" && ! ticked")" "Windows in the menu is not ticked"
     picture "Install Vergence" starting >/dev/null
-    press 'Start Windows first'; sleep 0.3
+    on 'Ready to install'
+    check "$(yes_if "has 'Stays, on its own disk' && ! has \"Vergence's menu\"")" "and Windows is not in the menu unasked"
+    press 'button "Back"'; wait_for 5 has '4 of 5'
+    press 'Start Windows first'; press "Show Windows in Vergence's menu"; sleep 0.3
+    check "$(yes_if ticked)" "until it is pressed"
     on 'Ready to install'
     check "$(yes_if "has \"Starts first, and is in Vergence's menu\"")" "what was chosen is said again"
     picture "Install Vergence" review >/dev/null
@@ -46,8 +52,10 @@ scenario() {
     on 'Who will use it?'; named
     on 'Should the disk be encrypted?'
     on 'Windows and Vergence side by side'
+    check "$(yes_if "has 'Windows will ask for its recovery key'")" "BitLocker: what the menu means is said"
+    picture "Install Vergence" starting-bitlocker >/dev/null
     on 'Ready to install'
-    check "$(yes_if "has 'Stays, on its own disk' && ! has \"Vergence's menu\"")" "and Windows is not in the menu unasked"
+    check "$(yes_if "has 'Stays, on its own disk' && ! has \"Vergence's menu\"")" "nor is it with BitLocker"
     shut
 
     opens 'Example SSD 500' 'windows sda\n'

@@ -80,8 +80,10 @@ struct App {
     host_own: bool,
     encrypt: bool,
     recovery: bool,
-    /// Windows in our menu; none said: so unless BitLocker minds.
-    windows_menu: Option<bool>,
+    /// Windows in our menu: only where it is asked for. BitLocker asks for its
+    /// key when Windows is started from there, and may be on where we do not
+    /// see it, or be turned on later.
+    windows_menu: bool,
     windows_first: bool,
     /// BitLocker's key is at hand, or not needed: the person says so.
     have_key: bool,
@@ -118,7 +120,7 @@ impl App {
         let mut app = App {
             encrypt: computer.laptop,
             recovery: true,
-            windows_menu: None,
+            windows_menu: false,
             windows_first: false,
             have_key: false,
             art: Art::new(),
@@ -284,8 +286,7 @@ impl App {
     }
 
     fn in_menu(&self) -> bool {
-        let b = self.beside();
-        !b.starts.is_empty() && self.windows_menu.unwrap_or(!b.bitlocker)
+        self.windows_menu && !self.beside().starts.is_empty()
     }
 
     /// The pages a person goes through, and may go back in.
@@ -468,11 +469,11 @@ impl App {
                 rows.push(rule());
             }
             rows.push(checkbox(self.in_menu(), "Show Windows in Vergence's menu").on_press(Msg::WindowsMenu));
-            if b.bitlocker {
-                rows.push(indented(
-                    "Started from there, Windows may ask for its recovery key. Without this, start it from the computer's own list.",
-                ));
-            }
+            rows.push(indented(if b.bitlocker {
+                "Started from there, Windows will ask for its recovery key. Without this, start it from the computer's own list."
+            } else {
+                "Started from there, a Windows locked with BitLocker asks for its recovery key. Without this, start it from the computer's own list."
+            }));
         }
         if rows.is_empty() {
             rows.push(words("This Windows starts in an older way, which Vergence's menu does not do."));
@@ -721,7 +722,7 @@ impl Program for App {
             Msg::Encrypt => self.encrypt = !self.encrypt,
             Msg::Recovery => self.recovery = !self.recovery,
             Msg::HaveKey => self.have_key = !self.have_key,
-            Msg::WindowsMenu => self.windows_menu = Some(!self.in_menu()),
+            Msg::WindowsMenu => self.windows_menu = !self.windows_menu,
             Msg::WindowsFirst(first) => self.windows_first = first,
             Msg::Next if self.page == Page::Review => self.install(),
             Msg::Next => self.turn(1),
@@ -917,14 +918,15 @@ mod tests {
         let mut a = of("windows sda", 1);
         assert_eq!(a.asking_pages().len(), 5);
         let p = a.plan().unwrap();
-        assert!(p.windows_menu && !p.windows_first);
-        (a.windows_menu, a.windows_first) = (Some(false), true);
+        assert!(!p.windows_menu && !p.windows_first, "in the menu only when asked for");
+        (a.windows_menu, a.windows_first) = (true, true);
         let p = a.plan().unwrap();
-        assert!(!p.windows_menu && p.windows_first);
+        assert!(p.windows_menu && p.windows_first);
         // Its own disk is chosen: there is none any more.
-        let gone = of("windows sda", 0);
+        let mut gone = of("windows sda", 0);
+        gone.windows_menu = true;
         assert!(gone.asking_pages().len() == 4 && !gone.beside().breaks && !gone.plan().unwrap().windows_menu);
-        // BitLocker: not in the menu unless it is asked for, and its key comes first.
+        // BitLocker: its key comes first.
         assert!(!of("windows sda bitlocker", 1).plan().unwrap().windows_menu);
         let mut locked = App::new(Computer::made_up(&format!("{disks}windows sda bitlocker")));
         assert!(locked.page == Page::Key && locked.wrong().is_some());
