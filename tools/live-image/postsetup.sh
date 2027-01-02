@@ -46,6 +46,31 @@ EOF
 mkdir -p "$root/etc/sysctl.d"
 printf 'vm.swappiness=100\nvm.page-cluster=0\n' > "$root/etc/sysctl.d/60-compressed-memory.conf"
 
+# What the kernel leaves open for old networks, and nothing here needs: another
+# computer changing where traffic goes, and answers by a way they cannot come
+# (loosely: with two networks at once they may). And in /tmp, nobody is led to
+# write into a file or a pipe somebody else put there.
+cat > "$root/etc/sysctl.d/50-vergence.conf" <<'EOF'
+net.ipv4.conf.all.accept_redirects=0
+net.ipv4.conf.default.accept_redirects=0
+net.ipv6.conf.all.accept_redirects=0
+net.ipv6.conf.default.accept_redirects=0
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.conf.default.send_redirects=0
+net.ipv4.conf.default.accept_source_route=0
+net.ipv4.conf.all.rp_filter=2
+net.ipv4.conf.default.rp_filter=2
+fs.protected_fifos=2
+fs.protected_regular=2
+net.core.bpf_jit_harden=2
+EOF
+# Protocols hardly anyone uses, which any program could have loaded, with a
+# history of faults that gave it the whole computer.
+mkdir -p "$root/etc/modprobe.d"
+for m in dccp sctp rds tipc rxrpc; do
+    echo "install $m /bin/false"
+done > "$root/etc/modprobe.d/50-vergence.conf"
+
 # Wi-Fi's service runs on every computer, with a card or not, so that one plugged
 # in later works at once. Void's takes the wired interfaces too, which it can do
 # nothing with but say so at each start: kept to the names Wi-Fi cards have.

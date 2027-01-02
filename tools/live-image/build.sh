@@ -24,7 +24,7 @@ umask 022
 # void-mklive at one commit: a rebuild uses the same tool, and the two
 # changes made to it below find what they expect.
 MKLIVE=https://github.com/void-linux/void-mklive
-MKLIVE_COMMIT=92e580a
+MKLIVE_COMMIT=92e580a90a5e806649f95b772650f03a598c9f35
 VOID=https://repo-default.voidlinux.org/current
 OURS=https://gsa700.github.io/vergence-repo/current
 KEY=20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02.plist
@@ -48,6 +48,10 @@ while [ $# -gt 0 ]; do
 done
 work=${1:-/var/tmp/vergence-live-image}
 [ "$(id -u)" = 0 ] || { echo "build.sh: run it as root" >&2; exit 1; }
+# Root runs what is in it: nobody else may have made it, or may write in it.
+mkdir -p "$work"
+[ ! -L "$work" ] && [ "$(stat -c %u "$work")" = 0 ] && [ -z "$(find "$work" -maxdepth 0 -perm /022)" ] \
+    || { echo "build.sh: $work is not root's alone: remove it, or name another" >&2; exit 1; }
 mkdir -p "$work/out" "$work/cache"
 work=$(cd "$work" && pwd)
 mk=$work/void-mklive
@@ -66,7 +70,8 @@ grep -q 'wheel,_seatd ' "$adduser" && grep -q 'echo vergence-live ' "$adduser" \
     || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
 # It also lets the live account's programs do anything as root, unasked: with
 # an installer in the image, that is erasing a disk. sudo asks for the password
-# in the note on the desktop, and polkit goes by its own rules.
+# in the note on the desktop, and polkit goes by its own rules. That holds off an
+# accident, no more: the password is public, and a program can type it too.
 sed -i -e 's/NOPASSWD: ALL/ALL/' -e 's/return polkit.Result.YES;/return polkit.Result.NOT_HANDLED;/' "$adduser"
 grep -q 'ALL=(ALL:ALL) ALL"' "$adduser" && grep -q 'Result.NOT_HANDLED' "$adduser" && ! grep -qE 'NOPASSWD|Result.YES' "$adduser" \
     || { echo "build.sh: void-mklive's adduser.sh is not as expected" >&2; exit 1; }
@@ -76,6 +81,25 @@ printf '\nchroot ${NEWROOT} dbus-uuidgen --ensure=/var/lib/dbus/machine-id\n' >>
 # The installer reads the whole image once and compares, before it erases anything.
 sed -i 's|^    chmod 444 "$IMAGEDIR/LiveOS/squashfs.img"$|&\n    (cd "$IMAGEDIR/LiveOS" \&\& sha256sum squashfs.img > squashfs.img.sha256) \|\| die "No checksum"|' "$mk/mklive.sh"
 grep -q 'squashfs.img.sha256' "$mk/mklive.sh" || { echo "build.sh: void-mklive's mklive.sh is not as expected" >&2; exit 1; }
+
+# The stick is found by its label as the session starts. void-mklive's is on every
+# Void stick: this one is this image's alone.
+label=VERGENCE_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n' | tr a-f A-F)
+sed -i "s/VOID_LIVE/$label/g" "$mk/mklive.sh" "$mk/isolinux/isolinux.cfg.in"
+[ "$(grep -c "CDLABEL=$label " "$mk/mklive.sh")" = 1 ] && grep -q -- "-volid $label\$" "$mk/mklive.sh" \
+    && [ "$(grep -c "CDLABEL=$label " "$mk/isolinux/isolinux.cfg.in")" = 6 ] \
+    || { echo "build.sh: void-mklive's label is not where it was" >&2; exit 1; }
+# And where two disks have it all the same, the person is asked.
+cp "$here/one-stick.sh" "$mk/dracut/vmklive/one-stick.sh"
+sed -i 's|^    \[ -f "$moddir/adduser.sh" \].*|    inst_multiple blkid readlink sort tr wc sleep\n    inst_hook pre-pivot 00 "$moddir/one-stick.sh"\n&|' \
+    "$mk/dracut/vmklive/module-setup.sh"
+grep -q 'pre-pivot 00 "$moddir/one-stick.sh"' "$mk/dracut/vmklive/module-setup.sh" \
+    || { echo "build.sh: void-mklive's module-setup.sh is not as expected" >&2; exit 1; }
+# GRUB looks on the disk it was started from before it looks on all of them.
+cp "$here/find-stick.cfg" "$mk/grub/find-stick.cfg"
+sed -i -e "/^search --file .*voidlive/{r $mk/grub/find-stick.cfg" -e 'd}' "$mk/grub/grub.cfg"
+grep -q '^regexp --set=1:voidlive' "$mk/grub/grub.cfg" && grep -q '^source ' "$mk/grub/grub.cfg" \
+    || { echo "build.sh: void-mklive's grub.cfg is not as expected" >&2; exit 1; }
 
 # -M asks the server: this computer may never have used the repository, or
 # have an older list of it.
