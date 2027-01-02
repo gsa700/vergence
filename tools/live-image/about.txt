@@ -7,6 +7,10 @@ open them yourself.
 To put Vergence on a disk of this computer, open Install Vergence on the
 desktop. That erases the disk, and asks you first.
 
+Once it is installed, keep it up to date. In Terminal:
+
+    sudo xbps-install -Su
+
 If you are asked for a password:
 
     account    anon
