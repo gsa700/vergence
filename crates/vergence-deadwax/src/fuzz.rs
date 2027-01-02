@@ -1,4 +1,4 @@
-//! Damaged input is tried here. AccurateRip files arrive over plain HTTP, and
+//! Damaged input is tried here. AccurateRip files come from the network, and
 //! a FLAC from anywhere is decoded in this process. A short `cargo test` run
 //! (overflow checks on), longer with `FUZZ_ITERS`. A failure names the input
 //! when `FUZZ_KEEP` is set.

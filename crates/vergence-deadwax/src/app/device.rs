@@ -500,15 +500,17 @@ impl TrackSource for DriveSource<'_> {
 }
 
 fn fetch_accuraterip(toc: &Toc) -> Result<Option<Vec<Block>>, ()> {
-    let url = accuraterip::AccurateRipId::of(toc).url();
-    let (status, body) = http_get(&url, None, accuraterip::MAX_BYTES as u64).map_err(|_| ())?;
+    let tls = vergence_tls::Tls::system().map(|tls| Arc::new(tls) as Arc<dyn vergence_http::Connector>).ok_or(())?;
+    let id = accuraterip::AccurateRipId::of(toc);
+    let (status, body) = http_get(&id.url(), Some(tls), accuraterip::MAX_BYTES as u64).map_err(|_| ())?;
     if status == 404 {
         return Ok(None);
     }
     if !(200..300).contains(&status) {
         return Err(());
     }
-    accuraterip::parse(&body).map(Some).map_err(|_| ())
+    let own = id.own(accuraterip::parse(&body).map_err(|_| ())?);
+    Ok((!own.is_empty()).then_some(own))
 }
 
 fn fetch_releases(toc: &Toc) -> Result<Vec<OptionDisc>, ()> {

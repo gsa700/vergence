@@ -92,10 +92,12 @@ fn accuraterip_id_names_the_file_holding_whippers_checksums() {
     let toc = log.to_toc().unwrap();
     let id = AccurateRipId::of(&toc);
     assert_eq!(id.file_name(), "dBAR-009-000df00d-00671c3d-7c098609.bin");
-    assert_eq!(id.url(), "http://www.accuraterip.com/accuraterip/d/0/0/dBAR-009-000df00d-00671c3d-7c098609.bin");
+    assert_eq!(id.url(), "https://www.accuraterip.com/accuraterip/d/0/0/dBAR-009-000df00d-00671c3d-7c098609.bin");
     let blocks = accuraterip::parse(&fixture_bytes("52nd-street.bin")).unwrap();
     assert!(!blocks.is_empty());
     assert!(blocks.iter().all(|b| (b.id1, b.id2, b.cddb) == (id.id1, id.id2, id.cddb)));
+    assert_eq!(id.own(blocks.clone()), blocks);
+    assert!(AccurateRipId { cddb: id.cddb ^ 1, ..id }.own(blocks.clone()).is_empty(), "another disc's say nothing");
     for track in log.tracks() {
         let v2 = track.v2.as_ref().unwrap();
         assert!(v2.is_match(), "track {}", track.number);

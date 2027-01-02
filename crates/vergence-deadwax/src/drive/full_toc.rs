@@ -186,6 +186,14 @@ mod tests {
     }
 
     #[test]
+    fn a_disc_longer_than_a_cd_is_a_drive_error() {
+        let longest = crate::toc::Toc::LONGEST;
+        assert!(parse(&answer(&[(1, 0, 0xA2, longest), (1, 0, 1, 0)])).is_ok());
+        let err = parse(&answer(&[(1, 0, 0xA2, longest + 1), (1, 0, 1, 0)])).unwrap_err();
+        assert!(err.to_string().contains("longer than a CD"));
+    }
+
+    #[test]
     fn a_track_before_the_lead_in_is_a_drive_error() {
         let err = parse(&answer(&[(1, 0, 0xA2, 1000), (1, 0, 1, -150)])).unwrap_err();
         assert!(err.to_string().contains("before the start"));
