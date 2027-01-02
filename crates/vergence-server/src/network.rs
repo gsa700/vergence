@@ -27,6 +27,10 @@
 // The first time Wi-Fi comes on for want of a cable while wpa_supplicant
 // knows no network, a notification says so and opens the settings app's
 // Wi-Fi page; never again (~/.local/state/vergence/network.toml, 0600).
+//
+// A Wi-Fi adapter plugged in while Wi-Fi is off (a cable is connected, or it
+// is set so) would seem to do nothing: a notification says why, once for each
+// adapter in a session. It changes nothing; it opens the Wi-Fi page.
 
 use crate::wake::InsertMarked;
 use std::path::PathBuf;
@@ -194,8 +198,55 @@ fn mark_note_shown() {
 /// How long Wi-Fi may be on without joining anything before it says what is in range.
 const UNJOINED: Duration = Duration::from_secs(20);
 
+/// A card that comes this soon after the start was there all along: some take
+/// a while to get ready.
+const SETTLING: Duration = Duration::from_secs(30);
+
+/// The Wi-Fi cards seen in this session, to know one that is plugged in.
+#[derive(Default)]
+pub struct Cards {
+    known: Vec<String>,
+    /// Here since, but not for HOLD yet: a new card can change its name at once.
+    fresh: Vec<(String, Duration)>,
+}
+
+impl Cards {
+    /// The cards there `at` this long after the start: whether one of them was
+    /// plugged in. Each is said once, so that one that comes back after a
+    /// sleep is not news.
+    pub fn plugged_in(&mut self, names: &[String], at: Duration) -> bool {
+        self.fresh.retain(|(n, _)| names.contains(n));
+        for n in names {
+            if self.known.contains(n) || self.fresh.iter().any(|(f, _)| f == n) {
+                continue;
+            }
+            if at < SETTLING {
+                self.known.push(n.clone());
+            } else {
+                self.fresh.push((n.clone(), at));
+            }
+        }
+        let (stayed, fresh) = std::mem::take(&mut self.fresh).into_iter().partition(|(_, since)| at - *since >= HOLD);
+        self.fresh = fresh;
+        let stayed: Vec<(String, Duration)> = stayed;
+        self.known.extend(stayed.iter().map(|(n, _)| n.clone()));
+        !stayed.is_empty()
+    }
+}
+
+/// Why an adapter just plugged in does nothing; None where Wi-Fi is on.
+pub fn idle_words(set: WifiSetting, cable: bool) -> Option<&'static str> {
+    match set {
+        _ if set.wants(cable) => None,
+        WifiSetting::Auto => Some("Wi-Fi is off while a network cable is connected."),
+        _ => Some("Wi-Fi is turned off in Settings."),
+    }
+}
+
 /// What the thread tells the server.
 enum Said {
+    /// An adapter was plugged in and Wi-Fi is off: why.
+    Adapter(&'static str),
     /// Wi-Fi came on for want of a cable and knows no network: say so, once.
     NoCable,
     /// Wi-Fi is on, has joined nothing, and these are in range ("Networks
@@ -240,6 +291,7 @@ fn watch(tx: Sender<Said>) {
     // chosen, per interface (vergence-net's Manual).
     let mut manual: std::collections::HashMap<String, wpa::Manual> = std::collections::HashMap::new();
     let mut bluetooth_asked: Option<(bool, Instant)> = None;
+    let (started, mut cards) = (Instant::now(), Cards::default());
     loop {
         follow_bluetooth(&mut bluetooth_asked);
         let all = ifaces::list().unwrap_or_default();
@@ -253,6 +305,12 @@ fn watch(tx: Sender<Said>) {
         let held = first || seen.is_some_and(|(_, since)| now.duration_since(since) >= HOLD);
         first = false;
         let wifi: Vec<String> = all.iter().filter(|f| f.kind == ifaces::Kind::WiFi).map(|f| f.name.clone()).collect();
+        if cards.plugged_in(&wifi, started.elapsed())
+            && let Some(why) = idle_words(setting(), cable)
+            && tx.send(Said::Adapter(why)).is_err()
+        {
+            return;
+        }
         let socks: Vec<(String, PathBuf)> = wpa::sockets().into_iter().filter(|(n, _)| wifi.contains(n)).collect();
         if held && !socks.is_empty() {
             let set = setting();
@@ -407,6 +465,7 @@ impl Server {
         }
         let (tx, rx) = channel::<Said>();
         let _ = self.loop_handle.insert_marked(rx, |event, _, state| match event {
+            Event::Msg(Said::Adapter(why)) => state.network_adapter_note(why),
             Event::Msg(Said::NoCable) => state.network_no_cable_note(),
             Event::Msg(Said::Available(words)) => state.network_available_note(words),
             _ => {}
@@ -414,6 +473,22 @@ impl Server {
         if let Err(e) = std::thread::Builder::new().name("network".into()).spawn(move || watch(tx)) {
             tracing::warn!("network: can't start the watch: {e}");
         }
+    }
+
+    fn network_adapter_note(&mut self, why: &str) {
+        let id = self.notify(
+            crate::notify::Origin::Server,
+            crate::notify::Request {
+                app: "Settings".into(),
+                replaces: 0,
+                summary: "Wi-Fi adapter connected".into(),
+                body: why.into(),
+                urgency: 1,
+                timeout_ms: -1,
+                actions: vec![("default".into(), String::new()), ("wifi".into(), "Wi-Fi Settings".into())],
+            },
+        );
+        self.network_note = Some(id);
     }
 
     fn network_no_cable_note(&mut self) {
@@ -469,6 +544,32 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adapter_plugged_in_is_told_once() {
+        let s = Duration::from_secs;
+        let (own, usb) = ("wlp2s0".to_string(), "wlx9".to_string());
+        let mut c = Cards::default();
+        assert!(!c.plugged_in(&[], s(0)));
+        assert!(!c.plugged_in(&[own.clone()], s(20)), "the computer's own, slow to get ready");
+        assert!(!c.plugged_in(&[own.clone()], s(60)));
+        assert!(!c.plugged_in(&[own.clone(), "wlan0".into()], s(62)), "not its name yet");
+        let both = [own.clone(), usb];
+        assert!(!c.plugged_in(&both, s(64)));
+        assert!(!c.plugged_in(&both, s(66)));
+        assert!(c.plugged_in(&both, s(68)));
+        assert!(!c.plugged_in(&both, s(70)));
+        assert!(!c.plugged_in(&[], s(80)), "a sleep");
+        assert!(!c.plugged_in(&both, s(90)) && !c.plugged_in(&both, s(100)));
+    }
+
+    #[test]
+    fn why_an_adapter_does_nothing() {
+        assert!(idle_words(WifiSetting::Auto, true).unwrap().contains("cable"));
+        assert!(idle_words(WifiSetting::Off, false).unwrap().contains("Settings"));
+        assert_eq!(idle_words(WifiSetting::Auto, false), None);
+        assert_eq!(idle_words(WifiSetting::On, true), None);
+    }
 
     #[test]
     fn the_words_for_what_is_in_range() {
