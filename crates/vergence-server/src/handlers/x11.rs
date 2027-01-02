@@ -277,6 +277,14 @@ impl XwmHandler for Server {
 
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(w) = self.window_for_x11(&window) {
+            if !self.may_cover_the_screen(&w) {
+                tracing::info!(
+                    "fullscreen: refused for {:?} (not the window with the keyboard)",
+                    self.window_title(&w)
+                );
+                let _ = window.set_fullscreen(false);
+                return;
+            }
             self.enter_fullscreen(&w, None);
         }
     }

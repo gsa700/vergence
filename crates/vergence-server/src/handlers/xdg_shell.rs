@@ -71,6 +71,16 @@ impl XdgShellHandler for Server {
         let found = self.space.elements().find(|w| w.toplevel() == Some(&surface)).cloned();
         let output = output.and_then(|o| smithay::output::Output::from_resource(&o));
         if let Some(w) = found {
+            // Before it is drawn: opened.rs takes it back unless the window
+            // is given the keyboard.
+            if self.placed.contains(&w) && !self.may_cover_the_screen(&w) {
+                tracing::info!(
+                    "fullscreen: refused for {:?} (not the window with the keyboard)",
+                    self.window_title(&w)
+                );
+                surface.send_configure();
+                return;
+            }
             self.enter_fullscreen(&w, output);
         } else {
             surface.send_configure();

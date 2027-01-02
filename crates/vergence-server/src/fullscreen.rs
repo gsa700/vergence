@@ -17,6 +17,22 @@ use smithay::{
 use crate::{Server, win::Win};
 
 impl Server {
+    /// Whether a Wayland or X11 window may fill the screen, over everything:
+    /// one of the program the person is in, as for a native window (native.rs).
+    /// From the background it could pass for the lock screen. By the connection,
+    /// not by the name a program gives itself.
+    pub fn may_cover_the_screen(&self, w: &Win) -> bool {
+        use smithay::reexports::wayland_server::Resource;
+        if self.fullscreen.contains_key(w) {
+            return true;
+        }
+        let Some(k) = self.keyboard_window() else { return false };
+        k == *w
+            || k.toplevel()
+                .zip(w.toplevel())
+                .is_some_and(|(a, b)| a.wl_surface().id().same_client_as(&b.wl_surface().id()))
+    }
+
     /// Make a window full screen on `output`, else the screen it is mostly on.
     pub fn enter_fullscreen(&mut self, w: &Win, output: Option<Output>) {
         let Some(geo) = self.space.element_geometry(w) else { return };

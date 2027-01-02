@@ -110,6 +110,34 @@ fn grants_path(kind: Kind2) -> Option<PathBuf> {
     Some(base.join("vergence").join(file))
 }
 
+/// Programs that run what they are given: a yes to one is a yes to every
+/// script, so they are never allowed for always.
+const RUNS_OTHERS: [&str; 30] = [
+    "python", "pypy", "perl", "ruby", "node", "nodejs", "deno", "bun", "java", "php", "lua", "luajit", "gjs", "tclsh",
+    "wish", "guile", "electron", "sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "busybox", "awk", "gawk", "mawk",
+    "wine", "bwrap",
+];
+
+/// Whether "Always allow" can mean this program and no other: one root
+/// installed (another program of the person's could change the file of any
+/// other), which is not one that runs others. Kept answers go by it too: the
+/// file they are in is the person's, and any program of theirs can write there.
+fn can_always(program: &str) -> bool {
+    let path = std::path::Path::new(program);
+    !runs_others(program) && vergence_dm::elevate::installed_by_root(path)
+}
+
+/// By the file's name, without a version ("python3.13", "lua5.4", "wine64").
+fn runs_others(program: &str) -> bool {
+    let name = program.rsplit('/').next().unwrap_or_default();
+    // The loader, asked to run a program itself.
+    if name.starts_with("ld-") || name.starts_with("ld.") {
+        return true;
+    }
+    let plain = name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
+    RUNS_OTHERS.contains(&plain)
+}
+
 fn read_grants(kind: Kind2) -> HashMap<String, String> {
     grants_path(kind).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_grants(&t)).unwrap_or_default()
 }
@@ -201,7 +229,7 @@ impl Server {
         // Read each time: Settings takes grants back in the file.
         let always = read_grants(kind);
         self.portal_shots.always = Some(always.clone());
-        if always.contains_key(&program) {
+        if always.contains_key(&program) && can_always(&program) {
             self.portal_shot_start(asked);
         } else if self.portal_shots.refused.get(&program).is_some_and(|t| t.elapsed() < COOL_DOWN)
             || self.portal_shots.asking.len() >= WAITING_MAX
@@ -363,7 +391,7 @@ impl Server {
         }
         match choice {
             1 | 2 => {
-                if choice == 2 {
+                if choice == 2 && can_always(&a.program) {
                     let mut g = read_grants(a.kind);
                     g.insert(a.program.clone(), a.name.clone());
                     write_grants(a.kind, &g);
@@ -410,10 +438,10 @@ impl Server {
         if !pressed {
             return;
         }
-        // Left to right as drawn: Don't allow, Allow once, Always allow (a
-        // remote connection has no Always).
+        // Left to right as drawn: Don't allow, Allow once, Always allow (where
+        // there is one).
         let n = match self.portal_shots.asking.front() {
-            Some(a) if a.kind == Kind2::Remote => 2,
+            Some(a) if a.kind == Kind2::Remote || !can_always(&a.program) => 2,
             Some(_) => 3,
             None => return,
         };
@@ -484,8 +512,10 @@ impl Server {
         let y = H - PAD - BUTTON_H;
         let mut local = vec![(0u8, PAD, widths[0])];
         let mut x = W - PAD;
-        // Remote: no Always; Allow once is the only yes.
-        let yeses: &[usize] = if remote { &[1] } else { &[2, 1] };
+        // No Always for Remote, or for what can_always refuses: Allow once is
+        // the only yes.
+        let once_only = remote || !can_always(&a.program);
+        let yeses: &[usize] = if once_only { &[1] } else { &[2, 1] };
         for &i in yeses {
             x -= widths[i];
             local.push((labels[i].0, x, widths[i]));
@@ -585,7 +615,7 @@ impl Server {
             );
             for &(c, bx, bw) in &local {
                 let r = vergence_scene::Rect::new(bx as f32, y as f32, bw as f32, BUTTON_H as f32);
-                let (bg, fg) = if c == 2 || (remote && c == 1) {
+                let (bg, fg) = if c == 2 || (once_only && c == 1) {
                     (
                         vergence_scene::Color::rgb(accent.r, accent.g, accent.b),
                         vergence_scene::Color::rgb(255, 255, 255),
@@ -674,5 +704,26 @@ mod tests {
         assert_eq!(g.len(), 2);
         assert_eq!(g.get("/usr/lib/firefox/firefox").map(String::as_str), Some("firefox"));
         assert_eq!(g.get("/usr/bin/obs").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn what_runs_others_is_never_always_allowed() {
+        for p in [
+            "/usr/bin/python3.13",
+            "/usr/bin/python",
+            "/usr/bin/lua5.4",
+            "/bin/dash",
+            "/usr/bin/node",
+            "/usr/bin/wine64",
+            "/usr/lib/ld-linux-x86-64.so.2",
+            "/usr/lib/electron33/electron",
+        ] {
+            assert!(runs_others(p), "{p}");
+        }
+        for p in ["/usr/bin/obs", "/usr/lib/firefox/firefox", "/usr/bin/gdbus", "/usr/bin/shotwell"] {
+            assert!(!runs_others(p), "{p}");
+        }
+        // The person's own file, and none at all.
+        assert!(!can_always(&std::env::current_exe().unwrap().display().to_string()) && !can_always(""));
     }
 }

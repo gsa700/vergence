@@ -27,13 +27,16 @@ scenario() {
     check "$(yes_if 'on "Don.t allow"')" "asked: the keyboard is on Don't allow ($(vctl portal-answer))"
     vctl key Tab >/dev/null
     check "$(yes_if 'wait_for 3 on "Allow once"')" "Tab: Allow once"
-    vctl key Right >/dev/null
-    check "$(yes_if 'wait_for 3 on "Always allow"')" "Right: Always allow"
-    shot MEM-1 always-ringed >/dev/null
+    shot MEM-1 once-ringed >/dev/null
+    # No Always for a program root did not install (portal_shot.rs).
     vctl key Tab >/dev/null
     check "$(yes_if 'wait_for 3 on "Don.t allow"')" "Tab again: round to Don't allow"
-    vctl key shift+Tab >/dev/null; vctl key Left >/dev/null
-    check "$(yes_if 'wait_for 3 on "Allow once"')" "Shift+Tab and Left go back: Allow once"
+    vctl key shift+Tab >/dev/null
+    check "$(yes_if 'wait_for 3 on "Allow once"')" "Shift+Tab goes back: Allow once"
+    vctl key Left >/dev/null
+    check "$(yes_if 'wait_for 3 on "Don.t allow"')" "and Left"
+    vctl key Right >/dev/null
+    check "$(yes_if 'wait_for 3 on "Allow once"')" "Right: Allow once"
     sleep 1.1
     vctl key Return >/dev/null
     said '^streams' "$OUT/cast1.txt"
