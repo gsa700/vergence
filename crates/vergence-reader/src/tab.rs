@@ -17,6 +17,9 @@ pub(crate) enum Loaded {
     Pdf(pdf::Pdf),
     /// A PDF that needs its password, open in its helper.
     Locked(vergence_pdf::helper::Viewer),
+    /// What came of a password: the document, its helper back (the password
+    /// was wrong), or why it cannot be shown.
+    Tried(Result<pdf::Pdf, Result<vergence_pdf::helper::Viewer, String>>),
     /// Why it cannot be shown here, and whether another app might.
     Problem {
         why: String,
@@ -271,25 +274,27 @@ impl Viewer {
     }
 
     /// Tries the typed password on a locked document; opens it if it is right.
+    /// In a worker: a document can be made to take its helper half a minute.
     pub(crate) fn unlock(&mut self) {
         let waker = self.waker.clone();
+        let out = self.shared.borrow().loaded.clone();
         let Some(t) = self.front_mut() else { return };
+        let id = t.id;
         let Content::Locked { viewer, password, wrong } = &mut t.content else { return };
-        let typed = std::mem::take(password);
         let Some(mut v) = viewer.take() else { return };
-        match v.unlock(typed.as_bytes()) {
-            Ok(true) => {
-                t.content = match pdf::start(v, waker) {
-                    Ok(d) => Content::Pdf(with_place(d, &t.path, t.kept.take().as_ref())),
-                    Err(why) => Content::Problem { why, elsewhere: false },
-                }
+        let typed = std::mem::take(password);
+        *wrong = false;
+        std::thread::spawn(move || {
+            let tried = match v.unlock(typed.as_bytes()) {
+                Ok(true) => pdf::start(v, waker.clone()).map_err(Err),
+                Ok(false) => Err(Ok(v)),
+                Err(e) => Err(Err(e.to_string())),
+            };
+            out.lock().unwrap_or_else(|e| e.into_inner()).push((id, Loaded::Tried(tried)));
+            if let Some(w) = waker {
+                w.wake();
             }
-            Ok(false) => {
-                *viewer = Some(v);
-                *wrong = true;
-            }
-            Err(e) => t.content = Content::Problem { why: e.to_string(), elsewhere: false },
-        }
+        });
     }
 
     pub(crate) fn on_tab(&mut self, event: TabEvent, window: &mut Window) {
@@ -399,7 +404,17 @@ impl Viewer {
         };
         for (id, loaded) in done {
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                // The file changed meanwhile: it is read again, and asked about again.
+                let waits = matches!(t.content, Content::Locked { viewer: None, .. });
+                if matches!(loaded, Loaded::Tried(_)) && !waits {
+                    continue;
+                }
                 t.content = match loaded {
+                    Loaded::Tried(Ok(d)) => Content::Pdf(with_place(d, &t.path, t.kept.take().as_ref())),
+                    Loaded::Tried(Err(Ok(v))) => {
+                        Content::Locked { viewer: Some(v), password: String::new(), wrong: true }
+                    }
+                    Loaded::Tried(Err(Err(why))) => Content::Problem { why, elsewhere: false },
                     Loaded::Pdf(d) => Content::Pdf(with_place(d, &t.path, t.kept.take().as_ref())),
                     Loaded::Locked(v) => Content::Locked { viewer: Some(v), password: String::new(), wrong: false },
                     Loaded::Problem { why, elsewhere } => Content::Problem { why, elsewhere },

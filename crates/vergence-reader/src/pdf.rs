@@ -84,7 +84,7 @@ impl Selection {
 
 /// The search: its query and generation, the matches so far (page, boxes),
 /// how far it has gone, and whether any page had text at all.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Search {
     pub query: String,
     pub generation: u64,
@@ -94,6 +94,27 @@ pub struct Search {
     pub next: usize,
     pub chars_seen: usize,
     pub done: bool,
+    /// It stopped at [`MATCHES_MOST`]: there may be more.
+    pub full: bool,
+}
+
+/// The most matches kept. Nobody goes through more, and a document can have
+/// one letter many millions of times.
+pub const MATCHES_MOST: usize = 10_000;
+
+impl Search {
+    /// What a page had, as far as there is room; the search is over when
+    /// there is none left.
+    fn add(&mut self, page: usize, found: Vec<(Vec<[f32; 4]>, String)>) {
+        let room = MATCHES_MOST - self.matches.len();
+        if found.len() > room {
+            (self.full, self.done) = (true, true);
+        }
+        for (boxes, snippet) in found.into_iter().take(room) {
+            self.matches.push((page, boxes));
+            self.snippets.push(snippet);
+        }
+    }
 }
 
 /// The scroll bars are the toolkit's ([`vergence_widgets::scrollbar`]); the
@@ -415,19 +436,25 @@ fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
                 continue;
             }
             Job::Search(page, generation) => {
-                let query = shared.search.lock().unwrap_or_else(|e| e.into_inner()).query.clone();
+                let (query, room) = {
+                    let se = shared.search.lock().unwrap_or_else(|e| e.into_inner());
+                    (se.query.clone(), MATCHES_MOST.saturating_sub(se.matches.len()))
+                };
                 let chars = viewer.text(page).unwrap_or_default();
                 let spans = text::find(&chars, &query);
-                let found: Vec<Vec<[f32; 4]>> = spans.iter().map(|&(a, b)| text::boxes(&chars, a, b)).collect();
-                let snippets: Vec<String> = spans.iter().map(|&(a, b)| snippet(&chars, a, b)).collect();
+                // One more than there is room for, to know that there are more.
+                let found: Vec<(Vec<[f32; 4]>, String)> = spans
+                    .iter()
+                    .take(room + 1)
+                    .map(|&(a, b)| (text::boxes(&chars, a, b), snippet(&chars, a, b)))
+                    .collect();
                 let mut se = shared.search.lock().unwrap_or_else(|e| e.into_inner());
                 if se.generation == generation {
                     se.chars_seen += chars.len();
                     let had = se.matches.len();
-                    se.matches.extend(found.into_iter().map(|b| (page, b)));
-                    se.snippets.extend(snippets);
+                    se.add(page, found);
                     // Woken for the first matches and every so often after.
-                    if (had == 0 && !se.matches.is_empty()) || page % 25 == 24 {
+                    if (had == 0 && !se.matches.is_empty()) || se.full || page % 25 == 24 {
                         drop(se);
                         shared.wake();
                     }
@@ -1039,7 +1066,12 @@ impl Layout {
         let failed: Vec<usize> = self.shared.failed.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
         let tiles = self.shared.tiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let texts = self.shared.texts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let search = self.shared.search.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Only what is on the pages in sight: this is done at every frame.
+        let matches: Vec<(usize, usize, Vec<[f32; 4]>)> = {
+            let se = self.shared.search.lock().unwrap_or_else(|e| e.into_inner());
+            let here = se.matches.iter().enumerate().filter(|(_, (p, _))| (first..=last).contains(p));
+            here.map(|(i, (p, boxes))| (i, *p, boxes.clone())).collect()
+        };
         let mut wanted = Vec::new();
         let mut tile_jobs = Vec::new();
         let mut keep_tiles: Vec<TileKey> = Vec::new();
@@ -1086,9 +1118,9 @@ impl Layout {
                 Rect::new(dest.x + b[0] * z, dest.y + b[1] * z, (b[2] - b[0]) * z, (b[3] - b[1]) * z)
             };
             // Search matches: yellow, the one shown orange.
-            for (i, (mp, bs)) in search.matches.iter().enumerate() {
+            for (i, mp, bs) in &matches {
                 if *mp == p {
-                    let c = if self.found == Some(i) {
+                    let c = if self.found == Some(*i) {
                         Color::rgba(0xff, 0x8c, 0x00, 0x90)
                     } else {
                         Color::rgba(0xff, 0xd6, 0x00, 0x70)
@@ -1649,6 +1681,17 @@ fn around_all(r: Rect, holes: &[Rect]) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_ends_when_it_has_enough() {
+        let page = |n: usize| vec![(vec![[0.0; 4]], "e".to_string()); n];
+        let mut se = Search::default();
+        se.add(0, page(MATCHES_MOST - 1));
+        se.add(1, page(1));
+        assert_eq!((se.matches.len(), se.full, se.done), (MATCHES_MOST, false, false));
+        se.add(2, page(1));
+        assert_eq!((se.matches.len(), se.snippets.len(), se.full, se.done), (MATCHES_MOST, MATCHES_MOST, true, true));
+    }
 
     #[test]
     fn what_a_page_covers_ends_between_pixels() {

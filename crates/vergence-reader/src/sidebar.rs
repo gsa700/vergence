@@ -51,7 +51,7 @@ impl Viewer {
             .padding(Padding::hv(6.0, 8.0))
             .width(Length::FILL);
         let body: Element<Msg> = if side == Side::Results {
-            let se = d.shared.search.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let se = d.shared.search.lock().unwrap_or_else(|e| e.into_inner());
             let items: Vec<Element<Msg>> = se
                 .matches
                 .iter()
@@ -145,7 +145,7 @@ impl Viewer {
 
     /// The Find bar: the query, how it is going, previous and next.
     pub(crate) fn find_bar(&self, q: &str, d: &pdf::Pdf) -> Element<Msg> {
-        let se = d.shared.search.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let se = d.shared.search.lock().unwrap_or_else(|e| e.into_inner());
         let n = se.matches.len();
         let how = if se.query.is_empty() {
             String::new()
@@ -157,8 +157,13 @@ impl Viewer {
             let at = d.found.map_or(String::new(), |i| format!("{} of ", i + 1));
             let going =
                 if se.done { String::new() } else { format!(" (searching, page {} of {})", se.next, d.pages.len()) };
-            format!("{at}{n} found{going}")
+            match (se.full, d.found) {
+                (true, None) => "More than 10,000 found".to_string(),
+                (true, Some(_)) => format!("{at}more than 10,000 found"),
+                _ => format!("{at}{n} found{going}"),
+            }
         };
+        drop(se);
         let small = |text: &str, m: Option<Msg>| {
             let b = button(label(text).size(12.0)).padding(Padding::hv(2.0, 10.0)).name(text);
             match m {
