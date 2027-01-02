@@ -30,6 +30,7 @@ pub mod disk;
 pub mod early;
 pub mod layout;
 mod progress;
+mod radio;
 pub mod source;
 pub mod steps;
 pub mod texts;

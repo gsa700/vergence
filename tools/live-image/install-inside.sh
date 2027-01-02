@@ -233,6 +233,14 @@ near=$(echo "$said" | awk -v want="$want" 'NR > 1 || $1 !~ /^\/dev\/zram/ || $2 
 down=$(sv status /var/service/* | grep -v '^run:' | cut -c1-80)
 [ -z "$down" ] && ok "every service runs" || bad "services: $down"
 [ -e /var/service/sshd ] && bad "an ssh server is on" || ok "no ssh server"
+# The radios' services only with a radio for them (the engine's radio.rs).
+radio=no; for d in /sys/class/net/*; do [ -e "$d/wireless" ] || [ -e "$d/phy80211" ] && radio=yes; done
+[ "$networks" = no ] || radio=yes # taken along: kept for a card that is out
+said=no; [ -L /var/service/wpa_supplicant ] && said=yes
+is "the Wi-Fi service is on" "$said" "$radio"
+radio=no; grep -qsx bluetooth /sys/class/rfkill/*/type && radio=yes
+said=no; [ -L /var/service/bluetoothd ] && said=yes
+is "the Bluetooth service is on" "$said" "$radio"
 [ -s /var/lib/dbus/machine-id ] && ok "machine number $(cat /var/lib/dbus/machine-id)" || bad "no machine number"
 grep -q anon /etc/issue && bad "the live session's greeting"
 grep -qx clientid /etc/dhcpcd.conf && ! grep -q '^duid' /etc/dhcpcd.conf && ok "known to a DHCP server by its network card" || bad "another computer to a DHCP server at each install"
