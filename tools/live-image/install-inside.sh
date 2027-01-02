@@ -86,6 +86,10 @@ if [ "$1" = install ]; then
     plan "$target" $(($(seq_of "$target") + 1000)) "$(bytes_of "$target")" | refused "another number" "another disk"
     plan "$target" "$(seq_of "$target")" 1000 | refused "another size" "another disk"
     plan "$stick" "$(seq_of "$stick")" "$(bytes_of "$stick")" | refused "the stick" "running from it"
+    if [ -z "$damaged" ]; then
+        plan "$target" "$(seq_of "$target")" "$(bytes_of "$target")" | sed 's/^user=.*/user=dbus/' | refused "a name the system has" "the system's own"
+        [ "$(head -c 1048576 "/dev/$target" | tr -d '\0' | wc -c)" = 0 ] && ok "and nothing was written" || bad "the disk was written to"
+    fi
     [ -z "$small" ] || plan "$small" "$(seq_of "$small")" "$(bytes_of "$small")" | refused "too small" "too small"
     if [ -n "$other" ]; then
         if [ -n "$windows" ]; then

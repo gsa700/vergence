@@ -156,6 +156,7 @@ pub fn look(at: &Places, name: &str, stick: Option<&[String]>) -> Result<Found, 
             parts.push(Stretch { start, len });
         }
     }
+    holds.dedup();
     let of = |f: &str| line(&dir.join("device").join(f)).unwrap_or_default();
     let model = shown(&if name.starts_with("mmcblk") {
         of("name")
@@ -232,8 +233,12 @@ fn held_words(udev: &str, whole: bool) -> Option<String> {
         Some("swap") => return None,
         Some(kind) => named(&format!("a volume ({})", shown(kind))),
         None if whole => return None,
-        // Microsoft's reserved part and the like say nothing to a person.
-        None => return None,
+        // Microsoft's reserved part and the one GRUB is in say nothing to a
+        // person. Any other may hold what nobody here can read.
+        None => match property(udev, "ID_PART_ENTRY_TYPE") {
+            Some("e3c9e316-0b5c-4db8-817d-f92df00215ae" | "21686148-6449-6e6f-744e-656564454649") => return None,
+            _ => "a part with something unknown, or nothing, on it".into(),
+        },
     })
 }
 
@@ -500,6 +505,10 @@ pub(crate) mod tests {
             c.put("udev/b8:1", udev);
             let holds = look(&c.at(), "sda", Some(&[])).unwrap().holds.join(" ");
             assert!(holds.contains(says), "{holds}");
+        }
+        for (kind, says) in [("e3c9e316-0b5c-4db8-817d-f92df00215ae", 0), ("0fc63daf-8483-4772-8e79-3d69d8477de4", 1)] {
+            c.put("udev/b8:1", &format!("E:ID_PART_ENTRY_TYPE={kind}\n"));
+            assert_eq!(look(&c.at(), "sda", Some(&[])).unwrap().holds.len(), says, "{kind}");
         }
     }
 
