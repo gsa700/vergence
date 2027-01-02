@@ -17,8 +17,8 @@
 # Steps, each skipped when already so: the seat (seatd, and its group for the
 # person and the login screen's account), the vdm service, the login screen at
 # boot, the system bus and polkitd for drives (where udisks2 is installed),
-# wpa_supplicant (where there is a Wi-Fi card), bluetoothd (where there is a
-# Bluetooth radio and BlueZ is installed), acpid leaving the power key to
+# wpa_supplicant and bluetoothd (where BlueZ is installed), for an adapter that
+# comes later too, acpid leaving the power key to
 # a running session, a system log for vdm, ALSA programs routed through
 # PipeWire (Linux, where alsa-pipewire is installed: the session starts
 # PipeWire), rtkit for sound's real-time priority (where installed), the
@@ -209,15 +209,22 @@ steps() {
             [ -d "$d/wireless" ] || [ -e "$d/phy80211" ] || continue
             cards="$cards ${d##*/}"
         done
-        if [ -z "$cards" ]; then
-            echo "wifi: no Wi-Fi card; nothing to do"
-        elif [ -e /var/service/wpa_supplicant ]; then
+        if [ -e /var/service/wpa_supplicant ]; then
             echo "wifi: wpa_supplicant is enabled"
-        elif [ -d /etc/sv/wpa_supplicant ] && ask "wifi: enable wpa_supplicant for$cards (Settings joins networks through vdm)?"; then
+        elif [ -d /etc/sv/wpa_supplicant ] && ask "wifi: enable wpa_supplicant for${cards:- a card plugged in later} (Settings joins networks through vdm)?"; then
             conf=/etc/wpa_supplicant/wpa_supplicant.conf
             [ -e "$conf" ] || { mkdir -p /etc/wpa_supplicant; : > "$conf"; chmod 600 "$conf"; }
             grep -q '^ctrl_interface=' "$conf" || echo 'ctrl_interface=/run/wpa_supplicant' >> "$conf"
             grep -q '^update_config=' "$conf" || echo 'update_config=1' >> "$conf"
+            # Void's service takes every interface, the wired ones too, which
+            # it can do nothing with but say so at each start. Kept to Wi-Fi's
+            # names it waits for a card. Not where a file for one interface
+            # (wpa_supplicant-NAME.conf) has the service set up already.
+            own=/etc/sv/wpa_supplicant/conf
+            if [ ! -e "$own" ] && grep -q '\./conf' /etc/sv/wpa_supplicant/run \
+                && ! ls /etc/wpa_supplicant/wpa_supplicant-*.conf /etc/wpa_supplicant-*.conf >/dev/null 2>&1; then
+                echo "WPA_INTERFACE='wl*'" > "$own"
+            fi
             runit_enable wpa_supplicant && echo "wifi: wpa_supplicant enabled"
         fi
         # wpa_supplicant's own socket takes commands that load code as root
@@ -239,20 +246,18 @@ steps() {
     # ---- Bluetooth devices (Linux with runit; BlueZ's daemon) ----
     # Settings pairs and connects devices through bluetoothd on the system
     # bus (vergence-bluetooth; vdm's helper asks it for the people at the
-    # machine, and Vergence's D-Bus policy leaves pairing to root). It is
-    # enabled only where the machine has a Bluetooth radio; the radio's own
-    # switch (Settings > Bluetooth) needs nothing of this.
+    # machine, and Vergence's D-Bus policy leaves pairing to root). It
+    # waits where the machine has no Bluetooth radio, for one plugged in later;
+    # the radio's own switch (Settings > Bluetooth) needs nothing of this.
     if [ -n "$runit" ]; then
         radio=
         for d in /sys/class/rfkill/*; do
             [ "$(cat "$d/type" 2>/dev/null)" = bluetooth ] && radio=1
         done
-        if [ -z "$radio" ]; then
-            echo "bluetooth: no Bluetooth radio; nothing to do"
-        elif [ -e /var/service/bluetoothd ]; then
+        if [ -e /var/service/bluetoothd ]; then
             echo "bluetooth: bluetoothd is enabled"
         elif [ ! -d /etc/sv/bluetoothd ]; then
-            echo "bluetooth: BlueZ is not installed, so devices cannot be paired from Settings (Void: xbps-install bluez)" >&2
+            [ -z "$radio" ] || echo "bluetooth: BlueZ is not installed, so devices cannot be paired from Settings (Void: xbps-install bluez)" >&2
         elif ask "bluetooth: enable bluetoothd (runit; Settings pairs and connects devices through it)?"; then
             runit_enable dbus && runit_enable bluetoothd && echo "bluetooth: bluetoothd enabled"
         fi

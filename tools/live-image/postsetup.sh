@@ -46,6 +46,15 @@ EOF
 mkdir -p "$root/etc/sysctl.d"
 printf 'vm.swappiness=100\nvm.page-cluster=0\n' > "$root/etc/sysctl.d/60-compressed-memory.conf"
 
+# Wi-Fi's service runs on every computer, with a card or not, so that one plugged
+# in later works at once. Void's takes the wired interfaces too, which it can do
+# nothing with but say so at each start: kept to the names Wi-Fi cards have.
+if [ -e "$root/etc/sv/wpa_supplicant/conf" ] || ! grep -q WPA_INTERFACE "$root/etc/sv/wpa_supplicant/run"; then
+    echo "postsetup: wpa_supplicant is not as expected" >&2
+    exit 1
+fi
+echo "WPA_INTERFACE='wl*'" > "$root/etc/sv/wpa_supplicant/conf"
+
 # To a DHCP server a computer is the same one by its network card. Void's setting
 # names it by a number made anew at each install: a computer installed again was
 # another one, and its reserved address was still taken by the one it had been.
