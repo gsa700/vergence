@@ -118,6 +118,13 @@ fn behind(at: u8, part: u8) -> f32 {
     BEGINS[n - 1] + (BEGINS[n] - BEGINS[n - 1]) * f32::from(part.min(100)) / 100.0
 }
 
+/// The accounts and groups of the system running here, which is the one that is
+/// installed.
+fn accounts() -> &'static [&'static str] {
+    static READ: std::sync::OnceLock<[&'static str; 2]> = std::sync::OnceLock::new();
+    READ.get_or_init(|| ["/etc/passwd", "/etc/group"].map(|f| &*std::fs::read_to_string(f).unwrap_or_default().leak()))
+}
+
 /// An account's name made from a person's: "Ada Lovelace" is "ada".
 fn suggested(full: &str) -> String {
     let first = full.split_whitespace().next().unwrap_or_default().to_lowercase();
@@ -279,6 +286,7 @@ impl App {
                 }
                 plan::full_name(&self.full_name)
                     .and_then(|()| plan::user_name(&self.user))
+                    .and_then(|()| plan::free_name(&self.user, accounts()))
                     .and_then(|()| plan::computer_name(&self.host))
                     .err()
             }
@@ -363,7 +371,7 @@ impl App {
         for (i, d) in fit {
             let head = format!("{}, {}{}", named(d), size(d.bytes), if d.usb { ", connected by USB" } else { "" });
             let holds = match d.holds.as_slice() {
-                [] => "It seems to be empty.".to_string(),
+                [] => "Nothing that Vergence knows was found on it.".to_string(),
                 h => format!("On it now: {}.", h.join(", ")),
             };
             if !rows.is_empty() {
@@ -442,7 +450,7 @@ impl App {
         let mut rows = vec![
             checkbox(self.encrypt, "Encrypt this disk").on_press(Msg::Encrypt),
             indented(
-                "Without its password nobody can read the disk, not even in another computer. You type the password each time the computer starts. It is best for a laptop, or anything that could be lost or stolen.",
+                "Without encryption, anyone who has the computer can read and change everything on the disk, whatever your own password is. With it, the disk's password is needed first. You type the password each time the computer starts. It is best for a laptop, or anything that could be lost or stolen. It does not protect a computer that someone changed and gave back.",
             ),
         ];
         if self.encrypt {
@@ -462,7 +470,7 @@ impl App {
         let mut v = vec![title("Should the disk be encrypted?"), group(theme, rows)];
         if self.encrypt {
             v.push(small(
-                "The disk's password can be the same as your own or another. It can have the plain letters a to z, digits and signs: it is typed before Vergence has started, where letters like é or ü may come out differently and lock you out.".into(),
+                "The disk's password can be the same as your own or another, with 8 characters or more. It can have the plain letters a to z, digits and signs: it is typed before Vergence has started, where letters like é or ü may come out differently and lock you out.".into(),
             ));
         }
         v
@@ -519,7 +527,7 @@ impl App {
                 .width(Length::FILL)
         };
         let lost = match d.holds.as_slice() {
-            [] => "It seems to be empty. Anything on it is lost.".to_string(),
+            [] => "Nothing that Vergence knows was found on it. Anything on it is lost.".to_string(),
             h => format!("Everything on it is lost: {}.", h.join(", ")),
         };
         let who = if self.full_name.trim().is_empty() {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::disk::{self, Found, OPENED, Open, Places};
 use crate::layout::{self, FINISHED, Numbers};
-use crate::plan::Plan;
+use crate::plan::{self, Plan};
 use crate::progress::{Copying, Writing};
 use crate::source::{self, IMAGE, KIND, STICK, SYSTEM};
 use crate::tools::{Job, SECOND, Tools, job};
@@ -213,6 +213,9 @@ impl<'a> Install<'a> {
         if !self.image("").join(zone).is_file() {
             return Err("the time zone is not one the system knows".into());
         }
+        let has =
+            |f: &str| std::fs::read_to_string(self.image(f)).map_err(|e| format!("its {f} could not be read ({e})"));
+        plan::free_name(&self.plan.user, &[&has("etc/passwd")?, &has("etc/group")?])?;
         Ok(())
     }
 

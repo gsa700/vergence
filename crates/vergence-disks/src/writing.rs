@@ -182,7 +182,7 @@ impl Writing {
             v.push(words(match (&plan, self.drive().map(erase::holds).unwrap_or_default().as_slice()) {
                 (None, _) => "Choose the drive. Everything on it will be lost.".into(),
                 (Some(Err(e)), _) => e.clone(),
-                (_, []) => "It seems to be empty. Anything on it will be lost.".into(),
+                (_, []) => "Nothing that Vergence knows was found on it. Anything on it will be lost.".into(),
                 (_, h) => format!("Everything on it will be lost: {}.", h.join(", ")),
             }));
         }

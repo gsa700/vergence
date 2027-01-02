@@ -172,7 +172,7 @@ pub fn prompt(
 /// mistake.
 fn erase(asking: &mut Asking, f: &Facts) -> Result<(), Over> {
     let holds = match f.holds.as_slice() {
-        [] => "It seems to be empty.".to_string(),
+        [] => "Nothing that Vergence knows was found on it.".to_string(),
         h => format!("On it now: {}.", shown_name(&h.join(", "))),
     };
     let what = format!(
@@ -198,7 +198,7 @@ fn erase(asking: &mut Asking, f: &Facts) -> Result<(), Over> {
 fn disk_password(asking: &mut Asking, login: &Secret) -> Result<Secret, Over> {
     let (title, again) = ("The disk's password", "The disk's password, once more");
     let page = |words, empty| Words { title, words, label: "Disk password", echo: false, empty };
-    let words = "You type it each time the computer starts. Leave this empty to use your login password for the disk \
+    let words = "You type it each time the computer starts. It has 8 characters or more. Leave this empty to use your login password for the disk \
                  too. Another one is typed twice.";
     let disk = asking.twice(page(words, true), again, plan::disk_password)?;
     if !disk.is_empty() {
@@ -500,6 +500,16 @@ name=Ada Lovelace\nshell=zsh\ncomputer=engine\nzone=America/Chicago\nkeyboard=de
         });
         assert_eq!(read(&out.unwrap())[..2], ["p\u{e9}ch\u{e9}", "disk-secret"]);
         assert!(pages.iter().any(|p| p.contains("cannot be used here") && p.contains("plain letters")), "{pages:?}");
+        // One that is soon guessed.
+        let (pages, out) = asked(PLAN, |t, w| {
+            Some(match t {
+                _ if t.contains("disk's") && w.contains("Leave this empty") => String::new(),
+                _ if t.contains("assword") && !t.contains("disk's") => "short".into(),
+                _ => usual(t),
+            })
+        });
+        assert_eq!(read(&out.unwrap())[..2], ["short", "disk-secret"]);
+        assert!(pages.iter().any(|p| p.contains("8 characters")), "{pages:?}");
         // And the disk's own.
         let mut first = true;
         let (pages, out) = asked(PLAN, |t, _| {

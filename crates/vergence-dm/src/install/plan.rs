@@ -52,6 +52,16 @@ pub fn user_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Not one the system that is installed has already, as an account or a group:
+/// making the account comes after the disk is erased, and would fail there.
+/// `accounts`: its etc/passwd and its etc/group.
+pub fn free_name(name: &str, accounts: &[&str]) -> Result<(), String> {
+    if accounts.iter().flat_map(|a| a.lines()).any(|l| l.split(':').next() == Some(name)) {
+        return Err(format!("the name {name} is the system's own: choose another"));
+    }
+    Ok(())
+}
+
 /// A host name's one part: letters, digits, '-', not at an end.
 pub fn computer_name(name: &str) -> Result<(), String> {
     let fine = |c: char| c.is_ascii_alphanumeric() || c == '-';
@@ -81,6 +91,9 @@ pub fn disk_name(name: &str) -> bool {
             .is_some_and(|(controller, space)| digits(controller) && digits(space))
 }
 
+/// The fewest characters of a disk's password.
+pub const DISK_LEAST: usize = 8;
+
 /// A password as it may be: something, on one line, within what a tool takes.
 pub fn password(p: &[u8]) -> Result<(), String> {
     match std::str::from_utf8(p) {
@@ -93,15 +106,20 @@ pub fn password(p: &[u8]) -> Result<(), String> {
 
 /// The disk's: typed before the system runs, on a console, where a letter with
 /// an accent may come out as other bytes than the window gave. Being shut out of
-/// the disk is worse than doing without one.
+/// the disk is worse than doing without one. And not a short one: nothing slows
+/// down who has the disk and tries one after another.
 pub fn disk_password(p: &[u8]) -> Result<(), String> {
     password(p)?;
-    if p.iter().all(|b| matches!(b, 0x20..=0x7e)) {
-        Ok(())
-    } else {
+    if !p.iter().all(|b| matches!(b, 0x20..=0x7e)) {
         Err("the disk's password can have only plain letters a to z, digits and signs: \
              it is typed before the computer has started, where others may come out differently"
             .into())
+    } else if p.len() < DISK_LEAST {
+        Err(format!(
+            "the disk's password needs {DISK_LEAST} characters or more: whoever has the disk can try as many as they like"
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -251,13 +269,24 @@ name=Ada Lovelace\nshell=bash\ncomputer=engine\nzone=America/Chicago\nkeyboard=d
     }
 
     #[test]
+    fn a_name_the_system_has_is_not_free() {
+        let (passwd, group) = ("root:x:0:0:root:/root:/bin/sh\ndbus:x:22:22::/:/bin/false\n", "audio:x:12:ada\n");
+        for n in ["dbus", "audio"] {
+            assert!(free_name(n, &[passwd, group]).is_err(), "{n}");
+        }
+        for n in ["ada", "dbu", "audio2"] {
+            assert!(free_name(n, &[passwd, group]).is_ok(), "{n}");
+        }
+    }
+
+    #[test]
     fn passwords_that_can_be_used() {
         assert!(password("p\u{e9}ch\u{e9} 1".as_bytes()).is_ok());
         for p in [&b""[..], b"a\nb", b"a\0b", b"\xff", &[b'a'; 501]] {
             assert!(password(p).is_err());
         }
         assert!(disk_password(b"Zebra 7! ~").is_ok());
-        for p in ["", "p\u{e9}ch\u{e9}", "gr\u{fc}n", "a\tb"] {
+        for p in ["", "p\u{e9}ch\u{e9}-and-more", "gr\u{fc}n-and-more", "a\tb-and-more", "1234567"] {
             assert!(disk_password(p.as_bytes()).is_err(), "{p}");
         }
     }

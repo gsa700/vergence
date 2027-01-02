@@ -142,7 +142,7 @@ impl Sheet {
         let d = &self.disk;
         let place = if d.bus == "USB" { "connected by USB" } else { "a memory card" };
         let lost = match erase::holds(d).as_slice() {
-            [] => "It seems to be empty. Anything on it will be lost.".to_string(),
+            [] => "Nothing that Vergence knows was found on it. Anything on it will be lost.".to_string(),
             h => format!("Everything on it will be lost: {}.", h.join(", ")),
         };
         let formats: Vec<String> =
