@@ -26,10 +26,13 @@ impl Toc {
     pub const SESSION_GAP: i32 = 11400;
     pub const SECTORS_PER_SECOND: i32 = 75;
     pub const LEAD_IN: i32 = 150;
+    /// Where a CD's own clock ends, at 99 minutes, 59 seconds and 74 frames.
+    /// The memory for a rip is asked for by what the drive says of the disc.
+    pub const LONGEST: i32 = 100 * 60 * Self::SECTORS_PER_SECOND - Self::LEAD_IN;
 
     /// Rejects an empty list, a gap in the track numbers, a track that does not
     /// start after the one before it, or a lead-out that does not follow the
-    /// last track. A bad TOC must not produce an id.
+    /// last track, or a disc longer than a CD can be. A bad TOC must not produce an id.
     pub fn new(tracks: Vec<TocTrack>, leadout_lsn: i32) -> Result<Self, &'static str> {
         if tracks.is_empty() {
             return Err("a TOC needs at least one track");
@@ -44,6 +47,9 @@ impl Toc {
         }
         if leadout_lsn <= tracks[tracks.len() - 1].start_lsn {
             return Err("the lead-out must come after the last track");
+        }
+        if leadout_lsn > Self::LONGEST {
+            return Err("the disc is longer than a CD can be");
         }
         Ok(Self { tracks, leadout_lsn })
     }

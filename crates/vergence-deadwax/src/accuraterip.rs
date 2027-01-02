@@ -52,18 +52,27 @@ impl AccurateRipId {
         Self::from_toc(toc, disc_id::cddb(toc))
     }
 
+    /// The blocks that are this disc's: another's say nothing about it.
+    pub fn own(&self, mut blocks: Vec<Block>) -> Vec<Block> {
+        blocks.retain(|b| {
+            (b.track_count as u32, b.id1, b.id2, b.cddb) == (self.audio_tracks, self.id1, self.id2, self.cddb)
+        });
+        blocks
+    }
+
     pub fn file_name(&self) -> String {
         format!("dBAR-{:03}-{:08x}-{:08x}-{:08x}.bin", self.audio_tracks, self.id1, self.id2, self.cddb)
     }
 
     /// The database shards on the last three hex digits of id1, last digit first.
-    /// The scheme is HTTP, so a fetched body is untrusted: pass it through
-    /// [`parse`], which bounds the size.
+    /// Over HTTPS: what comes back decides whether a rip is called accurate,
+    /// and a drive's offset. Pass it through [`parse`], which bounds the size,
+    /// and [`AccurateRipId::own`].
     pub fn url(&self) -> String {
         let hex = format!("{:08x}", self.id1);
         let bytes = hex.as_bytes();
         format!(
-            "http://www.accuraterip.com/accuraterip/{}/{}/{}/{}",
+            "https://www.accuraterip.com/accuraterip/{}/{}/{}/{}",
             bytes[7] as char,
             bytes[6] as char,
             bytes[5] as char,
