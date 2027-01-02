@@ -118,7 +118,7 @@ pub trait Track: Send {
 /// A file's bytes, whole (at most [`MAX_FILE`]).
 pub fn read_file(path: &std::path::Path) -> Result<Vec<u8>, Error> {
     use std::io::Read;
-    let f = std::fs::File::open(path).map_err(|e| Error::Io(e.to_string()))?;
+    let f = vergence_types::open_regular(path).map_err(|e| Error::Io(e.to_string()))?;
     let mut data = Vec::new();
     f.take(MAX_FILE + 1).read_to_end(&mut data).map_err(|e| Error::Io(e.to_string()))?;
     if data.len() as u64 > MAX_FILE {

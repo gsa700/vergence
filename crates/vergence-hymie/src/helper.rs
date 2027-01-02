@@ -620,8 +620,9 @@ impl Scanner {
     /// helper asks for more: the answer's body.
     fn ends(&mut self, path: &Path, op: u8, extra: &[u8]) -> Result<Vec<u8>, Error> {
         use crate::facts::{HEAD, MOST, TAIL};
+        const WHOLE: u64 = 4 * MOST;
         use std::io::{Seek, SeekFrom};
-        let mut file = std::fs::File::open(path).map_err(|e| Error::Io(e.to_string()))?;
+        let mut file = vergence_types::open_regular(path).map_err(|e| Error::Io(e.to_string()))?;
         let size = file.metadata().map_err(|e| Error::Io(e.to_string()))?.len();
         if size > crate::MAX_FILE {
             return Err(Error::Unsupported("Larger than Hymie reads.".into()));
@@ -629,6 +630,11 @@ impl Scanner {
         let (mut head, mut tail) = (HEAD.min(size), TAIL.min(size.saturating_sub(HEAD)));
         for _ in 0..8 {
             if head + tail >= size || head > MOST || tail > MOST {
+                // The whole of it, here and in the helper: not of any size,
+                // on the word of a number in the file.
+                if size > WHOLE {
+                    return Err(Error::Unsupported("What it says of itself is larger than Hymie reads.".into()));
+                }
                 (head, tail) = (size, 0);
             }
             let mut body = Vec::with_capacity(16 + extra.len() + (head + tail) as usize);
@@ -673,7 +679,7 @@ impl Scanner {
     /// the helper. None if it cannot be read or measured.
     pub fn image_size(&mut self, path: &Path) -> Option<(u32, u32)> {
         let mut head = Vec::new();
-        std::fs::File::open(path).ok()?.take(256 << 10).read_to_end(&mut head).ok()?;
+        vergence_types::open_regular(path).ok()?.take(256 << 10).read_to_end(&mut head).ok()?;
         let r = self.start().ok()?;
         match ask_child(&r.child, &mut r.to, &mut r.from, b'I', &head) {
             Ok((0, b)) if b.len() == 8 => Some((

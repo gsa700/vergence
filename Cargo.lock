@@ -2432,6 +2432,7 @@ version = "0.7.4"
 dependencies = [
  "vergence-decode",
  "vergence-fuzz",
+ "vergence-types",
 ]
 
 [[package]]
@@ -2572,6 +2573,7 @@ dependencies = [
  "vergence-protocol",
  "vergence-scene",
  "vergence-sound",
+ "vergence-types",
 ]
 
 [[package]]

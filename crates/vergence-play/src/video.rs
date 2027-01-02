@@ -128,7 +128,7 @@ const F_DUPFD: i32 = 0;
 fn subtitles_beside(path: &Path) -> Option<std::fs::File> {
     ["srt", "vtt", "ass", "ssa"].iter().find_map(|ext| {
         let beside = path.with_extension(ext);
-        (beside != path && beside.is_file()).then(|| std::fs::File::open(beside).ok()).flatten()
+        (beside != path).then(|| vergence_types::open_regular(&beside).ok()).flatten()
     })
 }
 
@@ -156,7 +156,7 @@ impl Video {
 
     /// As [`Video::open`], with the helper at `program`.
     pub fn open_with(program: &Path, path: &Path, wake: impl Fn() + Send + 'static) -> Result<Video, String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let file = vergence_types::open_regular(path).map_err(|e| e.to_string())?;
         let subtitles = subtitles_beside(path);
         let (fd, sub) = (file.as_raw_fd(), subtitles.as_ref().map(|f| f.as_raw_fd()));
         let mut command = Command::new(program);

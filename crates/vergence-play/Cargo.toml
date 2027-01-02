@@ -17,6 +17,7 @@ vergence-hymie.workspace = true
 vergence-sound.workspace = true
 vergence-decode.workspace = true
 vergence-scene.workspace = true
+vergence-types.workspace = true
 
 [lib]
 path = "src/lib.rs"

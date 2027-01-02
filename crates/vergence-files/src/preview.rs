@@ -785,7 +785,7 @@ fn rounded<M: 'static>(img: Arc<Image>, radius: f32) -> Element<M> {
 fn read_text(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut buf = Vec::new();
-    std::fs::File::open(path).ok()?.take(TEXT_MAX).read_to_end(&mut buf).ok()?;
+    vergence_types::open_regular(path).ok()?.take(TEXT_MAX).read_to_end(&mut buf).ok()?;
     if buf.contains(&0) {
         return None;
     }

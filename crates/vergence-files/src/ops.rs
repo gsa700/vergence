@@ -349,7 +349,9 @@ pub fn trashed_in(dir: &Path) -> Vec<Trashed> {
                 .filter_map(|e| {
                     let file = e.file_name().to_string_lossy().into_owned();
                     let name = file.strip_suffix(".trashinfo")?.to_string();
-                    let text = fs::read_to_string(e.path()).ok()?;
+                    // Short, and a file: a drive's is as whoever had it left it.
+                    let text = vergence_types::read_regular(&e.path(), 64 << 10).ok()?;
+                    let text = String::from_utf8(text).ok()?;
                     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim).map(str::to_string);
                     let from = unescape(&get("Path=")?);
                     Some(Trashed {
@@ -2204,6 +2206,11 @@ pub(crate) mod tests {
         let info = fs::read_to_string(trash.join("info/a b.jpg.trashinfo")).unwrap();
         assert!(info.starts_with("[Trash Info]\nPath=trip/a%20b.jpg\n"), "from the drive's top: {info}");
         assert_eq!(trashed_in(&trash)[0].from, photo);
+        // A pipe where a record should be is not waited on.
+        let pipe = trash.join("info/pipe.trashinfo");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        assert_eq!(trashed_in(&trash).len(), 1);
+        fs::remove_file(&pipe).unwrap();
         let home = throw(&near).unwrap();
         assert!(home.starts_with(trash_dir().unwrap()));
         assert_eq!((trash_count(), trash_full()), ((2, vec![("STICK".into(), 1)]), true));
