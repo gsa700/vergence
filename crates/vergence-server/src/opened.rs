@@ -68,6 +68,9 @@ impl Server {
         } else {
             tracing::info!("opened behind the focused window, asking for attention: {:?}", self.window_title(w));
             self.shelf.attention.push(w.clone());
+            // It asked for the whole screen before it was drawn: not from
+            // behind (fullscreen.rs).
+            self.leave_fullscreen(w);
         }
     }
 

@@ -59,7 +59,10 @@ scenario() {
     check "$(yes_if "! vctl tiles | grep -q 'sharing your screen'")" "the tile gone"
     wait $c1
 
-    # Always: kept apart from screenshots', not asked again.
+    # Always is only for a program root installed (portal_shot.rs can_always), which
+    # this one is not: as good as once, whatever is in the kept list.
+    mkdir -p "$HEADLESS_HOME/.local/state/vergence"
+    printf 'allow\t%s\tportal-cast\n' "$(readlink -f "$CAST")" > "$HEADLESS_HOME/.local/state/vergence/screencast-programs"
     "$CAST" 30 > "$OUT/cast2.txt" 2>&1 &
     c2=$!
     asked; sleep 1.1
@@ -67,11 +70,13 @@ scenario() {
     said '^streams' "$OUT/cast2.txt"
     vctl screencast stop >/dev/null
     wait $c2
-    check "$(yes_if "grep -q portal-cast '$HEADLESS_HOME/.local/state/vergence/screencast-programs' && ! grep -qs portal-cast '$HEADLESS_HOME/.local/state/vergence/screenshot-programs'")" "Always allowed: kept in screen sharing's own list"
+    check "$(yes_if "grep -q '^streams' '$OUT/cast2.txt'")" "a program of the person's own in the list: asked all the same"
     "$CAST" 30 hidden > "$OUT/cast3.txt" 2>&1 &
     c3=$!
+    asked; sleep 1.1
+    check "$(yes_if "! grep -q '^streams' '$OUT/cast3.txt' && vctl portal-answer | grep -q ScreenCast")" "and asked the next time"
+    vctl portal-answer once >/dev/null
     said '^streams' "$OUT/cast3.txt"
-    check "$(yes_if "grep -q '^streams' '$OUT/cast3.txt'")" "allowed always: started without asking"
     # The lock ends it.
     vctl lock now >/dev/null
     said '^closed$' "$OUT/cast3.txt"
