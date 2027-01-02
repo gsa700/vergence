@@ -97,7 +97,7 @@ pub struct Peer {
 pub struct Config {
     pub private_key: Key,
     pub addresses: Vec<Net>,
-    /// Name servers the file names: kept, not yet used.
+    /// Name servers the file names: asked first for every name while the tunnel is up.
     pub dns: Vec<IpAddr>,
     pub mtu: Option<u16>,
     pub listen_port: Option<u16>,
@@ -123,8 +123,25 @@ impl Config {
         self.peers.iter().any(|p| p.allowed.iter().any(Net::is_all))
     }
 
-    /// In a sentence for a person, before they agree to add it: where it goes and what it
-    /// carries. Nothing secret.
+    /// The peers' networks hold half of all addresses or more, of either kind: said as most of
+    /// the traffic, however it is cut up (`0.0.0.0/1` and `128.0.0.0/1` are everything).
+    pub fn takes_most(&self) -> bool {
+        let nets: std::collections::BTreeSet<(bool, String, u8)> = self
+            .peers
+            .iter()
+            .flat_map(|p| p.allowed.iter().map(Net::network))
+            .map(|n| (n.addr.is_ipv4(), n.addr.to_string(), n.prefix))
+            .collect();
+        // One inside another counts twice: at worst too much is said.
+        let share = |v4: bool| -> f64 {
+            nets.iter().filter(|(four, ..)| *four == v4).map(|(.., prefix)| 0.5f64.powi(*prefix as i32)).sum()
+        };
+        // All of IPv6 that is handed out is in 2000::/3.
+        share(true) >= 0.5 || share(false) >= 0.125
+    }
+
+    /// In a sentence for a person, before they agree to add it: where it goes, what it
+    /// carries, and who is asked for names. Nothing secret.
     pub fn summary(&self) -> String {
         let to: Vec<String> =
             self.peers.iter().filter_map(|p| p.endpoint.as_ref()).map(|e| format!("{}:{}", e.host, e.port)).collect();
@@ -133,8 +150,18 @@ impl Config {
             1..=3 => to.join(", "),
             n => format!("{} and {} more", to[..3].join(", "), n - 3),
         };
+        let names = match self.dns.len() {
+            0 => String::new(),
+            n => {
+                let first: Vec<String> = self.dns.iter().take(3).map(IpAddr::to_string).collect();
+                let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
+                format!(", with every name looked up at {}{more} first", first.join(", "))
+            }
+        };
         if self.takes_everything() {
-            format!("to {to}, carrying all of this computer's network traffic")
+            format!("to {to}, carrying all of this computer's network traffic{names}")
+        } else if self.takes_most() {
+            format!("to {to}, carrying most of this computer's network traffic{names}")
         } else {
             let nets: Vec<String> = self.peers.iter().flat_map(|p| p.allowed.iter()).map(Net::to_string).collect();
             let shown = if nets.len() > 4 {
@@ -142,7 +169,7 @@ impl Config {
             } else {
                 nets.join(", ")
             };
-            format!("to {to}, carrying traffic for {shown}")
+            format!("to {to}, carrying traffic for {shown}{names}")
         }
     }
 }
@@ -418,7 +445,10 @@ mod tests {
         assert_eq!(p.endpoint, Some(Endpoint { host: "vpn.example.net".into(), port: 51820 }));
         assert_eq!(p.keepalive, Some(25));
         assert!(!c.takes_everything());
-        assert_eq!(c.summary(), "to vpn.example.net:51820, carrying traffic for 10.44.0.0/24, 10.45.0.0/24");
+        assert_eq!(
+            c.summary(),
+            "to vpn.example.net:51820, carrying traffic for 10.44.0.0/24, 10.45.0.0/24, with every name looked up at 10.44.0.1 first"
+        );
         // Nothing secret is printed.
         let printed = format!("{c:?}");
         assert!(!printed.contains(PRIVATE) && !printed.contains(SHARED));
@@ -429,7 +459,28 @@ mod tests {
         let all = lab().replace("10.44.0.7/24, 10.45.0.0/24", "0.0.0.0/0, ::/0");
         let c = parse(&all).unwrap();
         assert!(c.takes_everything());
-        assert_eq!(c.summary(), "to vpn.example.net:51820, carrying all of this computer's network traffic");
+        assert_eq!(
+            c.summary(),
+            "to vpn.example.net:51820, carrying all of this computer's network traffic, with every name looked up at 10.44.0.1 first"
+        );
+    }
+
+    #[test]
+    fn a_file_cannot_look_smaller_than_it_is() {
+        let with = |nets: &str| parse(&lab().replace("10.44.0.7/24, 10.45.0.0/24", nets)).unwrap();
+        // Everything in two halves, after networks that look harmless.
+        let c = with("10.1.0.0/24, 10.2.0.0/24, 10.3.0.0/24, 10.4.0.0/24, 0.0.0.0/1, 128.0.0.0/1");
+        assert!(!c.takes_everything() && c.takes_most());
+        assert!(c.summary().contains("carrying most of this computer's network traffic"));
+        assert!(with("0.0.0.0/2, 64.0.0.0/2").takes_most());
+        assert!(with("2000::/3").takes_most());
+        // A company's networks, and one written many times over.
+        assert!(!with("10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fd00::/8").takes_most());
+        assert!(!with(&["10.0.0.0/8"; 200].join(", ")).takes_most());
+        let none = parse(&lab().replace("DNS = 10.44.0.1, home.arpa\n", "")).unwrap();
+        assert!(!none.summary().contains("looked up"));
+        let many = parse(&lab().replace("DNS = 10.44.0.1", "DNS = 1.0.0.1, 1.0.0.2, 1.0.0.3, 1.0.0.4")).unwrap();
+        assert!(many.summary().ends_with("looked up at 1.0.0.1, 1.0.0.2, 1.0.0.3 and 1 more first"));
     }
 
     #[test]

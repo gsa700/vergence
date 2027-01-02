@@ -328,7 +328,7 @@ impl Action {
             // (finding 3: the file's name alone made a lookalike free).
             Action::LoginWallpaper(p) => format!(
                 "Show the picture \u{201c}{}\u{201d} behind the login screen, for anyone at this machine to see",
-                shortened(&crate::proto::clean(p), 80)
+                shortened(&shown_name(p), 80)
             ),
             Action::LoginWallpaperDefault => "Show Vergence's own picture behind the login screen".into(),
             Action::ProcessSignal { pid, started, signal } => {
@@ -446,7 +446,7 @@ impl Action {
             // What the tunnel is comes from the file as vdm read it, never
             // from the asking program; the path as the login picture's.
             Action::VpnAdd { path, read } => {
-                let file = shortened(&crate::proto::clean(path), 80);
+                let file = shortened(&shown_name(path), 80);
                 match read {
                     Some(r) => format!(
                         "Add the VPN \u{201c}{}\u{201d} {}, from the file \u{201c}{file}\u{201d}. Anyone using this computer can then turn it on",
@@ -772,7 +772,7 @@ pub fn program_shown(pid: u32) -> String {
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-installer") => {
             "Install Vergence".into()
         }
-        Some(p) => format!("A program ({})", crate::proto::clean(&p.display().to_string())),
+        Some(p) => format!("A program ({})", shortened(&shown_name(&p.display().to_string()), 80)),
         None => format!("A program (process {pid})"),
     }
 }
