@@ -2153,7 +2153,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vergence-actions"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-dm",
  "vergence-options",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-archive"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-fuzz",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-bar"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-config",
  "vergence-look",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-bluetooth"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-dbus",
  "vergence-dm",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-browser"
-version = "0.6.20"
+version = "0.6.21"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-calibrate"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-color",
  "vergence-config",
@@ -2264,22 +2264,22 @@ dependencies = [
 
 [[package]]
 name = "vergence-color"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-config"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "toml",
 ]
 
 [[package]]
 name = "vergence-dbus"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-deadwax"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "vergence-config",
  "vergence-decode",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-decode"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "image",
  "resvg",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-disks"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "vergence-config",
  "vergence-dm",
@@ -2329,7 +2329,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-dm"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-diskfmt",
  "vergence-fuzz",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-edid"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-edit"
@@ -2362,11 +2362,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-faults"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-files"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-archive",
  "vergence-config",
@@ -2386,18 +2386,18 @@ dependencies = [
 
 [[package]]
 name = "vergence-filter"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-regex",
 ]
 
 [[package]]
 name = "vergence-fuzz"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-harness"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-edid",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-http"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-hw"
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-hymie"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-fuzz",
@@ -2437,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-hymie-aac"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-fuzz",
  "vergence-hymie",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-install"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "image",
  "vergence-decode",
@@ -2456,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-installer"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-dm",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-keys"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-dm",
  "vergence-fuzz",
@@ -2480,11 +2480,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-look"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-mailstore"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-mime",
  "vergence-sqlite",
@@ -2510,14 +2510,14 @@ dependencies = [
 
 [[package]]
 name = "vergence-markdown"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-fuzz",
 ]
 
 [[package]]
 name = "vergence-media"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-dbus",
  "vergence-protocol",
@@ -2525,11 +2525,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-meter"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-mime"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-fuzz",
@@ -2537,15 +2537,15 @@ dependencies = [
 
 [[package]]
 name = "vergence-net"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-options"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-passwords"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-dm",
  "vergence-fuzz",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-pdf"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-raster",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-play"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-hymie",
@@ -2592,11 +2592,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-power"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-profile"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "serde",
  "sha2",
@@ -2605,11 +2605,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-protocol"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-quit"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-config",
  "vergence-protocol",
@@ -2620,11 +2620,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-raster"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-reader"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "vergence-config",
  "vergence-pdf",
@@ -2636,18 +2636,18 @@ dependencies = [
 
 [[package]]
 name = "vergence-record"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-regex"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-fuzz",
 ]
 
 [[package]]
 name = "vergence-remote"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "toml",
  "vergence-config",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-render"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "png 0.18.1",
  "vergence-scene",
@@ -2683,22 +2683,22 @@ dependencies = [
 
 [[package]]
 name = "vergence-scene"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-screencast"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-record",
 ]
 
 [[package]]
 name = "vergence-seat"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-server"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-settings"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "image",
  "toml",
@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-shell"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-look",
  "vergence-net",
@@ -2785,26 +2785,26 @@ dependencies = [
 
 [[package]]
 name = "vergence-sound"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-spell"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-sqlite"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-syntax"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "toml",
 ]
 
 [[package]]
 name = "vergence-sysinfo"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-term"
@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-text"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "ab_glyph",
  "png 0.18.1",
@@ -2842,7 +2842,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-thumbs"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "png 0.18.1",
  "vergence-decode",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-tls"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-decode",
  "vergence-http",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-transfers"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-protocol",
  "vergence-ui",
@@ -2870,11 +2870,11 @@ dependencies = [
 
 [[package]]
 name = "vergence-types"
-version = "0.7.4"
+version = "0.7.5"
 
 [[package]]
 name = "vergence-ui"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-bar",
  "vergence-config",
@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-web"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
@@ -2906,14 +2906,14 @@ dependencies = [
 
 [[package]]
 name = "vergence-web-extension"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-filter",
 ]
 
 [[package]]
 name = "vergence-widgets"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-bar",
  "vergence-config",
@@ -2934,14 +2934,14 @@ dependencies = [
 
 [[package]]
 name = "vergence-wireguard"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "vergence-fuzz",
 ]
 
 [[package]]
 name = "vergence-xsettings"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "toml",
 ]

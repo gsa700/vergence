@@ -24,7 +24,7 @@ The repository also has a spare key, not in use:
 
     fc:7d:e0:e2:14:09:b2:6c:83:2e:e2:5e:53:d3:87:18
 
-`vergence-core` brings its public half (after 0.7.4), so that a machine which
+`vergence-core` brings its public half (since 0.7.5), so that a machine which
 has it can be moved to the spare without a question, should the first key be
 lost or have to be replaced. A key change is announced here first; an import
 prompt with any other fingerprint should be declined.
