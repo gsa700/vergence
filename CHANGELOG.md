@@ -2,6 +2,36 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
+## 0.7.5, January 2, 2027
+
+Safety fixes after a review of the whole system, SSH in Settings, and faster pages with long lists.
+
+### Safer
+
+- **Full screen is for the program with the keyboard.** A window from another desktop's program could fill the screen from behind, and pass for the lock screen.
+- **"Always allow"**, for pictures of the screen and for sharing it, is offered only for a program installed by the system that does not run others. A script, or a program in the home folder, is asked about each time, and answers kept for one no longer count.
+- **The VPN prompt** says when a connection takes most of the computer's traffic, however the file puts it, and which server is asked for names.
+- **Files from a USB drive, a share or an archive** are opened with more care: a pipe that poses as a file is not waited on, a small picture cannot ask for a gigabyte of memory, and an archive that does not say how large it is brings up the question first. An archive holding only a hidden folder goes into a folder named after the archive, where it can be seen.
+- **Reader** ends a search at 10,000 matches and says so, and tries a password without the window standing still.
+- **Deadwax** asks AccurateRip over HTTPS, and refuses a disc that claims to be longer than a CD can be.
+- **A spare signing key** comes with the core. If the package repository's key ever has to be replaced, a computer that has this release is not asked about a new one.
+
+### New
+
+- **SSH is turned on and off in Settings**, Privacy, Remote, with the keys that are let in to your account. Vergence Remote needs it, and a new install has it off.
+- **A Wi-Fi adapter plugged in while Wi-Fi is off** brings a notification that says why it is off, with a button to its settings. An adapter plugged in later works without running vergence-setup again.
+- **Navigate starts with five bookmarks** for someone who has kept none.
+
+### Fixed
+
+- **Settings, Theme and fonts** follows the window while it is resized. With many fonts installed it trailed by almost half a second. Every app's choices gain from it.
+- **Restart, Sleep and Shut Down are refused at once** while a drive is erased or an image is written to it, and say why. Before, every app closed first.
+- **Navigate's tabs** given back at a login that is quicker than the network are loaded again when the network comes.
+- **A Wi-Fi card that is ready late** gets its page in Settings by itself.
+- **An app opened from an icon on the desktop** has the keyboard.
+
+The live image has an installer now. It is not published yet.
+
 ## 0.7.4, December 31, 2026
 
 The time zone and the keyboard layout are chosen in Settings, and a live image greets a person with them.
