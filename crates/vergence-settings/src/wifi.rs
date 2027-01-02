@@ -400,7 +400,10 @@ impl App {
                     "Vergence will speak to NetworkManager in a later milestone; until then, use its own tools.".into(),
                 )
             } else {
-                (format!("wpa_supplicant is not running for {iface}"), "Run sudo vergence-setup once (it enables wpa_supplicant where there is a Wi-Fi card), or start it by hand.".into())
+                (
+                    format!("wpa_supplicant is not running for {iface}"),
+                    "Run sudo vergence-setup once (it enables wpa_supplicant), or start it by hand.".into(),
+                )
             });
             return;
         };

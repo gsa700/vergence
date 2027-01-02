@@ -11,7 +11,7 @@ use crate::progress::{Copying, Writing};
 use crate::source::{self, IMAGE, KIND, STICK, SYSTEM};
 use crate::tools::{Job, SECOND, Tools, job};
 use crate::windows::{self, Beside, Seen};
-use crate::{Wrong, check, early, radio, texts};
+use crate::{Wrong, check, early, texts};
 
 /// Everything of an install that is mounted or kept while it runs.
 pub const WORK: &str = "/run/vergence-install";
@@ -107,7 +107,6 @@ impl<'a> Install<'a> {
         self.copy()?;
         self.step(6, "Setting it up");
         self.undo_live()?;
-        self.radios()?;
         self.settings()?;
         self.step(7, "Making your account");
         self.account()?;
@@ -341,21 +340,6 @@ impl<'a> Install<'a> {
                     return Err(format!("{f} could not be removed ({e})"));
                 }
                 _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// The image runs these everywhere, being for any computer; the new system
-    /// only with something for them to manage.
-    fn radios(&mut self) -> Result<(), String> {
-        // Networks taken along were joined with a card, if it is out now too.
-        let wifi = self.plan.networks || radio::wifi(Path::new("/sys"));
-        for (service, wanted) in [(radio::WIFI, wifi), (radio::BLUETOOTH, radio::bluetooth(Path::new("/sys")))] {
-            self.tools.note(&format!("{service}: {}", if wanted { "stays on" } else { "off, nothing here for it" }));
-            if !wanted && !self.tools.dry() {
-                radio::off(&self.new_system(""), service)
-                    .map_err(|e| format!("{service} could not be turned off ({e})"))?;
             }
         }
         Ok(())
