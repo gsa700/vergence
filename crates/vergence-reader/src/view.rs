@@ -255,7 +255,7 @@ impl Viewer {
                 row(vec![self.sidebar_view(d, t), vrule(), self.pdf_view(d)]).width(Length::FILL).height(Length::FILL)
             }
             Content::Pdf(d) => self.pdf_view(d),
-            Content::Locked { password, wrong, .. } => {
+            Content::Locked { viewer, password, wrong } => {
                 let mut items: Vec<Element<Msg>> = vec![
                     label(format!("“{}” is protected by a password.", tab.name()))
                         .size(13.0)
@@ -272,13 +272,16 @@ impl Viewer {
                 if *wrong {
                     items.push(label("That password does not open it.").size(12.0).dim());
                 }
-                items.push(
-                    button(label("Open").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 12.0))
-                        .on_press(Msg::Unlock)
-                        .name("Open"),
-                );
+                let open = button(label("Open").size(12.0))
+                    .look(ButtonLook::Accent)
+                    .padding(Padding::hv(4.0, 12.0))
+                    .name("Open");
+                if viewer.is_some() {
+                    items.push(open.on_press(Msg::Unlock));
+                } else {
+                    items.push(label("Opening…").size(12.0).dim());
+                    items.push(open);
+                }
                 panel(column(items).spacing(12.0).width(Length::Fixed(420.0)))
                     .padding(24.0)
                     .width(Length::FILL)
