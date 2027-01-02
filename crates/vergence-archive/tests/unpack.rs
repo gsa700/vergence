@@ -84,6 +84,19 @@ fn one_folder_at_the_top_is_kept_as_it_is() {
 }
 
 #[test]
+fn a_hidden_folder_is_not_left_hidden() {
+    let d = scratch("hidden-top");
+    for (name, made) in [("tools.tar.gz", "tools"), (".vim.tar.gz", "vim")] {
+        let a = d.join(name);
+        make::write_raw(&a, Format::TarGz, &[dir(".vim"), file(".vim/plugin.vim", b"hi")]).unwrap();
+        let out = run(&a, &d).unwrap();
+        assert_eq!(out.made, d.join(made));
+        assert_eq!(fs::read(out.made.join(".vim/plugin.vim")).unwrap(), b"hi");
+        assert!(!d.join(".vim").exists());
+    }
+}
+
+#[test]
 fn hostile_names_and_links_are_skipped() {
     let d = scratch("hostile");
     let outside = d.join("outside");
@@ -166,6 +179,8 @@ fn the_caps_ask() {
     let l = unpack::Listing { entries: 1, total: 2 << 30, ..Default::default() };
     assert!(l.ask(1 << 20).is_some(), "2 GB from 1 MB");
     assert!(l.ask(100 << 20).is_none(), "2 GB from 100 MB");
+    let l = unpack::Listing { entries: 1, unknown: true, ..Default::default() };
+    assert!(l.ask(1 << 20).is_some(), "no size said");
 }
 
 #[test]

@@ -120,7 +120,8 @@ fn helper() -> Option<PathBuf> {
 
 /// Decodes a picture file in the helper. `at_least`: shrink it (never
 /// enlarge) so that it is still at least this wide and this tall (what a
-/// preview filling that box needs); None for every pixel.
+/// preview filling that box needs), its first frame alone; None for every
+/// pixel of every frame.
 pub fn decode_file(path: &Path, at_least: Option<(u32, u32)>) -> Result<Picture, Error> {
     decode_file_sized(path, at_least.map_or(Size::All, |(w, h)| Size::AtLeast(w, h)))
 }
@@ -138,8 +139,8 @@ pub fn decode_file_within(path: &Path, w: u32, h: u32) -> Result<Picture, Error>
 pub enum Size {
     /// Every pixel.
     All,
-    /// Shrunk so that it is still at least this wide and tall (a preview
-    /// filling the box).
+    /// Its first frame alone, shrunk so that it is still at least this wide
+    /// and tall (a preview filling the box).
     AtLeast(u32, u32),
     /// Its first frame alone, shrunk to fit within the box.
     Within(u32, u32),
@@ -621,7 +622,8 @@ fn preview_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
 /// As [`decode_bytes_with`], sized as `size` says.
 pub fn decode_bytes_sized(data: &[u8], size: Size, fonts: &[Vec<u8>]) -> Result<Picture, String> {
     use image::{AnimationDecoder, ImageDecoder};
-    let first_only = matches!(size, Size::Within(..));
+    // Shrunk, it is for a thumbnail, an icon or a preview, which show one.
+    let first_only = !matches!(size, Size::All);
     let mime = vergence_types::of_bytes(data).unwrap_or(vergence_types::BINARY);
     let still = |w: u32, h: u32, rgba: Vec<u8>| -> Picture {
         let to = size.of(w, h);
@@ -1188,6 +1190,22 @@ mod tests {
             let ink = p.frames[0].rgba.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
             assert!(ink > 64 * 64 / 10, "{}: {ink} pixels drawn", f.display());
         }
+    }
+
+    /// A small file can say many large frames: what is shrunk shows one, and
+    /// only one is decoded and sent.
+    #[test]
+    fn what_is_shrunk_is_one_frame() {
+        let mut gif = Vec::new();
+        {
+            let mut e = image::codecs::gif::GifEncoder::new(&mut gif);
+            for n in 0..5u8 {
+                let img = image::RgbaImage::from_pixel(64, 900, image::Rgba([n * 40, 0, 0, 255]));
+                e.encode_frame(image::Frame::new(img)).unwrap();
+            }
+        }
+        assert_eq!(decode_bytes(&gif, None).unwrap().frames.len(), 5);
+        assert_eq!(decode_bytes(&gif, Some((64, 64))).unwrap().frames.len(), 1);
     }
 
     #[test]

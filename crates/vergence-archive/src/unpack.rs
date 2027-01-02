@@ -105,6 +105,9 @@ impl Listing {
         if self.total > ASK_BYTES {
             return Some(format!("This archive would unpack to {}.", size_words(self.total)));
         }
+        if self.unknown {
+            return Some("This archive does not say how large it is unpacked.".into());
+        }
         if self.entries > ASK_ENTRIES {
             return Some(format!("This archive holds {} items.", self.entries));
         }
@@ -233,7 +236,7 @@ pub fn list_with(helper: &Path, archive: &Path, stop: &Arc<AtomicBool>) -> Resul
                 l.entries += 1;
                 match h.size {
                     Some(n) if h.kind == Kind::File => l.total = l.total.saturating_add(n),
-                    None => l.unknown = true,
+                    None if h.kind == Kind::File => l.unknown = true,
                     _ => {}
                 }
                 if let Some(parts) = clean(&h.name) {
@@ -341,6 +344,14 @@ pub fn folder_name(name: &str, dir: &Path) -> String {
     (2..10_000).map(|n| format!("{name} {n}")).find(|n| !taken(n)).unwrap_or_else(|| format!("{name} copy"))
 }
 
+/// `name` without the dots that would hide it.
+fn seen(name: &str) -> String {
+    match name.trim_start_matches('.') {
+        "" => "Archive".into(),
+        n => n.into(),
+    }
+}
+
 /// The folder name an archive's contents get: its name without the
 /// archive's extension ("photos.tar.gz" is "photos").
 pub fn stem(archive: &Path) -> String {
@@ -434,7 +445,7 @@ pub(crate) fn hidden_folder(into: &Path) -> Result<PathBuf, Error> {
 fn place(hidden: &Path, into: &Path, archive: &Path, top: Option<&[u8]>) -> Result<PathBuf, Error> {
     let (from, name) = match top {
         Some(t) => (path_of(hidden, &[t.to_vec()]), String::from_utf8_lossy(t).into_owned()),
-        None => (hidden.to_path_buf(), stem(archive)),
+        None => (hidden.to_path_buf(), seen(&stem(archive))),
     };
     for _ in 0..100 {
         let to = into.join(folder_name(&name, into));
@@ -646,14 +657,19 @@ impl Maker {
         let root = root.as_path();
         // What will be placed, decided before any link is made: one folder at
         // the top (everything made, links included, under one name that is a
-        // real folder), or the whole hidden folder.
+        // real folder), or the whole hidden folder. Not a folder whose name
+        // hides it: in a home folder that is where programs keep what they
+        // run, and nobody would see it arrive.
         let mut tops: HashSet<Vec<u8>> = links.iter().map(|(parts, _)| parts[0].clone()).collect();
         use std::os::unix::ffi::OsStrExt;
         for e in fs::read_dir(root)?.filter_map(Result::ok) {
             tops.insert(e.file_name().as_bytes().to_vec());
         }
         let top = match tops.into_iter().collect::<Vec<_>>().as_slice() {
-            [one] if path_of(root, std::slice::from_ref(one)).symlink_metadata().is_ok_and(|m| m.is_dir()) => {
+            [one]
+                if !one.starts_with(b".")
+                    && path_of(root, std::slice::from_ref(one)).symlink_metadata().is_ok_and(|m| m.is_dir()) =>
+            {
                 Some(one.clone())
             }
             _ => None,
