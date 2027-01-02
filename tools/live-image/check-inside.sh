@@ -39,6 +39,8 @@ else
 fi
 ls /var/db/xbps/keys/20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02.plist > /dev/null 2>&1 \
     && grep -q '^repository=https://' /etc/xbps.d/20-vergence.conf && ok "updates from the signed repository" || bad "the package repository is not set up"
+ls /var/db/xbps/keys/fc:7d:e0:e2:14:09:b2:6c:83:2e:e2:5e:53:d3:87:18.plist > /dev/null 2>&1 \
+    && ok "the repository's spare key is trusted" || bad "the repository's spare key is missing"
 sudo -k -u $who sudo -n true 2> /dev/null && bad "sudo asks for no password" || ok "sudo asks for a password"
 [ -s /var/lib/dbus/machine-id ] && ok "a machine number of its own" || bad "D-Bus made no machine number"
 grep -q '^after = 0' /etc/vergence/desktop.toml && ok "does not lock by itself" || bad "may lock by itself"

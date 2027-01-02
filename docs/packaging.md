@@ -20,8 +20,14 @@ against:
 
     20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02
 
-A key change is announced here first; an import prompt with any other
-fingerprint should be declined.
+The repository also has a spare key, not in use:
+
+    fc:7d:e0:e2:14:09:b2:6c:83:2e:e2:5e:53:d3:87:18
+
+`vergence-core` brings its public half (after 0.7.4), so that a machine which
+has it can be moved to the spare without a question, should the first key be
+lost or have to be replaced. A key change is announced here first; an import
+prompt with any other fingerprint should be declined.
 
 ### The packages
 
