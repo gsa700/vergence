@@ -504,7 +504,10 @@ mod tests {
     fn a_side_that_never_hears_is_sent_no_more_than_may_be_on_its_way() {
         let (copy_r, copy_w) = pipe().unwrap();
         let ((down_r, down_w), (up_r, up_w)) = (pipe().unwrap(), pipe().unwrap());
-        std::thread::spawn(move || std::fs::File::from(copy_w).write_all(&bytes(9 << 20)));
+        // Made before the other side begins to wait: in a debug build on a slow
+        // machine this takes longer than it waits.
+        let data = bytes(9 << 20);
+        std::thread::spawn(move || std::fs::File::from(copy_w).write_all(&data));
         let reads = std::thread::spawn(move || {
             let mut r = std::fs::File::from(down_r);
             let mut n = 0;
